@@ -1,6 +1,6 @@
 # macOS Port Implementation Plan: Tjommie Rust Desktop App & Daemon
 
-- **Status:** Approved by the owner, 2026-11-29 (lowest macOS version set to macOS 15 Sequoia, 2026-11-30).
+- **Status:** Approved by the owner, 2026-11-29 (all remaining decisions finalized, 2026-11-30).
 - **Scope:** Port the Rust workspace in `tjommie-rs/` (`protocol`, `transport`, `client`, `credman`, `daemon`, `desktop-host`, `desktop`, version `0.6.0`, Rust edition `2024`, toolchain `1.97.1` pinned in `tjommie-rs/rust-toolchain.toml`) to **macOS 15 (Sequoia) and later** (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion` `15.0`), land native macOS Aegis chrome/menus/Settings/Notch, add the switchable **Kiln** (Glass) theme for macOS and Windows 11, and integrate CI, packaging, and releases.
 - **Out of scope:** The Android companion app (`packages/mobile`) and iOS companion app, except verifying that the existing Android companion pairs with and connects to a macOS Tjommie host over LAN and relay without protocol changes.
 - **Workspace rules (`AGENTS.md`):** No `any` in TypeScript; every user-visible change adds a plain-English entry under `## Unreleased` in `CHANGELOG.md` in the same PR; release builds run on GitHub Actions only (never packaged locally for release); run `cargo` from inside `tjommie-rs/` so `rust-toolchain.toml` applies.
@@ -15,7 +15,7 @@ With the owner's approvals on 2026-11-29, execution proceeds across **three sequ
 
 1. **Track K — Kiln (Glass) Theme (Cross-platform; *can land on Windows 11 first, ahead of or in parallel with Phase 1*):** Aegis remains the default theme, and **Kiln** (`design/macos/glass/direction-2.html`, final tokens in `design/macos/glass/kiln-tokens.json`) ships as a second switchable theme in Settings → Appearance on macOS and Windows 11 using today's GPUI (`WindowBackgroundAppearance::Blurred` on macOS, `MicaAltBackdrop` on Windows 11, `Opaque` on Windows 10 and whenever OS transparency is reduced — translucent fills over a single whole-window backdrop, no in-window blur). Because its schema, alpha-composited WCAG AA checks, Windows 11 MicaAlt backdrop, and Settings switcher have zero macOS dependencies, Track K can ship on Windows 11 immediately and macOS inherits it automatically.
 2. **Phase 1 (Compiles, tests pass on `macos-latest`, daemon + GPUI chat UI + remote bot-browser viewing work on Mac):** Move Windows crates to `[target.'cfg(windows)'.dependencies]`, introduce clean `cfg`-gated platform seams, implement macOS Keychain (using `security-framework`, already in `tjommie-rs/Cargo.lock`), macOS data directories and owner-safety rules, POSIX file identity (`fsid`), Unix process spawning/tree-kill/CLI discovery, macOS `pdfium` (`libpdfium.dylib` with pinned SHA-256), macOS single-instance/links/crash/content-protection, and a green `macos-latest` CI gate (`MACOSX_DEPLOYMENT_TARGET=15.0`) that prevents new unguarded Windows code from landing. **Early win:** because `desktop/src/ui/browser/remote.rs` has zero Windows API dependencies, keeping `panel.rs`'s remote path active lets a Mac watch and control a paired Windows PC's bot browsers live in Phase 1 — before macOS gets its own local browser in Phase 2.
-3. **Phase 2 (Full macOS desktop product):** Implement Managed Chromium over CDP + in-panel screencast + pop-out window (Decision 1d), `WKWebView`/`AVPlayerView` media viewer, Metal-enabled local speech (`whisper-cli`), **native Aegis Mac chrome** (no title bar, traffic lights in a 264 px sidebar, macOS menus with `Agent` menu `Approve ⌘↩`/`Deny ⌘⌫`, separate `⌘,` Settings window + footer gear, macOS type scale from `mac-type-scale.json`, Dock badge for waiting approvals, plus a small Windows agent-palette/shape parity task), menu-bar status item, native notifications, login item (`SMAppService`), the **Tjommie Notch** (Dynamic-Island camera-notch overlay — always black at the notch, themed pill on non-notch screens, concurrency set to badge by priority, §7), `.app`/`.dmg` packaging targeting macOS 15+ (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, `aarch64-apple-darwin` first), Developer ID signing & notarisation, custom `latest-mac.yml` auto-updater, and release integration into `.github/workflows/release.yml`.
+3. **Phase 2 (Full macOS desktop product):** Implement Managed Chromium over CDP + in-panel screencast + pop-out window (Decision 1d), `WKWebView`/`AVPlayerView` media viewer, Metal-enabled local speech (`whisper-cli`), **native Aegis Mac chrome** (no title bar, traffic lights in a 264 px sidebar, macOS menus with `Agent` menu `Approve ⌘↩`/`Deny ⌘⌫`, separate `⌘,` Settings window + footer gear, macOS type scale from `mac-type-scale.json`, Dock badge for waiting approvals, plus a small Windows agent-palette/shape parity task), menu-bar status item, native notifications, login item (`SMAppService`), the **Tjommie Notch** (macOS-only, silent Dynamic-Island camera-notch overlay — always black at the notch, themed pill on non-notch screens, concurrency set to badge by priority, §7), `.app`/`.dmg` packaging targeting macOS 15+ (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, `aarch64-apple-darwin` first), Developer ID signing & notarisation, custom `latest-mac.yml` auto-updater, and release integration into `.github/workflows/release.yml`.
 4. **Phase 3 (Security parity / Worker isolation):** Port OS-level worker isolation to macOS (hidden local users + privileged `launchd` helper + APFS ACLs + Seatbelt), unlocking macOS Login Vault and Project Review (which stay fail-closed with a plain in-app explanation in macOS v1).
 
 ---
@@ -35,14 +35,15 @@ With the owner's approvals on 2026-11-29, execution proceeds across **three sequ
 | **macOS Auto-Updater** | **Custom Rust updater** reading sibling `latest-mac.yml` (SHA-512 + Team ID / bundle ID check + atomic `.app` swap), matching Windows' security model without Sparkle. |
 | **Tjommie Notch Concept** | **Dynamic-Island live overlay** hugging the MacBook camera notch, with a floating top-centre pill on non-notch/external displays. |
 | **Tjommie Notch Concurrency** | **Badge by priority** (`Approval` > `Failed`/`RoutineFailed` > `Limit` > `Done`, e.g., approval peek with `+N` overflow badge). |
+| **Notch on Windows** | **Mac only** *(owner, 2026-11-30).* Windows gets no notch or floating pill; it keeps its system-tray icon and native Windows notifications. |
+| **Notch Sound** | **Silent** *(owner, 2026-11-30).* The notch never plays audio. Sound comes only from the native macOS notification (`UNUserNotificationCenter`), respecting per-app notification sound, Focus, and Do Not Disturb so an event is never heard twice. |
 | **Lowest macOS Version** | **macOS 15 (Sequoia)** *(macOS 15, owner, 2026-11-30).* Set `MACOSX_DEPLOYMENT_TARGET=15.0` across Rust and native (`whisper-cli`) builds and `LSMinimumSystemVersion = 15.0` in `Info.plist`. No macOS 14 fallbacks or macOS 14 CI runners are needed. |
 | **Themes (Aegis & Kiln)** | **Aegis stays the default theme.** **Kiln** (`design/macos/glass/direction-2.html`, final tokens in `design/macos/glass/kiln-tokens.json`) is the chosen **Glass** second theme in Settings → Appearance on **macOS and Windows 11**. Directions 1 (Vellum) and 3 (Lens) are kept as a record only and are **not** to be built. |
 | **Aegis on macOS Chrome & UX** | Native borderless chrome (`TitlebarOptions { appears_transparent, traffic_light_position }`) with traffic lights inside a **264 px** sidebar; real macOS menus via `cx.set_menus` including an **`Agent`** menu (`Approve ⌘↩`, `Deny ⌘⌫`); **separate Settings window** opened with `⌘,` and a footer gear beside `"This Mac"`; macOS sizing from `design/macos/aegis/mac-type-scale.json` without changing Windows values; **Dock badge** counting waiting approvals (`NSApp.dockTile.badgeLabel`); **notch always black**, **non-notch pill follows the active theme**; agents use Aegis colours and shapes (plus a small Windows parity task). |
 
 ### Open Questions (Awaiting Owner)
 
-1. **Notch-like surface on Windows — *awaiting owner*:** Should Windows also get an equivalent floating pill / taskbar surface later, or should the Tjommie Notch remain macOS-only?
-2. **Notch sound — *awaiting owner*:** Should notch event peeks play a subtle sound (or follow macOS Notification sound settings), or stay visually silent while native `UNUserNotificationCenter` handles audio when enabled?
+None; all decisions made as of 2026-11-30.
 
 <details>
 <summary>Archived Decision Trade-off Rationale (Decisions 1–4)</summary>
@@ -716,7 +717,7 @@ Kiln's entire theme engine — alpha-capable theme roles, multi-theme loading (`
 
 ## 7. Tjommie Notch (macOS Live Dynamic-Island Surface)
 
-A live, non-intrusive surface hugging the MacBook's camera notch (**always black** at the physical notch; falling back to a **theme-following floating top-centre pill** on non-notch/external displays) that lets the owner glance at bot activity, handle approvals, send quick replies, stop runaway turns, or drop files onto a bot without leaving their current app.
+A **macOS-only, strictly silent** live surface hugging the MacBook's camera notch (**always black** at the physical notch; falling back to a **theme-following floating top-centre pill** on non-notch/external displays) that lets the owner glance at bot activity, handle approvals, send quick replies, stop runaway turns, or drop files onto a bot without leaving their current app. Windows gets no notch or pill (keeping its system-tray icon and native Windows notifications). The notch never plays audio — sound comes exclusively from native macOS notifications (`UNUserNotificationCenter`), respecting per-app notification sound, Focus, and Do Not Disturb so an event is never heard twice.
 
 ### 7.1 What It Shows and Does (Grounded in Real Wire Events)
 
@@ -847,7 +848,7 @@ Every v1 feature below binds strictly to events and RPCs the Rust daemon and des
 - **`T2.N1` — Design Pass: Tjommie Notch exact dimensions, themed pill tokens, and spring choreography**
   - **Owner:** **Imperial Architect — Design Lead**
   - **Files:** Design spec doc (`docs/superpowers/specs/` or `tjommie-rs/motion-map.md` addendum, refining `design/macos/aegis/shots/05-notch-*.png`).
-  - **Change:** Finalize exact pixel sizes, corner radii, always-black physical notch ear curves vs theme-following floating pill (Aegis Light/Dark + Kiln Light/Dark), Compact/Event/Expanded/File-Drop layouts, badge-by-priority `+N` overflow rules, full-screen hide rules, and motion-map entries.
+  - **Change:** Finalize exact pixel sizes, corner radii, always-black physical notch ear curves vs theme-following floating pill (Aegis Light/Dark + Kiln Light/Dark), Compact/Event/Expanded/File-Drop layouts, badge-by-priority `+N` overflow rules, full-screen hide rules, and motion-map entries. Visual-only (silent): do not design notch audio cues or notch sound settings.
   - **Acceptance:** Owner signs off on exact measurements and motion before `T2.N4` starts.
 
 - **`T2.N2` — Pure Notch View Model (`desktop/src/model/notch.rs`) + `notch_enabled` Device Setting** *(Can start right after Phase 1! Coordinate `device_settings.rs` with `TK.1`.)*
@@ -858,10 +859,10 @@ Every v1 feature below binds strictly to events and RPCs the Rust daemon and des
     - `tjommie-rs/crates/desktop/src/ui/settings/general.rs`
   - **Change:**
     - Add `notch_enabled: bool` (serde default `true`) to `DeviceSettings` without breaking existing `desktop-ui.json` files.
-    - Implement pure state machine `NotchModel` reducing `Vec<Bot>`, pending `Vec<Approval>`, `Event::Notify`, active host name, hover/expand/dismiss/timeout events into `NotchMode::{Compact, Event, Expanded}` with **badge-by-priority** concurrency (`Approval` > `Failed`/`RoutineFailed` > `Limit` > `Done`, surfacing the highest-priority peek plus `+N` remaining-event badge count), and `NotchAction` intents (`OpenBot`, `OpenRoom`, `Approve`, `Deny`, `StopTurn`, `QuickReply`, `AttachLocalFiles`).
-    - Add Settings toggle in `ui/settings/general.rs` (`#[cfg(target_os = "macos")]`).
+    - Implement pure state machine `NotchModel` reducing `Vec<Bot>`, pending `Vec<Approval>`, `Event::Notify`, active host name, hover/expand/dismiss/timeout events into `NotchMode::{Compact, Event, Expanded}` with **badge-by-priority** concurrency (`Approval` > `Failed`/`RoutineFailed` > `Limit` > `Done`, surfacing the highest-priority peek plus `+N` remaining-event badge count), and visual/command `NotchAction` intents (`OpenBot`, `OpenRoom`, `Approve`, `Deny`, `StopTurn`, `QuickReply`, `AttachLocalFiles`) with zero audio/sound intents.
+    - Add Settings toggle in `ui/settings/general.rs` (`#[cfg(target_os = "macos")]` only; Windows keeps its tray icon and Windows notifications).
   - **Test:** Pure Rust unit tests in `desktop/src/model/notch.rs` covering every `Notify` kind, badge-by-priority ordering & `+N` counts, auto-dismiss timers, hover-pinning, approval resolution clearing the peek, and `device_settings` roundtrip backwards compatibility; `pwsh ./tools/check-guarded.ps1` confirms `model/notch.rs` stays GPUI-free.
-  - **Acceptance:** `cargo test -p desktop-host device_settings --locked` and `cargo test -p desktop model::notch --locked` pass on both Windows and macOS.
+  - **Acceptance:** `cargo test -p desktop-host device_settings --locked` and `cargo test -p desktop model::notch --locked` pass on both Windows and macOS; `NotchModel` produces no sound triggers or Windows UI hooks.
 
 - **`T2.N3` — macOS AppKit Notch Window Bridge (`desktop-host/src/shell/notch.rs`)** *(Depends on `T2.N0`)*
   - **Files:**
@@ -881,11 +882,12 @@ Every v1 feature below binds strictly to events and RPCs the Rust daemon and des
     - `tjommie-rs/crates/desktop/src/services.rs` (wire notch window lifecycle, `Notify`/`BotUpdated`/`Approval` feed, and Settings toggle)
     - `tjommie-rs/motion-map.md` (document notch motions & checks)
   - **Change:**
-    - Spawn/close the GPUI notch window according to `notch_enabled`; feed active store/notifier events into `NotchModel`.
+    - Spawn/close the GPUI notch window on macOS only according to `notch_enabled`; feed active store/notifier events into `NotchModel`.
     - Render Compact, Event (badge-by-priority with `+N`), and Expanded views: **always `#000000`** when `HasNotch`, and **active theme (`Aegis` Light/Dark or `Kiln` opaque `color.*.surface.paper` at alpha 1, no blur)** when `FloatingPill`, using Aegis `BotAvatar` colours/shapes, `spring.calm` / `spring.playful` / `spring.snappy` motion, `motion::keyboard::Trigger` snap, `motion::reduced` snap, and every handler wrapped in `guarded(` / `guarded_async(`.
     - Wire v1 actions: Open bot/room, Approve/Deny (`approvals.respond`), Stop turn (`chat.stop`), Quick reply (`chat.send` / `room.post`).
+    - **Strictly silent:** the notch code path (`ui/notch/*`, `shell/notch.rs`, and notch wiring in `services.rs`) must never play sound (`NSSound`, `NSBeep`, `AudioServicesPlaySystemSound`, or audio output); notification audio stays exclusively on `UNUserNotificationCenter`.
   - **Test:** GPUI `TestAppContext` view tests covering Compact/Event/Expanded rendering, always-black notch vs theme-following pill selection, Approve/Deny/Stop/QuickReply command dispatch, keyboard-trigger 0-frame snap, reduced-motion snap, and `pwsh ./tools/check-guarded.ps1`.
-  - **Acceptance:** All view tests + `check-guarded.ps1` pass on `macos-latest` and `windows-latest`; live Mac test confirms smooth spring expand/collapse with zero visual artifacts around the physical camera notch and clean themed pill on an external monitor.
+  - **Acceptance:** All view tests + `check-guarded.ps1` pass on `macos-latest` and `windows-latest`; live Mac test confirms smooth spring expand/collapse with zero visual artifacts around the physical camera notch and clean themed pill on an external monitor; **code audit and live test confirm the notch code path plays no sound** (with Focus / Do Not Disturb / per-app notification sound muted, notch peeks are completely silent; with notification sound enabled, each event is heard at most once via `UNUserNotificationCenter`).
 
 - **`T2.N5` — File Drag-and-Drop onto Notch, Accessibility (VoiceOver/Keyboard), & Idle Performance Gate** *(Depends on `T2.N4`)*
   - **Files:**
@@ -897,7 +899,7 @@ Every v1 feature below binds strictly to events and RPCs the Rust daemon and des
     - Add complete VoiceOver `Role` / `aria_label` semantics, live announcement on `Event` peek, and full keyboard focus loop (`Cmd+Shift+J` → `Tab` → `Enter` → `Escape`).
     - Verify idle frame rate through `motion::clock` log: confirm **0 frames drawn** over 10 s while Compact/idle and `<= 30 fps` when unfocused.
   - **Test:** View test for `ExternalPaths` drop attaching to a local bot and refusing remote host gracefully; accessibility semantics test; `clock` idle frame-count test asserting 0 frames drawn at rest.
-  - **Acceptance:** Finder file drop attaches cleanly on a real Mac; VoiceOver reads every notch state and button; idle GPU usage measures 0 frames/sec at rest; `CHANGELOG.md` `## Unreleased` updated with a plain-English line for the Tjommie Notch.
+  - **Acceptance:** Finder file drop attaches cleanly on a real Mac; VoiceOver reads every notch state and button; idle GPU usage measures 0 frames/sec at rest; notch plays no sound on event peeks or drops; `CHANGELOG.md` `## Unreleased` updated with a plain-English line for the Tjommie Notch.
 
 #### Full Phase 2 & Track K Parallelization Map
 
@@ -935,6 +937,7 @@ Phase 1 green on macos-latest
 - **Risk N2 — Click-through vs Finder drag-and-drop:** `ignoresMouseEvents = true` suppresses `NSDraggingDestination` callbacks. Mitigate by keeping the compact notch rect hit-testable (passing through only *outside* the painted shape) or toggling on `LeftMouseDragged` global monitor.
 - **Risk N3 — Full-screen video obstruction:** Users watching full-screen video dislike persistent notch overlays. Mitigate with auto-hide during full-screen when idle (waking only for urgent `Approval`/`Failed` or hover) plus the one-click Settings toggle.
 - **Risk N4 — Multi-host background polling battery cost (Later / Phase 2b):** Keeping remote Noise/WS connections alive purely for the notch could drain MacBook battery on sleep/wake. Defer to Phase 2b behind an opt-in setting and pause/backoff cleanly on `NSWorkspaceWillSleepNotification`.
+- **Future ideas (not planned or scheduled):** A tray-icon panel on Windows could later reuse the GPUI-free `T2.N2` notch state machine (`desktop/src/model/notch.rs`).
 
 ---
 
