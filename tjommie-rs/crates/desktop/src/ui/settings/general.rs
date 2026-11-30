@@ -167,6 +167,7 @@ fn update_text(update: &UpdateState) -> String {
         UpdateState::None => "Up to date".to_owned(),
         UpdateState::Downloading { percent } => format!("Downloading {}%", percent.round()),
         UpdateState::Ready { version } => format!("Ready: Restart to update to v{version}"),
+        UpdateState::Available { version, .. } => format!("Update available: v{version}"),
         UpdateState::Error { message } => {
             let first = message
                 .trim()

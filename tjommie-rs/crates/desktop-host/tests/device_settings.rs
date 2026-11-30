@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 
 use desktop_host::device_settings::{
-    Density, DeviceSettings, MAX_HOSTS, RemoteHost, TextSize, Theme, ThemeSkin, export_file,
-    load_or_import, save, settings_file,
+    CloseBehavior, Density, DeviceSettings, MAX_HOSTS, NotificationPrefs, RemoteHost, TextSize,
+    Theme, ThemeSkin, export_file, load_or_import, save, settings_file,
 };
 use serde_json::{Value, json};
 
@@ -479,4 +479,91 @@ fn starting_again_does_not_pile_up_copies_of_the_same_unreadable_file() {
     write(settings_file(root.path()), "{ still nope");
     load_or_import(root.path());
     assert_eq!(copies(root.path()).len(), 2);
+}
+
+#[test]
+fn a_mac_keeps_running_with_every_notification_on_until_it_chooses_otherwise() {
+    // Plan 0.7.C1 and 0.7.N1: a file from 0.7.0 has neither field; it reads as Keep running, every notice on with sound,
+    // and no start-at-login choice yet.
+    let root = root();
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "theme": "light", "hosts": [host(1, json!({}))] }).to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.close_behavior, CloseBehavior::KeepRunning);
+    assert_eq!(settings.notifications, NotificationPrefs::default());
+    let all_on = settings.notifications;
+    assert!(
+        all_on.enabled
+            && all_on.sound
+            && all_on.approval
+            && all_on.limit
+            && all_on.routine_failed
+            && all_on.done
+            && all_on.failed
+    );
+    assert_eq!(settings.start_at_login, None);
+    assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+}
+
+#[test]
+fn the_close_notification_and_login_choices_round_trip() {
+    let root = root();
+    let settings = DeviceSettings {
+        close_behavior: CloseBehavior::Quit,
+        notifications: NotificationPrefs {
+            sound: false,
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        },
+        start_at_login: Some(true),
+        ..DeviceSettings::default()
+    };
+    save(root.path(), &settings).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap()).unwrap();
+    assert_eq!(saved["closeBehavior"], json!("quit"));
+    assert_eq!(saved["notifications"]["sound"], json!(false));
+    assert_eq!(saved["notifications"]["routineFailed"], json!(false));
+    assert_eq!(saved["startAtLogin"], json!(true));
+    assert_eq!(load_or_import(root.path()), settings);
+    let unset = DeviceSettings::default();
+    save(root.path(), &unset).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap()).unwrap();
+    assert!(saved.get("startAtLogin").is_none(), "{saved}");
+}
+
+#[test]
+fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_the_rest_still_reads() {
+    let root = root();
+    write(
+        settings_file(root.path()),
+        &json!({
+            "version": 1,
+            "theme": "light",
+            "closeBehavior": "minimize",
+            "notifications": { "sound": "loud", "done": false },
+            "startAtLogin": "yes",
+            "hosts": [host(1, json!({}))]
+        })
+        .to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.close_behavior, CloseBehavior::KeepRunning);
+    assert_eq!(settings.notifications, NotificationPrefs::default());
+    assert_eq!(settings.start_at_login, None);
+    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    assert!(copies(root.path()).is_empty(), "never kept aside as unreadable");
+
+    // One field of the notifications missing is on; the others are read.
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "notifications": { "done": false } }).to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert!(!settings.notifications.done);
+    assert!(settings.notifications.failed && settings.notifications.enabled);
 }
