@@ -7,11 +7,14 @@
 //! stop the moment the view goes, or an open or a draw runs past `DEADLINE`: the transfer's reads are cancelled, each
 //! fails at once, and pdfium unwinds and lets the lock go.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use desktop_host::pdf::{PDFIUM_SHA256, PdfDocument, PdfError, RangeSource, load_library};
+use desktop_host::pdf::{
+    PDFIUM_SHA256, PdfDocument, PdfError, PdfLibrary, RangeSource, load_library,
+};
 use futures::future::Either;
 use gpui::{
     AnyElement, Context, Image, ImageFormat, IntoElement, ParentElement as _, Render, Role,
@@ -61,12 +64,12 @@ const LIBRARY: &str = "pdfium.dll";
 #[cfg(target_os = "macos")]
 const LIBRARY: &str = "libpdfium.dylib";
 
-/// pdfium: the installed app's copy (Windows' `resources\pdfium.dll`; on the Mac the `.app`'s
-/// `Contents/Frameworks/libpdfium.dylib`); else `TJOMMIE_PDFIUM_LIB` or `TJOMMIE_PDFIUM_DLL`; else, for a run from source,
-/// the one `tools/fetch-pdfium.ps1` or `.sh` fetched (`tjommie-rs/resources/pdfium/`, two folders up from
-/// `target/debug`). Only the pinned build loads, wherever it is found.
-fn pdfium_library() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+/// Where pdfium is, for the app at `exe` with the environment `env`: the installed app's copy (Windows'
+/// `resources\pdfium.dll`; on the Mac the `.app`'s `Contents/Frameworks/libpdfium.dylib`); else `TJOMMIE_PDFIUM_LIB`
+/// or `TJOMMIE_PDFIUM_DLL`, whichever is set and not empty, in that order; else, for a run from source, the one
+/// `tools/fetch-pdfium.ps1` or `.sh` fetched (`tjommie-rs/resources/pdfium/`, two folders up from `target/debug`).
+/// Only a place: whatever is found loads only if it is the pinned build ([`load_pdfium`]).
+fn pdfium_library_for(exe: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let folder = exe.parent()?;
     #[cfg(not(target_os = "macos"))]
     let bundled = folder.join("resources").join(LIBRARY);
@@ -78,7 +81,7 @@ fn pdfium_library() -> Option<PathBuf> {
     }
     let named = ["TJOMMIE_PDFIUM_LIB", "TJOMMIE_PDFIUM_DLL"]
         .into_iter()
-        .find_map(|name| std::env::var_os(name).filter(|named| !named.is_empty()));
+        .find_map(|name| env(name).filter(|named| !named.is_empty()));
     if let Some(named) = named {
         return Some(named.into());
     }
@@ -92,10 +95,17 @@ fn pdfium_library() -> Option<PathBuf> {
     )
 }
 
+/// pdfium, from wherever [`pdfium_library_for`] finds it, loaded only if its SHA-256 is [`PDFIUM_SHA256`]: no place it
+/// is found in skips the check.
+fn load_pdfium(exe: &Path, env: impl Fn(&str) -> Option<OsString>) -> Result<PdfLibrary, PdfError> {
+    let library = pdfium_library_for(exe, env).ok_or(PdfError::LibraryMissing)?;
+    load_library(&library, PDFIUM_SHA256)
+}
+
 /// Opens the PDF with the pinned pdfium (loaded once per process).
 fn open_document(source: Transfer) -> Result<PdfDocument, PdfError> {
-    let dll = pdfium_library().ok_or(PdfError::LibraryMissing)?;
-    load_library(&dll, PDFIUM_SHA256)?.open(source)
+    let exe = std::env::current_exe().map_err(|_| PdfError::LibraryMissing)?;
+    load_pdfium(&exe, |name| std::env::var_os(name))?.open(source)
 }
 
 /// Runs pdfium's work on the live runtime's blocking pool; with no runtime (view tests) it runs where it is.
@@ -426,6 +436,110 @@ impl Render for PdfView {
 mod tests {
     use super::*;
     use crate::ui::files::source::testing::{asked, reference, serving};
+
+    /// The app at `<root>/target/debug/<exe>`, as a run from source has it, with no bundled copy.
+    fn from_source(root: &Path) -> PathBuf {
+        root.join("target").join("debug").join("tjommie-desktop")
+    }
+
+    /// The installed app and where its own pdfium goes: Windows' `<folder>\resources\pdfium.dll`, the Mac `.app`'s
+    /// `Contents/Frameworks/libpdfium.dylib`.
+    fn installed(root: &Path) -> (PathBuf, PathBuf) {
+        #[cfg(not(target_os = "macos"))]
+        let (exe, bundled) = (
+            root.join("Tjommie").join("tjommie-desktop.exe"),
+            root.join("Tjommie").join("resources").join(LIBRARY),
+        );
+        #[cfg(target_os = "macos")]
+        let (exe, bundled) = {
+            let contents = root.join("Tjommie.app").join("Contents");
+            (
+                contents.join("MacOS").join("tjommie-desktop"),
+                contents.join("Frameworks").join(LIBRARY),
+            )
+        };
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"a bundled pdfium").unwrap();
+        (exe, bundled)
+    }
+
+    /// An environment with these variables and no others.
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), OsString::from(value)))
+            .collect();
+        move |name| {
+            vars.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn the_installed_apps_own_pdfium_comes_before_the_variables() {
+        let root = tempfile::tempdir().unwrap();
+        let (exe, bundled) = installed(root.path());
+        let both = env(&[("TJOMMIE_PDFIUM_LIB", "lib"), ("TJOMMIE_PDFIUM_DLL", "dll")]);
+        assert_eq!(pdfium_library_for(&exe, both), Some(bundled));
+    }
+
+    #[test]
+    fn then_the_lib_variable_then_the_dll_variable_skipping_empty_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = from_source(root.path());
+        let found = |vars: &[(&str, &str)]| pdfium_library_for(&exe, env(vars));
+        let lib = Some(PathBuf::from("lib"));
+        let dll = Some(PathBuf::from("dll"));
+
+        assert_eq!(
+            found(&[("TJOMMIE_PDFIUM_LIB", "lib"), ("TJOMMIE_PDFIUM_DLL", "dll")]),
+            lib
+        );
+        assert_eq!(found(&[("TJOMMIE_PDFIUM_LIB", "lib")]), lib);
+        assert_eq!(found(&[("TJOMMIE_PDFIUM_DLL", "dll")]), dll);
+        assert_eq!(
+            found(&[("TJOMMIE_PDFIUM_LIB", ""), ("TJOMMIE_PDFIUM_DLL", "dll")]),
+            dll
+        );
+    }
+
+    #[test]
+    fn last_the_copy_a_run_from_source_fetched() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = from_source(root.path());
+        let fetched = Some(root.path().join("resources").join("pdfium").join(LIBRARY));
+
+        assert_eq!(pdfium_library_for(&exe, env(&[])), fetched);
+        let empty = env(&[("TJOMMIE_PDFIUM_LIB", ""), ("TJOMMIE_PDFIUM_DLL", "")]);
+        assert_eq!(pdfium_library_for(&exe, empty), fetched);
+    }
+
+    /// Wherever pdfium is found (the installed app's own, a variable, a run from source), it loads only if it is the
+    /// pinned build: a file that isn't is refused, and a missing one is missing.
+    #[test]
+    fn whatever_is_found_loads_only_if_it_is_the_pinned_build() {
+        let root = tempfile::tempdir().unwrap();
+        let (exe, _bundled) = installed(root.path());
+        assert_eq!(
+            load_pdfium(&exe, env(&[])).err(),
+            Some(PdfError::LibraryNotPinned)
+        );
+
+        let named = root.path().join("named-pdfium");
+        std::fs::write(&named, b"not pdfium").unwrap();
+        let named_env = env(&[("TJOMMIE_PDFIUM_LIB", named.to_str().unwrap())]);
+        let source_run = from_source(root.path());
+        assert_eq!(
+            load_pdfium(&source_run, named_env).err(),
+            Some(PdfError::LibraryNotPinned)
+        );
+
+        assert_eq!(
+            load_pdfium(&source_run, env(&[])).err(),
+            Some(PdfError::LibraryMissing)
+        );
+    }
 
     /// M4 review B4: once the viewer's transfer is closed, pdfium's reads fail at once without asking the daemon, so pdfium
     /// unwinds and lets go of its process-wide lock rather than reading on (a damaged 200 MiB file over a remote PC is 800

@@ -526,12 +526,71 @@ mod tests {
 
     #[test]
     fn the_messages_name_this_platforms_library() {
-        let missing = PdfError::LibraryMissing.to_string();
-        if cfg!(target_os = "macos") {
-            assert_eq!(missing, "libpdfium.dylib is missing or can't be read.");
+        let name = if cfg!(target_os = "macos") {
+            "libpdfium.dylib"
         } else {
-            assert_eq!(missing, "pdfium.dll is missing or can't be read.");
-        }
+            "pdfium.dll"
+        };
+        let messages = [
+            PdfError::LibraryMissing.to_string(),
+            PdfError::LibraryNotPinned.to_string(),
+            PdfError::LibraryLoad.to_string(),
+        ];
+        assert_eq!(
+            messages,
+            [
+                format!("{name} is missing or can't be read."),
+                format!("{name} doesn't match the pinned build."),
+                format!("{name} couldn't be loaded."),
+            ]
+        );
+    }
+
+    /// A link to the library is refused, even one to a real file: the file loaded is the file named.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_library_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("libpdfium.dylib");
+        std::fs::write(&file, b"not pdfium").unwrap();
+        let link = folder.path().join("link.dylib");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        assert!(held_open(&link).is_err());
+        assert_eq!(
+            load_library(&link, PDFIUM_SHA256).err(),
+            Some(PdfError::LibraryMissing)
+        );
+        // The file itself opens, and its hash decides.
+        assert!(held_open(&file).is_ok());
+        assert_eq!(
+            load_library(&file, PDFIUM_SHA256).err(),
+            Some(PdfError::LibraryNotPinned)
+        );
+    }
+
+    /// A library another handle holds exclusively (a writer that asked) is refused rather than waited for, and opens
+    /// once it is let go.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_held_exclusively_is_refused_until_it_is_let_go() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("libpdfium.dylib");
+        std::fs::write(&file, b"not pdfium").unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        writer.try_lock().unwrap();
+
+        assert!(held_open(&file).is_err());
+        assert_eq!(
+            load_library(&file, PDFIUM_SHA256).err(),
+            Some(PdfError::LibraryMissing)
+        );
+        writer.unlock().unwrap();
+        assert!(held_open(&file).is_ok());
+        assert_eq!(
+            load_library(&file, PDFIUM_SHA256).err(),
+            Some(PdfError::LibraryNotPinned)
+        );
     }
 
     #[test]
