@@ -1774,6 +1774,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "jiff",
+ "libc",
  "log",
  "markdown",
  "protocol",

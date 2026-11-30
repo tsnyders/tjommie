@@ -8,19 +8,19 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use desktop_host::browser::BotIdentity;
 use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::engine::{
     Actor, Engine, EngineConfig, EngineError, HostEvent, LOCAL, Notification, Panel,
 };
 use desktop_host::browser::keyboard::{Chord, FocusDirection};
+use desktop_host::browser::{BotIdentity, ParentWindow};
 use desktop_host::identity::Identity;
 use futures::future::LocalBoxFuture;
 use gpui::{AnyWindowHandle, App, Bounds, Global, Keystroke, Pixels, Window};
 use protocol::browser::{BrowserControl, BrowserState};
 use protocol::model::Bot;
 use protocol::native_browser::NativeBrowserUiCommand;
-use raw_window_handle::RawWindowHandle;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
 use super::{BrowserCommand, BrowserView};
@@ -114,7 +114,7 @@ pub fn clip_to(page: &PageBounds, panel: &PageBounds) -> PageBounds {
 
 /// The engine's settings: the app's window as its pages' parent, its waits on GPUI's timer (M3b L7), and its tasks on
 /// the UI thread.
-fn engine_config(parent: HWND, root: &Path, identity: Identity, cx: &App) -> EngineConfig {
+fn engine_config(parent: ParentWindow, root: &Path, identity: Identity, cx: &App) -> EngineConfig {
     let mut config = EngineConfig::new(parent, root.join("data").join("webview2"), identity);
     let timers = cx.background_executor().clone();
     config.sleep = Rc::new(move |duration| Box::pin(timers.timer(duration)));
@@ -127,14 +127,30 @@ fn engine_config(parent: HWND, root: &Path, identity: Identity, cx: &App) -> Eng
     config
 }
 
+#[cfg(windows)]
 pub(crate) fn window_hwnd(window: &Window) -> Option<HWND> {
     match raw_window_handle::HasWindowHandle::window_handle(window)
         .ok()?
         .as_raw()
     {
-        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        raw_window_handle::RawWindowHandle::Win32(handle) => {
+            Some(HWND(handle.hwnd.get() as *mut _))
+        }
         _ => None,
     }
+}
+
+/// The app's window as the parent of the engine's pages: its Win32 handle.
+#[cfg(windows)]
+pub(crate) fn parent_of(window: &Window) -> Option<ParentWindow> {
+    window_hwnd(window)
+}
+
+/// macOS: the engine has no pages of its own until the macOS plan's M3 (it refuses to start, and the panel says so),
+/// so the parent is only a marker. The remote PC's browsers are drawn by `remote.rs`, which needs none.
+#[cfg(not(windows))]
+pub(crate) fn parent_of(_window: &Window) -> Option<ParentWindow> {
+    Some(ParentWindow)
 }
 
 impl LocalBrowser {
@@ -148,7 +164,7 @@ impl LocalBrowser {
     }
 
     fn create(window: &mut Window, identity: Identity, cx: &mut App) -> Result<(), String> {
-        let parent = window_hwnd(window).ok_or("the window has no Win32 handle")?;
+        let parent = parent_of(window).ok_or("the window has no Win32 handle")?;
         let root = identity.data_root()?;
         let (events, inbox) = async_channel::unbounded::<HostEvent>();
         let (notify, notices) = async_channel::unbounded::<Notification>();
@@ -504,8 +520,11 @@ mod tests {
         use std::cell::Cell;
 
         let root = std::env::temp_dir();
-        let config =
-            cx.update(|cx| engine_config(HWND::default(), &root, desktop_host::identity::E2E, cx));
+        #[cfg(windows)]
+        let parent = HWND::default();
+        #[cfg(not(windows))]
+        let parent = ParentWindow;
+        let config = cx.update(|cx| engine_config(parent, &root, desktop_host::identity::E2E, cx));
         let woke = Rc::new(Cell::new(false));
         let waking = woke.clone();
         let wait = (config.sleep)(Duration::from_secs(30));

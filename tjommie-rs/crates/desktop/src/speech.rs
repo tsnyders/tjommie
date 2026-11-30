@@ -11,10 +11,13 @@ use std::sync::Arc;
 
 use desktop_host::app_dirs::{AppDirs, DirsEnv};
 use desktop_host::identity::Identity;
+#[cfg(windows)]
 use desktop_host::shell::registry;
+#[cfg(windows)]
+use desktop_host::speech::microphone_permission;
 use desktop_host::speech::{
     CpalSource, Dictation, RuntimeOptions, SpeechModel, SpeechRuntime, WhisperProcess,
-    microphone_permission, packaged_speech_digest, pinned,
+    packaged_speech_digest, pinned,
 };
 use desktop_host::updater::{Policy, ReqwestHttp};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -287,7 +290,11 @@ pub fn start(identity: &Identity, root: &Path, tokio: &tokio::runtime::Handle, c
     let runtime = {
         let _context = tokio.enter();
         SpeechRuntime::new(RuntimeOptions {
-            runtime_path: resources.join("whisper-cli.exe"),
+            runtime_path: resources.join(if cfg!(windows) {
+                "whisper-cli.exe"
+            } else {
+                "whisper-cli"
+            }),
             runtime_sha256: packaged_speech_digest(&resources),
             data_dir: dirs.speech,
             emit: Arc::new(move |event| match event {
@@ -300,7 +307,7 @@ pub fn start(identity: &Identity, root: &Path, tokio: &tokio::runtime::Handle, c
             }),
             model,
             process: Arc::new(WhisperProcess),
-            permission: Arc::new(|| microphone_permission(&registry::Windows)),
+            permission: Arc::new(this_device_permission),
         })
     };
     let microphone = Arc::new(Microphone {
@@ -355,6 +362,19 @@ impl Global for VoiceChoice {}
 /// The choices so far.
 pub fn choice(cx: &App) -> VoiceChoice {
     cx.try_global::<VoiceChoice>().cloned().unwrap_or_default()
+}
+
+/// Whether this device lets the app use the microphone: Windows' privacy switches.
+#[cfg(windows)]
+fn this_device_permission() -> protocol::speech::SpeechPermission {
+    microphone_permission(&registry::Windows)
+}
+
+/// macOS asks the person the first time dictation records (local dictation comes in the macOS plan's M3), so until then
+/// it is unknown here.
+#[cfg(not(windows))]
+fn this_device_permission() -> protocol::speech::SpeechPermission {
+    protocol::speech::SpeechPermission::Unknown
 }
 
 #[cfg(test)]
