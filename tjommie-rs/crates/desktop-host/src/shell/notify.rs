@@ -327,13 +327,23 @@ impl Notifications {
         }
     }
 
-    /// A live `notify` event.
+    /// A live `notify` event. Showing it blocks (macOS waits for the notification center's answers), so it runs on a
+    /// thread of its own and never on the executor that awaits this, which in the app is GPUI's UI thread.
     pub async fn deliver(&self, notice: Notify, acknowledge: Acknowledge) -> Result<(), String> {
         let notifier = Arc::clone(&self.notifier);
         self.delivery
             .deliver(
                 notice,
-                move |notice| async move { notifier.show_notice(&notice) },
+                move |notice| async move {
+                    let (shown, answer) = futures::channel::oneshot::channel();
+                    let started = std::thread::Builder::new()
+                        .name("notification".into())
+                        .spawn(move || {
+                            let _ = shown.send(notifier.show_notice(&notice));
+                        })
+                        .is_ok();
+                    started && answer.await.unwrap_or(false)
+                },
                 move |run_id| acknowledge(run_id),
             )
             .await
@@ -539,8 +549,8 @@ mod mac {
     use objc2_foundation::{NSBundle, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
-        UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
-        UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+        UNNotification, UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+        UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
         UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
@@ -608,6 +618,14 @@ mod mac {
 
     impl ToastBackend for MacNotifications {
         fn show(&self, toast: &Toast) -> Result<(), ToastError> {
+            // Waiting for the center's answers there would freeze the app (review M1.3 I5). `Notifications` never
+            // calls this on it; a direct `Notifier::show_plain`/`show_opening` must not either.
+            if objc2::MainThreadMarker::new().is_some() {
+                log::error!(
+                    "A notification was refused on the main thread, where waiting for macOS would freeze the app."
+                );
+                return Err(ToastError::Failed("called on the main thread".into()));
+            }
             if !self.bundled {
                 return Err(ToastError::Disabled(
                     "Tjommie is not running from its app bundle".into(),
@@ -651,11 +669,31 @@ mod mac {
         }
     }
 
+    /// The delegate's state. The center calls the delegate through `&self` on a queue of its own, possibly on several
+    /// threads at once, so the state must be `Sync`: `mpsc::Sender` is (since Rust 1.72), and this stops compiling if it
+    /// ever isn't (review M1.3 C1).
+    type Clicks = Sender<String>;
+    const _: () = {
+        const fn shared_across_threads<T: Send + Sync>() {}
+        shared_across_threads::<Clicks>();
+    };
+
+    /// The route a response carries, only when the owner clicked the notification itself: a dismissal (or any other
+    /// action) must not bring the window up (review M1.3 I4).
+    fn clicked_route(action: &NSString, request_id: &str) -> Option<String> {
+        // SAFETY: a constant string UserNotifications exports for the life of the process.
+        let default = unsafe { UNNotificationDefaultActionIdentifier };
+        if !action.isEqualToString(default) {
+            return None;
+        }
+        route_of(request_id).map(str::to_owned)
+    }
+
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and the class adds no Drop of its own.
         #[unsafe(super(NSObject))]
         #[name = "TjommieNotificationDelegate"]
-        #[ivars = Sender<String>]
+        #[ivars = Clicks]
         struct Delegate;
 
         // SAFETY: NSObjectProtocol asks nothing more of a subclass of NSObject.
@@ -674,8 +712,8 @@ mod mac {
                 // A panic must not unwind into the center; it is logged as caught instead.
                 let _ = crate::crash::catching(|| {
                     let id = response.notification().request().identifier().to_string();
-                    if let Some(route) = route_of(&id) {
-                        let _ = self.ivars().send(route.to_owned());
+                    if let Some(route) = clicked_route(&response.actionIdentifier(), &id) {
+                        let _ = self.ivars().send(route);
                     }
                 });
                 done.call(());
@@ -698,7 +736,7 @@ mod mac {
     );
 
     impl Delegate {
-        fn new(clicks: Sender<String>) -> Retained<Self> {
+        fn new(clicks: Clicks) -> Retained<Self> {
             let this = Self::alloc().set_ivars(clicks);
             // SAFETY: NSObject's init, on an object just allocated.
             unsafe { msg_send![super(this), init] }
@@ -723,6 +761,23 @@ mod mac {
             });
             assert!(matches!(shown, Err(ToastError::Disabled(_))), "{shown:?}");
             assert!(received.try_recv().is_err());
+        }
+
+        /// Review M1.3 I4: only a click on the notification itself routes; a dismissal or another action doesn't.
+        #[test]
+        fn only_a_click_on_the_notification_itself_routes() {
+            use objc2_user_notifications::UNNotificationDismissActionIdentifier;
+            let id = "00000000-0000-4000-8000-000000000000 /chat/?bot=a";
+            // SAFETY: constant strings UserNotifications exports for the life of the process.
+            let (open, dismiss) = unsafe {
+                (
+                    UNNotificationDefaultActionIdentifier,
+                    UNNotificationDismissActionIdentifier,
+                )
+            };
+            assert_eq!(clicked_route(open, id).as_deref(), Some("/chat/?bot=a"));
+            assert_eq!(clicked_route(dismiss, id), None);
+            assert_eq!(clicked_route(&NSString::from_str("reply"), id), None);
         }
     }
 }
@@ -1103,6 +1158,55 @@ mod tests {
             route: None,
         });
         assert!(plain.starts_with("<toast><visual>"));
+    }
+
+    /// Review M1.3 I5: a backend that blocks (macOS waits on the notification center) doesn't hold the executor that
+    /// delivers. On one thread, the release the backend waits for is sent by other work on the same executor; shown inline,
+    /// the backend would wait out its time and the release would come too late.
+    #[test]
+    fn a_blocking_backend_does_not_hold_the_delivering_executor() {
+        struct Waits {
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+            released: std::sync::atomic::AtomicBool,
+        }
+        impl ToastBackend for Waits {
+            fn show(&self, _: &Toast) -> Result<(), ToastError> {
+                let wait = std::time::Duration::from_secs(3);
+                let released = self.release.lock().unwrap().recv_timeout(wait).is_ok();
+                self.released.store(released, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        struct Away;
+        impl WindowState for Away {
+            fn visible_and_focused(&self) -> bool {
+                false
+            }
+        }
+        let (release, waiting) = std::sync::mpsc::channel();
+        let backend = Arc::new(Waits {
+            release: Mutex::new(waiting),
+            released: std::sync::atomic::AtomicBool::new(false),
+        });
+        let notifications =
+            Notifications::new(Arc::new(Notifier::new(backend.clone(), Arc::new(Away))));
+        let acknowledge: Acknowledge = Arc::new(|_| async { Ok(()) }.boxed());
+        let done = Notify::Done {
+            bot_id: "bot".into(),
+            title: "Done".into(),
+            body: "Finished".into(),
+            room_id: None,
+        };
+        futures::executor::block_on(async {
+            let (delivered, ()) = futures::join!(notifications.deliver(done, acknowledge), async {
+                release.send(()).unwrap();
+            });
+            delivered.unwrap();
+        });
+        assert!(
+            backend.released.load(Ordering::SeqCst),
+            "the backend held the executor"
+        );
     }
 
     // macOS carries a click's route in the notification's request id.

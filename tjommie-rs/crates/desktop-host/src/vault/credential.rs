@@ -143,7 +143,7 @@ pub fn write_blob(target: &str, blob: &[u8]) -> io::Result<()> {
     };
     // SAFETY: every pointer in `credential` (and the HSTRINGs they point into) outlives the call, and CredWriteW
     // only reads through them.
-    tracked(|| credman::locked(|| unsafe { CredWriteW(&credential, 0) })).map_err(io::Error::from)
+    tracked(|| credman::locked(|| unsafe { CredWriteW(&credential, 0) }).map_err(io::Error::from))
 }
 
 /// Deletes a generic credential. A missing target is not an error. One Windows keeps all the same is.

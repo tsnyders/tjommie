@@ -260,14 +260,20 @@ fn is_separator(c: char) -> bool {
 }
 
 /// Where a path that begins at `at` begins: a drive and a separator (`C:\`, `c:/`), a UNC share (`\\server`), or a POSIX
-/// root and a name (`/Users`), not in the middle of a word (`3/4`, `and/or`).
+/// root folder (`/Users/`, `/rustc/`, a `file:///` URL's), not in the middle of a word (`3/4`, `and/or`).
 fn path_starts(chars: &[char], at: usize) -> bool {
     let after = |offset: usize| chars.get(at + offset).copied();
-    let standalone = at == 0
-        || chars
-            .get(at - 1)
-            .is_some_and(|before| !before.is_alphanumeric() && *before != '\\');
+    let before = |offset: usize| {
+        at.checked_sub(offset)
+            .and_then(|index| chars.get(index))
+            .copied()
+    };
+    let standalone = before(1).is_none_or(|c| !c.is_alphanumeric() && c != '\\');
     let first = chars.get(at).copied();
+    // A slash right after a slash is a URL's (`https://host`), unless it starts the path of a `file:///` URL.
+    let posix = first == Some('/')
+        && (before(1) != Some('/') || (before(2), before(3)) == (Some('/'), Some(':')))
+        && posix_root_folder(chars, at + 1);
     standalone
         && (first.is_some_and(|c| c.is_ascii_alphabetic())
             && after(1) == Some(':')
@@ -275,8 +281,22 @@ fn path_starts(chars: &[char], at: usize) -> bool {
             || first == Some('\\')
                 && after(1) == Some('\\')
                 && after(2).is_some_and(|c| !is_separator(c))
-            || first == Some('/')
-                && after(1).is_some_and(|c| !is_separator(c) && !c.is_whitespace()))
+            || posix)
+}
+
+/// Whether a POSIX path's first folder starts at `start`: a name, then `/`, with no space, quote or bracket before the
+/// `/`. A real path has one (`/Users/<name>`, `/private/…`, `/rustc/…`); a closing tag (`</text>`), a quoted `'/'`, a switch
+/// (`/select`, `/quiet`) or a lone `/name` doesn't, and a single name holds no folder to redact.
+fn posix_root_folder(chars: &[char], start: usize) -> bool {
+    let name = chars
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|c| {
+            !c.is_whitespace() && !is_separator(**c) && !matches!(c, '"' | '\'' | '<' | '>' | '|')
+        })
+        .count();
+    name > 0 && chars.get(start + name) == Some(&'/')
 }
 
 /// Where a path that began earlier ends: a quote, an angle bracket, a pipe, a line end, or a colon and a space (`path: error`).
@@ -873,6 +893,26 @@ mod tests {
             redact_paths("no paths here\nor here: 1:2\n"),
             "no paths here\nor here: 1:2\n"
         );
+    }
+
+    // Review M1.3 I3: what only looks like a path stays as it was, in a Windows report as in a Mac's: URLs, tags, quoted
+    // slashes and switches. Home folders are still taken out, a `file:///` URL's too.
+    #[test]
+    fn urls_tags_and_switches_are_not_paths() {
+        for kept in [
+            "GET https://example.com/a/b/c failed",
+            "ws://127.0.0.1:47100/rpc closed",
+            "<text>x</text>",
+            "expected '/' here",
+            "flag /select failed in x/y/z",
+            "msiexec /i a.msi /quiet /norestart",
+            "ratio 3/4, and/or, a / b",
+        ] {
+            assert_eq!(redact_paths(kept), kept);
+        }
+        let redacted =
+            redact_paths("open file:///Users/alice/Documents/a/b.txt\nat /Users/alice/c/d.rs:3\n");
+        assert_eq!(redacted, "open file://.../a/b.txt\nat .../c/d.rs:3\n");
     }
 
     // A Mac's crash log: POSIX paths of the build machine and of the person, and slashes that are not paths.

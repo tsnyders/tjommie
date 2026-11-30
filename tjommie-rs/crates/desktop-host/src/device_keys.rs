@@ -93,17 +93,37 @@ impl Drop for Busy {
     }
 }
 
-/// Runs one call to the system's credential store, counted for [`credential_wait`]. On macOS it says loudly when that
-/// is the main thread: a Keychain call there can freeze the app behind a dialog.
-pub(crate) fn tracked<T>(call: impl FnOnce() -> T) -> T {
-    #[cfg(target_os = "macos")]
-    if objc2::MainThreadMarker::new().is_some() {
-        log::error!(
-            "A Keychain call ran on the main thread; it can wait on a macOS dialog. Run it in the background."
-        );
+/// Runs one call to the system's credential store, counted for [`credential_wait`]. On macOS's main thread it refuses
+/// the call before it starts (`ErrorKind::WouldBlock`): a Keychain call there could freeze the app behind a dialog, and
+/// the UI could no longer say "Waiting for Keychain permission…". The caller sees a store that is unavailable, as for
+/// any other store failure, and nothing has changed.
+pub(crate) fn tracked<T>(call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    tracked_on(on_main_thread(), call)
+}
+
+/// What a refused call says.
+const MAIN_THREAD: &str = "Keychain calls must not run on the main thread.";
+
+/// `tracked`, told whether this is the main thread (a test can't run on it).
+fn tracked_on<T>(main_thread: bool, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    if main_thread {
+        log::error!("{MAIN_THREAD} The call was refused; run it in the background.");
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, MAIN_THREAD));
     }
     let _busy = Busy::start();
     call()
+}
+
+/// macOS's main thread, where a Keychain call may wait on a dialog.
+#[cfg(target_os = "macos")]
+fn on_main_thread() -> bool {
+    objc2::MainThreadMarker::new().is_some()
+}
+
+/// Credential Manager never waits on the owner, so any thread may call it.
+#[cfg(not(target_os = "macos"))]
+fn on_main_thread() -> bool {
+    false
 }
 
 /// What the system's store is on this OS: Credential Manager, or the macOS Keychain.
@@ -186,8 +206,9 @@ impl CredentialStore for WindowsCredentials {
             ..Default::default()
         };
         // SAFETY: every pointer in `credential` outlives the call.
-        tracked(|| credman::locked(|| unsafe { CredWriteW(&credential, 0) }))
-            .map_err(io::Error::from)
+        tracked(|| {
+            credman::locked(|| unsafe { CredWriteW(&credential, 0) }).map_err(io::Error::from)
+        })
     }
 
     fn delete(&self, target: &str) -> io::Result<()> {
@@ -499,13 +520,46 @@ mod tests {
         assert_ne!(namespace("/isolated/tjommie-test2"), ISOLATED);
     }
 
+    /// Review M1.3 I2: on the main thread a call is refused before it starts, so nothing reaches the store and the UI
+    /// thread never waits on a Keychain dialog. The refusal is an error the key store reports as unavailable.
+    #[test]
+    fn a_store_call_on_the_main_thread_is_refused_before_it_starts() {
+        let mut called = false;
+        let refused = tracked_on(true, || {
+            called = true;
+            Ok(())
+        });
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!called, "the store was reached");
+        assert!(tracked_on(false, || Ok(7)).is_ok_and(|seven| seven == 7));
+        let keys = DeviceKeys::with_store(Path::new(ROOT), Refusing).unwrap();
+        assert_eq!(keys.read(NAME).unwrap_err(), DeviceKeyError::Unavailable);
+        assert_eq!(keys.seal(NAME, &[1]), Err(DeviceKeyError::Unavailable));
+    }
+
+    /// A store whose every call is refused as on the main thread.
+    struct Refusing;
+
+    impl CredentialStore for Refusing {
+        fn read(&self, _: &str) -> io::Result<Option<String>> {
+            tracked_on(true, || Ok(None))
+        }
+        fn write(&self, _: &str, _: &str) -> io::Result<()> {
+            tracked_on(true, || Ok(()))
+        }
+        fn delete(&self, _: &str) -> io::Result<()> {
+            tracked_on(true, || Ok(()))
+        }
+    }
+
     /// A store call is counted while it runs, for the UI's "Waiting for Keychain permission…".
     #[test]
     fn a_store_call_in_flight_is_seen_as_a_wait() {
         let seen = tracked(|| {
             std::thread::sleep(Duration::from_millis(30));
-            credential_wait()
-        });
+            Ok(credential_wait())
+        })
+        .unwrap();
         assert!(
             seen.is_some_and(|wait| wait >= Duration::from_millis(30)),
             "{seen:?}"
