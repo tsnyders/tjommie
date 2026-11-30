@@ -215,11 +215,11 @@ const d1 = (mode, scene, pc = false) => {
 // Role names match tjommie-rs/design/themes/aegis.json; `glass` holds the roles only Kiln has.
 const K = {
   light: {
-    surface: { background: ['#EDE2CD', 0.72], paper: ['#FCF9F3', 0.8], card: ['#FFFFFF', 0.96], raisedClear: ['#FFFFFF', 0], frame: ['#EDE2CD', 0.72], panel: ['#FCF9F3', 0.8], raised: ['#FFFFFF', 0.96], sunk: ['#5A4628', 0.08] },
+    surface: { background: ['#EDE2CD', 0.78], paper: ['#FCF9F3', 0.8], card: ['#FFFFFF', 0.96], raisedClear: ['#FFFFFF', 0], frame: ['#EDE2CD', 0.78], panel: ['#FCF9F3', 0.8], raised: ['#FFFFFF', 0.96], sunk: ['#5A4628', 0.08] },
     ink: { base: '#1F1B15', mid: '#40392F', muted: '#5C5449', hover: '#2E2820' },
     line: { base: ['#46321A', 0.14], soft: ['#46321A', 0.22], field: '#857C70' },
-    accent: { base: '#B57A1F', text: '#895709', tint: '#F5E8D2', marker: '#AC711F' },
-    text: { tertiary: '#5C5449', primary: '#1F1B15', secondary: '#40392F' },
+    accent: { base: '#B57A1F', text: '#895709', tint: '#F5E8D2', marker: '#774D13' },
+    text: { tertiary: '#443D34', primary: '#1F1B15', secondary: '#40392F' },
     on: { ink: '#F2F2EF', accent: '#FFFFFF', primary: '#F2F2EF' },
     state: { hover: ['#1F1B15', 0.05], sunkHover: ['#5A4628', 0.12], panelHover: ['#FFFFFF', 0.5], pressed: ['#1F1B15', 0.09], focus: '#1F1B15' },
     overlay: { scrim: ['#1F1B15', 0.38], highlight: ['#FFFFFF', 0.95] },
@@ -227,15 +227,15 @@ const K = {
     brand: { markStart: '#5A5C60', markEnd: '#191A1C', markEye: '#F2F2EF' },
     icon: { base: '#4A4339', muted: '#6B6357' },
     action: { primary: '#191A1C' },
-    danger: { text: '#B02F29' },
+    danger: { text: '#A62B25' },
     glass: { frameNeed: ['#F0CF96', 0.78], frameInactive: ['#EDE2CD', 0.86], selection: ['#FFFFFF', 0.8], edge: ['#FFFFFF', 0.95], needGlow: ['#B57A1F', 0.55] },
   },
   dark: {
-    surface: { background: ['#1C160E', 0.72], paper: ['#2A241B', 0.74], card: ['#3A3227', 0.96], raisedClear: ['#3A3227', 0], frame: ['#1C160E', 0.72], panel: ['#2A241B', 0.74], raised: ['#3A3227', 0.96], sunk: ['#000000', 0.22] },
+    surface: { background: ['#1C160E', 0.78], paper: ['#2A241B', 0.74], card: ['#3A3227', 0.96], raisedClear: ['#3A3227', 0], frame: ['#1C160E', 0.78], panel: ['#2A241B', 0.74], raised: ['#3A3227', 0.96], sunk: ['#000000', 0.22] },
     ink: { base: '#F2EDE4', mid: '#DAD2C5', muted: '#B5AB9C', hover: '#E2DBD0' },
     line: { base: ['#FFECC8', 0.1], soft: ['#FFECC8', 0.16], field: '#8A8175' },
     accent: { base: '#DDA351', text: '#DDA351', tint: '#3B2C17', marker: '#DDA351' },
-    text: { tertiary: '#B5AB9C', primary: '#F2EDE4', secondary: '#DAD2C5' },
+    text: { tertiary: '#CFC7BA', primary: '#F2EDE4', secondary: '#DAD2C5' },
     on: { ink: '#141412', accent: '#141412', primary: '#141412' },
     state: { hover: ['#F2EDE4', 0.06], sunkHover: ['#000000', 0.3], panelHover: ['#FFF0D7', 0.06], pressed: ['#F2EDE4', 0.1], focus: '#F2EDE4' },
     overlay: { scrim: ['#000000', 0.55], highlight: ['#FFF0D7', 0.16] },
@@ -243,7 +243,7 @@ const K = {
     brand: { markStart: '#F5F5F3', markEnd: '#ABABA7', markEye: '#141412' },
     icon: { base: '#D3CABC', muted: '#A89E90' },
     action: { primary: '#F2EDE4' },
-    danger: { text: '#DC6F6B' },
+    danger: { text: '#E8807C' },
     glass: { frameNeed: ['#3A270D', 0.78], frameInactive: ['#1C160E', 0.86], selection: ['#FFF0D7', 0.12], edge: ['#FFF0D7', 0.16], needGlow: ['#DDA351', 0.38] },
   },
 };
@@ -1033,7 +1033,7 @@ const DIRS = [
     pitch: 'The whole window is warm, smoked glass; chat and browser float on it as frosted panels.',
     ships: 'ship',
     idea:
-      'Kiln reinterprets Aegis as fired glass. The stone frame of Aegis becomes warm smoked glass, a low-chroma ochre over the blurred desktop, and the chat and the browser are panels laid on it, with gutters where the frosted desktop shows. The panels are thicker layers of the same glass, side by side, so none ever sits over other content, which is why all of it ships. When an agent needs you, the glass itself warms. This refinement brings Kiln in line with the Aegis Mac canvas (a 264 px sidebar, Settings as its own window, This Mac, the Aegis agents and the Mac type scale) and sets its opacities so text passes WCAG AA over any wallpaper: the frame is now 72 % in both modes, up from 52 % and 56 %.',
+      'Kiln reinterprets Aegis as fired glass. The stone frame of Aegis becomes warm smoked glass, a low-chroma ochre over the blurred desktop, and the chat and the browser are panels laid on it, with gutters where the frosted desktop shows. The panels are thicker layers of the same glass, side by side, so none ever sits over other content, which is why all of it ships. When an agent needs you, the glass itself warms. This refinement brings Kiln in line with the Aegis Mac canvas (a 264 px sidebar, Settings as its own window, This Mac, the Aegis agents and the Mac type scale) and sets its opacities so text passes WCAG AA over any wallpaper: the frame is now 78 % in both modes, up from 52 % and 56 %, so text also passes under a hovered control.',
     scenes: [
       {
         key: 'main',

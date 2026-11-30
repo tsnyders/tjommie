@@ -3,11 +3,11 @@
   "color": {
     "light": {
       "surface": {
-        "background": "#EDE2CDB8",
+        "background": "#EDE2CDC7",
         "paper": "#FCF9F3CC",
         "card": "#FFFFFFF5",
         "raisedClear": "#FFFFFF00",
-        "frame": "#EDE2CDB8",
+        "frame": "#EDE2CDC7",
         "panel": "#FCF9F3CC",
         "raised": "#FFFFFFF5",
         "sunk": "#5A462814"
@@ -27,10 +27,10 @@
         "base": "#B57A1F",
         "text": "#895709",
         "tint": "#F5E8D2",
-        "marker": "#AC711F"
+        "marker": "#774D13"
       },
       "text": {
-        "tertiary": "#5C5449",
+        "tertiary": "#443D34",
         "primary": "#1F1B15",
         "secondary": "#40392F"
       },
@@ -67,7 +67,7 @@
         "primary": "#191A1C"
       },
       "danger": {
-        "text": "#B02F29"
+        "text": "#A62B25"
       },
       "glass": {
         "frameNeed": "#F0CF96C7",
@@ -79,11 +79,11 @@
     },
     "dark": {
       "surface": {
-        "background": "#1C160EB8",
+        "background": "#1C160EC7",
         "paper": "#2A241BBD",
         "card": "#3A3227F5",
         "raisedClear": "#3A322700",
-        "frame": "#1C160EB8",
+        "frame": "#1C160EC7",
         "panel": "#2A241BBD",
         "raised": "#3A3227F5",
         "sunk": "#00000038"
@@ -106,7 +106,7 @@
         "marker": "#DDA351"
       },
       "text": {
-        "tertiary": "#B5AB9C",
+        "tertiary": "#CFC7BA",
         "primary": "#F2EDE4",
         "secondary": "#DAD2C5"
       },
@@ -143,7 +143,7 @@
         "primary": "#F2EDE4"
       },
       "danger": {
-        "text": "#DC6F6B"
+        "text": "#E8807C"
       },
       "glass": {
         "frameNeed": "#3A270DC7",
@@ -226,8 +226,8 @@
           "surface.frame"
         ],
         "min": 4.5,
-        "light": 6.83,
-        "dark": 6.12,
+        "light": 7.99,
+        "dark": 7.62,
         "lightSolid": 13.35,
         "darkSolid": 15.39
       },
@@ -238,8 +238,8 @@
           "surface.frame"
         ],
         "min": 4.5,
-        "light": 4.54,
-        "dark": 4.76,
+        "light": 5.31,
+        "dark": 5.92,
         "lightSolid": 8.87,
         "darkSolid": 11.97
       },
@@ -250,8 +250,8 @@
           "surface.frame"
         ],
         "min": 3,
-        "light": 3.89,
-        "dark": 4.4,
+        "light": 4.55,
+        "dark": 5.47,
         "lightSolid": 7.6,
         "darkSolid": 11.06
       },
@@ -263,8 +263,8 @@
           "glass.selection"
         ],
         "min": 4.5,
-        "light": 14.59,
-        "dark": 4.62,
+        "light": 14.95,
+        "dark": 5.56,
         "lightSolid": 16.32,
         "darkSolid": 11.14
       },
@@ -300,8 +300,8 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 13.99,
-        "dark": 10.99,
+        "light": 14.34,
+        "dark": 11.58,
         "lightSolid": 16.3,
         "darkSolid": 13.18
       },
@@ -313,8 +313,8 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 9.3,
-        "dark": 8.55,
+        "light": 9.53,
+        "dark": 9,
         "lightSolid": 10.84,
         "darkSolid": 10.25
       },
@@ -326,10 +326,10 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 6.08,
-        "dark": 5.66,
-        "lightSolid": 7.09,
-        "darkSolid": 6.78
+        "light": 8.96,
+        "dark": 8.06,
+        "lightSolid": 10.18,
+        "darkSolid": 9.17
       },
       {
         "label": "Times, panel on the warmed frame",
@@ -339,10 +339,10 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 6.09,
-        "dark": 5.64,
-        "lightSolid": 7.09,
-        "darkSolid": 6.78
+        "light": 8.75,
+        "dark": 7.62,
+        "lightSolid": 10.18,
+        "darkSolid": 9.17
       },
       {
         "label": "Tool and toolbar icons",
@@ -352,8 +352,8 @@
           "surface.paper"
         ],
         "min": 3,
-        "light": 4.83,
-        "dark": 4.86,
+        "light": 4.96,
+        "dark": 5.12,
         "lightSolid": 5.63,
         "darkSolid": 5.82
       },
@@ -365,9 +365,9 @@
           "surface.paper"
         ],
         "min": 3,
-        "light": 3.34,
-        "dark": 5.76,
-        "lightSolid": 3.89,
+        "light": 6.16,
+        "dark": 6.06,
+        "lightSolid": 7,
         "darkSolid": 6.9
       },
       {
@@ -379,8 +379,8 @@
           "surface.sunk"
         ],
         "min": 4.5,
-        "light": 12.4,
-        "dark": 12.81,
+        "light": 12.71,
+        "dark": 13.28,
         "lightSolid": 14.38,
         "darkSolid": 14.5
       },
@@ -393,8 +393,8 @@
           "surface.sunk"
         ],
         "min": 4.5,
-        "light": 8.25,
-        "dark": 9.96,
+        "light": 8.45,
+        "dark": 10.33,
         "lightSolid": 9.56,
         "darkSolid": 11.28
       },
@@ -407,10 +407,10 @@
           "surface.raised"
         ],
         "min": 4.5,
-        "light": 7.39,
-        "dark": 5.57,
-        "lightSolid": 7.45,
-        "darkSolid": 5.57
+        "light": 10.63,
+        "dark": 7.55,
+        "lightSolid": 10.7,
+        "darkSolid": 7.52
       },
       {
         "label": "Needs you chip",
