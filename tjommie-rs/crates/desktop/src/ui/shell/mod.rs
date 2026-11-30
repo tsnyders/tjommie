@@ -12,7 +12,7 @@ mod sidebar;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AbsoluteLength, AnyElement, AnyView, App, Context, DefiniteLength, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
     point, px, svg,
 };
@@ -65,9 +65,35 @@ impl Default for Chrome {
 }
 
 /// Where a Mac window's close button goes (GPUI's `traffic_light_position`: the top-left corner of the button's frame).
-/// The design draws the 12 pt lights at x 20, y 26, centred on y 32, the panes' toolbar line; AppKit's buttons are 16 pt
-/// tall frames around them, so the frame starts at y 24. The three end near x 74, inside the sidebar and the rail.
+/// The lights centre on y 32, the panes' toolbar line (the design draws them at y 26). On current macOS they are 14 pt
+/// at a 23 pt pitch (the owner's MacBook), so the three span x 20 to 80, inside the sidebar and the rail.
 pub const TRAFFIC_LIGHTS: Point<Pixels> = point(px(20.), px(24.));
+
+/// A Mac's narrow rail: the traffic lights end near x 80, and 8 pt more (M2.M2 review I2).
+const MAC_RAIL: f32 = 88.;
+
+/// Makes `element` a handle for the window on a Mac, where the app owns the title bar's drag (`app_owns_titlebar_drag`):
+/// pressing it moves the window (AppKit follows the mouse until it's released), and a double-click does what System
+/// Settings says for a title bar (zoom or minimize). Only for an area with no button in it: the move takes the mouse's
+/// release, so a button there would lose its click (M2.M2 review I1). On Windows it does nothing: the caption bar's drag
+/// strip moves the window. `name` finds it in a test.
+pub(crate) fn drags_the_window<E: InteractiveElement>(element: E, chrome: Chrome, name: &str) -> E {
+    if chrome != Chrome::Mac {
+        return element;
+    }
+    let name = name.to_owned();
+    element
+        .debug_selector(move || name)
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            guarded("move the window", || {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            });
+        })
+}
 
 impl Chrome {
     /// The window's (a test's choice), or this build's platform's.
@@ -124,11 +150,11 @@ impl Chrome {
         }
     }
 
-    /// The compact rail's width: on a Mac wide enough for the traffic lights, with 6 pt to spare.
+    /// The compact rail's width: on a Mac wide enough for the traffic lights ([`MAC_RAIL`]).
     fn rail(self, theme: &Theme) -> DefiniteLength {
         match self {
             Chrome::Windows => r(theme.space.s56).into(),
-            Chrome::Mac => px(80.).into(),
+            Chrome::Mac => px(MAC_RAIL).into(),
         }
     }
 
@@ -150,7 +176,7 @@ pub fn room(window: &Window, cx: &App) -> f32 {
     let viewport = f32::from(window.viewport_size().width) / zoom.max(0.1);
     let (beside, inset) = match (narrow(window), chrome) {
         (true, Chrome::Windows) => (theme.space.s56, theme.space.s12),
-        (true, Chrome::Mac) => (80. / zoom.max(0.1), 6. / zoom.max(0.1)),
+        (true, Chrome::Mac) => (MAC_RAIL / zoom.max(0.1), 6. / zoom.max(0.1)),
         (false, Chrome::Windows) => (theme.size.sidebar, theme.space.s12),
         (false, Chrome::Mac) => (chrome.sidebar(theme), 6. / zoom.max(0.1)),
     };
@@ -373,7 +399,31 @@ impl Render for Shell {
                         column.child(sheet(panel, panel_over, chrome, theme))
                     }),
             )
-            // On a Mac, macOS draws the traffic lights and drags the window by its (transparent) title bar.
+            // On a Mac, macOS draws the traffic lights, and the window moves from the top's empty parts: the sidebar above
+            // the wordmark (or the rail above its links) and the 6 pt over the panes. Nothing in them is a button.
+            .when(chrome == Chrome::Mac, |shell| {
+                let (width, height) = if narrow {
+                    (chrome.rail(theme), chrome.rail_top(theme))
+                } else {
+                    (r(chrome.sidebar(theme)).into(), chrome.sidebar_top(theme))
+                };
+                shell
+                    .child(drags_the_window(
+                        div().absolute().top_0().left_0().w(width).h(height),
+                        chrome,
+                        "window.drag.sidebar",
+                    ))
+                    .child(drags_the_window(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(chrome.top(theme)),
+                        chrome,
+                        "window.drag.top",
+                    ))
+            })
             .when(chrome.caption_bar(), |shell| {
                 shell
                     .child(
@@ -659,13 +709,21 @@ mod tests {
         );
     }
 
+    /// What `frame` measures: the caption buttons, the main pane's top-left, the wordmark's top, the rail's width.
+    type Measured = (Vec<String>, (f32, f32), Option<f32>, Option<f32>);
+
     /// The shell's frame as `chrome` draws it, in a window of `width` x 900: the caption buttons there are, where the
     /// main pane starts (its left edge is the sidebar's right), where the wordmark starts, and the rail's width.
-    fn frame(
+    fn frame(cx: &mut gpui::TestAppContext, chrome: Chrome, width: f32) -> Measured {
+        frame_window(cx, chrome, width).1
+    }
+
+    /// `frame`, with its window.
+    fn frame_window(
         cx: &mut gpui::TestAppContext,
         chrome: Chrome,
         width: f32,
-    ) -> (Vec<String>, (f32, f32), Option<f32>, Option<f32>) {
+    ) -> (&mut VisualTestContext, Measured) {
         cx.update(|cx| cx.set_global(chrome));
         let cx = shell_window(cx, ShellData::default());
         cx.simulate_resize(gpui::size(px(width), px(900.)));
@@ -678,12 +736,13 @@ mod tests {
         let main = crate::ui::testing::node("main")
             .expect("the main pane")
             .bounds;
-        (
+        let measured = (
             captions,
             (main.x, main.y),
             crate::ui::testing::node("sidebar.wordmark").map(|node| node.bounds.y),
             crate::ui::testing::node("sidebar.compact").map(|node| node.bounds.width),
-        )
+        );
+        (cx, measured)
     }
 
     /// macOS plan M2.M2 (the owner's first launch on a Mac): no Windows caption buttons; the panes 6 pt from the top
@@ -712,12 +771,41 @@ mod tests {
         assert_eq!(Chrome::Mac.traffic_lights(), Some(TRAFFIC_LIGHTS));
     }
 
+    /// M2.M2 review I1 and M4: a Mac window moves from the top's empty parts (the sidebar above the wordmark, the 6 pt
+    /// over the panes), and no control lies in them, so every button keeps its click; its content area is 1440 less the
+    /// 264 px sidebar and the 6 pt inset.
+    #[gpui::test]
+    fn a_mac_window_moves_only_from_the_tops_empty_parts(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = frame_window(cx, Chrome::Mac, 1440.);
+        let (areas, inside) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
+        let sizes: Vec<_> = areas
+            .iter()
+            .map(|area| (f32::from(area.size.width), f32::from(area.size.height)))
+            .collect();
+        assert_eq!(sizes, [(264., 64.), (1440., 6.)]);
+        assert!(inside.is_empty(), "no control in a drag area: {inside:?}");
+        assert_eq!(cx.update(|window, cx| room(window, cx)), 1440. - 264. - 6.);
+    }
+
+    #[gpui::test]
+    fn a_narrow_mac_window_moves_from_its_rails_top(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = frame_window(cx, Chrome::Mac, 500.);
+        let (areas, inside) = crate::ui::testing::drag_areas(cx, &["window.drag.sidebar"]);
+        let sizes: Vec<_> = areas
+            .iter()
+            .map(|area| (f32::from(area.size.width), f32::from(area.size.height)))
+            .collect();
+        assert_eq!(sizes, [(MAC_RAIL, 52.)]);
+        assert!(inside.is_empty(), "no control in a drag area: {inside:?}");
+    }
+
     #[gpui::test]
     fn a_narrow_mac_window_keeps_the_traffic_lights_in_its_rail(cx: &mut gpui::TestAppContext) {
         let (captions, main, _, rail) = frame(cx, Chrome::Mac, 500.);
         assert!(captions.is_empty());
-        // The three lights end near x 74: 14 pt buttons 20 pt apart from x 20.
-        let lights_end = f32::from(TRAFFIC_LIGHTS.x) + 54.;
+        // The three lights end near x 80: 14 pt lights at a 23 pt pitch from x 20 (the owner's MacBook).
+        let lights_end = f32::from(TRAFFIC_LIGHTS.x) + 60.;
         let rail = rail.expect("the rail");
         assert!(rail >= lights_end + 6., "the rail holds the lights: {rail}");
         assert_eq!(main.0, rail, "the panes start where the rail ends");
@@ -734,6 +822,15 @@ mod tests {
         assert_eq!(main, (272., 32.));
         assert_eq!(wordmark, Some(24.));
         assert_eq!(Chrome::Windows.traffic_lights(), None);
+    }
+
+    /// Windows moves by its caption bar's strip: no Mac drag areas.
+    #[gpui::test]
+    fn a_windows_window_has_no_mac_drag_areas(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = frame_window(cx, Chrome::Windows, 1440.);
+        let (areas, _) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
+        assert!(areas.is_empty());
     }
 
     /// The build's own platform: the Mac runner draws the Mac's frame, Windows its own.

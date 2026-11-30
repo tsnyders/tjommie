@@ -323,6 +323,36 @@ fn the_header_shows_the_state_the_panel_button_and_whether_more_is_open(cx: &mut
     );
 }
 
+/// M2.M2 review I1: on a Mac the header's name column moves the window, and none of its buttons lies in it, so each
+/// keeps its click; on Windows the header moves nothing (the caption bar does).
+#[gpui::test]
+fn a_mac_chat_header_moves_the_window_from_its_name_not_its_buttons(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+    let (cx, _) = app(
+        cx,
+        Route::Chat("b1".into()),
+        chat(turns(2), false),
+        FakeRpc::new(),
+    );
+    assert!(node("chat.b1.pause").is_some() && node("chat.b1.panel").is_some());
+    let (areas, inside) = crate::ui::testing::drag_areas(cx, &["chat.b1.drag"]);
+    assert_eq!(areas.len(), 1, "the name's column is a handle");
+    assert!(inside.is_empty(), "no button in it: {inside:?}");
+}
+
+#[gpui::test]
+fn a_windows_chat_header_moves_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
+    let (cx, _) = app(
+        cx,
+        Route::Chat("b1".into()),
+        chat(turns(2), false),
+        FakeRpc::new(),
+    );
+    let (areas, _) = crate::ui::testing::drag_areas(cx, &["chat.b1.drag"]);
+    assert!(areas.is_empty());
+}
+
 mod exchange_view {
     use super::*;
     use protocol::wire::ExchangeView;
