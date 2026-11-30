@@ -38,6 +38,20 @@ pub enum Theme {
     Dark,
 }
 
+/// The theme a Mac shows (plan Track K; the owner keeps every new theme to macOS): Aegis, solid stone and paper, or Kiln,
+/// glass the desktop shows through. Windows always shows Aegis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeSkin {
+    #[default]
+    Aegis,
+    Kiln,
+}
+
+fn is_aegis(skin: &ThemeSkin) -> bool {
+    *skin == ThemeSkin::Aegis
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
@@ -180,6 +194,9 @@ impl TryFrom<RawHost> for RemoteHost {
 pub struct DeviceSettings {
     pub version: u32,
     pub theme: Theme,
+    /// Aegis isn't written: a file stays as it was until a Mac chooses Kiln.
+    #[serde(skip_serializing_if = "is_aegis")]
+    pub theme_skin: ThemeSkin,
     pub text_size: TextSize,
     pub density: Density,
     /// App zoom as a percentage, 25 to 500.
@@ -196,6 +213,7 @@ impl Default for DeviceSettings {
         Self {
             version: VERSION,
             theme: Theme::default(),
+            theme_skin: ThemeSkin::default(),
             text_size: TextSize::default(),
             density: Density::default(),
             zoom_percent: 100,

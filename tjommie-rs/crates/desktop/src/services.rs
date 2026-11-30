@@ -433,6 +433,13 @@ fn disallowed_login_item(identity: &Identity, registry: Arc<dyn Registry>) -> Lo
 /// updater's HTTP client come in the background (M6 re-review Nit 3). Until Windows has taken the icon, closing the
 /// window quits, as it does with no tray.
 pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
+    // The Kiln theme (plan Track K, macOS only): the window takes the theme's backdrop before its first frame, and the
+    // theme follows Reduce transparency and Increase contrast from now on.
+    #[cfg(target_os = "macos")]
+    {
+        window.set_background_appearance(crate::ui::style::window_background(cx));
+        crate::ui::style::follow_less_transparency(cx);
+    }
     // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
     // its notifications, its updater and its quit.
     let facts = match cx.try_global::<AppHosts>() {

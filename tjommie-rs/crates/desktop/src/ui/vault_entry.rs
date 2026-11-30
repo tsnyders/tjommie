@@ -265,6 +265,8 @@ fn open(ask: Ask, cancel: Cancel, answer: Answer, cx: &mut App) {
         // one is destroyed); minimized, it would leave that window disabled with nothing to answer.
         kind: WindowKind::Dialog,
         is_minimizable: false,
+        // The theme's backdrop (plan Track K): the blurred desktop under Kiln's glass on a Mac, opaque otherwise.
+        window_background: crate::ui::style::window_background(cx),
         ..WindowOptions::default()
     };
     let hide = cx.global::<HideFromCapture>().0;

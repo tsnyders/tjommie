@@ -187,11 +187,13 @@ fn field_frame(
         })
 }
 
-/// How a radio group draws: a segmented control (`.seg`), or round swatches and shape tiles beside each other.
+/// How a radio group draws: a segmented control (`.seg`), round swatches and shape tiles beside each other, or cards beside
+/// each other (the Mac's theme cards).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
     Segmented,
     Swatches,
+    Cards,
 }
 
 type Draw = Box<dyn Fn(bool, &App) -> AnyElement>;
@@ -285,6 +287,12 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         let values: Vec<V> = self.choices.iter().map(|choice| choice.value).collect();
         let chosen = values.iter().position(|value| *value == self.value);
         let segmented = self.look == Look::Segmented;
+        // A drawn choice's corners, and its focus ring's: a card's, or round.
+        let corner = if self.look == Look::Cards {
+            theme.radius.card
+        } else {
+            theme.radius.pill
+        };
         let mut group = div()
             .semantic(self.id.clone(), Role::RadioGroup)
             .aria_label(self.label)
@@ -348,7 +356,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .justify_center()
                 .cursor_pointer()
                 .map(|option| match &choice.draw {
-                    Some(draw) => option.rounded_full().child(draw(on, cx)),
+                    Some(draw) => option.rounded(r(corner)).child(draw(on, cx)),
                     None => option
                         .h(px(30.))
                         .px(r(theme.space.s14))
@@ -369,9 +377,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                         })
                         .child(choice.label.clone()),
                 })
-                .when(ring, |option| {
-                    option.child(focus_ring(theme.radius.pill, cx))
-                });
+                .when(ring, |option| option.child(focus_ring(corner, cx)));
             let value = choice.value;
             let on_change = self.on_change.clone();
             let press: Option<crate::ui::primitives::button::Handler> =

@@ -661,6 +661,7 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     crate::ui::style::show_appearance(
         crate::ui::style::Appearance {
             mode: stored.theme,
+            skin: stored.theme_skin,
             text: stored.text_size,
             density: stored.density,
         },
