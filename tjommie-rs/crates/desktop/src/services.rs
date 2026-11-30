@@ -180,12 +180,29 @@ pub fn hide_window(window: AnyWindowHandle, cx: &mut App) {
     });
 }
 
+/// What the window says of itself (shown, focused): the local hosts' facts, which the Logins gate reads too, or on a
+/// remote-only Mac, which starts no local hosts (M1.7), the services' own. Kept up by `look_at_window`.
+#[derive(Clone)]
+enum Facts {
+    Hosts(Arc<desktop_host::hosts::Hosts>),
+    Own(Arc<desktop_host::hosts::WindowFacts>),
+}
+
+impl Facts {
+    fn get(&self) -> &desktop_host::hosts::WindowFacts {
+        match self {
+            Facts::Hosts(hosts) => hosts.window(),
+            Facts::Own(facts) => facts,
+        }
+    }
+}
+
 /// Whether a notice is already in front of the person: the window is shown and focused (`win.isVisible() && win.isFocused()`).
-struct Up(Arc<desktop_host::hosts::Hosts>);
+struct Up(Facts);
 
 impl WindowState for Up {
     fn visible_and_focused(&self) -> bool {
-        self.0.window().visible_and_focused()
+        self.0.get().visible_and_focused()
     }
 }
 
@@ -195,7 +212,7 @@ impl WindowState for Up {
 #[derive(Clone)]
 pub struct Services {
     window: AnyWindowHandle,
-    hosts: AppHosts,
+    facts: Facts,
     /// Where the "still running" hint's marker is kept; `None` when the folders were refused (no hint is shown then).
     user_data: Option<PathBuf>,
     notifier: Arc<Notifier>,
@@ -415,8 +432,15 @@ fn disallowed_login_item(identity: &Identity, registry: Arc<dyn Registry>) -> Lo
 /// updater's HTTP client come in the background (M6 re-review Nit 3). Until Windows has taken the icon, closing the
 /// window quits, as it does with no tray.
 pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
-    let Some(hosts) = cx.try_global::<AppHosts>().cloned() else {
-        return;
+    // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
+    // its notifications, its updater and its quit.
+    let facts = match cx.try_global::<AppHosts>() {
+        Some(hosts) => Facts::Hosts(hosts.hosts.clone()),
+        None => {
+            let own = Arc::new(desktop_host::hosts::WindowFacts::default());
+            own.show();
+            Facts::Own(own)
+        }
     };
     let Some(runtime) = cx
         .try_global::<crate::live::Tokio>()
@@ -491,7 +515,7 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     };
     #[cfg(not(any(test, feature = "test-driver")))]
     let backend: Arc<dyn ToastBackend> = system_toasts(identity, clicks);
-    let notifier = Arc::new(Notifier::new(backend, Arc::new(Up(hosts.hosts.clone()))));
+    let notifier = Arc::new(Notifier::new(backend, Arc::new(Up(facts.clone()))));
     let notifications = Arc::new(Notifications::new(notifier.clone()));
 
     // What waits on the registry (start at sign-in, set once on the first packaged run, and the toasts' id) is written
@@ -550,7 +574,7 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
 
     let services = Services {
         window: handle,
-        hosts: hosts.clone(),
+        facts,
         user_data: dirs.map(|dirs| dirs.user_data),
         notifier,
         notifications,
@@ -897,7 +921,7 @@ pub fn connected(client: Arc<Client>, cx: &mut App) {
 impl Services {
     /// Tells the notifier whether the window is up front, as it is now.
     fn look_at_window(&self, cx: &mut App) {
-        let facts = self.hosts.hosts.window();
+        let facts = self.facts.get();
         let pretend = self.pretended_focus();
         let _ = self.window.update(cx, |_, window, _| {
             facts.set_visible(window.is_visible());
@@ -1245,7 +1269,7 @@ pub fn poke(poke: Poke, cx: &mut App) -> Result<(), String> {
         Poke::HoldQuit(on) => fakes.hold_quit.store(on, Ordering::SeqCst),
         Poke::Focus(on) => {
             fakes.focused.store(on, Ordering::SeqCst);
-            services.hosts.hosts.window().set_focused(on);
+            services.facts.get().set_focused(on);
         }
         Poke::ClickToast(index) => {
             let link = fakes
