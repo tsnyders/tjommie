@@ -244,7 +244,13 @@ mod tests {
             cfg!(windows),
             "a Mac writes no login item until M3"
         );
-        assert_eq!(config.value_name, "com.tsnyders.tjommie");
+        // The app id, as `identity::per_os` picks it: the Mac's is its bundle id.
+        let app_id = if cfg!(target_os = "macos") {
+            "dev.tjommie.app"
+        } else {
+            "com.tsnyders.tjommie"
+        };
+        assert_eq!(config.value_name, app_id);
         assert_eq!(config.exe, std::env::current_exe().unwrap());
         assert_eq!(config.user_data, user_data.path());
         // Not for a smoke run beside a real install, and never for the other identities.
