@@ -1,12 +1,18 @@
 //! The little of the Windows registry the shell code needs, behind a trait so login-item, speech-permission and
 //! diagnostics logic can be tested without touching the real registry. Writes only ever go to the current user's hive.
+//!
+//! The trait and its test double build everywhere; the real registry ([`Windows`]) only on Windows. A Mac has none to
+//! give that logic, and keeps its own settings elsewhere when it needs them (the macOS plan's M3 login item).
 
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_SUCCESS;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_BINARY,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,12 +31,15 @@ pub trait Registry: Send + Sync {
 }
 
 /// The real registry.
+#[cfg(windows)]
 pub struct Windows;
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn root(hive: Hive) -> HKEY {
     match hive {
         Hive::CurrentUser => HKEY_CURRENT_USER,
@@ -38,6 +47,7 @@ fn root(hive: Hive) -> HKEY {
     }
 }
 
+#[cfg(windows)]
 fn query(hive: Hive, key: &str, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)> {
     let key = wide(key);
     let name = wide(name);
@@ -77,6 +87,7 @@ fn query(hive: Hive, key: &str, name: &str) -> Option<(REG_VALUE_TYPE, Vec<u8>)>
     }
 }
 
+#[cfg(windows)]
 impl Registry for Windows {
     fn read_string(&self, hive: Hive, key: &str, name: &str) -> Option<String> {
         let (kind, data) = query(hive, key, name)?;
@@ -171,6 +182,7 @@ impl Registry for Windows {
 
 /// Deletes a whole current-user key, for tests that made one.
 #[cfg(test)]
+#[cfg(windows)]
 pub(crate) fn delete_tree(key: &str) {
     use windows::Win32::System::Registry::RegDeleteTreeW;
     let key = wide(key);
@@ -242,6 +254,7 @@ impl Registry for Fake {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
 

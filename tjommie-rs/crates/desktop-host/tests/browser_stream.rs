@@ -3,6 +3,8 @@
 //! when a private interaction begins, the browser closes, or nobody is listening. The cases are those of
 //! `native-browser-stream.test.ts`, run against the real WebView2 runtime and a stand-in for the daemon (`Rig::sink`).
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

@@ -2,6 +2,8 @@
 //! profile `media`, reads its file through its source only, in reads of at most 256 KiB, and isn't counted once it
 //! closes.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -77,7 +79,7 @@ fn closed_after_close() {
     let spawn: Spawn = Rc::new(move |task| {
         let _ = spawner.spawn_local(task);
     });
-    let (parent, bounds) = (ui.parent, ui.client_rect());
+    let (parent, bounds) = (ui.parent, ui.client_rect().into());
     assert_eq!(live_controllers(), 0);
     let viewer = ui
         .run(async move { MediaViewer::open(parent, bounds, source, false, &folder, spawn).await })

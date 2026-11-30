@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
-use protocol::browser::BrowserState;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, BytesReceivedChangedEventHandler,
     ClientCertificateRequestedEventHandler, DocumentTitleChangedEventHandler,
@@ -18,8 +17,7 @@ use webview2_com::{
         COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_PERMISSION_KIND,
         COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_SCRIPT_DIALOG_KIND, ICoreWebView2,
         ICoreWebView2_4, ICoreWebView2_5, ICoreWebView2_10, ICoreWebView2_27,
-        ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2NewWindowRequestedEventArgs,
-        ICoreWebView2ScriptDialogOpeningEventArgs,
+        ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2ScriptDialogOpeningEventArgs,
     },
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
@@ -30,82 +28,10 @@ use windows::core::{BOOL, HSTRING, Interface as _, PWSTR};
 
 use super::super::com::ComError;
 use super::super::downloads;
-use super::super::keyboard::{Chord, FocusDirection};
+use super::super::keyboard::Chord;
 use super::super::permissions::{self, Permission};
 use super::super::policy;
-
-/// Typed messages from WebView2 callbacks and dropped guards, applied on the UI thread by `Engine::apply_event`.
-#[derive(Debug)]
-pub enum HostEvent {
-    /// A bot's need changed where no `await` could carry the change (a dropped tool guard): look at it again.
-    Reapply { bot_id: String },
-    /// A page's address, title, loading state or history changed. `navigation` is true when a new main-frame
-    /// navigation began, which makes whatever a controller saw of the old page stale.
-    PageChanged {
-        bot_id: String,
-        tab_id: String,
-        navigation: bool,
-        /// Set when the page started (true) or finished (false) loading: a loading page is not put to sleep.
-        loading: Option<bool>,
-    },
-    /// The page closed itself (`window.close()`).
-    TabClosed { bot_id: String, tab_id: String },
-    /// The page opened a window. Its contents are supplied to a new tab of the same bot, or refused.
-    NewWindow {
-        bot_id: String,
-        args: ICoreWebView2NewWindowRequestedEventArgs,
-        deferral: ICoreWebView2Deferral,
-    },
-    /// The page opened a JavaScript dialog. It stays open until answered through `args` and `deferral`.
-    Dialog {
-        bot_id: String,
-        tab_id: String,
-        kind: String,
-        message: String,
-        default_value: String,
-        args: ICoreWebView2ScriptDialogOpeningEventArgs,
-        deferral: ICoreWebView2Deferral,
-    },
-    /// Something for the person to read: a denied permission, a refused address, a failed page.
-    Notice { bot_id: String, message: String },
-    /// A panel is showing a page that had been given a fixed size: give it its window's size back.
-    RestoreViewport { bot_id: String, tab_id: String },
-    /// A page's screencast made a frame (`Page.screencastFrame`, as JSON text): decoded and acknowledged by the engine.
-    ScreencastFrame {
-        bot_id: String,
-        tab_id: String,
-        json: String,
-    },
-    /// A request to suspend a page was answered: if the bot wants the page awake by now, it fell asleep behind the
-    /// engine's back and must be resumed.
-    SuspendDone { bot_id: String },
-    /// The page's isolated world called the hand-off binding (Shift+Tab was pressed in the page), as JSON text.
-    BindingCalled { bot_id: String, json: String },
-    /// Focus is leaving the page by Tab (`next`) or Shift+Tab past its first or last control.
-    MoveFocus { bot_id: String, next: bool },
-    /// A chord the app keeps for itself was pressed with the page in focus; the page never saw it.
-    Shortcut { bot_id: String, chord: Chord },
-}
-
-/// What the engine tells its host: the state to draw, and things to say.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Notification {
-    State(Box<BrowserState>),
-    Notice {
-        bot_id: String,
-        message: String,
-    },
-    /// Focus left the page by the keyboard and belongs to the app: it goes to the next or previous control.
-    FocusReturn {
-        bot_id: String,
-        direction: FocusDirection,
-    },
-    /// An app chord (`keymap::page_forwarded()`) was pressed with a page in focus: the app runs its action.
-    Shortcut {
-        bot_id: String,
-        chord: Chord,
-    },
-}
+use super::HostEvent;
 
 /// The page is blocked on a dialog: its arguments and the deferral that lets it go on.
 #[derive(Debug)]

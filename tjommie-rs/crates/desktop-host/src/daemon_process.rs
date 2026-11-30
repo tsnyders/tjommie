@@ -4,11 +4,17 @@
 //!
 //! Left out on purpose: the Electron-only pieces (`userDataFor`, `daemonExecutable`, the `runAsNode` switch for 0.4.2's
 //! Node daemon, an isolated test build's data root). What the panel hosts do when the daemon restarts is T3.2's.
+//!
+//! macOS runs no local daemon until the macOS plan's M3 (the Mac is a remote client of a Windows PC): [`daemon_exe_for`],
+//! [`start`] and so [`Supervisor::start`] refuse there, so nothing is spawned or killed on a Mac. The pure parts build
+//! everywhere.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -35,6 +41,8 @@ pub const DEV_LAN_PORT: u16 = 47201;
 pub const BUILD_RUST_DAEMON: &str =
     "Build the Rust daemon first: cargo build -p daemon --bin tjommie-daemon (inside tjommie-rs)";
 pub const KEEPS_STOPPING: &str = "Tjommie's background service keeps stopping.";
+/// What a Mac says if anything asks it for a local daemon.
+const NO_LOCAL_DAEMON: &str = "A background service on this Mac is coming in Milestone M3. Pair with your Windows PC to use its agents.";
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const FORCE_STOP: Duration = Duration::from_secs(10);
@@ -265,12 +273,17 @@ pub fn daemon_command(
 /// * **Dev** and **e2e** run from source and follow [`daemon_command`]'s development rules: `TJOMMIE_DAEMON_EXE`, else the
 ///   debug build under the repo, three folders above the exe's own folder (`target\debug\tjommie-desktop.exe`). A bundled
 ///   daemon that happens to sit beside one is not used.
+///
+/// On macOS there is none to run before M3 (where it is found in the app bundle): always [`DaemonError::NotBuilt`].
 pub fn daemon_exe_for(
     identity: &Identity,
     app_exe: &Path,
     env: &[(String, String)],
     exists: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf, DaemonError> {
+    if cfg!(not(windows)) {
+        return Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()));
+    }
     let folder = app_exe.parent().unwrap_or(Path::new("."));
     let bundled = packaged_daemon_path(&folder.join("resources"));
     let installed = app_exe
@@ -436,6 +449,7 @@ impl RunningDaemon {
 }
 
 /// `taskkill /PID <pid> /T /F`, unless the process has already exited.
+#[cfg(windows)]
 async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize>>) {
     let Some(pid) = pid else { return };
     if exit.borrow().is_some() {
@@ -455,6 +469,10 @@ async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize
         .status()
         .await;
 }
+
+/// Off Windows no daemon ever starts ([`start`] refuses), so there is never a tree to kill.
+#[cfg(not(windows))]
+async fn kill_tree(_pid: Option<u32>, _exit: &Exit, _probe: Option<&Arc<AtomicUsize>>) {}
 
 /// Reads a pipe, forwarding every chunk to `sink` and keeping its last `cap` bytes in `tail`.
 fn pump(
@@ -495,6 +513,9 @@ fn last_line(text: &str) -> &str {
 /// when this process quits or crashes. A daemon that stops first reports its own last stderr line; one that is silent past
 /// `start_timeout` is killed.
 pub async fn start(launch: &DaemonLaunch, on_output: Output) -> Result<RunningDaemon, DaemonError> {
+    if cfg!(not(windows)) {
+        return Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()));
+    }
     let token = new_token()?;
     let desktop_host_token = new_token()?;
     let mut command = spawn::command(&launch.exe);
@@ -791,6 +812,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn starts_the_exe_named_by_tjommie_daemon_exe_in_development_else_the_debug_build() {
         let debug_build = repo()
             .join("tjommie-rs")
@@ -813,6 +835,43 @@ mod tests {
             debug_build
         );
         assert_eq!(source_daemon_path(&[], &repo()), debug_build);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_mac_never_starts_a_local_daemon_until_m3() {
+        use crate::identity::{DEV, PRODUCTION};
+        let refused = DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned());
+        // Even a program that is there is never started: start refuses, and the supervisor reports it as its failure.
+        let launch = DaemonLaunch::new(PathBuf::from("/usr/bin/true"), Vec::new());
+        let output: Output = Arc::new(|_| {});
+        assert_eq!(
+            start(&launch, output.clone()).await.err(),
+            Some(refused.clone())
+        );
+        let supervisor = Supervisor::start(launch, output);
+        let mut state = supervisor.state();
+        let failed = state
+            .wait_for(|state| matches!(state, DaemonState::Failed(_)))
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(failed, DaemonState::Failed(refused.to_string()));
+        assert!(
+            supervisor
+                .stop_before_quit(Duration::from_secs(1))
+                .await
+                .is_none()
+        );
+        for identity in [PRODUCTION, DEV] {
+            let found = daemon_exe_for(
+                &identity,
+                Path::new("/Applications/Tjommie.app"),
+                &[],
+                |_| true,
+            );
+            assert_eq!(found, Err(refused.clone()));
+        }
     }
 
     #[test]
@@ -859,6 +918,7 @@ mod tests {
     /// their exe, an installed update test app can't be pointed at another, and the two source identities (dev and e2e) keep
     /// the development rules.
     #[test]
+    #[cfg(windows)]
     fn every_packaged_identity_runs_its_bundled_daemon_and_a_source_run_keeps_the_development_rules()
      {
         use crate::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};

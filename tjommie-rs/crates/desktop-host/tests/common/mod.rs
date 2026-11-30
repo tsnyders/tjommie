@@ -30,10 +30,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use desktop_host::browser::BotIdentity;
 use desktop_host::browser::engine::{
     Engine, EngineConfig, EngineError, Notification, Panel, Reply, TabHandle, ToolGuard,
 };
+use desktop_host::browser::{BotIdentity, Bounds};
 use protocol::browser::{BrowserFrame, BrowserState};
 use protocol::native_browser::{NativeBrowserCommand, NativeBrowserStreamMessage, StreamEnd};
 use std::cell::Cell;
@@ -470,7 +470,7 @@ impl Rig {
     pub fn panel(&self) -> Panel {
         let client = self.ui.client_rect();
         Panel {
-            rect: RECT {
+            rect: Bounds {
                 left: client.right / 2,
                 top: 80,
                 right: client.right - 20,

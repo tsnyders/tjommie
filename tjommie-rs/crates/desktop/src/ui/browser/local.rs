@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use desktop_host::browser::BotIdentity;
+use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::engine::{
     Actor, Engine, EngineConfig, EngineError, HostEvent, LOCAL, Notification, Panel,
 };
@@ -20,7 +21,7 @@ use protocol::browser::{BrowserControl, BrowserState};
 use protocol::model::Bot;
 use protocol::native_browser::NativeBrowserUiCommand;
 use raw_window_handle::RawWindowHandle;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 
 use super::{BrowserCommand, BrowserView};
 use crate::guard::{guarded, guarded_async};
@@ -91,9 +92,9 @@ pub fn newer(shown: Option<&BrowserState>, state: &BrowserState) -> bool {
 
 /// Logical bounds to physical pixels in the window's client area, each edge rounded the way the compositor rounds it,
 /// so neighbouring edges stay together (spike `physical`).
-pub fn physical(bounds: Bounds<Pixels>, scale: f32) -> RECT {
+pub fn physical(bounds: Bounds<Pixels>, scale: f32) -> PageBounds {
     let edge = |value: Pixels| (f32::from(value) * scale).round() as i32;
-    RECT {
+    PageBounds {
         left: edge(bounds.origin.x),
         top: edge(bounds.origin.y),
         right: edge(bounds.origin.x + bounds.size.width),
@@ -102,8 +103,8 @@ pub fn physical(bounds: Bounds<Pixels>, scale: f32) -> RECT {
 }
 
 /// The part of the page window inside the panel, in the page window's own coordinates (spike `panel_bounds_clip`).
-pub fn clip_to(page: &RECT, panel: &RECT) -> RECT {
-    RECT {
+pub fn clip_to(page: &PageBounds, panel: &PageBounds) -> PageBounds {
+    PageBounds {
         left: (panel.left - page.left).max(0),
         top: (panel.top - page.top).max(0),
         right: (panel.right - page.left).min(page.right - page.left),
@@ -537,7 +538,7 @@ mod tests {
         let bounds = Bounds::new(point(px(100.25), px(50.)), size(px(400.), px(300.5)));
         assert_eq!(
             physical(bounds, 1.5),
-            RECT {
+            PageBounds {
                 left: 150,
                 top: 75,
                 right: 750,
@@ -545,13 +546,13 @@ mod tests {
             }
         );
         // The page is laid out at its open width; the panel shows only its left 200 px so far.
-        let page = RECT {
+        let page = PageBounds {
             left: 1000,
             top: 100,
             right: 1600,
             bottom: 900,
         };
-        let panel = RECT {
+        let panel = PageBounds {
             left: 990,
             top: 60,
             right: 1200,
@@ -559,7 +560,7 @@ mod tests {
         };
         assert_eq!(
             clip_to(&page, &panel),
-            RECT {
+            PageBounds {
                 left: 0,
                 top: 0,
                 right: 200,

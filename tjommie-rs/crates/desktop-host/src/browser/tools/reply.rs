@@ -109,8 +109,8 @@ impl From<crate::browser::cdp::CdpError> for ToolError {
     }
 }
 
-impl From<crate::browser::com::ComError> for ToolError {
-    fn from(error: crate::browser::com::ComError) -> Self {
+impl From<crate::browser::ComError> for ToolError {
+    fn from(error: crate::browser::ComError) -> Self {
         Self(error.to_string())
     }
 }

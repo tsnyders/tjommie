@@ -3,9 +3,12 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+#[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 
-use super::com::{self, ComError};
+use super::ComError;
+#[cfg(windows)]
+use super::com;
 
 /// One CDP method.
 pub trait Method {
@@ -48,8 +51,10 @@ pub struct Nothing {}
 pub struct NoParams {}
 
 /// Counts the bytes written to it and keeps none.
+#[cfg(any(windows, test))]
 struct Count(usize);
 
+#[cfg(any(windows, test))]
 impl std::io::Write for Count {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0 += bytes.len();
@@ -63,6 +68,8 @@ impl std::io::Write for Count {
 
 /// The command's parameters as JSON, in memory that is wiped when it drops. A command may carry a secret (a login being
 /// filled), so the buffer is sized first and written once: a buffer that grew would leave copies behind that nothing wipes.
+/// Only WebView2's `call` sends one.
+#[cfg(any(windows, test))]
 pub(crate) fn encode<T: Serialize>(
     params: &T,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, serde_json::Error> {
@@ -74,6 +81,7 @@ pub(crate) fn encode<T: Serialize>(
 }
 
 /// Runs one CDP method on a page.
+#[cfg(windows)]
 pub async fn call<M: Method>(
     webview: &ICoreWebView2,
     params: &M::Params,
