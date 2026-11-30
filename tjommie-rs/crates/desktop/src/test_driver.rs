@@ -1208,19 +1208,14 @@ mod socket_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
 
-    /// Review M1.6 I4: the socket is made in a private `0700` folder of a fresh base (so the folder is this run's own
-    /// work), is `0600`, replaces a socket an earlier process left, and its client sees which process serves it.
+    /// Review M1.6 I4: on a fresh base the socket's private `0700` folder is made by `create_pipe_in` itself, the socket
+    /// is `0600`, its client sees which process serves it, and the server which user connects.
     #[test]
-    fn the_socket_is_private_replaces_a_stale_one_and_names_its_server() {
+    fn the_socket_is_private_and_names_its_server() {
         let base = tempfile::tempdir().unwrap();
         let pid = std::process::id();
-        // An earlier process's socket, no one listening (its folder made private first, as the app would have).
-        desktop_host::shell::single_instance::private_dir(base.path()).unwrap();
-        let stale = socket_in(base.path(), pid);
-        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-        assert!(stale.exists());
         let (listener, name) = create_pipe_in(base.path(), pid).unwrap();
-        assert_eq!(name, stale);
+        assert_eq!(name, socket_in(base.path(), pid));
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(name.parent().unwrap()), 0o700);
         assert_eq!(mode(&name), 0o600);
@@ -1230,6 +1225,27 @@ mod socket_tests {
         // SAFETY: geteuid has no preconditions.
         let own = unsafe { libc::geteuid() };
         assert_eq!(peer_uid(&accepted), Some(own));
+    }
+
+    /// Review M1.6 I4: a socket an earlier process left behind (its listener gone, the file still there) is replaced. The
+    /// private folder is made by hand here, so only the replacement is under test.
+    #[test]
+    fn a_stale_socket_is_replaced() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let base = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let stale = socket_in(base.path(), pid);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(stale.parent().unwrap())
+            .unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        assert!(stale.exists(), "a stale socket file");
+        let (listener, name) =
+            create_pipe_in(base.path(), pid).expect("a stale socket is replaced");
+        assert_eq!(name, stale);
+        assert!(open_pipe(&name.to_string_lossy()).is_ok());
+        drop(listener);
     }
 
     /// Review M1.6 I4: only this user's processes are answered; another user, or one the kernel can't name, is not.
