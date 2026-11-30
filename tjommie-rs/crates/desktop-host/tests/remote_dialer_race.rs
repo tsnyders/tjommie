@@ -10,6 +10,8 @@
 //! so are this side's credentials and host lists: nothing here touches Credential Manager, a data root, a real relay, or any
 //! address but loopback (the LAN and relay addresses below are labels that `Routes` never dials).
 
+// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
+#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

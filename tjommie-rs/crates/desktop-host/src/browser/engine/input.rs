@@ -15,28 +15,6 @@ use crate::browser::tools::protocol::{PageEnable, RuntimeEnable};
 /// How long a preview may take.
 const PREVIEW_LIMIT: Duration = Duration::from_secs(3);
 
-/// What stands in for a page while a menu or dialog is over its area: a picture of it, taken while it was still visible.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shield {
-    /// A PNG of the page as it was. Empty if the browser could not take one: the app then draws a plain cover.
-    pub png: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
-/// The pixel size of a PNG, from its header.
-pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    if bytes.get(..8)? != SIGNATURE {
-        return None;
-    }
-    let number = |at: usize| -> Option<u32> {
-        let four: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
-        Some(u32::from_be_bytes(four))
-    };
-    Some((number(16)?, number(20)?))
-}
-
 impl Engine {
     /// Raises the shield over a bot's page: a picture of the page is taken now, while it is visible, and then its window
     /// is hidden, so the app can draw the picture in its place and a menu over it. Whatever happens the page is hidden.
@@ -185,22 +163,4 @@ fn person_is_typing(bot: &Rc<Bot>) -> bool {
         .applied
         .as_ref()
         .is_some_and(|applied| applied.interactive)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_png_header_gives_its_size() {
-        let mut bytes = vec![
-            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
-        ];
-        bytes.extend(1280u32.to_be_bytes());
-        bytes.extend(800u32.to_be_bytes());
-        assert_eq!(png_size(&bytes), Some((1280, 800)));
-        assert_eq!(png_size(&bytes[..20]), None, "cut off inside the header");
-        assert_eq!(png_size(b"GIF89a not a png at all"), None);
-        assert_eq!(png_size(&[]), None);
-    }
 }

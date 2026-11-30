@@ -2,6 +2,8 @@
 //! silent or leave a grandchild holding its pipes) and, when it is built, the real `tjommie-daemon.exe`.
 //! Port of `daemon-process.test.ts` (the process tests) and `daemon-process-tree-kill.test.ts`.
 
+// A stand-in daemon killed with taskkill, and the real tjommie-daemon.exe: no local daemon on macOS until its M3.
+#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

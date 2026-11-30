@@ -22,7 +22,7 @@ pub use capture::{
 pub use model::{MODEL, ModelSource, SpeechModel, pinned};
 pub use permission::microphone_permission;
 pub use resources::{
-    RESOURCE_NAMES, RUNTIME_COMMIT, packaged_speech_digest, verify_speech_resources,
+    RESOURCE_NAMES, RUNTIME_COMMIT, RUNTIME_EXE, packaged_speech_digest, verify_speech_resources,
 };
 pub use runtime::{
     PcmChunk, RuntimeOptions, SpeechProcess, SpeechRuntime, WhisperProcess, speech_text, wav_header,

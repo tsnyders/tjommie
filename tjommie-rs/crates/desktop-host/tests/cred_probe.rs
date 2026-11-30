@@ -3,6 +3,8 @@
 //! under a RANDOM test namespace, derived from a throwaway root in the temp folder, and each entry is deleted by name when
 //! the test ends; the owner's `Tjommie/<production namespace>/...` entries are never read, written or listed.
 
+// Windows Credential Manager itself; the Keychain's own tests are credman's and device_keys' (macOS plan M1.2, M1.3).
+#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

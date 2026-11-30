@@ -7,14 +7,20 @@
 //! Everything here runs on the UI thread, like the browser engine. A WebView2 callback answers on the spot only from
 //! what it was given. A read waits for its bytes on a thread of its own, and its answer goes to WebView2 from a task on
 //! the UI thread, because WebView2's objects may only be used there.
+//!
+//! The player is Windows-only: on macOS [`MediaViewer::open`] refuses ([`MediaError::Unsupported`]) until the macOS plan's
+//! M3. The ranges, routes and page it serves are plain code, built and tested on the Mac too, where nothing calls them yet.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(windows)]
 use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
+#[cfg(windows)]
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
@@ -26,14 +32,21 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND, RECT};
+#[cfg(windows)]
+use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND};
+#[cfg(windows)]
 use windows::Win32::UI::Shell::SHCreateMemStream;
+#[cfg(windows)]
 use windows::core::{HSTRING, Interface as _, PWSTR, w};
 
-use crate::browser::com::{self, ComError};
-use crate::browser::engine::{Shield, png_size};
-use crate::browser::flags;
 use crate::browser::keyboard::FocusDirection;
+use crate::browser::{Bounds, ComError};
+#[cfg(windows)]
+use {
+    crate::browser::com,
+    crate::browser::engine::{Shield, png_size},
+    crate::browser::flags,
+};
 
 /// The most one read asks for, and one answer carries: 256 KiB, the daemon's `attachments.read` chunk.
 pub const CHUNK: usize = 256 * 1024;
@@ -78,6 +91,9 @@ pub enum MediaError {
     WebView(ComError),
     /// The player page did not load.
     Page,
+    /// There is no player on this platform yet.
+    #[cfg(not(windows))]
+    Unsupported,
 }
 
 impl std::fmt::Display for MediaError {
@@ -91,6 +107,10 @@ impl std::fmt::Display for MediaError {
             }
             Self::WebView(error) => write!(f, "The media player could not start: {error}"),
             Self::Page => f.write_str("The media player did not load."),
+            #[cfg(not(windows))]
+            Self::Unsupported => {
+                f.write_str("Playing audio and video on macOS is coming in Milestone M3.")
+            }
         }
     }
 }
@@ -103,6 +123,7 @@ impl From<ComError> for MediaError {
     }
 }
 
+#[cfg(windows)]
 impl From<windows::core::Error> for MediaError {
     fn from(error: windows::core::Error) -> Self {
         Self::WebView(error.into())
@@ -136,6 +157,7 @@ impl Drop for Counted {
 
 /// An open media player: a WebView2 controller in the app's window, counted in [`live_controllers`] until it closes.
 /// Use it only on the UI thread. Dropping it closes it, as [`close`](Self::close) does.
+#[cfg(windows)]
 pub struct MediaViewer {
     controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
@@ -144,6 +166,7 @@ pub struct MediaViewer {
 }
 
 /// The page's handler registrations, removed when the player closes.
+#[cfg(windows)]
 #[derive(Default)]
 struct Tokens {
     resources: i64,
@@ -151,6 +174,7 @@ struct Tokens {
     windows: i64,
 }
 
+#[cfg(windows)]
 impl MediaViewer {
     /// Opens a player for `source` at `bounds` (physical pixels in `parent`'s client area): a `<video>` player, or an
     /// `<audio>` one. Its controller is made in the profile `media` of the WebView2 environment for `user_data_folder`.
@@ -161,7 +185,7 @@ impl MediaViewer {
     /// is closed again.
     pub async fn open(
         parent: HWND,
-        bounds: RECT,
+        bounds: Bounds,
         source: Arc<dyn MediaSource>,
         video: bool,
         user_data_folder: &Path,
@@ -203,9 +227,9 @@ impl MediaViewer {
     /// Moves the player to `bounds`, in physical pixels in the parent's client area (as the browser panel's
     /// `Panel::rect`). The app calls it when the viewer's frame moves or the display scale changes, after the draw
     /// (`window.defer`), as it places a bot's page.
-    pub fn set_bounds(&self, bounds: RECT) {
+    pub fn set_bounds(&self, bounds: Bounds) {
         // SAFETY: plain COM call on the player's controller, on the UI thread.
-        let _ = unsafe { self.controller.SetBounds(bounds) };
+        let _ = unsafe { self.controller.SetBounds(bounds.into()) };
     }
 
     /// Shows or hides the player. Hidden, it goes on playing: its sound is still heard.
@@ -276,6 +300,7 @@ impl MediaViewer {
     }
 }
 
+#[cfg(windows)]
 impl Drop for MediaViewer {
     fn drop(&mut self) {
         let (webview, tokens) = (&self.webview, &self.tokens);
@@ -292,11 +317,57 @@ impl Drop for MediaViewer {
     }
 }
 
+/// macOS: no player until the macOS plan's M3. Nothing can make one (it holds an `Infallible`), so every method past
+/// `open` is unreachable by construction; `open` says when it comes. Only what the app calls is here.
+#[cfg(not(windows))]
+pub struct MediaViewer {
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(windows))]
+impl MediaViewer {
+    /// Always [`MediaError::Unsupported`]. Windows takes the app's window as `parent` first.
+    pub async fn open(
+        _bounds: Bounds,
+        _source: Arc<dyn MediaSource>,
+        _video: bool,
+        _user_data_folder: &Path,
+        _spawn: Spawn,
+    ) -> Result<Self, MediaError> {
+        Err(MediaError::Unsupported)
+    }
+
+    pub fn set_bounds(&self, _bounds: Bounds) {
+        match self.never {}
+    }
+
+    pub fn set_visible(&self, _visible: bool) {
+        match self.never {}
+    }
+
+    pub fn focus(&self) {
+        match self.never {}
+    }
+
+    pub fn on_keyboard(
+        &self,
+        _leave: impl FnMut(FocusDirection) + 'static,
+        _keys: impl FnMut(u32, bool, bool, bool) -> bool + 'static,
+    ) -> Result<(), MediaError> {
+        match self.never {}
+    }
+
+    pub fn close(self) {
+        match self.never {}
+    }
+}
+
 /// Readies a new player page: locked down, placed, its requests answered by `server`, its navigations and new windows
 /// refused. Returns the page and its handlers' registrations; on an error the caller closes the controller.
+#[cfg(windows)]
 fn prepare(
     controller: &ICoreWebView2Controller,
-    bounds: RECT,
+    bounds: Bounds,
     server: Server,
 ) -> Result<(ICoreWebView2, Tokens), MediaError> {
     let black = COREWEBVIEW2_COLOR {
@@ -315,7 +386,7 @@ fn prepare(
         if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
             let _ = controller.SetDefaultBackgroundColor(black);
         }
-        controller.SetBounds(bounds)?;
+        controller.SetBounds(bounds.into())?;
         webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         let serve = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
@@ -354,6 +425,7 @@ fn prepare(
 /// autofill, password saving, swipe navigation, browser shortcuts or reputation checks (the address is never on the
 /// network, and isn't sent to SmartScreen). The player's controls are the browser's own and need none of them (a bot's
 /// page gets the same lockdown, `engine::configure`, but keeps its script) (M4 review B3).
+#[cfg(windows)]
 fn lock_down(webview: &ICoreWebView2) {
     // SAFETY: plain COM calls on the page we hold; a setting an older runtime lacks is skipped.
     unsafe {
@@ -385,6 +457,7 @@ fn lock_down(webview: &ICoreWebView2) {
 }
 
 /// What the page's requests are answered from, fixed when the player opens.
+#[cfg(windows)]
 struct Server {
     total: u64,
     content_type: String,
@@ -394,6 +467,7 @@ struct Server {
     spawn: Spawn,
 }
 
+#[cfg(windows)]
 impl Server {
     /// Answers one request of the page, at once or once its bytes are read. It runs inside WebView2's callback: it
     /// reads only its arguments, and never waits.
@@ -470,6 +544,7 @@ impl Server {
 }
 
 /// The request's address and its `Range` header. A request that cannot be read has no address, so it is refused.
+#[cfg(windows)]
 fn request_of(args: &ICoreWebView2WebResourceRequestedEventArgs) -> (String, Option<String>) {
     // SAFETY: plain COM calls on the event's own arguments, inside its callback. WebView2 fills each PWSTR with a
     // CoTaskMem string, which `take_pwstr` copies and frees.
@@ -494,6 +569,7 @@ fn request_of(args: &ICoreWebView2WebResourceRequestedEventArgs) -> (String, Opt
 }
 
 /// Hands `reply` to WebView2 as the request's response.
+#[cfg(windows)]
 fn respond(
     environment: &ICoreWebView2Environment,
     args: &ICoreWebView2WebResourceRequestedEventArgs,

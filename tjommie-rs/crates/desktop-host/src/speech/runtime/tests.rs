@@ -446,15 +446,39 @@ async fn cancels_a_start_still_preparing_without_leaving_orphan_audio() {
     f.runtime.start(start("two")).await.unwrap();
 }
 
+/// A real program that takes 30 s unless it is killed, and its arguments.
+#[cfg(windows)]
+fn thirty_seconds() -> (PathBuf, Vec<String>) {
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let ping = Path::new(&windir).join("System32").join("ping.exe");
+    (ping, vec!["-n".into(), "30".into(), "127.0.0.1".into()])
+}
+
+#[cfg(unix)]
+fn thirty_seconds() -> (PathBuf, Vec<String>) {
+    ("/bin/sleep".into(), vec!["30".into()])
+}
+
+/// The system shell, and the arguments that make it exit with `code`.
+#[cfg(windows)]
+fn exiting_with(code: &str) -> (PathBuf, Vec<String>) {
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let cmd = Path::new(&windir).join("System32").join("cmd.exe");
+    (cmd, vec!["/c".into(), format!("exit {code}")])
+}
+
+#[cfg(unix)]
+fn exiting_with(code: &str) -> (PathBuf, Vec<String>) {
+    ("/bin/sh".into(), vec!["-c".into(), format!("exit {code}")])
+}
+
 // "terminates its own synthetic child process on cancellation": a real child, through `spawn::command`.
 #[tokio::test]
 async fn terminates_its_own_child_process_on_cancellation() {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let ping = Path::new(&windir).join("System32").join("ping.exe");
+    let (program, args) = thirty_seconds();
     let (cancel, signal) = watch::channel(false);
     let began = std::time::Instant::now();
-    let args = ["-n".to_string(), "30".into(), "127.0.0.1".into()];
-    let running = WhisperProcess.run(&ping, &args, signal);
+    let running = WhisperProcess.run(&program, &args, signal);
     let stopper = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         cancel.send_replace(true);
@@ -463,23 +487,22 @@ async fn terminates_its_own_child_process_on_cancellation() {
     assert!(result.unwrap_err().contains("cancelled"));
     assert!(
         began.elapsed() < Duration::from_secs(15),
-        "ping -n 30 takes 30 s if it isn't killed"
+        "the program takes 30 s if it isn't killed"
     );
 }
 
 #[tokio::test]
 async fn the_real_process_runner_reports_start_and_exit_failures() {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let cmd = Path::new(&windir).join("System32").join("cmd.exe");
     let (_keep, signal) = watch::channel(false);
-    let exit = |code: &str| vec!["/c".to_string(), format!("exit {code}")];
+    let (shell, succeeds) = exiting_with("0");
     assert_eq!(
-        WhisperProcess.run(&cmd, &exit("0"), signal.clone()).await,
+        WhisperProcess.run(&shell, &succeeds, signal.clone()).await,
         Ok(())
     );
+    let (shell, fails) = exiting_with("3");
     assert!(
         WhisperProcess
-            .run(&cmd, &exit("3"), signal.clone())
+            .run(&shell, &fails, signal.clone())
             .await
             .unwrap_err()
             .contains("failed")

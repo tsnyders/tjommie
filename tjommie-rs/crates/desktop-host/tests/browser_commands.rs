@@ -2,6 +2,8 @@
 //! controllers' fencing and input, dialogs, popups, permissions and the navigation guard. Pages come from loopback
 //! fixtures; no real site is visited.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

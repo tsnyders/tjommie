@@ -5,20 +5,32 @@
 //! busy, and the UI thread never waits for it: Explorer can take seconds to take an icon. The window procedure only turns
 //! messages into typed `TrayEvent`s on a channel; it never calls into the UI and never panics (a panic across a window
 //! procedure aborts the process).
+//!
+//! The icon is Windows-only. The menu and the still-running hint are plain logic and build everywhere; on macOS
+//! [`Tray::start`] refuses until the macOS plan's M2 (a menu-bar `NSStatusItem`).
 
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use std::thread::JoinHandle;
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW,
@@ -28,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
     WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
 use crate::updater::{SHUTDOWN_FAILURE, UpdateState};
@@ -90,17 +103,25 @@ pub enum TrayEvent {
     Quit,
 }
 
+#[cfg(windows)]
 const ID_OPEN: usize = 1;
+#[cfg(windows)]
 const ID_RESTART: usize = 2;
+#[cfg(windows)]
 const ID_QUIT: usize = 3;
+#[cfg(windows)]
 const ID_INFO: usize = 4;
+#[cfg(windows)]
 const ICON_ID: u32 = 1;
 /// The callback message the icon posts to the window; `lParam` is the mouse message.
+#[cfg(windows)]
 const WM_TRAY: u32 = WM_APP + 1;
 /// Posted by `Drop` and by nothing else: it is the only thing that ends the tray's window. A `WM_CLOSE` from outside is
 /// ignored, since default handling would destroy the window and take the icon with it.
+#[cfg(windows)]
 const WM_STOP: u32 = WM_APP + 2;
 
+#[cfg(windows)]
 fn event_for_command(id: usize) -> Option<TrayEvent> {
     match id {
         ID_OPEN => Some(TrayEvent::Show),
@@ -149,6 +170,7 @@ pub enum IconState {
     Failed,
 }
 
+#[cfg(windows)]
 impl IconState {
     fn from_u8(value: u8) -> IconState {
         match value {
@@ -167,6 +189,42 @@ impl IconState {
     }
 }
 
+/// macOS: no menu-bar icon until the macOS plan's M2. Nothing can make one (it holds an `Infallible`), so every method
+/// past `start` is unreachable by construction.
+#[cfg(not(windows))]
+pub struct Tray {
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(windows))]
+impl Tray {
+    /// Always refused, in words the app can log.
+    pub fn start(_config: TrayConfig, _events: Sender<TrayEvent>) -> Result<Tray, String> {
+        Err("The menu bar icon on macOS is coming in Milestone M2.".into())
+    }
+
+    pub fn set_update_state(&self, _state: UpdateState) {
+        match self.never {}
+    }
+
+    pub fn icon_state(&self) -> IconState {
+        match self.never {}
+    }
+
+    pub fn icon_added(&self) -> bool {
+        match self.never {}
+    }
+
+    pub fn window(&self) -> isize {
+        match self.never {}
+    }
+
+    pub fn remove(&self) {
+        match self.never {}
+    }
+}
+
+#[cfg(windows)]
 struct Shared {
     state: Mutex<UpdateState>,
     events: Sender<TrayEvent>,
@@ -181,11 +239,13 @@ struct Shared {
     stopping: AtomicBool,
 }
 
+#[cfg(windows)]
 pub struct Tray {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(windows)]
 impl Tray {
     /// Starts the tray's thread, which makes its window, adds the icon and sends what the user picks to `events`. It
     /// returns without waiting for them, as Explorer can take seconds to take an icon (M6 re-review Nit 3): until it has,
@@ -245,12 +305,14 @@ impl Tray {
     }
 }
 
+#[cfg(windows)]
 impl Shared {
     fn set_icon(&self, state: IconState) {
         self.icon_state.store(state.to_u8(), Ordering::SeqCst);
     }
 }
 
+#[cfg(windows)]
 impl Drop for Tray {
     fn drop(&mut self) {
         stop(&self.shared);
@@ -262,6 +324,7 @@ impl Drop for Tray {
 
 /// Asks the tray's window to go: posted to it once it is made, else taken up by its thread when it makes it. One of the
 /// two always sees the other's write, so the ask is never lost.
+#[cfg(windows)]
 fn stop(shared: &Shared) {
     shared.stopping.store(true, Ordering::SeqCst);
     let hwnd = shared.hwnd.load(Ordering::SeqCst);
@@ -278,10 +341,12 @@ fn stop(shared: &Shared) {
     }
 }
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn icon_from(png: Option<&[u8]>) -> HICON {
     // SAFETY: plain Win32 calls with valid arguments; a failure falls back to the stock icon.
     unsafe {
@@ -295,6 +360,7 @@ fn icon_from(png: Option<&[u8]>) -> HICON {
     }
 }
 
+#[cfg(windows)]
 fn add_icon(hwnd: HWND, shared: &Shared) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -325,6 +391,7 @@ fn add_icon(hwnd: HWND, shared: &Shared) {
     }
 }
 
+#[cfg(windows)]
 fn remove_icon(hwnd: HWND) {
     let data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -338,8 +405,10 @@ fn remove_icon(hwnd: HWND) {
     }
 }
 
+#[cfg(windows)]
 static CLASS_COUNTER: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(windows)]
 fn run(shared: &Arc<Shared>) {
     let class_name = wide(&format!(
         "TjommieTray-{}-{}",
@@ -413,6 +482,7 @@ fn run(shared: &Arc<Shared>) {
 }
 
 /// A panic must not cross the window procedure, so everything runs inside `catch_unwind`.
+#[cfg(windows)]
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -427,6 +497,7 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+#[cfg(windows)]
 fn handle(hwnd: HWND, message: u32, lparam: LPARAM) -> Option<LRESULT> {
     // SAFETY: set in `run` to an `Arc<Shared>` that outlives the window; null before that.
     let shared = unsafe {
@@ -468,6 +539,7 @@ fn handle(hwnd: HWND, message: u32, lparam: LPARAM) -> Option<LRESULT> {
     None
 }
 
+#[cfg(windows)]
 fn open_menu(hwnd: HWND, shared: &Shared) {
     let state = shared
         .state
@@ -511,7 +583,9 @@ fn open_menu(hwnd: HWND, shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::sync::mpsc::channel;
+    #[cfg(windows)]
     use std::time::Duration;
 
     use super::*;
@@ -523,6 +597,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(windows)]
     fn config() -> TrayConfig {
         TrayConfig {
             tooltip: "Tjommie RS test".into(),
@@ -531,6 +606,7 @@ mod tests {
     }
 
     /// A tray for a test, once its thread has made its window and offered the icon (`start` doesn't wait for them).
+    #[cfg(windows)]
     fn started(events: Sender<TrayEvent>) -> Tray {
         let tray = Tray::start(config(), events).unwrap();
         let begun = std::time::Instant::now();
@@ -615,6 +691,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_picked_menu_command_becomes_an_event() {
         assert_eq!(event_for_command(ID_OPEN), Some(TrayEvent::Show));
         assert_eq!(event_for_command(ID_RESTART), Some(TrayEvent::Restart));
@@ -630,6 +707,7 @@ mod tests {
     // the icon comes back after Explorer restarts). So the window is a hidden top-level tool window: never shown, absent
     // from the taskbar and Alt+Tab. That a click outside really closes the menu needs real input: the owner's check.
     #[test]
+    #[cfg(windows)]
     fn the_tray_window_is_a_hidden_top_level_tool_window() {
         use windows::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GA_PARENT, GWL_EXSTYLE, GetAncestor, GetDesktopWindow, GetWindowLongPtrW,
@@ -667,6 +745,7 @@ mod tests {
     /// Re-review Nit 1: a WM_CLOSE from outside (nothing of ours posts one) must not destroy the tray's window, which would
     /// take the icon with it while the app still hides on close for want of a way back.
     #[test]
+    #[cfg(windows)]
     fn a_close_from_outside_does_not_take_the_tray_away() {
         use windows::Win32::UI::WindowsAndMessaging::IsWindow;
         let (events, _received) = channel();
@@ -694,6 +773,7 @@ mod tests {
     /// M6 re-review Nit 3: `start` doesn't wait for the window, so the ask can come before the window is made; it goes
     /// once it is.
     #[test]
+    #[cfg(windows)]
     fn removing_the_tray_takes_its_icon_and_window_away_at_once() {
         use windows::Win32::UI::WindowsAndMessaging::IsWindow;
         let (events, _received) = channel();
@@ -720,6 +800,7 @@ mod tests {
     // Posts the icon's own callback messages to the real window. A click on the actual icon is the owner's check
     // (phase3-checklist.md, M6).
     #[test]
+    #[cfg(windows)]
     fn a_left_click_on_the_icon_shows_the_window() {
         let (events, received) = channel();
         let tray = started(events);

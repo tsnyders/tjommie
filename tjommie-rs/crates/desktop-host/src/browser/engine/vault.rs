@@ -16,15 +16,6 @@ pub(super) struct LoginState {
     page_id: String,
 }
 
-/// How a private login ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VaultFinish {
-    /// The fields are cleared and shown to be empty, and the person may resume.
-    Clear,
-    /// The browser is closed, which clears everything.
-    Close,
-}
-
 fn changed(error: FillError) -> EngineError {
     EngineError::Refused(error.to_string())
 }

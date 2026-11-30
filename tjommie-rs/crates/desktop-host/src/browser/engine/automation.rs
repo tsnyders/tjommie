@@ -3,22 +3,10 @@
 //! cheap look at who controls the browser.
 
 use futures::future::LocalBoxFuture;
-use protocol::browser::{BrowserControl, BrowserDialog};
 use tokio::sync::OwnedMutexGuard;
 
 use super::*;
 use crate::browser::access::Ticket;
-
-/// Who controls a bot's browser, without touching the page: what a tool checks before and after every step.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolView {
-    pub control: BrowserControl,
-    pub control_epoch: u64,
-    pub private_epoch: u64,
-    pub private_active: bool,
-    pub viewport_revision: u64,
-    pub dialog: Option<BrowserDialog>,
-}
 
 /// A tool at work on a bot's active page. While it lives the page is awake and parked (or in the panel), no other
 /// command of the bot runs, and the engine reports the bot busy. End it with [`finish`](Self::finish) to check that

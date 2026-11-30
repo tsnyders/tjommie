@@ -2,6 +2,8 @@
 //! real CLI, account or ACL (the daemon's own test hooks switch those checks off). The client checks every result and
 //! event it receives against the protocol manifest, so a daemon answer that breaks the contract fails these calls.
 
+// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
+#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

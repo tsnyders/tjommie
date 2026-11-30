@@ -2,6 +2,8 @@
 //! (`resolveNativeBot` with `requireBrowser`, `main.ts:445-452`), so a bot deleted or switched off while the watcher was away
 //! is refused whatever the engine has been told. The jobs run through the real queue and `serve` on a real engine.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

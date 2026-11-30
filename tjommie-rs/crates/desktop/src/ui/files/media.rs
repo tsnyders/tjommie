@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::keyboard::FocusDirection;
 use desktop_host::media::{MediaSource, MediaViewer, Spawn};
 use futures::future::LocalBoxFuture;
@@ -17,7 +18,6 @@ use gpui::{
     Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::WindowExt as _;
-use windows::Win32::Foundation::RECT;
 
 use super::source::Opened;
 use crate::guard::{guarded, guarded_async};
@@ -66,7 +66,7 @@ struct Shared {
     /// The view is gone: a player that opens late is closed at once.
     gone: Rc<Cell<bool>>,
     /// Where the player goes, as of the last frame.
-    at: Rc<Cell<Option<RECT>>>,
+    at: Rc<Cell<Option<PageBounds>>>,
     problem: Rc<RefCell<Option<SharedString>>>,
     news: async_channel::Sender<Keyboard>,
     inbox: async_channel::Receiver<Keyboard>,
@@ -170,7 +170,7 @@ fn place(
 }
 
 /// Opens the player in the bots' browser process (its own profile, `media`), then hands its keyboard news on.
-fn open(shared: Shared, view: EntityId, rect: RECT, window: &mut Window, cx: &mut App) {
+fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, cx: &mut App) {
     let root = cx
         .try_global::<crate::live::DataRoot>()
         .map(|root| root.0.join("data").join("webview2"));

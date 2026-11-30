@@ -38,17 +38,7 @@ use windows::{
 
 use super::lifecycle::MemoryLevel;
 
-/// A WebView2 failure, in words. The HRESULT's own message is kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ComError(pub String);
-
-impl std::fmt::Display for ComError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ComError {}
+pub use super::ComError;
 
 impl From<windows::core::Error> for ComError {
     fn from(error: windows::core::Error) -> Self {

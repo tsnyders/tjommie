@@ -3,6 +3,8 @@
 //! Each test works in a fresh folder under %TEMP%, so its Credential Manager targets live in a namespace of their own.
 //! Every target a test creates is deleted when the test ends, even when the test fails.
 
+// Windows Credential Manager itself; the Keychain's own tests are credman's and device_keys' (macOS plan M1.2, M1.3).
+#![cfg(windows)]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

@@ -183,6 +183,7 @@ mod tests {
     }
 
     /// The 8.3 spelling of an existing path, if it has one that differs from the path as given.
+    #[cfg(windows)]
     fn short_name(path: &Path) -> Option<PathBuf> {
         use windows::Win32::Storage::FileSystem::GetShortPathNameW;
         use windows::core::HSTRING;
@@ -202,6 +203,7 @@ mod tests {
     // line cmd does not read that way, so it printed the path back, garbled and with no 8.3 name made; the test took its "no 8.3
     // names here" exit on a PC whose own path has no `~` and checked nothing, and failed on a hosted runner, where the profile
     // folder's own `~` got past that exit and the garbled alias was refused.
+    #[cfg(windows)]
     #[test]
     fn an_8_3_alias_uploads_the_canonical_file() {
         let home = root();

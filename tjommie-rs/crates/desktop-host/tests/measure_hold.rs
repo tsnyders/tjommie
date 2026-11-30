@@ -9,6 +9,8 @@
 //! It writes `%TEMP%\tjommie-hold-<phase>.pid` once the state is reached, then idles for TJOMMIE_HOLD_SECONDS (default 240).
 //! Everything lives in a temp root with fixtures on loopback; no production data is touched.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // A manual tool: it may panic.
 #![allow(
     clippy::expect_used,
