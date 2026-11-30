@@ -22,9 +22,10 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The Mac's Keychain (M1.2): the generic-password store behind credman::keychain.
+# The Mac's Keychain (M1.2): the generic-password store behind credman::keychain, whose reads are wiped on drop.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
+zeroize = "1.8"
 
 [lints]
 workspace = true

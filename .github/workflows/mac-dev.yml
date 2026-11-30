@@ -46,9 +46,39 @@ jobs:
         run: cargo clippy --locked --keep-going $CRATES --all-targets -- -D warnings
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo build --locked --keep-going $CRATES
+      # The Keychain tests (credman::keychain) get an unlocked keychain of their own, first in the search list and the
+      # default, so they never touch the runner's login keychain and nothing can ask for a password (M1.0 spike S3).
+      - name: An ephemeral keychain for the Keychain tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
+          pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"
+          # No -t and no -l: it never locks by itself.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          others=()
+          while IFS= read -r line; do
+            others+=("$(sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' <<<"$line")")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$kc" "${others[@]}"
+          security default-keychain -d user -s "$kc"
+      # One crate at a time, so each crate that compiles runs its tests while another still doesn't.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: cargo test --locked --no-fail-fast $CRATES
+        run: |
+          failed=0
+          for crate in ${CRATES//-p /}; do
+            echo "::group::cargo test -p $crate"
+            cargo test --locked --no-fail-fast -p "$crate" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
         env:
-          # As on Windows CI. The pdf tests then need TJOMMIE_PDFIUM_DLL, which M1.5 sets here. M1.0 S3 found the
-          # runner's login keychain usable, so the Keychain tests (M1.2) needn't skip on it.
+          # As on Windows CI. The pdf tests then need TJOMMIE_PDFIUM_DLL, which M1.5 sets here. The Keychain tests don't
+          # skip on it: they have the keychain above, and fail rather than hang when a call waits on a dialog.
           TJOMMIE_CI_HOSTED: '1'
+      - name: Restore the login keychain
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true

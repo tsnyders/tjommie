@@ -1,39 +1,41 @@
-//! One lock around every Windows Credential Manager call Tjommie makes. While several threads or processes use
-//! Credential Manager at once, Windows can drop a credential that was just written and keep one that was just deleted
-//! (open-source-cooperative/windows-native-keyring-store issue 20; this app's own tests showed both). So every `Cred*`
-//! call of the daemon and the desktop runs inside [`locked`], and every delete is checked with [`delete_gone`].
-//! It orders Tjommie's own calls only: another program may use Credential Manager at any time.
+//! One lock around every credential-store call Tjommie makes: Windows Credential Manager, and the Mac's Keychain
+//! ([`keychain`]). While several threads or processes use Credential Manager at once, Windows can drop a credential that
+//! was just written and keep one that was just deleted (open-source-cooperative/windows-native-keyring-store issue 20;
+//! this app's own tests showed both). So every `Cred*` call of the daemon and the desktop runs inside [`locked`], and
+//! every delete is checked with [`delete_gone`]. It orders Tjommie's own calls only: another program may use the store
+//! at any time. The cross-process half is a named mutex per Windows user (`windows.rs`), or a `flock` on a per-user file
+//! in the temp folder (`unix.rs`).
 
 use std::io;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
-use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, WaitForSingleObject,
-};
-use windows::core::{HSTRING, PWSTR};
+#[cfg(target_os = "macos")]
+pub mod keychain;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use self::unix as os;
+#[cfg(windows)]
+use self::windows as os;
 
-/// How long a caller waits for another process's call before it goes on without it. A call takes milliseconds.
+/// How long a caller waits for another process's call before it goes on without it. A call takes milliseconds, unless
+/// the Mac shows a Keychain dialog (see [`keychain`]).
 const WAIT: Duration = Duration::from_secs(10);
 
-/// One mutex per Windows user, because the credential set is per user and spans that user's sessions (hence `Global\`).
-static SHARED: LazyLock<Lock> = LazyLock::new(|| match user_sid() {
-    Ok(sid) => Lock::new(Some(&format!("Global\\Tjommie-credman-{sid}")), WAIT),
+/// One lock per user, because the credential set is per user and spans that user's sessions.
+static SHARED: LazyLock<Lock> = LazyLock::new(|| match os::shared_name() {
+    Ok(name) => Lock::new(Some(&name), WAIT),
     Err(error) => {
-        warn(&format!(
-            "This Windows user's id could not be read ({error})."
-        ));
+        warn(&format!("{} ({error}).", os::NO_SHARED_NAME));
         Lock::new(None, WAIT)
     }
 });
 
-/// Runs `call` while no other Tjommie thread or process of this Windows user is inside a Credential Manager call. A
-/// lock that cannot be had never refuses the call: this process's own lock then covers it, and the log says so.
+/// Runs `call` while no other Tjommie thread or process of this user is inside a credential-store call. A lock that
+/// cannot be had never refuses the call: this process's own lock then covers it, and the log says so.
 /// Not reentrant: `call` must not call `locked` again.
 pub fn locked<T>(call: impl FnOnce() -> T) -> T {
     SHARED.with(call)
@@ -56,23 +58,21 @@ pub fn delete_gone(
 
 struct Lock {
     process: Mutex<()>,
-    /// `None` when the named mutex could not be created or opened.
-    user: Option<Handle>,
+    /// `None` when the cross-process lock could not be created or opened.
+    user: Option<os::Named>,
     wait: Duration,
 }
 
 impl Lock {
     fn new(name: Option<&str>, wait: Duration) -> Self {
-        // SAFETY: creates or opens a named mutex without taking it; `Handle` closes it.
-        let user = name.and_then(|name| {
-            match unsafe { CreateMutexW(None, false, &HSTRING::from(name)) } {
-                Ok(handle) => Some(Handle(handle)),
-                Err(error) => {
-                    warn(&format!(
-                        "The Credential Manager lock could not be opened ({error})."
-                    ));
-                    None
-                }
+        let user = name.and_then(|name| match os::Named::open(name) {
+            Ok(named) => Some(named),
+            Err(error) => {
+                warn(&format!(
+                    "The {} lock could not be opened ({error}).",
+                    os::STORE
+                ));
+                None
             }
         });
         Self {
@@ -84,98 +84,18 @@ impl Lock {
 
     fn with<T>(&self, call: impl FnOnce() -> T) -> T {
         let _process = self.process.lock().unwrap_or_else(PoisonError::into_inner);
-        let _user = self.user.as_ref().and_then(|mutex| mutex.hold(self.wait));
+        let _user = self.user.as_ref().and_then(|named| named.hold(self.wait));
         call()
     }
 }
 
 fn warn(problem: &str) {
-    let line = format!("{problem} Credential Manager calls are ordered inside this process only.");
+    let line = format!(
+        "{problem} {} calls are ordered inside this process only.",
+        os::STORE
+    );
     log::warn!("{line}");
     eprintln!("{line}");
-}
-
-/// A kernel handle, closed on drop.
-struct Handle(HANDLE);
-
-// SAFETY: a kernel handle is not tied to the thread that opened it, and the calls made with it are thread-safe.
-unsafe impl Send for Handle {}
-// SAFETY: as above.
-unsafe impl Sync for Handle {}
-
-impl Handle {
-    /// Takes the mutex. One whose owner ended without releasing it ("abandoned") is ours too.
-    fn hold(&self, wait: Duration) -> Option<Held<'_>> {
-        let millis = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
-        // SAFETY: the handle is open for as long as `self`.
-        match unsafe { WaitForSingleObject(self.0, millis) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Held(self)),
-            WAIT_TIMEOUT => {
-                warn("The Credential Manager lock was not free in time.");
-                None
-            }
-            _ => {
-                let error = io::Error::last_os_error();
-                warn(&format!(
-                    "Waiting for the Credential Manager lock failed ({error})."
-                ));
-                None
-            }
-        }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from a successful call and is closed only here.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-/// The mutex, held by this thread; released on drop, also when the call panics.
-struct Held<'a>(&'a Handle);
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        // SAFETY: this thread took the mutex in `hold`, and releases it once.
-        unsafe {
-            let _ = ReleaseMutex(self.0.0);
-        }
-    }
-}
-
-/// The SID of the user this process runs as, as text.
-fn user_sid() -> io::Result<String> {
-    let mut token = HANDLE::default();
-    // SAFETY: the process pseudo handle needs no closing; the token is closed by `Handle`.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
-    let token = Handle(token);
-    let mut needed = 0;
-    // SAFETY: with no buffer the call only says how large one must be (and fails, by design).
-    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut needed) };
-    // u64s, so that the TOKEN_USER at the start is aligned.
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
-    // SAFETY: the buffer is at least `needed` bytes.
-    unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            Some(buffer.as_mut_ptr().cast()),
-            needed,
-            &mut needed,
-        )?;
-    }
-    let mut text = PWSTR::null();
-    // SAFETY: the buffer holds a TOKEN_USER whose SID points into it; the string is freed once with LocalFree.
-    unsafe {
-        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
-        let sid = text.to_string().map_err(io::Error::other);
-        LocalFree(Some(HLOCAL(text.0.cast())));
-        sid
-    }
 }
 
 #[cfg(test)]
@@ -183,23 +103,17 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Instant;
-    use windows::Win32::System::Threading::CreateEventW;
 
-    /// A name no other test run uses.
-    fn name(label: &str) -> String {
-        format!("Local\\Tjommie-credman-test-{}-{label}", std::process::id())
-    }
-
-    fn mutex(name: &str) -> Handle {
-        // SAFETY: as in `Lock::new`.
-        Handle(unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }.expect("a mutex"))
-    }
-
-    /// Whether another thread, which stands for another process, can take the mutex right now.
+    /// Whether another thread, which stands for another process, can take the lock right now.
     fn free_for_another(name: &str) -> bool {
         std::thread::scope(|scope| {
             scope
-                .spawn(|| mutex(name).hold(Duration::ZERO).is_some())
+                .spawn(|| {
+                    os::Named::open(name)
+                        .expect("opened")
+                        .hold(Duration::ZERO)
+                        .is_some()
+                })
                 .join()
                 .expect("the other thread")
         })
@@ -207,29 +121,79 @@ mod tests {
 
     #[test]
     fn the_shared_lock_opens_for_this_user() {
-        assert!(user_sid().expect("a SID").starts_with("S-1-"));
+        assert!(os::shared_name().is_ok());
         assert_eq!(locked(|| 7), 7);
-        assert!(SHARED.user.is_some(), "the named mutex was opened");
+        assert!(SHARED.user.is_some(), "the cross-process lock was opened");
     }
 
     #[test]
     fn a_call_keeps_every_other_holder_out_until_it_ends() {
-        let name = name("held");
-        let lock = Lock::new(Some(&name), WAIT);
-        lock.with(|| assert!(!free_for_another(&name), "held during the call"));
-        assert!(free_for_another(&name), "released after it");
+        let name = os::test_name("held");
+        let lock = Lock::new(Some(name.as_str()), WAIT);
+        lock.with(|| assert!(!free_for_another(name.as_str()), "held during the call"));
+        assert!(free_for_another(name.as_str()), "released after it");
+    }
+
+    /// Two threads of this process share `lock`: the second can't enter while the first is inside its call.
+    fn one_caller_at_a_time(lock: &Lock) {
+        let (inside, is_inside) = mpsc::channel();
+        let (leave, may_leave) = mpsc::channel::<()>();
+        let (entered, has_entered) = mpsc::channel();
+        std::thread::scope(|scope| {
+            // Owned in here, so that a failed assert below drops it and the first caller ends instead of waiting.
+            let leave = leave;
+            scope.spawn(move || {
+                lock.with(|| {
+                    inside.send(()).expect("told");
+                    let _ = may_leave.recv();
+                })
+            });
+            is_inside.recv().expect("the first is inside");
+            scope.spawn(move || lock.with(|| entered.send(()).expect("told")));
+
+            assert!(
+                has_entered
+                    .recv_timeout(Duration::from_millis(300))
+                    .is_err(),
+                "the second caller got in while the first was inside"
+            );
+            leave.send(()).expect("let go");
+            has_entered
+                .recv_timeout(WAIT)
+                .expect("the second caller got in after");
+        });
+    }
+
+    #[test]
+    fn one_lock_lets_one_thread_in_at_a_time() {
+        // The process lock alone: what is left when the cross-process lock can't be had.
+        one_caller_at_a_time(&Lock::new(None, WAIT));
+        // With the cross-process lock too, which on Unix doesn't keep out a thread using the same open file.
+        let name = os::test_name("one-at-a-time");
+        one_caller_at_a_time(&Lock::new(Some(name.as_str()), WAIT));
+    }
+
+    #[test]
+    fn a_call_that_panics_leaves_the_lock_usable() {
+        let name = os::test_name("panic");
+        let lock = Lock::new(Some(name.as_str()), WAIT);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock.with(|| panic!("a call that panics"))
+        }));
+
+        assert!(panicked.is_err());
+        assert!(
+            free_for_another(name.as_str()),
+            "the cross-process lock was let go"
+        );
+        assert_eq!(lock.with(|| 7), 7, "the next call runs");
     }
 
     #[test]
     fn a_name_that_cannot_be_opened_still_runs_the_call() {
-        let name = name("squatted");
-        // An event under the mutex's name: opening it as a mutex fails, as a name another account holds would.
-        // SAFETY: creates a named event, closed by `Handle`.
-        let _squatter = Handle(
-            unsafe { CreateEventW(None, false, false, &HSTRING::from(name.as_str())) }
-                .expect("an event"),
-        );
-        let lock = Lock::new(Some(&name), WAIT);
+        let name = os::test_name("squatted");
+        let _squatter = os::squat(name.as_str());
+        let lock = Lock::new(Some(name.as_str()), WAIT);
 
         assert!(lock.user.is_none());
         assert_eq!(lock.with(|| 7), 7);
@@ -237,16 +201,16 @@ mod tests {
 
     #[test]
     fn a_wait_that_times_out_still_runs_the_call() {
-        let name = name("busy");
+        let name = os::test_name("busy");
         let (taken, is_taken) = mpsc::channel();
         let (release, may_release) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
             // Owned in here, so that a failed assert below drops it and the holder ends instead of waiting for ever.
             let release = release;
-            let name = &name;
+            let name = name.as_str();
             scope.spawn(move || {
-                let mutex = mutex(name);
-                let _held = mutex.hold(WAIT).expect("taken");
+                let named = os::Named::open(name).expect("opened");
+                let _held = named.hold(WAIT).expect("taken");
                 taken.send(()).expect("told");
                 let _ = may_release.recv();
             });
@@ -258,23 +222,6 @@ mod tests {
             assert!(started.elapsed() >= Duration::from_millis(90), "it waited");
             release.send(()).expect("let go");
         });
-    }
-
-    #[test]
-    fn a_mutex_left_by_an_ended_owner_is_taken_over() {
-        let name = name("abandoned");
-        let _keeps_it_alive = mutex(&name);
-        let owner = name.clone();
-        std::thread::spawn(move || {
-            let mutex = mutex(&owner);
-            std::mem::forget(mutex.hold(WAIT).expect("taken"));
-        })
-        .join()
-        .expect("the owner ended");
-        let lock = Lock::new(Some(&name), WAIT);
-
-        lock.with(|| assert!(!free_for_another(&name), "ours now"));
-        assert!(free_for_another(&name), "and released properly");
     }
 
     #[test]
