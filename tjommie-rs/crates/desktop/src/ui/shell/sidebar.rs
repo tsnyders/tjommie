@@ -765,13 +765,19 @@ fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: b
             .icon("plus"),
         );
     }
-    let menu = data.saved.iter().fold(menu.rule(), |menu, host| {
+    // With no PC yet the list above is empty: no rule under nothing (M1.7 review M2).
+    let menu = if data.saved.is_empty() {
+        menu
+    } else {
+        menu.rule()
+    };
+    let menu = data.saved.iter().fold(menu, |menu, host| {
         let (id, name) = (host.id.clone(), host.name.clone());
         menu.item(
             MenuItem::new(
                 format!("host.forget.{id}"),
                 format!("Forget {name}\u{2026}"),
-                move |window, cx| confirm_forget(id.clone(), name.clone(), window, cx),
+                move |window, cx| pair_pc::open_forget(id.clone(), name.clone(), window, cx),
             )
             .icon("trash-2"),
         )
@@ -785,23 +791,7 @@ fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: b
         .icon("plus"),
     )
     .rule()
-    .note(THIS_MAC)
-}
-
-/// Forget, asked first: this device stops reaching that PC and keeps no key for it.
-fn confirm_forget(id: SharedString, name: SharedString, window: &mut Window, cx: &mut App) {
-    crate::ui::primitives::dialog::open_confirm(
-        window,
-        cx,
-        format!("Forget {name}?"),
-        format!(
-            "This device stops connecting to {name} and deletes its key for it. To use it again, pair again with a new \
-             code from that PC."
-        ),
-        "Forget",
-        true,
-        move |window, cx| ShellData::command(Command::Forget(id.clone()), window, cx),
-    );
+    .note_with_id("host.this-mac", THIS_MAC)
 }
 
 fn host_trigger(
@@ -1132,26 +1122,53 @@ mod tests {
             "Forget Home PC\u{2026}"
         );
         assert_eq!(text("host.connect"), "Pair with another PC\u{2026}");
+        assert_eq!(
+            text("host.this-mac"),
+            THIS_MAC,
+            "says why there's no This Mac"
+        );
     }
 
-    /// Forget is asked first; only the confirm sends it.
+    /// M1.7 review I3: a device with its own Tjommie lists This PC and says nothing of a Mac.
+    #[gpui::test]
+    fn the_host_list_of_a_pc_has_this_pc_and_no_mac_note(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::{click, node};
+        cx.update(|cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                saved: hosts(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing::default());
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        click(cx, "sidebar.host");
+        assert!(node("host.this-pc").is_some());
+        assert!(node("host.this-mac").is_none());
+    }
+
+    /// Forget is asked first; only the confirm forgets.
     #[gpui::test]
     fn forgetting_a_pc_from_the_host_list_is_confirmed_first(cx: &mut gpui::TestAppContext) {
         use crate::ui::testing::{click, node};
-        let sent: Rc<RefCell<Vec<Command>>> = Rc::default();
+        let sent: Rc<RefCell<Vec<String>>> = Rc::default();
         let noted = sent.clone();
         cx.update(|cx| {
             cx.set_global(ShellData {
                 connection: Connection::Ready,
                 host: Some(HOME.into()),
                 saved: hosts(),
-                on_command: Some(Rc::new(move |command, _, _| {
-                    noted.borrow_mut().push(command)
-                })),
                 ..ShellData::default()
             });
             cx.set_global(pair_pc::Pairing {
                 remote_only: true,
+                forget: Some(Rc::new(move |id| {
+                    noted.borrow_mut().push(id);
+                    Box::pin(std::future::ready(Ok(())))
+                })),
                 ..pair_pc::Pairing::default()
             });
         });
@@ -1164,7 +1181,7 @@ mod tests {
         assert!(node("dialog.confirm").is_some(), "asked first");
         assert!(sent.borrow().is_empty());
         click(cx, "dialog.confirm");
-        assert_eq!(sent.borrow().as_slice(), [Command::Forget(HOME.into())]);
+        assert_eq!(sent.borrow().as_slice(), [HOME]);
     }
 
     #[test]

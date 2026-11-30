@@ -4138,6 +4138,13 @@ mod tests {
         assert_eq!(w.status(), Connection::Ready);
         assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
         assert_eq!(w.env.local_connects(), 0);
+        // M1.7 review I4: asked for this device's own Tjommie (a stale This PC, say), it has none: it stays on the PC.
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
+        assert_eq!(w.env.local_connects(), 0);
+        assert_eq!(w.pc().opens(), 1, "the PC's link was never dropped");
     }
 
     #[tokio::test]
