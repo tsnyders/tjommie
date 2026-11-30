@@ -9,7 +9,7 @@
 # the executable's mode). The bundle:
 #   Contents/Info.plist                     the identity's bundle id, product and executable; the version; macOS 15.0
 #   Contents/MacOS/<executable>             the binary
-#   Contents/Frameworks/libpdfium.dylib     the pinned pdfium (tools/fetch-pdfium.sh fetched and checked it)
+#   Contents/Frameworks/libpdfium.dylib     the pinned pdfium (tools/fetch-pdfium.sh fetched and checked it), unchanged
 #   Contents/Resources/AppIcon.icns         made here with sips and iconutil from the PNG
 #   Contents/Resources/pdfium-licenses/     pdfium's licence texts (Frameworks may hold code only, or codesign fails)
 # The names per identity are crates/desktop-host/src/identity.rs's macOS ones; scripts/workflows.test.ts compares them.
@@ -61,7 +61,8 @@ rm -rf -- "$app"
 mkdir -p -- "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/pdfium-licenses"
 
 cp -- "$binary" "$contents/MacOS/$executable"
-chmod 755 -- "$contents/MacOS/$executable"
+# No `--` here: BSD chmod takes the mode as its first operand, so a `--` after it is a file name.
+chmod 755 "$contents/MacOS/$executable"
 cp -- "$pdfium" "$contents/Frameworks/libpdfium.dylib"
 cp -- "$licenses"/* "$contents/Resources/pdfium-licenses/"
 
@@ -116,10 +117,14 @@ EOF
 plutil -lint "$contents/Info.plist"
 
 # Ad hoc: no Apple Developer ID yet (plan Decision 3), so macOS asks once per build (Open Anyway) and the Keychain asks
-# again after each new build. --deep signs the dylib in Frameworks too.
-codesign --force --deep --sign - "$app"
+# again after each new build. Not --deep: that would re-sign libpdfium.dylib, and the app loads only the dylib whose
+# SHA-256 it pins (crates/desktop-host/src/pdf.rs). The dylib keeps the ad-hoc signature it ships with, which the
+# bundle's seal records; the check below is deep.
+codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)='
+cmp -s "$pdfium" "$contents/Frameworks/libpdfium.dylib" ||
+    fail "Signing changed libpdfium.dylib, so the app's pin would refuse it."
+codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)[ =]'
 
 zip="$out/Tjommie-macos-arm64.zip"
 rm -f -- "$zip"
