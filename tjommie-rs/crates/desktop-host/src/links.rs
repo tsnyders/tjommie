@@ -159,6 +159,46 @@ fn select_in_folder(path: &str) -> Result<(), String> {
     run_open(&["-R", path])
 }
 
+/// A pane of macOS System Settings Tjommie may open (plan 0.7.L1, 0.7.N1): a fixed list, never an address from anywhere
+/// else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPane {
+    /// General, Login Items: where macOS asks to approve a login item, and where it can be turned off.
+    LoginItems,
+    /// Notifications: where macOS keeps Tjommie's permission, banner style and sound.
+    Notifications,
+}
+
+impl SettingsPane {
+    pub fn address(self) -> &'static str {
+        match self {
+            SettingsPane::LoginItems => {
+                "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+            }
+            SettingsPane::Notifications => {
+                "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+            }
+        }
+    }
+}
+
+/// Opens a pane of System Settings on a Mac. Windows has none to open.
+pub fn open_system_settings(pane: SettingsPane) -> Result<(), String> {
+    open_system_settings_with(pane, shell_open)
+}
+
+/// `open_system_settings` with the opener passed in, so a test can see what would have been opened.
+pub fn open_system_settings_with(
+    pane: SettingsPane,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        open(pane.address())
+    } else {
+        Err("System Settings is on a Mac.".into())
+    }
+}
+
 /// `notes:open`: an agent's notes.md in the default editor, and no other file.
 pub fn open_notes(agents_dir: &Path, home_folder: &Path) -> Result<(), String> {
     let file = crate::paths::notes_file(agents_dir, home_folder)
@@ -251,6 +291,35 @@ mod tests {
         assert_eq!(args, ["-R", "/tmp/a b.txt"]);
         #[cfg(target_os = "macos")]
         assert!(Path::new(OPEN).is_file(), "macOS ships {OPEN}");
+    }
+
+    /// Plan 0.7.L1 and 0.7.N1: only these two System Settings panes open, by their fixed addresses; a Windows build
+    /// opens none.
+    #[test]
+    fn only_the_two_mac_settings_panes_open() {
+        assert_eq!(
+            SettingsPane::LoginItems.address(),
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        );
+        assert_eq!(
+            SettingsPane::Notifications.address(),
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+        );
+        let opened = RefCell::new(Vec::new());
+        let result = open_system_settings_with(SettingsPane::LoginItems, |target| {
+            opened.borrow_mut().push(target.to_owned());
+            Ok(())
+        });
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                *opened.borrow(),
+                ["x-apple.systempreferences:com.apple.LoginItems-Settings.extension"]
+            );
+        } else {
+            assert!(result.is_err());
+            assert!(opened.borrow().is_empty());
+        }
     }
 
     #[test]
