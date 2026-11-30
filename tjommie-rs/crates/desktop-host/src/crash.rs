@@ -10,6 +10,11 @@
 //! its size, its PE timestamp and its PDB's name, GUID and age (the build id, from `build_id`); and a `stack:` line with the
 //! return addresses of the panic's thread, written `<exe>+0x<offset from base>` for the frames inside the running exe and
 //! as plain addresses for the rest. The offsets and the build id are all a symboliser needs (`docs/DEVELOPMENT.md`).
+//!
+//! On macOS (plan M1.3) the same entry is written: the build id is the Mach-O `LC_UUID` (what a dSYM carries), `base` is
+//! where dyld loaded the executable, the stack comes from `backtrace(3)` (`atos -o <exe> -l <base> <address>` names a
+//! frame), and `Backtrace::force_capture()` follows. Nothing restarts the app after a crash there: macOS has no
+//! `RegisterApplicationRestart`, and its crash reporter only offers to reopen it.
 
 use std::backtrace::Backtrace;
 use std::cell::Cell;
@@ -19,11 +24,11 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::System::Recovery::{
     RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart,
 };
+#[cfg(windows)]
 use windows::core::w;
 
 use crate::build_id::{self, BuildId};
@@ -82,16 +87,51 @@ fn record(path: &Path, base: Option<usize>) {
     modules.push(module);
 }
 
-/// The running exe, with the address Windows loaded it at.
+/// The running exe, with the address the OS loaded it at.
 fn record_running_exe() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    record(&exe, running_base());
+}
+
+#[cfg(windows)]
+fn running_base() -> Option<usize> {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     // SAFETY: `None` asks for the module of the file that started this process, which stays loaded for its whole life.
-    let base = unsafe { GetModuleHandleW(None) }
+    unsafe { GetModuleHandleW(None) }
         .ok()
-        .map(|module| module.0.addr());
-    record(&exe, base);
+        .map(|module| module.0.addr())
+}
+
+// dyld's own, declared here: libc marks its copy deprecated.
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn _dyld_get_image_header(image_index: u32) -> *const c_void;
+}
+
+/// Where dyld put the executable's Mach-O header, the start of its `__TEXT`: the base `atos -l` takes.
+#[cfg(target_os = "macos")]
+fn running_base() -> Option<usize> {
+    // SAFETY: image 0 is the main executable, loaded for the process's whole life; only its address is used.
+    let header = unsafe { _dyld_get_image_header(0) };
+    (!header.is_null()).then(|| header.addr())
+}
+
+/// Fills `frames` with this thread's return addresses, innermost first; how many it filled.
+#[cfg(windows)]
+fn capture(frames: &mut [*mut c_void; STACK_FRAMES]) -> usize {
+    use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+    // SAFETY: `frames` has the `STACK_FRAMES` slots the call may fill, and it returns how many it filled.
+    usize::from(unsafe { RtlCaptureStackBackTrace(0, frames, None) })
+}
+
+#[cfg(target_os = "macos")]
+fn capture(frames: &mut [*mut c_void; STACK_FRAMES]) -> usize {
+    const SLOTS: libc::c_int = STACK_FRAMES as libc::c_int;
+    // SAFETY: `frames` has the `SLOTS` slots the call may fill, and it returns how many it filled.
+    let count = unsafe { libc::backtrace(frames.as_mut_ptr(), SLOTS) };
+    usize::try_from(count).unwrap_or(0)
 }
 
 /// The `modules:` block, one line per exe.
@@ -114,11 +154,10 @@ fn modules_block(modules: &[Module]) -> String {
 /// The `stack:` line: the return addresses of this thread, the ones inside a module with a known base as `name+0xoffset`.
 fn stack_line(modules: &[Module]) -> String {
     let mut frames = [std::ptr::null_mut::<c_void>(); STACK_FRAMES];
-    // SAFETY: `frames` has the `STACK_FRAMES` slots the call may fill, and it returns how many it filled.
-    let count = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) };
+    let count = capture(&mut frames);
     let named: Vec<String> = frames
         .iter()
-        .take(usize::from(count))
+        .take(count)
         .map(|frame| {
             let address = frame.addr();
             let inside = modules.iter().find_map(|module| {
@@ -172,6 +211,7 @@ pub fn install(root: &Path) {
     }));
     // After a crash or a hang, not after a patch or a Windows Update reboot: neither is a crash (review F6).
     // SAFETY: the command line is a static NUL-terminated UTF-16 string.
+    #[cfg(windows)]
     if let Err(error) = unsafe {
         RegisterApplicationRestart(
             w!("--hidden --after-crash"),
@@ -222,8 +262,11 @@ fn entry(info: &PanicHookInfo<'_>, kind: &str, skipped: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use windows::Win32::System::Recovery::GetApplicationRestartSettings;
+    #[cfg(windows)]
     use windows::Win32::System::Threading::GetCurrentProcess;
+    #[cfg(windows)]
     use windows::core::PWSTR;
 
     #[test]
@@ -247,22 +290,8 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD_ROOT) {
             install(Path::new(&root));
             // Windows holds the restart registration; read its command line and flags back.
-            let mut line = [0u16; 64];
-            let mut len = line.len() as u32;
-            let mut flags = 0;
-            // SAFETY: `line` holds `len` UTF-16 units, the most the call writes.
-            unsafe {
-                GetApplicationRestartSettings(
-                    GetCurrentProcess(),
-                    Some(PWSTR(line.as_mut_ptr())),
-                    &mut len,
-                    Some(&mut flags),
-                )
-            }
-            .unwrap();
-            let registered = String::from_utf16_lossy(&line[..len as usize - 1]);
-            assert_eq!(registered, "--hidden --after-crash");
-            assert_eq!(flags, (RESTART_NO_PATCH | RESTART_NO_REBOOT).0);
+            #[cfg(windows)]
+            restart_is_registered();
             // A storm from one place is written once a minute (review F7).
             for _ in 0..3 {
                 assert!(catching(|| panic!("planted caught panic")).is_err());
@@ -288,9 +317,17 @@ mod tests {
             .unwrap();
         let child = String::from_utf8_lossy(&output.stderr);
         // An uncaught panic aborts: a fail-fast, STATUS_STACK_BUFFER_OVERRUN, which Windows treats as a crash.
+        #[cfg(windows)]
         assert_eq!(
             output.status.code(),
             Some(0xC000_0409_u32 as i32),
+            "child stderr: {child}"
+        );
+        // On macOS, SIGABRT, which its crash reporter records.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&output.status),
+            Some(libc::SIGABRT),
             "child stderr: {child}"
         );
         let log =
@@ -326,9 +363,9 @@ mod tests {
         names_the_build(&log);
     }
 
-    /// The crash entry's `modules:` block and `stack:` line carry what a later symbolisation needs, and they are right:
-    /// DbgHelp, given only the logged base, the exe and the PDB beside it, names this test's own frame from the logged offsets.
-    fn names_the_build(log: &str) {
+    /// The crash entry's `modules:` line and `stack:` line of the running exe: its base, its build id as the file gives
+    /// it, and the offsets of the frames inside it, checked to fall inside its image.
+    fn module_line_and_offsets(log: &str) -> (usize, build_id::BuildId, Vec<usize>) {
         let exe = std::env::current_exe().unwrap();
         let exe_name = exe.file_name().unwrap().to_string_lossy().into_owned();
         // Everything from the crash entry on (the crash is the last entry).
@@ -337,7 +374,6 @@ mod tests {
             .expect("a crash entry")
             .1;
         let id = build_id::read(&exe).expect("this test binary has a build id");
-        // The line of the running exe: its base, then the build id exactly as the file's headers give it.
         let line = crash
             .lines()
             .find(|line| line.starts_with(&format!("  {exe_name} base=0x")))
@@ -357,16 +393,11 @@ mod tests {
             "{line} vs {}",
             id.describe()
         );
-        // Only file names: no folder of this machine, the PDB's included.
-        let pdb = id.pdb.as_ref().expect("a PDB");
-        assert!(
-            !line.contains(['\\', '/']) && line.contains(&pdb.guid),
-            "{line}"
-        );
+        // Only file names: no folder of this machine.
+        assert!(!line.contains(['\\', '/']), "{line}");
         // Every entry of the log has them, the caught ones too.
         assert_eq!(log.matches("modules:\n").count(), 3, "{log}");
         assert_eq!(log.matches("\nstack: ").count(), 3, "{log}");
-
         let stack = crash
             .lines()
             .find_map(|line| line.strip_prefix("stack: "))
@@ -383,6 +414,66 @@ mod tests {
                 .all(|offset| *offset < id.size_of_image as usize),
             "{stack}"
         );
+        (base, id, offsets)
+    }
+
+    /// macOS: the Mach-O UUID names the build, and `atos`, given only the logged base and offsets, names this test's
+    /// frame. Without the developer tools (no `atos`), that last step is skipped out loud.
+    #[cfg(target_os = "macos")]
+    fn names_the_build(log: &str) {
+        let (base, id, offsets) = module_line_and_offsets(log);
+        assert!(id.uuid.is_some(), "a Mach-O has an LC_UUID: {id:?}");
+        let exe = std::env::current_exe().unwrap();
+        let mut atos = crate::spawn::command("/usr/bin/atos");
+        atos.arg("-o")
+            .arg(&exe)
+            .arg("-l")
+            .arg(format!("0x{base:x}"));
+        // A return address points after its call, so the call itself is one byte before.
+        for offset in &offsets {
+            atos.arg(format!("0x{:x}", base + offset - 1));
+        }
+        match atos.output() {
+            Ok(named) if named.status.success() => {
+                let names = String::from_utf8_lossy(&named.stdout);
+                assert!(
+                    names.contains("hook_writes_log"),
+                    "no frame of this test in {names}"
+                );
+            }
+            other => eprintln!("skipped atos (no developer tools?): {other:?}"),
+        }
+    }
+
+    /// Windows: the old check, with the restart registration read back first.
+    #[cfg(windows)]
+    fn restart_is_registered() {
+        let mut line = [0u16; 64];
+        let mut len = line.len() as u32;
+        let mut flags = 0;
+        // SAFETY: `line` holds `len` UTF-16 units, the most the call writes.
+        unsafe {
+            GetApplicationRestartSettings(
+                GetCurrentProcess(),
+                Some(PWSTR(line.as_mut_ptr())),
+                &mut len,
+                Some(&mut flags),
+            )
+        }
+        .unwrap();
+        let registered = String::from_utf16_lossy(&line[..len as usize - 1]);
+        assert_eq!(registered, "--hidden --after-crash");
+        assert_eq!(flags, (RESTART_NO_PATCH | RESTART_NO_REBOOT).0);
+    }
+
+    /// The crash entry's `modules:` block and `stack:` line carry what a later symbolisation needs, and they are right:
+    /// DbgHelp, given only the logged base, the exe and the PDB beside it, names this test's own frame from the logged offsets.
+    #[cfg(windows)]
+    fn names_the_build(log: &str) {
+        let exe = std::env::current_exe().unwrap();
+        let (base, id, offsets) = module_line_and_offsets(log);
+        let pdb = id.pdb.as_ref().expect("a PDB");
+        assert!(log.contains(&pdb.guid), "{log}");
         // A return address points after its call, so the call itself is one byte before.
         let names = symbolise(
             &exe,
@@ -392,12 +483,13 @@ mod tests {
         );
         assert!(
             names.iter().any(|name| name.contains("hook_writes_log")),
-            "no frame of this test in {names:?} (from {stack})"
+            "no frame of this test in {names:?} (from offsets {offsets:x?})"
         );
     }
 
     /// The names DbgHelp gives `addresses` in `exe` loaded at `base`, found through the PDB in the exe's folder. A handle
     /// of its own keeps this away from the one the standard library's backtraces use.
+    #[cfg(windows)]
     fn symbolise(
         exe: &Path,
         base: usize,

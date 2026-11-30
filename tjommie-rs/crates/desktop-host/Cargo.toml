@@ -84,10 +84,33 @@ libc = "0.2"
 
 # AppKit, Foundation and UserNotifications for the Mac's shell (M1.3); each task adds the classes it uses as features.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The notification center's completion handlers and its delegate's (M1.3).
+block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std"] }
+# M1.3: Reduce Motion (`NSWorkspace`, `NSAccessibility`) and the Logins window's sharing type (`NSView`, `NSWindow`).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSAccessibility",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+# M1.3: notifications, their permission, and the click that comes back.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "bitflags",
+  "block2",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback). The daemon builds

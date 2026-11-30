@@ -3,7 +3,8 @@
 //! Three layers, so the rules can be tested without a desktop:
 //! - `Delivery` decides when a notice is shown and when the daemon is told it was (`notifications.ack`);
 //! - `Notifier` skips a toast while the window is visible and focused, and says whether the OS took one;
-//! - `WinRtToasts` is the real `ToastNotificationManager` behind the `ToastBackend` trait.
+//! - `WinRtToasts` is the real `ToastNotificationManager` behind the `ToastBackend` trait; on macOS (plan M1.3)
+//!   `MacNotifications` is `UNUserNotificationCenter` behind the same trait.
 //!
 //! A routine failure stays pending in the daemon until it is acknowledged, and only an OS-backed `Show()` with
 //! notifications enabled permits that: otherwise it is shown again on the next start.
@@ -11,20 +12,29 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use protocol::wire::{Notify, PendingNotification};
+#[cfg(windows)]
 use windows::Data::Xml::Dom::XmlDocument;
+#[cfg(windows)]
 use windows::Foundation::TypedEventHandler;
+#[cfg(windows)]
 use windows::UI::Notifications::{
     NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
 };
+#[cfg(windows)]
 use windows::core::HSTRING;
 
+#[cfg(windows)]
 use super::registry::Registry;
+#[cfg(windows)]
 use crate::identity::{Identity, Kind};
+#[cfg(target_os = "macos")]
+pub use mac::MacNotifications;
 
 /// `encodeURIComponent`: everything but letters, digits and `-_.!~*'()` is percent-encoded as UTF-8.
 fn encode_uri_component(text: &str) -> String {
@@ -317,13 +327,23 @@ impl Notifications {
         }
     }
 
-    /// A live `notify` event.
+    /// A live `notify` event. Showing it blocks (macOS waits for the notification center's answers), so it runs on a
+    /// thread of its own and never on the executor that awaits this, which in the app is GPUI's UI thread.
     pub async fn deliver(&self, notice: Notify, acknowledge: Acknowledge) -> Result<(), String> {
         let notifier = Arc::clone(&self.notifier);
         self.delivery
             .deliver(
                 notice,
-                move |notice| async move { notifier.show_notice(&notice) },
+                move |notice| async move {
+                    let (shown, answer) = futures::channel::oneshot::channel();
+                    let started = std::thread::Builder::new()
+                        .name("notification".into())
+                        .spawn(move || {
+                            let _ = shown.send(notifier.show_notice(&notice));
+                        })
+                        .is_ok();
+                    started && answer.await.unwrap_or(false)
+                },
                 move |run_id| acknowledge(run_id),
             )
             .await
@@ -345,6 +365,7 @@ impl Notifications {
 }
 
 /// XML text: the five markup characters escaped, and the control characters XML 1.0 can't hold dropped.
+#[cfg(windows)]
 fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -363,6 +384,7 @@ fn xml_escape(text: &str) -> String {
 }
 
 /// The toast's content. Titles and bodies come from agents and routines, so they are escaped, never trusted as markup.
+#[cfg(windows)]
 pub fn toast_xml(toast: &Toast) -> String {
     let launch = toast
         .route
@@ -376,6 +398,7 @@ pub fn toast_xml(toast: &Toast) -> String {
     )
 }
 
+#[cfg(windows)]
 const AUMID_KEY: &str = r"Software\Classes\AppUserModelId";
 
 /// Windows shows a toast only for an app it knows by AppUserModelID, and `Setting()` fails ("Element not found") for
@@ -383,6 +406,7 @@ const AUMID_KEY: &str = r"Software\Classes\AppUserModelId";
 /// (M8). A dev or e2e build has no installer, so it registers its own id under the current user, with its own product
 /// name. The production id is never written here, so the installed Tjommie's notification settings are untouched.
 /// True when something was written.
+#[cfg(windows)]
 pub fn register_aumid(registry: &dyn Registry, identity: &Identity) -> Result<bool, String> {
     if matches!(identity.kind, Kind::Production | Kind::UpdateTest) {
         return Ok(false);
@@ -397,6 +421,7 @@ pub fn register_aumid(registry: &dyn Registry, identity: &Identity) -> Result<bo
 }
 
 /// The real toasts. A click on one sends its route to `clicks`; the app shows the window and goes there.
+#[cfg(windows)]
 pub struct WinRtToasts {
     app_id: HSTRING,
     clicks: Sender<String>,
@@ -406,8 +431,10 @@ pub struct WinRtToasts {
 }
 
 /// At most this many toasts are kept alive for clicks; older ones just stop reacting.
+#[cfg(windows)]
 const LIVE_TOASTS: usize = 32;
 
+#[cfg(windows)]
 impl WinRtToasts {
     pub fn new(app_id: &str, clicks: Sender<String>) -> WinRtToasts {
         WinRtToasts {
@@ -424,6 +451,7 @@ impl WinRtToasts {
     }
 }
 
+#[cfg(windows)]
 impl ToastBackend for WinRtToasts {
     fn show(&self, toast: &Toast) -> Result<(), ToastError> {
         let notifier = self.notifier()?;
@@ -479,6 +507,283 @@ impl ToastBackend for WinRtToasts {
         }
         kept.insert(id, notification);
         Ok(())
+    }
+}
+
+/// The request id of a macOS notification: a fresh UUID, then a space and the click's route when it has one. The route
+/// travels in the id rather than in `userInfo`, so the click handler reads it back with no dictionary to build or check.
+/// A route has no spaces (`notification_route` percent-encodes its ids, and the others are fixed).
+#[cfg(any(target_os = "macos", test))]
+fn request_id(toast: &Toast) -> String {
+    let id = uuid::Uuid::new_v4();
+    match &toast.route {
+        Some(route) => format!("{id} {route}"),
+        None => id.to_string(),
+    }
+}
+
+/// The route a clicked notification carries in its request id, if any.
+#[cfg(any(target_os = "macos", test))]
+fn route_of(request_id: &str) -> Option<&str> {
+    request_id
+        .split_once(' ')
+        .map(|(_, route)| route)
+        .filter(|route| !route.is_empty())
+}
+
+/// macOS: `UNUserNotificationCenter`. It works only inside an app bundle (the center throws for a bare executable, such
+/// as `cargo run` or a test), so outside one every notice is "notifications are off", logged, and left pending. Inside
+/// one, the app asks for permission once at start (alerts and sounds); a notice is shown only while the owner allows it.
+/// Sound is macOS's: the request carries the default sound, which plays only if the owner allows sounds for Tjommie in
+/// System Settings; the app never plays one itself. A click sends the notice's route to `clicks`, as on Windows.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ptr::NonNull;
+    use std::sync::mpsc::{Sender, SyncSender, sync_channel};
+    use std::time::Duration;
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+        UNNotification, UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+        UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+
+    use super::{Toast, ToastBackend, ToastError, request_id, route_of};
+
+    /// How long `show` waits for the notification center's answer.
+    const ANSWER: Duration = Duration::from_secs(5);
+
+    pub struct MacNotifications {
+        /// Whether this process is an app bundle's, the only place the center works.
+        bundled: bool,
+    }
+
+    impl MacNotifications {
+        /// Sets the click handler and asks for permission, inside an app bundle; outside one it only says why there
+        /// will be no notifications. Call once, at start: a click that launched the app reaches it only once the
+        /// handler is set.
+        pub fn new(clicks: Sender<String>) -> MacNotifications {
+            let bundled = in_app_bundle();
+            if !bundled {
+                log::info!("Notifications are off: Tjommie is not running from its app bundle.");
+                return MacNotifications { bundled };
+            }
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let delegate = Delegate::new(clicks);
+            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // The center holds its delegate weakly; this one lives as long as the process.
+            let _ = Retained::into_raw(delegate);
+            let asked = RcBlock::new(|granted: Bool, error: *mut NSError| {
+                // SAFETY: null, or an error the center keeps alive for this call.
+                match unsafe { error.as_ref() } {
+                    Some(error) => log::warn!(
+                        "macOS could not ask about notifications: {}",
+                        error.localizedDescription()
+                    ),
+                    None if !granted.as_bool() => {
+                        log::info!("Notifications are off in System Settings for Tjommie.");
+                    }
+                    None => {}
+                }
+            });
+            center.requestAuthorizationWithOptions_completionHandler(
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                &asked,
+            );
+            MacNotifications { bundled }
+        }
+    }
+
+    /// An app bundle's executable: the main bundle is a `.app` folder with an identifier. A bare executable's main bundle
+    /// is its folder, with none.
+    fn in_app_bundle() -> bool {
+        let bundle = NSBundle::mainBundle();
+        bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
+    }
+
+    /// Asks the center something and waits for its completion handler, which runs on a queue of the center's own.
+    fn answer<T: Send + 'static>(ask: impl FnOnce(SyncSender<T>)) -> Result<T, ToastError> {
+        let (reply, answered) = sync_channel(1);
+        ask(reply);
+        answered
+            .recv_timeout(ANSWER)
+            .map_err(|_| ToastError::Failed("macOS did not answer in time".into()))
+    }
+
+    impl ToastBackend for MacNotifications {
+        fn show(&self, toast: &Toast) -> Result<(), ToastError> {
+            // Waiting for the center's answers there would freeze the app (review M1.3 I5). `Notifications` never
+            // calls this on it; a direct `Notifier::show_plain`/`show_opening` must not either.
+            if objc2::MainThreadMarker::new().is_some() {
+                log::error!(
+                    "A notification was refused on the main thread, where waiting for macOS would freeze the app."
+                );
+                return Err(ToastError::Failed("called on the main thread".into()));
+            }
+            if !self.bundled {
+                return Err(ToastError::Disabled(
+                    "Tjommie is not running from its app bundle".into(),
+                ));
+            }
+            let center = UNUserNotificationCenter::currentNotificationCenter();
+            let status = answer(|reply| {
+                let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                    // SAFETY: the center hands a live settings object for the length of this call.
+                    let _ = reply.send(unsafe { settings.as_ref() }.authorizationStatus());
+                });
+                center.getNotificationSettingsWithCompletionHandler(&block);
+            })?;
+            if status != UNAuthorizationStatus::Authorized
+                && status != UNAuthorizationStatus::Provisional
+            {
+                return Err(ToastError::Disabled(format!("{status:?}")));
+            }
+            let content = UNMutableNotificationContent::new();
+            content.setTitle(&NSString::from_str(&toast.title));
+            content.setBody(&NSString::from_str(&toast.body));
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                &NSString::from_str(&request_id(toast)),
+                &content,
+                None,
+            );
+            let added = answer(|reply| {
+                let block = RcBlock::new(move |error: *mut NSError| {
+                    // SAFETY: null, or an error the center keeps alive for this call.
+                    let why = unsafe { error.as_ref() }
+                        .map(|error| error.localizedDescription().to_string());
+                    let _ = reply.send(why);
+                });
+                center.addNotificationRequest_withCompletionHandler(&request, Some(&block));
+            })?;
+            match added {
+                None => Ok(()),
+                Some(why) => Err(ToastError::Failed(why)),
+            }
+        }
+    }
+
+    /// The delegate's state. The center calls the delegate through `&self` on a queue of its own, possibly on several
+    /// threads at once, so the state must be `Sync`: `mpsc::Sender` is (since Rust 1.72), and this stops compiling if it
+    /// ever isn't (review M1.3 C1).
+    type Clicks = Sender<String>;
+    const _: () = {
+        const fn shared_across_threads<T: Send + Sync>() {}
+        shared_across_threads::<Clicks>();
+    };
+
+    /// The route a response carries, only when the owner clicked the notification itself: a dismissal (or any other
+    /// action) must not bring the window up (review M1.3 I4).
+    fn clicked_route(action: &NSString, request_id: &str) -> Option<String> {
+        // SAFETY: a constant string UserNotifications exports for the life of the process.
+        let default = unsafe { UNNotificationDefaultActionIdentifier };
+        if !action.isEqualToString(default) {
+            return None;
+        }
+        route_of(request_id).map(str::to_owned)
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements, and the class adds no Drop of its own.
+        #[unsafe(super(NSObject))]
+        #[name = "TjommieNotificationDelegate"]
+        #[ivars = Clicks]
+        struct Delegate;
+
+        // SAFETY: NSObjectProtocol asks nothing more of a subclass of NSObject.
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        // SAFETY: each method's selector and types are the protocol's.
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            // A click: the route, if the notice has one, goes to the app, which shows its window and goes there.
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn did_receive(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                done: &block2::DynBlock<dyn Fn()>,
+            ) {
+                // A panic must not unwind into the center; it is logged as caught instead.
+                let _ = crate::crash::catching(|| {
+                    let id = response.notification().request().identifier().to_string();
+                    if let Some(route) = clicked_route(&response.actionIdentifier(), &id) {
+                        let _ = self.ivars().send(route);
+                    }
+                });
+                done.call(());
+            }
+
+            // While Tjommie is the active app: still show it. `Notifier` skips a notice altogether while the window is
+            // visible and focused, so one that reaches the center is for a window that isn't.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                done: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                done.call((UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound,));
+            }
+        }
+    );
+
+    impl Delegate {
+        fn new(clicks: Clicks) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(clicks);
+            // SAFETY: NSObject's init, on an object just allocated.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A test binary is no app bundle: the center is never touched (it would throw), and a notice is "off", so it
+        /// stays pending and isn't acknowledged.
+        #[test]
+        fn outside_an_app_bundle_a_notice_is_off_and_nothing_crashes() {
+            // Off the main thread even under `--test-threads=1`, where `show` refuses before it looks at the bundle.
+            std::thread::spawn(|| {
+                assert!(!in_app_bundle());
+                let (clicks, received) = std::sync::mpsc::channel();
+                let notifications = MacNotifications::new(clicks);
+                let shown = notifications.show(&Toast {
+                    title: "Tjommie test".into(),
+                    body: "Never shown".into(),
+                    route: Some("/chat/?bot=test".into()),
+                });
+                assert!(matches!(shown, Err(ToastError::Disabled(_))), "{shown:?}");
+                assert!(received.try_recv().is_err());
+            })
+            .join()
+            .unwrap();
+        }
+
+        /// Review M1.3 I4: only a click on the notification itself routes; a dismissal or another action doesn't.
+        #[test]
+        fn only_a_click_on_the_notification_itself_routes() {
+            use objc2_user_notifications::UNNotificationDismissActionIdentifier;
+            let id = "00000000-0000-4000-8000-000000000000 /chat/?bot=a";
+            // SAFETY: constant strings UserNotifications exports for the life of the process.
+            let (open, dismiss) = unsafe {
+                (
+                    UNNotificationDefaultActionIdentifier,
+                    UNNotificationDismissActionIdentifier,
+                )
+            };
+            assert_eq!(clicked_route(open, id).as_deref(), Some("/chat/?bot=a"));
+            assert_eq!(clicked_route(dismiss, id), None);
+            assert_eq!(clicked_route(&NSString::from_str("reply"), id), None);
+        }
     }
 }
 
@@ -829,6 +1134,7 @@ mod tests {
         assert_eq!(acked.load(Ordering::SeqCst), 4);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_toast_escapes_what_agents_and_routines_write() {
         let toast = Toast {
@@ -859,6 +1165,83 @@ mod tests {
         assert!(plain.starts_with("<toast><visual>"));
     }
 
+    /// Review M1.3 I5: a backend that blocks (macOS waits on the notification center) doesn't hold the executor that
+    /// delivers. On one thread, the release the backend waits for is sent by other work on the same executor; shown inline,
+    /// the backend would wait out its time and the release would come too late.
+    #[test]
+    fn a_blocking_backend_does_not_hold_the_delivering_executor() {
+        struct Waits {
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+            released: std::sync::atomic::AtomicBool,
+        }
+        impl ToastBackend for Waits {
+            fn show(&self, _: &Toast) -> Result<(), ToastError> {
+                let wait = std::time::Duration::from_secs(3);
+                let released = self.release.lock().unwrap().recv_timeout(wait).is_ok();
+                self.released.store(released, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        struct Away;
+        impl WindowState for Away {
+            fn visible_and_focused(&self) -> bool {
+                false
+            }
+        }
+        let (release, waiting) = std::sync::mpsc::channel();
+        let backend = Arc::new(Waits {
+            release: Mutex::new(waiting),
+            released: std::sync::atomic::AtomicBool::new(false),
+        });
+        let notifications =
+            Notifications::new(Arc::new(Notifier::new(backend.clone(), Arc::new(Away))));
+        let acknowledge: Acknowledge = Arc::new(|_| async { Ok(()) }.boxed());
+        let done = Notify::Done {
+            bot_id: "bot".into(),
+            title: "Done".into(),
+            body: "Finished".into(),
+            room_id: None,
+        };
+        futures::executor::block_on(async {
+            let (delivered, ()) = futures::join!(notifications.deliver(done, acknowledge), async {
+                release.send(()).unwrap();
+            });
+            delivered.unwrap();
+        });
+        assert!(
+            backend.released.load(Ordering::SeqCst),
+            "the backend held the executor"
+        );
+    }
+
+    // macOS carries a click's route in the notification's request id.
+    #[test]
+    fn a_request_id_carries_the_route_back_to_the_click() {
+        let routed = Toast {
+            title: "t".into(),
+            body: "b".into(),
+            route: Some("/room/?id=a%20b".into()),
+        };
+        let id = request_id(&routed);
+        assert_eq!(route_of(&id), Some("/room/?id=a%20b"));
+        assert_ne!(
+            request_id(&routed),
+            id,
+            "each notification is a new request"
+        );
+        let plain = Toast {
+            route: None,
+            ..routed
+        };
+        assert_eq!(route_of(&request_id(&plain)), None);
+        let opening = request_id(&Toast {
+            route: Some("/".into()),
+            ..plain
+        });
+        assert_eq!(route_of(&opening), Some("/"));
+    }
+
+    #[cfg(windows)]
     fn identity(kind: Kind, app_id: &'static str) -> Identity {
         Identity {
             kind,
@@ -868,6 +1251,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_a_build_without_an_installer_registers_its_own_id() {
         let registry = super::super::registry::Fake::default();
@@ -903,6 +1287,7 @@ mod tests {
 
     // Windows has no setting to read for an id it has never shown a toast for. That is why `show` asks again after
     // showing, and why a notice for an unregistered id is never acknowledged.
+    #[cfg(windows)]
     #[test]
     fn an_id_windows_has_not_met_has_no_notification_setting() {
         let (clicks, _received) = std::sync::mpsc::channel();
@@ -929,6 +1314,7 @@ mod tests {
     // Shows one real toast ("Tjommie RS notify test") under its own test id, which this test registers and removes.
     // Run by hand: cargo test -p desktop-host --locked real_toast -- --ignored. Not in the normal run: it appears on
     // the screen, and leaves the notification platform's own record of the id (a few bytes under HKCU).
+    #[cfg(windows)]
     #[test]
     #[ignore = "shows a real toast"]
     fn real_toast_is_shown_and_clicked_under_its_own_test_id() {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, Tjommie's notifications come through Notification Center, and a click opens the chat or room they are about. Whether they make a sound is up to Tjommie's notification settings in System Settings.
+
 ## 0.6.0 — 2026-11-26
 
 - Tjommie is now a native Windows app, written in Rust, and a much smaller download. Your agents, chats, settings and logins carry over.

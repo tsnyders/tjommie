@@ -2,15 +2,19 @@
 //! doesn't expose the setting (spike limit 18). It is read at start and again on every WM_SETTINGCHANGE, which Windows
 //! broadcasts to every top-level window when a setting changes; message-only windows don't get broadcasts, so the
 //! watcher is a hidden top-level window on a thread of its own. Read only: nothing here changes the setting.
+//!
+//! On macOS (plan M1.3) the setting is Reduce Motion (System Settings, Accessibility, Display), read once at start; the app
+//! follows a change from its next start. Following it live (`NSWorkspace`'s accessibility-options notification) is M2.S1.
 
-use std::cell::RefCell;
 use std::io;
-use std::sync::OnceLock;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
+#[cfg(windows)]
+use std::{cell::RefCell, sync::OnceLock, sync::mpsc, thread::JoinHandle};
 
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG,
     PostMessageW, PostQuitMessage, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
@@ -18,9 +22,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_SETTINGCHANGE, WNDCLASSW,
     WS_OVERLAPPED,
 };
+#[cfg(windows)]
 use windows::core::{BOOL, w};
 
+/// Whether macOS animates: Reduce Motion is off.
+#[cfg(target_os = "macos")]
+pub fn animations_on() -> bool {
+    !objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// macOS: never built. The setting is read once at start until M2.S1 follows it live.
+#[cfg(not(windows))]
+pub struct Watcher {
+    _never: (),
+}
+
+/// macOS: Reduce Motion isn't followed live yet (M2.S1), so there is no watcher; the caller keeps the value read at start
+/// and says so.
+#[cfg(not(windows))]
+pub fn watch(read: fn() -> bool, changed: impl Fn(bool) + Send + 'static) -> io::Result<Watcher> {
+    let _ = (read, changed);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Reduce Motion is read when Tjommie starts; following it live comes later",
+    ))
+}
+
 /// Whether Windows animates: Animation effects is on. A failed read counts as on.
+#[cfg(windows)]
 pub fn animations_on() -> bool {
     let mut on = BOOL(1);
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL through the pointer.
@@ -35,12 +64,14 @@ pub fn animations_on() -> bool {
     read.is_err() || on.as_bool()
 }
 
+#[cfg(windows)]
 thread_local! {
     /// The watcher thread's check, run on each WM_SETTINGCHANGE.
     static ON_SETTING_CHANGE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 /// The hidden window that hears setting changes; dropping it closes the window and ends its thread.
+#[cfg(windows)]
 pub struct Watcher {
     /// The window, as an integer: a window handle may cross threads, the type may not.
     window: isize,
@@ -49,6 +80,7 @@ pub struct Watcher {
 
 /// Calls `changed` with `read()`'s new value whenever it differs after a WM_SETTINGCHANGE. `read` is `animations_on`,
 /// or a test's stand-in. `changed` runs on the watcher's thread.
+#[cfg(windows)]
 pub fn watch(read: fn() -> bool, changed: impl Fn(bool) + Send + 'static) -> io::Result<Watcher> {
     let (ready, opened) = mpsc::channel();
     let thread = std::thread::Builder::new()
@@ -80,6 +112,7 @@ pub fn watch(read: fn() -> bool, changed: impl Fn(bool) + Send + 'static) -> io:
     })
 }
 
+#[cfg(windows)]
 impl Watcher {
     /// What Windows does when the setting changes: a WM_SETTINGCHANGE naming Animation effects, answered before this
     /// returns. For tests, with a stand-in `read`.
@@ -100,6 +133,7 @@ impl Watcher {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Watcher {
     fn drop(&mut self) {
         // SAFETY: as above; WM_CLOSE destroys the window, which ends the loop.
@@ -111,6 +145,7 @@ impl Drop for Watcher {
     }
 }
 
+#[cfg(windows)]
 fn open_window() -> windows::core::Result<HWND> {
     static CLASS: OnceLock<bool> = OnceLock::new();
     // SAFETY: the module handle of this exe, and a class whose procedure is below.
@@ -145,6 +180,7 @@ fn open_window() -> windows::core::Result<HWND> {
     }
 }
 
+#[cfg(windows)]
 extern "system" fn procedure(
     window: HWND,
     message: u32,
@@ -181,18 +217,22 @@ extern "system" fn procedure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     /// The test's stand-in for the setting: the real one is never changed.
-    static ANIMATIONS: AtomicBool = AtomicBool::new(true);
+    #[cfg(windows)]
+    static ANIMATIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+    #[cfg(windows)]
     fn stand_in() -> bool {
-        ANIMATIONS.load(Ordering::SeqCst)
+        ANIMATIONS.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    #[cfg(windows)]
     #[test]
     fn hears_each_change_of_the_setting() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
         ANIMATIONS.store(true, Ordering::SeqCst);
         let (told, heard) = mpsc::channel();
         let watcher = watch(stand_in, move |on| {
@@ -210,6 +250,14 @@ mod tests {
         watcher.announce();
         assert_eq!(wait(), Ok(true), "turned on again");
         drop(watcher);
+    }
+
+    /// macOS: no live watcher yet, and the caller is told so rather than handed one that never fires.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_has_no_live_watcher_yet() {
+        let error = watch(|| true, |_| {}).err().map(|error| error.kind());
+        assert_eq!(error, Some(io::ErrorKind::Unsupported));
     }
 
     #[test]
