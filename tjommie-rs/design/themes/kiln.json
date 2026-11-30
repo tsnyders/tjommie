@@ -428,6 +428,128 @@
         "letterSpacingEm": -0.01,
         "widthPercent": 100
       }
+    },
+    "mac": {
+      "displayL": {
+        "font": "display",
+        "weight": 800,
+        "size": 30,
+        "lineHeight": 30,
+        "letterSpacingEm": -0.02,
+        "widthPercent": 125
+      },
+      "displayM": {
+        "font": "display",
+        "weight": 800,
+        "size": 22,
+        "lineHeight": 22,
+        "letterSpacingEm": -0.02,
+        "widthPercent": 125
+      },
+      "displayS": {
+        "font": "display",
+        "weight": 800,
+        "size": 16,
+        "lineHeight": 18,
+        "letterSpacingEm": -0.02,
+        "widthPercent": 125
+      },
+      "wordmark": {
+        "font": "display",
+        "weight": 800,
+        "size": 22,
+        "lineHeight": 24,
+        "letterSpacingEm": -0.02,
+        "widthPercent": 125
+      },
+      "body": {
+        "font": "text",
+        "weight": 400,
+        "size": 14,
+        "lineHeight": 21,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "bodyStrong": {
+        "font": "text",
+        "weight": 600,
+        "size": 14,
+        "lineHeight": 21,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "ui": {
+        "font": "text",
+        "weight": 400,
+        "size": 13,
+        "lineHeight": 18,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "uiStrong": {
+        "font": "text",
+        "weight": 600,
+        "size": 13,
+        "lineHeight": 18,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "nav": {
+        "font": "text",
+        "weight": 500,
+        "size": 13.5,
+        "lineHeight": 18,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "button": {
+        "font": "text",
+        "weight": 500,
+        "size": 13,
+        "lineHeight": 16,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "small": {
+        "font": "text",
+        "weight": 400,
+        "size": 12.5,
+        "lineHeight": 18,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "label": {
+        "font": "mono",
+        "weight": 500,
+        "size": 11.5,
+        "lineHeight": 16,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "meta": {
+        "font": "mono",
+        "weight": 400,
+        "size": 11.5,
+        "lineHeight": 16,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "code": {
+        "font": "mono",
+        "weight": 400,
+        "size": 13,
+        "lineHeight": 20,
+        "letterSpacingEm": 0,
+        "widthPercent": 100
+      },
+      "figure": {
+        "font": "mono",
+        "weight": 400,
+        "size": 26,
+        "lineHeight": 26,
+        "letterSpacingEm": -0.01,
+        "widthPercent": 100
+      }
     }
   },
   "space": {

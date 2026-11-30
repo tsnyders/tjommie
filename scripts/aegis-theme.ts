@@ -48,6 +48,37 @@ const fail = (path: string, why: string): never => { throw new Error(`${path}: $
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const camel = (key: string) => key.replace(/-(\w)/g, (_, letter: string) => letter.toUpperCase());
 
+// The macOS point scale (M2.M1, plan 0.7.P1): the same roles and shape as type.desktop, folded verbatim into BOTH
+// themes so Chrome::Mac can read it. Its body is 14/21 here; style.rs swaps the line height to 22/20 by density.
+const MAC_TYPE_SCALE: unknown = JSON.parse(readFileSync(new URL("../design/macos/aegis/mac-type-scale.json", import.meta.url), "utf8"));
+const TEXT_FIELDS = ["font", "weight", "size", "lineHeight", "letterSpacingEm", "widthPercent"] as const;
+
+// type.mac must stay in lockstep with type.desktop (theme lockstep, plan §2 rule 4): the same roles, each with the
+// same six fields. Emit its values verbatim; a role or field drift would break theme.rs's TypeScale.
+function macTypeScale(tokens: unknown, desktop: Record<string, unknown>): Json {
+  const source = isObject(tokens) ? tokens.type : undefined;
+  const mac = isObject(source) ? source.mac : undefined;
+  if (!isObject(mac)) return fail("mac-type-scale.json", "expected a type.mac object");
+  const roles = Object.keys(desktop);
+  for (const role of Object.keys(mac)) {
+    if (!roles.includes(role)) fail(`type.mac.${role}`, "is not a role type.desktop has");
+    const style = mac[role];
+    if (!isObject(style)) return fail(`type.mac.${role}`, "expected a type style");
+    const fields = Object.keys(style);
+    if (fields.length !== TEXT_FIELDS.length || TEXT_FIELDS.some((field) => !(field in style))) {
+      fail(`type.mac.${role}`, `expected exactly ${TEXT_FIELDS.join(", ")}`);
+    }
+    if (typeof style.font !== "string") fail(`type.mac.${role}.font`, "expected a font role");
+    for (const field of TEXT_FIELDS.slice(1)) {
+      if (typeof style[field] !== "number" || !Number.isFinite(style[field] as number)) {
+        fail(`type.mac.${role}.${field}`, "expected a number");
+      }
+    }
+  }
+  for (const role of roles) if (!(role in mac)) fail(`type.mac.${role}`, "missing role");
+  return structuredClone(mac as Json);
+}
+
 function num(path: string, value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fail(path, `expected a number, got ${JSON.stringify(value)}`);
 }
@@ -152,8 +183,12 @@ function colours(path: string, shape: Json, kiln: unknown, solid: boolean): Json
 }
 
 /** Aegis, with the roles only Kiln draws with passed through from its own; and Kiln, Aegis in Kiln's colours. */
-export function themes(aegisTokens: unknown, kilnTokens: unknown): { aegis: JsonObject; kiln: JsonObject } {
+export function themes(aegisTokens: unknown, kilnTokens: unknown, macTokens: unknown = MAC_TYPE_SCALE): { aegis: JsonObject; kiln: JsonObject } {
   const aegis = aegisTheme(aegisTokens).theme;
+  // Fold type.mac into Aegis first: Kiln is cloned from it below, so both themes carry the same Mac scale.
+  const type = isObject(aegis.type) ? aegis.type : fail("aegis.json", "no type object");
+  const desktop = isObject(type.desktop) ? type.desktop : fail("aegis.json", "no type.desktop");
+  type.mac = macTypeScale(macTokens, desktop);
   for (const mode of MODES) {
     for (const [name, from] of Object.entries(AEGIS_GLASS)) set(aegis, `color.${mode}.glass.${name}`, role(aegis, mode, from));
     for (const name of SOLID_ROLES) set(aegis, `reduceTransparency.${mode}.${name}`, role(aegis, mode, name));
@@ -165,8 +200,8 @@ export function themes(aegisTokens: unknown, kilnTokens: unknown): { aegis: Json
   return { aegis, kiln };
 }
 
-export function themeTexts(aegisTokens: unknown, kilnTokens: unknown): { aegis: string; kiln: string } {
-  const { aegis, kiln } = themes(aegisTokens, kilnTokens);
+export function themeTexts(aegisTokens: unknown, kilnTokens: unknown, macTokens: unknown = MAC_TYPE_SCALE): { aegis: string; kiln: string } {
+  const { aegis, kiln } = themes(aegisTokens, kilnTokens, macTokens);
   return { aegis: `${JSON.stringify(aegis, null, 2)}\n`, kiln: `${JSON.stringify(kiln, null, 2)}\n` };
 }
 

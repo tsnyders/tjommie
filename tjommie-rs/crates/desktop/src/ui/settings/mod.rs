@@ -110,6 +110,7 @@ fn nav(chosen: Section, window: &mut Window, cx: &mut App) -> AnyElement {
         .clone();
     let theme = theme(cx);
     let colors = palette(cx);
+    let chrome = crate::ui::shell::Chrome::of(cx);
     div()
         .w(r(220.))
         .flex_none()
@@ -121,14 +122,21 @@ fn nav(chosen: Section, window: &mut Window, cx: &mut App) -> AnyElement {
         .border_r_1()
         .border_color(hsla(colors.line.base))
         .child(
-            div()
-                .semantic("settings.title", Role::Heading)
-                .aria_label("Settings")
-                .px(r(theme.space.s12))
+            // plan 0.7.K0.4: the Settings wordmark is plain text above the nav links, so on a Mac its header
+            // band is the window-move handle for every section; the links below and the content beside it stay
+            // outside it. The heading keeps its own `semantic` id as a child (it sets its own debug selector),
+            // and the gap to the links is this div's margin, outside the handle's bounds, so no link touches it.
+            crate::ui::shell::drags_the_window(div(), chrome, "settings.drag")
                 .mb(r(theme.space.s16))
-                .type_style(&theme.typography.desktop.display_s)
-                .text_color(hsla(colors.text.primary))
-                .child("Settings"),
+                .child(
+                    div()
+                        .semantic("settings.title", Role::Heading)
+                        .aria_label("Settings")
+                        .px(r(theme.space.s12))
+                        .type_style(&theme.typography.desktop.display_s)
+                        .text_color(hsla(colors.text.primary))
+                        .child("Settings"),
+                ),
         )
         .child(arrows(
             div()

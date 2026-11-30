@@ -300,6 +300,7 @@ impl RoomScreen {
         });
         let theme = theme(cx);
         let colors = palette(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let mark = div()
             .size(r(24.))
             .flex_none()
@@ -332,7 +333,16 @@ impl RoomScreen {
             .gap(r(theme.space.s8))
             .px(r(theme.space.s16))
             .child(div().w(r(80.)).flex_none())
-            .child(div().flex_1().min_w_0().flex().justify_center().child(chip))
+            // plan 0.7.K0.4: the centred room chip is plain text, so on a Mac the empty middle of the header
+            // moves the window; the members-panel button and More menu are flex siblings, outside the handle.
+            .child(
+                crate::ui::shell::drags_the_window(div(), chrome, "room.drag")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .child(chip),
+            )
             .child(
                 div()
                     .w(r(80.))

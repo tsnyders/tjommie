@@ -12,9 +12,9 @@ mod sidebar;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AbsoluteLength, AnyElement, AnyView, App, Context, DefiniteLength, FocusHandle, Global,
-    InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
-    point, px, svg,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, Rgba,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea,
+    div, point, px, svg,
 };
 
 use self::data::ShellData;
@@ -23,7 +23,7 @@ use crate::guard::guarded;
 use crate::keymap::{Dismiss, ZoomIn, ZoomOut, ZoomReset};
 use crate::model::panel_layout::is_overlay;
 use crate::semantic::SemanticExt as _;
-use crate::theme::Theme;
+use crate::theme::{Palette, Theme};
 use crate::ui::style::{hsla, r, shadows};
 use crate::zoom::Zoom;
 
@@ -36,6 +36,94 @@ pub const NARROW: f32 = 640.;
 pub fn narrow(window: &Window) -> bool {
     let zoom = f32::from(window.rem_size()) / 16.;
     f32::from(window.viewport_size().width) / zoom.max(0.1) < NARROW
+}
+
+/// plan 0.7.K0.5: what a press on a Mac drag handle does. macOS hides the title bar in full-screen, so a press there
+/// must neither move nor zoom the window; otherwise a double-click zooms (or minimizes, as System Settings says) and a
+/// single press starts a move. A pure function, so the full-screen decision is unit-testable on every CI OS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragAction {
+    Nothing,
+    Move,
+    Zoom,
+}
+
+fn drag_action(fullscreen: bool, click_count: usize) -> DragAction {
+    if fullscreen {
+        return DragAction::Nothing;
+    }
+    if click_count == 2 {
+        DragAction::Zoom
+    } else {
+        DragAction::Move
+    }
+}
+
+/// The Mac's narrow rail width in points: 88 to clear the traffic lights, 56 in full-screen where macOS hides them
+/// (plan 0.7.K0.5). Points, not rems: the lights don't follow the zoom.
+fn mac_rail(fullscreen: bool) -> f32 {
+    if fullscreen {
+        56.
+    } else {
+        MAC_RAIL
+    }
+}
+
+/// plan 0.7.K0.2: the shell's outer frame fill. An inactive window uses `glass.frame_inactive`, which wins over an
+/// agent needing you; an active window warms the frame with `glass.frame_need` while any agent waits on the person;
+/// otherwise the theme's ordinary frame. `style.rs` already swaps the two frame fields for solid fills under Reduce
+/// transparency, so this reads the fills as shown. Aegis passes its own colours through (frame_need == frame_inactive
+/// == surface.frame), so it looks exactly as in 0.7.0.
+fn frame_fill(palette: &Palette, needs_you: bool, active: bool) -> Rgba {
+    if !active {
+        palette.glass.frame_inactive
+    } else if needs_you {
+        palette.glass.frame_need
+    } else {
+        palette.surface.frame
+    }
+}
+
+/// plan 0.7.K0.2: a panel's top/inner lit border. Aegis's `glass.edge` is fully transparent, so where its alpha is 0
+/// the main pane keeps exactly today's `overlay.highlight` border colour; Kiln's lit edge is drawn only when it has
+/// alpha. That alpha test is the least invasive way to keep Aegis byte-identical (plan 0.7.K0.2's chosen approach).
+fn edge_color(palette: &Palette) -> Rgba {
+    if palette.glass.edge.a > 0. {
+        palette.glass.edge
+    } else {
+        palette.overlay.highlight
+    }
+}
+
+/// plan 0.7.K0.2: what the shell and sidebar painted this frame, so the glass view tests can assert which Glass role
+/// each surface used. A colour has no place in the semantic tree, so test builds record the decisions here; a release
+/// build records nothing.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GlassPaint {
+    pub frame: Rgba,
+    pub edge: Rgba,
+    pub selection: Rgba,
+}
+
+#[cfg(test)]
+thread_local! {
+    static GLASS_PAINT: std::cell::Cell<GlassPaint> =
+        std::cell::Cell::new(GlassPaint::default());
+}
+
+#[cfg(test)]
+pub(crate) fn paint_glass(update: impl FnOnce(&mut GlassPaint)) {
+    GLASS_PAINT.with(|cell| {
+        let mut paint = cell.get();
+        update(&mut paint);
+        cell.set(paint);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn glass_paint() -> GlassPaint {
+    GLASS_PAINT.with(|cell| cell.get())
 }
 
 /// The window's frame around the sidebar and the panes, by platform (macOS plan M2.M2, from the owner's first launch on
@@ -76,7 +164,8 @@ const MAC_RAIL: f32 = 88.;
 /// pressing it moves the window (AppKit follows the mouse until it's released), and a double-click does what System
 /// Settings says for a title bar (zoom or minimize). Only for an area with no button in it: the move takes the mouse's
 /// release, so a button there would lose its click (M2.M2 review I1). On Windows it does nothing: the caption bar's drag
-/// strip moves the window. `name` finds it in a test.
+/// strip moves the window. In full-screen it does nothing either, as macOS hides the title bar (plan 0.7.K0.5).
+/// `name` finds it in a test.
 pub(crate) fn drags_the_window<E: InteractiveElement>(element: E, chrome: Chrome, name: &str) -> E {
     if chrome != Chrome::Mac {
         return element;
@@ -86,10 +175,11 @@ pub(crate) fn drags_the_window<E: InteractiveElement>(element: E, chrome: Chrome
         .debug_selector(move || name)
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             guarded("move the window", || {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
+                // plan 0.7.K0.5: in full-screen macOS hides the title bar, so a press here must not move/zoom it.
+                match drag_action(window.is_fullscreen(), event.click_count) {
+                    DragAction::Nothing => {}
+                    DragAction::Zoom => window.titlebar_double_click(),
+                    DragAction::Move => window.start_window_move(),
                 }
             });
         })
@@ -152,27 +242,30 @@ impl Chrome {
         }
     }
 
-    /// Above the wordmark: on a Mac, room for the traffic lights' row and a gap under it.
-    fn sidebar_top(self, theme: &Theme) -> DefiniteLength {
+    /// Above the wordmark: on a Mac, room for the traffic lights' row and a gap under it. In full-screen macOS hides the
+    /// lights, so the clearance collapses; Windows ignores `fullscreen` (plan 0.7.K0.5).
+    fn sidebar_top(self, theme: &Theme, fullscreen: bool) -> DefiniteLength {
         match self {
             Chrome::Windows => r(theme.space.s24).into(),
-            Chrome::Mac => px(64.).into(),
+            Chrome::Mac => px(if fullscreen { 16. } else { 64. }).into(),
         }
     }
 
-    /// The compact rail's width: on a Mac wide enough for the traffic lights ([`MAC_RAIL`]).
-    fn rail(self, theme: &Theme) -> DefiniteLength {
+    /// The compact rail's width: on a Mac wide enough for the traffic lights ([`mac_rail`]); Windows ignores
+    /// `fullscreen` (plan 0.7.K0.5).
+    fn rail(self, theme: &Theme, fullscreen: bool) -> DefiniteLength {
         match self {
             Chrome::Windows => r(theme.space.s56).into(),
-            Chrome::Mac => px(MAC_RAIL).into(),
+            Chrome::Mac => px(mac_rail(fullscreen)).into(),
         }
     }
 
-    /// Above the rail's first link: under the caption bar, or under the traffic lights on a Mac.
-    fn rail_top(self, theme: &Theme) -> DefiniteLength {
+    /// Above the rail's first link: under the caption bar, or under the traffic lights on a Mac. In full-screen the
+    /// lights are hidden, so the clearance collapses; Windows ignores `fullscreen` (plan 0.7.K0.5).
+    fn rail_top(self, theme: &Theme, fullscreen: bool) -> DefiniteLength {
         match self {
             Chrome::Windows => r(theme.size.titlebar_height + theme.space.s8).into(),
-            Chrome::Mac => px(52.).into(),
+            Chrome::Mac => px(if fullscreen { 16. } else { 52. }).into(),
         }
     }
 }
@@ -184,9 +277,12 @@ pub fn room(window: &Window, cx: &App) -> f32 {
     let chrome = Chrome::of(cx);
     let zoom = f32::from(window.rem_size()) / 16.;
     let viewport = f32::from(window.viewport_size().width) / zoom.max(0.1);
+    // plan 0.7.K0.5: a full-screen Mac hides the traffic lights, so its narrow rail narrows to 56 pt. Windows keeps
+    // its own width whatever `fullscreen` says.
+    let fullscreen = window.is_fullscreen();
     let (beside, inset) = match (narrow(window), chrome) {
         (true, Chrome::Windows) => (theme.space.s56, theme.space.s12),
-        (true, Chrome::Mac) => (MAC_RAIL / zoom.max(0.1), 6. / zoom.max(0.1)),
+        (true, Chrome::Mac) => (mac_rail(fullscreen) / zoom.max(0.1), 6. / zoom.max(0.1)),
         (false, Chrome::Windows) => (theme.size.sidebar, theme.space.s12),
         (false, Chrome::Mac) => (chrome.sidebar(theme), 6. / zoom.max(0.1)),
     };
@@ -345,6 +441,19 @@ impl Render for Shell {
         let chrome = Chrome::of(cx);
         let theme = cx.global::<Theme>();
         let colors = &theme.color.light;
+        // plan 0.7.K0.2: `colors` is `style::palette(cx)`. Reuse the sidebar's own "needs you" rule, and read the
+        // window's active state, to pick the frame's Glass role; the lit edge is chosen the same way. Read every frame,
+        // so leaving full-screen or refocusing restores at once (plan 0.7.K0.5).
+        let fullscreen = window.is_fullscreen();
+        let active = window.is_window_active();
+        let needs_you = sidebar::any_needs_you(&data.recents);
+        let frame = frame_fill(colors, needs_you, active);
+        let edge = edge_color(colors);
+        #[cfg(test)]
+        paint_glass(|paint| {
+            paint.frame = frame;
+            paint.edge = edge;
+        });
         div()
             .semantic("root", Role::Group)
             .track_focus(&self.focus)
@@ -369,7 +478,7 @@ impl Render for Shell {
             .size_full()
             .relative()
             .flex()
-            .bg(hsla(colors.surface.frame))
+            .bg(hsla(frame))
             .child(sidebar)
             .child(
                 div()
@@ -393,7 +502,7 @@ impl Render for Shell {
                             .bg(hsla(colors.surface.panel))
                             .rounded(chrome.radius(theme))
                             .border_t_1()
-                            .border_color(hsla(colors.overlay.highlight))
+                            .border_color(hsla(edge))
                             .shadow(shadows(&theme.shadow.light.glass))
                             .child(shown)
                             .children(status),

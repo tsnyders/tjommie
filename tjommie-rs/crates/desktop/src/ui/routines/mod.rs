@@ -101,6 +101,7 @@ pub fn screen(window: &mut Window, cx: &mut App) -> AnyElement {
     let scroll = scroll_handle("routines.scroll", window, cx);
     let theme = theme(cx);
     let colors = palette(cx);
+    let chrome = crate::ui::shell::Chrome::of(cx);
     let summary = match count {
         1 => "1 routine".to_owned(),
         _ => format!("{count} routines"),
@@ -122,7 +123,9 @@ pub fn screen(window: &mut Window, cx: &mut App) -> AnyElement {
         .pt(r(theme.space.s32))
         .px(r(theme.space.s32))
         .child(
-            div()
+            // plan 0.7.K0.4: the Routines title and summary are plain text with no control beside them, so on a
+            // Mac the whole header band moves the window.
+            crate::ui::shell::drags_the_window(div(), chrome, "routines.drag")
                 .child(
                     div()
                         .semantic("screen.routines", Role::Heading)

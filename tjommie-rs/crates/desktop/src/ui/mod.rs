@@ -18,6 +18,8 @@ pub mod store;
 pub mod style;
 #[cfg(test)]
 pub mod testing;
+#[cfg(test)]
+mod drag_tests;
 pub mod vault_entry;
 
 /// This PC's file or folder picker. In a test-driver build, the test's answer when it gave one (`AnswerPathPrompt`):

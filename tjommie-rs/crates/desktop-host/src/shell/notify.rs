@@ -2,7 +2,8 @@
 //!
 //! Three layers, so the rules can be tested without a desktop:
 //! - `Delivery` decides when a notice is shown and when the daemon is told it was (`notifications.ack`);
-//! - `Notifier` skips a toast while the window is visible and focused, and says whether the OS took one;
+//! - `Notifier` skips a toast while the window is visible and focused, and says whether the OS took one; on a Mac it
+//!   also applies live device notification prefs (plan 0.7.N1), so a locally muted routine failure is never acked;
 //! - `WinRtToasts` is the real `ToastNotificationManager` behind the `ToastBackend` trait; on macOS (plan M1.3)
 //!   `MacNotifications` is `UNUserNotificationCenter` behind the same trait.
 //!
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::device_settings::NotificationPrefs;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use protocol::wire::{Notify, PendingNotification};
 #[cfg(windows)]
@@ -35,6 +37,31 @@ use super::registry::Registry;
 use crate::identity::{Identity, Kind};
 #[cfg(target_os = "macos")]
 pub use mac::MacNotifications;
+
+/// macOS's answer to "may Tjommie show notifications?", for Settings → Notifications (plan 0.7.N1). `NotBundled`
+/// covers every OS with no `UNUserNotificationCenter` and any process that is not an app bundle (a test binary or
+/// `cargo run`), where the center has no settings to report. `Provisional` and `Ephemeral` read as `Authorized`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authorization {
+    Authorized,
+    Denied,
+    NotDetermined,
+    NotBundled,
+}
+
+/// Reads this build's macOS notification permission for the settings readout (plan 0.7.N1). BLOCKS while the
+/// notification center answers on its own queue, so the app must call it off the main thread (a spawned blocking
+/// task), never from a GPUI handler on the UI thread. On other OSes, or outside an app bundle, it is `NotBundled`.
+#[cfg(target_os = "macos")]
+pub fn authorization_status() -> Authorization {
+    mac::authorization_status()
+}
+
+/// Windows and other OSes have no `UNUserNotificationCenter` (plan 0.7.N1); the Mac-only settings UI never calls this.
+#[cfg(not(target_os = "macos"))]
+pub fn authorization_status() -> Authorization {
+    Authorization::NotBundled
+}
 
 /// `encodeURIComponent`: everything but letters, digits and `-_.!~*'()` is percent-encoded as UTF-8.
 fn encode_uri_component(text: &str) -> String {
@@ -236,6 +263,9 @@ pub struct Toast {
     pub body: String,
     /// Where a click goes (`notification_route`); `None` for a toast that only informs.
     pub route: Option<String>,
+    /// Whether the OS may play a sound (plan 0.7.N1). `WinRtToasts` ignores it, so Windows' XML is byte-identical;
+    /// `MacNotifications` attaches the default sound only when this is set.
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,44 +285,122 @@ pub trait WindowState: Send + Sync {
     fn visible_and_focused(&self) -> bool;
 }
 
+/// Supplies the current device notification prefs on every notice (plan 0.7.N1). The app passes a closure that reads
+/// this device's settings file, so a change in Settings applies to the next notice with no restart.
+type Prefs = Arc<dyn Fn() -> NotificationPrefs + Send + Sync>;
+
 pub struct Notifier {
     backend: Arc<dyn ToastBackend>,
     window: Arc<dyn WindowState>,
+    /// All-on unless a Mac calls `with_prefs`; Windows and unconfigured builds keep the 0.7.0 behaviour unchanged.
+    prefs: Prefs,
+    /// Run ids of routine failures this session declined by local prefs (plan 0.7.N1). The daemon keeps an
+    /// unacknowledged failure pending and replays it; remembering it here skips a replay silently, so there is no
+    /// second banner, no acknowledgement, and no repeated log line.
+    muted_runs: Mutex<HashSet<String>>,
+}
+
+/// Whether a notice may be a banner under the current prefs (plan 0.7.N1). The master switch gates everything, then
+/// each of the five `Notify` kinds has its own switch. `Notify` has exactly these five variants, so no kind is left to
+/// `enabled` alone.
+fn notice_allowed(notice: &Notify, prefs: &NotificationPrefs) -> bool {
+    if !prefs.enabled {
+        return false;
+    }
+    match notice {
+        Notify::Approval { .. } => prefs.approval,
+        Notify::Limit { .. } => prefs.limit,
+        Notify::RoutineFailed { .. } => prefs.routine_failed,
+        Notify::Done { .. } => prefs.done,
+        Notify::Failed { .. } => prefs.failed,
+    }
 }
 
 impl Notifier {
     pub fn new(backend: Arc<dyn ToastBackend>, window: Arc<dyn WindowState>) -> Notifier {
-        Notifier { backend, window }
+        // No prefs: every notice is on and every toast carries a sound. This is exactly the Windows / 0.7.0 path.
+        let prefs: Prefs = Arc::new(NotificationPrefs::default);
+        Notifier {
+            backend,
+            window,
+            prefs,
+            muted_runs: Mutex::new(HashSet::new()),
+        }
     }
 
-    /// `showNotice`: true when the notice may be acknowledged, because it was shown or didn't need to be.
+    /// Live prefs for a Mac (plan 0.7.N1): `prefs` is called on every notice, so a change in Settings takes effect on
+    /// the next one with no restart. Windows never calls this and keeps the all-on default, byte-for-byte unchanged.
+    pub fn with_prefs(
+        mut self,
+        prefs: Arc<dyn Fn() -> NotificationPrefs + Send + Sync>,
+    ) -> Notifier {
+        self.prefs = prefs;
+        self
+    }
+
+    /// `showNotice`: true when the notice may be acknowledged, because it was shown or didn't need to be. Local prefs
+    /// (plan 0.7.N1) can suppress the banner and make this false: `Delivery` leaves a `show` that returned false
+    /// pending and unacknowledged, so a Mac muting `routine_failed` never tells the PC the failure was seen (the PC
+    /// and phone still get it).
     pub fn show_notice(&self, notice: &Notify) -> bool {
+        // While the window is up front the notice is already in the app's history; prefs never apply here, exactly as
+        // before 0.7.N1.
         if self.window.visible_and_focused() {
             return true;
+        }
+        let prefs = (self.prefs)();
+        // A routine failure is the only notice with an acknowledgement identity (`run_id`). When local prefs mute it,
+        // remember the id for the session: the daemon will replay the still-pending failure, and that replay must be
+        // skipped silently (plan 0.7.N1, §8 risk) rather than shown after a later settings change or logged again.
+        if let Notify::RoutineFailed {
+            run_id: Some(run_id),
+            ..
+        } = notice
+        {
+            let mut muted = self
+                .muted_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if muted.contains(run_id) {
+                return false;
+            }
+            if !notice_allowed(notice, &prefs) {
+                muted.insert(run_id.clone());
+                return false;
+            }
+        } else if !notice_allowed(notice, &prefs) {
+            return false;
         }
         let parts = parts(notice);
         self.show(&Toast {
             title: parts.title.into(),
             body: parts.body.into(),
             route: Some(notification_route(notice)),
+            sound: prefs.sound,
         })
     }
 
-    /// A toast that only informs, such as the first-close "Tjommie is still running". True when the OS took it.
+    /// A toast that only informs, such as the first-close "Tjommie is still running". True when the OS took it. It is
+    /// not a daemon notice, so it always shows, but it honours the live sound choice (plan 0.7.N1).
     pub fn show_plain(&self, title: &str, body: &str) -> bool {
+        let sound = (self.prefs)().sound;
         self.show(&Toast {
             title: title.into(),
             body: body.into(),
             route: None,
+            sound,
         })
     }
 
     /// A toast that informs and, clicked, brings the window up: its route names no page, so the app only shows itself.
+    /// It honours the live sound choice (plan 0.7.N1).
     pub fn show_opening(&self, title: &str, body: &str) -> bool {
+        let sound = (self.prefs)().sound;
         self.show(&Toast {
             title: title.into(),
             body: body.into(),
             route: Some("/".into()),
+            sound,
         })
     }
 
@@ -534,8 +642,8 @@ fn route_of(request_id: &str) -> Option<&str> {
 /// macOS: `UNUserNotificationCenter`. It works only inside an app bundle (the center throws for a bare executable, such
 /// as `cargo run` or a test), so outside one every notice is "notifications are off", logged, and left pending. Inside
 /// one, the app asks for permission once at start (alerts and sounds); a notice is shown only while the owner allows it.
-/// Sound is macOS's: the request carries the default sound, which plays only if the owner allows sounds for Tjommie in
-/// System Settings; the app never plays one itself. A click sends the notice's route to `clicks`, as on Windows.
+/// A sound is attached only when the toast asks for one (plan 0.7.N1): macOS still decides in System Settings whether
+/// sounds are allowed, and the app never plays one itself. A click sends the notice's route to `clicks`, as on Windows.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ptr::NonNull;
@@ -554,7 +662,7 @@ mod mac {
         UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
-    use super::{Toast, ToastBackend, ToastError, request_id, route_of};
+    use super::{Authorization, Toast, ToastBackend, ToastError, request_id, route_of};
 
     /// How long `show` waits for the notification center's answer.
     const ANSWER: Duration = Duration::from_secs(5);
@@ -616,6 +724,35 @@ mod mac {
             .map_err(|_| ToastError::Failed("macOS did not answer in time".into()))
     }
 
+    /// Queries the center's permission for the settings readout (plan 0.7.N1). BLOCKS on `answer`, so the app calls it
+    /// off the main thread; a process that isn't an app bundle has no settings to query. `Provisional` and `Ephemeral`
+    /// count as `Authorized`.
+    pub(super) fn authorization_status() -> Authorization {
+        if !in_app_bundle() {
+            return Authorization::NotBundled;
+        }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let status = answer(|reply| {
+            let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                // SAFETY: the center hands a live settings object for the length of this call.
+                let _ = reply.send(unsafe { settings.as_ref() }.authorizationStatus());
+            });
+            center.getNotificationSettingsWithCompletionHandler(&block);
+        });
+        match status {
+            Ok(status)
+                if status == UNAuthorizationStatus::Authorized
+                    || status == UNAuthorizationStatus::Provisional
+                    || status == UNAuthorizationStatus::Ephemeral =>
+            {
+                Authorization::Authorized
+            }
+            Ok(status) if status == UNAuthorizationStatus::Denied => Authorization::Denied,
+            // NotDetermined, a timeout, or an unexpected future value: the app can still ask for permission.
+            _ => Authorization::NotDetermined,
+        }
+    }
+
     impl ToastBackend for MacNotifications {
         fn show(&self, toast: &Toast) -> Result<(), ToastError> {
             // Waiting for the center's answers there would freeze the app (review M1.3 I5). `Notifications` never
@@ -647,7 +784,12 @@ mod mac {
             let content = UNMutableNotificationContent::new();
             content.setTitle(&NSString::from_str(&toast.title));
             content.setBody(&NSString::from_str(&toast.body));
-            content.setSound(Some(&UNNotificationSound::defaultSound()));
+            // A sound is attached only when the notice asks for one (plan 0.7.N1); a muted notice leaves `sound`
+            // unset (`None`), so the center presents it silently. Before 0.7.N1 every request carried the default
+            // sound and macOS decided in System Settings whether to play it.
+            if toast.sound {
+                content.setSound(Some(&UNNotificationSound::defaultSound()));
+            }
             let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
                 &NSString::from_str(&request_id(toast)),
                 &content,
@@ -689,6 +831,17 @@ mod mac {
         route_of(request_id).map(str::to_owned)
     }
 
+    /// Presentation options for a notice shown while Tjommie is active (plan 0.7.N1): banner and list always, sound
+    /// only when the request carries one. Kept pure so a test can pin it without a notification center.
+    fn presentation_options(sound: bool) -> UNNotificationPresentationOptions {
+        let mut options =
+            UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List;
+        if sound {
+            options |= UNNotificationPresentationOptions::Sound;
+        }
+        options
+    }
+
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and the class adds no Drop of its own.
         #[unsafe(super(NSObject))]
@@ -725,12 +878,13 @@ mod mac {
             fn will_present(
                 &self,
                 _center: &UNUserNotificationCenter,
-                _notification: &UNNotification,
+                notification: &UNNotification,
                 done: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
             ) {
-                done.call((UNNotificationPresentationOptions::Banner
-                    | UNNotificationPresentationOptions::List
-                    | UNNotificationPresentationOptions::Sound,));
+                // A notice with no sound (plan 0.7.N1) is presented silently, but the banner and list behaviour is
+                // unchanged.
+                let sound = notification.request().content().sound().is_some();
+                done.call((presentation_options(sound),));
             }
         }
     );
@@ -760,6 +914,7 @@ mod mac {
                     title: "Tjommie test".into(),
                     body: "Never shown".into(),
                     route: Some("/chat/?bot=test".into()),
+                    sound: true,
                 });
                 assert!(matches!(shown, Err(ToastError::Disabled(_))), "{shown:?}");
                 assert!(received.try_recv().is_err());
@@ -783,6 +938,19 @@ mod mac {
             assert_eq!(clicked_route(open, id).as_deref(), Some("/chat/?bot=a"));
             assert_eq!(clicked_route(dismiss, id), None);
             assert_eq!(clicked_route(&NSString::from_str("reply"), id), None);
+        }
+
+        /// A notice with no sound is still a banner and a list entry, but no sound is presented (plan 0.7.N1).
+        #[test]
+        fn a_silent_notification_is_presented_without_sound_but_keeps_banner_and_list() {
+            let loud = presentation_options(true);
+            let silent = presentation_options(false);
+            assert!(loud.contains(UNNotificationPresentationOptions::Sound));
+            assert!(!silent.contains(UNNotificationPresentationOptions::Sound));
+            for options in [loud, silent] {
+                assert!(options.contains(UNNotificationPresentationOptions::Banner));
+                assert!(options.contains(UNNotificationPresentationOptions::List));
+            }
         }
     }
 }
@@ -1047,6 +1215,290 @@ mod tests {
         })
     }
 
+    // ---- plan 0.7.N1: live notification prefs on a Mac ----
+
+    /// A fixed prefs value, for tests that don't change Settings mid-run.
+    fn fixed_prefs(prefs: NotificationPrefs) -> Prefs {
+        Arc::new(move || prefs)
+    }
+
+    /// A live prefs source whose backing value a test can change between notices (plan 0.7.N1).
+    fn live_prefs(prefs: NotificationPrefs) -> (Arc<Mutex<NotificationPrefs>>, Prefs) {
+        let current = Arc::new(Mutex::new(prefs));
+        let source = Arc::clone(&current);
+        let provider: Prefs = Arc::new(move || *source.lock().unwrap());
+        (current, provider)
+    }
+
+    fn notifier_with_prefs(backend: &Arc<Backend>, focused: bool, prefs: Prefs) -> Arc<Notifier> {
+        let backend: Arc<dyn ToastBackend> = Arc::clone(backend) as Arc<dyn ToastBackend>;
+        Arc::new(Notifier::new(backend, Arc::new(Window(focused))).with_prefs(prefs))
+    }
+
+    fn notifications_with_prefs(
+        backend: &Arc<Backend>,
+        focused: bool,
+        prefs: Prefs,
+    ) -> Notifications {
+        Notifications::new(notifier_with_prefs(backend, focused, prefs))
+    }
+
+    fn approval() -> Notify {
+        Notify::Approval {
+            bot_id: "bot".into(),
+            title: "Approval".into(),
+            body: "Needs you".into(),
+            approval_id: None,
+        }
+    }
+
+    /// One of each `Notify` kind (plan 0.7.N1): there are exactly five, one per pref switch.
+    fn all_kinds() -> [(&'static str, Notify); 5] {
+        [
+            ("approval", approval()),
+            (
+                "limit",
+                Notify::Limit {
+                    bot_id: "bot".into(),
+                    title: "Limit".into(),
+                    body: "Wait".into(),
+                },
+            ),
+            ("routine_failed", routine("run")),
+            (
+                "done",
+                Notify::Done {
+                    bot_id: "bot".into(),
+                    title: "Done".into(),
+                    body: "Finished".into(),
+                    room_id: None,
+                },
+            ),
+            (
+                "failed",
+                Notify::Failed {
+                    bot_id: "bot".into(),
+                    title: "Failed".into(),
+                    body: "Error".into(),
+                    room_id: None,
+                },
+            ),
+        ]
+    }
+
+    fn with_kind_off(kind: &str) -> NotificationPrefs {
+        // Each switch is on unless it is this kind's; no string match to get wrong, and no panic macro.
+        NotificationPrefs {
+            approval: kind != "approval",
+            limit: kind != "limit",
+            routine_failed: kind != "routine_failed",
+            done: kind != "done",
+            failed: kind != "failed",
+            ..NotificationPrefs::default()
+        }
+    }
+
+    #[test]
+    fn every_kind_is_filtered_by_its_own_pref() {
+        for (kind, notice) in all_kinds() {
+            // Off: no banner, and `show_notice` says it wasn't shown (so a routine failure is left pending).
+            let backend = Backend::new(Ok(()));
+            let notifier = notifier_with_prefs(&backend, false, fixed_prefs(with_kind_off(kind)));
+            assert!(!notifier.show_notice(&notice), "{kind} should be filtered");
+            assert!(
+                backend.shown.lock().unwrap().is_empty(),
+                "{kind} showed a banner"
+            );
+            // On (default): it is shown.
+            let backend = Backend::new(Ok(()));
+            let notifier =
+                notifier_with_prefs(&backend, false, fixed_prefs(NotificationPrefs::default()));
+            assert!(notifier.show_notice(&notice), "{kind} should be shown");
+            assert_eq!(backend.shown.lock().unwrap().len(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_master_switch_filters_every_kind() {
+        let off = NotificationPrefs {
+            enabled: false,
+            ..NotificationPrefs::default()
+        };
+        for (kind, notice) in all_kinds() {
+            let backend = Backend::new(Ok(()));
+            let notifier = notifier_with_prefs(&backend, false, fixed_prefs(off));
+            assert!(
+                !notifier.show_notice(&notice),
+                "{kind} should be filtered by the master switch"
+            );
+            assert!(
+                backend.shown.lock().unwrap().is_empty(),
+                "{kind} showed a banner"
+            );
+        }
+    }
+
+    #[test]
+    fn the_prefs_sound_flag_reaches_every_toast_the_backend_receives() {
+        for sound in [true, false] {
+            let prefs = NotificationPrefs {
+                sound,
+                ..NotificationPrefs::default()
+            };
+            let backend = Backend::new(Ok(()));
+            let notifier = notifier_with_prefs(&backend, false, fixed_prefs(prefs));
+            assert!(notifier.show_notice(&approval()));
+            assert!(notifier.show_plain("Tjommie", "still running"));
+            assert!(notifier.show_opening("Tjommie", "open"));
+            let shown = backend.shown.lock().unwrap();
+            assert_eq!(shown.len(), 3, "three toasts");
+            assert!(
+                shown.iter().all(|toast| toast.sound == sound),
+                "sound flag {sound} must reach every toast"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_muted_routine_failure_is_never_acknowledged() {
+        let backend = Backend::new(Ok(()));
+        let acked = counter();
+        let prefs = NotificationPrefs {
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        };
+        notifications_with_prefs(&backend, false, fixed_prefs(prefs))
+            .deliver(routine("run"), ack_counter(&acked))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 0, "no ack to the PC/daemon");
+        assert!(backend.shown.lock().unwrap().is_empty(), "no banner");
+    }
+
+    #[tokio::test]
+    async fn an_unmuted_routine_failure_is_acknowledged_once() {
+        let backend = Backend::new(Ok(()));
+        let acked = counter();
+        notifications_with_prefs(&backend, false, fixed_prefs(NotificationPrefs::default()))
+            .deliver(routine("run"), ack_counter(&acked))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.shown.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_muted_routine_failure_delivered_twice_is_skipped_both_times() {
+        let backend = Backend::new(Ok(()));
+        let acked = counter();
+        let prefs = NotificationPrefs {
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        };
+        let notifications = notifications_with_prefs(&backend, false, fixed_prefs(prefs));
+        let acknowledge = ack_counter(&acked);
+        // A live event and the daemon's replay of the same still-pending failure: both are declined before `show`, so
+        // there is no banner, no ack, and no repeated log line from the OS handling (plan 0.7.N1, §8 risk).
+        notifications
+            .deliver(routine("run"), Arc::clone(&acknowledge))
+            .await
+            .unwrap();
+        notifications
+            .deliver(routine("run"), Arc::clone(&acknowledge))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 0, "never acknowledged");
+        assert!(backend.shown.lock().unwrap().is_empty(), "never shown");
+    }
+
+    #[test]
+    fn with_prefs_reads_the_current_value_on_each_notice() {
+        let backend = Backend::new(Ok(()));
+        let (current, prefs) = live_prefs(NotificationPrefs::default());
+        let notifier = notifier_with_prefs(&backend, false, prefs);
+        assert!(notifier.show_notice(&approval()), "enabled at first");
+        // The user turns approvals off in Settings; the very next notice is filtered, with no restart.
+        current.lock().unwrap().approval = false;
+        assert!(
+            !notifier.show_notice(&approval()),
+            "the change applies to the next notice"
+        );
+        assert_eq!(
+            backend.shown.lock().unwrap().len(),
+            1,
+            "only the first was shown"
+        );
+        // Turning it back on is just as live.
+        current.lock().unwrap().approval = true;
+        assert!(notifier.show_notice(&approval()));
+        assert_eq!(backend.shown.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_window_in_front_returns_true_regardless_of_prefs() {
+        // Every pref off, master off: while the window is up front the notice is already in the app's history, so it
+        // is "shown" for acknowledgement purposes and no banner is asked for. This is the pre-0.7.N1 behaviour.
+        let backend = Backend::new(Ok(()));
+        let off = NotificationPrefs {
+            enabled: false,
+            sound: false,
+            approval: false,
+            limit: false,
+            routine_failed: false,
+            done: false,
+            failed: false,
+        };
+        let notifier = notifier_with_prefs(&backend, true, fixed_prefs(off));
+        for (kind, notice) in all_kinds() {
+            assert!(
+                notifier.show_notice(&notice),
+                "{kind} in front is unchanged"
+            );
+        }
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "no banner while in front"
+        );
+    }
+
+    #[test]
+    fn no_prefs_keeps_the_windows_default_all_on_path_unchanged() {
+        // Windows and every build that doesn't call `with_prefs` uses `Notifier::new` directly: all kinds show, every
+        // toast carries a sound, and a focused window still short-circuits. This is the 0.7.0 behaviour (plan 0.7.N1).
+        let backend = Backend::new(Ok(()));
+        let notifier = Notifier::new(
+            Arc::clone(&backend) as Arc<dyn ToastBackend>,
+            Arc::new(Window(false)),
+        );
+        for (kind, notice) in all_kinds() {
+            assert!(
+                notifier.show_notice(&notice),
+                "{kind} shown with default prefs"
+            );
+        }
+        assert!(
+            backend
+                .shown
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|toast| toast.sound)
+        );
+        // The focused window path is unchanged too: no banner, but still "shown" for acknowledgement.
+        let focused = Notifier::new(
+            Arc::clone(&backend) as Arc<dyn ToastBackend>,
+            Arc::new(Window(true)),
+        );
+        assert!(focused.show_notice(&approval()));
+    }
+
+    #[test]
+    fn authorization_status_outside_a_bundle_is_not_bundled() {
+        // A test binary is never an app bundle; on macOS the center is never queried, on other OSes there is no center.
+        // The Mac settings UI (plan 0.7.N1) treats this as "no permission readout".
+        assert_eq!(authorization_status(), Authorization::NotBundled);
+    }
+
     #[tokio::test]
     async fn not_acked_when_disabled() {
         let backend = Backend::new(Err(ToastError::Disabled("DisabledForUser".into())));
@@ -1085,6 +1537,7 @@ mod tests {
                 title: "Routine failed".into(),
                 body: "Failure".into(),
                 route: Some("/chat/?bot=bot".into()),
+                sound: true,
             }]
         );
     }
@@ -1141,6 +1594,7 @@ mod tests {
             title: "a<b>&\"c\"".into(),
             body: "</text><text>x</text>\u{7}ok'".into(),
             route: Some("/chat/?bot=a&b=\"".into()),
+            sound: true,
         };
         let xml = toast_xml(&toast);
         assert!(xml.contains("<text>a&lt;b&gt;&amp;&quot;c&quot;</text>"));
@@ -1161,8 +1615,15 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             route: None,
+            sound: true,
         });
         assert!(plain.starts_with("<toast><visual>"));
+        // `WinRtToasts` never reads `sound` (plan 0.7.N1), so Windows' XML is byte-identical to 0.7.0 either way.
+        let silent = Toast {
+            sound: false,
+            ..toast.clone()
+        };
+        assert_eq!(toast_xml(&toast), toast_xml(&silent));
     }
 
     /// Review M1.3 I5: a backend that blocks (macOS waits on the notification center) doesn't hold the executor that
@@ -1221,6 +1682,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             route: Some("/room/?id=a%20b".into()),
+            sound: true,
         };
         let id = request_id(&routed);
         assert_eq!(route_of(&id), Some("/room/?id=a%20b"));
@@ -1329,6 +1791,7 @@ mod tests {
             title: "Tjommie RS notify test".into(),
             body: "A test toast. It is safe to dismiss.".into(),
             route: Some("/chat/?bot=test".into()),
+            sound: true,
         });
         assert!(received.try_recv().is_err());
         if let Ok(history) = ToastNotificationManager::History() {

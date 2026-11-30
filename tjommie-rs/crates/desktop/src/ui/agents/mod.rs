@@ -314,6 +314,7 @@ impl AgentsScreen {
     ) -> AnyElement {
         let theme = theme(cx);
         let colors = palette(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let screen = cx.entity();
         let filter = FILTERS.iter().fold(
             RadioGroup::new("agents.filter", "Show", self.filter).look(Look::Segmented),
@@ -355,7 +356,9 @@ impl AgentsScreen {
             .items_end()
             .gap(r(theme.space.s16))
             .child(
-                div()
+                // plan 0.7.K0.4: the title column is plain text, so on a Mac it is the header's window-move
+                // handle; the filter, search and New agent controls are its flex siblings, never inside it.
+                crate::ui::shell::drags_the_window(div(), chrome, "agents.drag")
                     .flex_1()
                     .min_w_0()
                     .child(

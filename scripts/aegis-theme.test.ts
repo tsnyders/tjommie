@@ -10,6 +10,8 @@ const script = fileURLToPath(new URL("./aegis-theme.ts", import.meta.url));
 const run = (args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", windowsHide: true });
 const tokens: unknown = JSON.parse(readFileSync(new URL("../design/claude-design/aegis/tokens.json", import.meta.url), "utf8"));
 const kilnTokens: unknown = JSON.parse(readFileSync(new URL("../design/macos/glass/kiln-tokens.json", import.meta.url), "utf8"));
+// The macOS point scale folded into both themes by 0.7.P1 (M2.M1).
+const macTokens: unknown = JSON.parse(readFileSync(new URL("../design/macos/aegis/mac-type-scale.json", import.meta.url), "utf8"));
 
 // A design token is an object with a $value (W3C design tokens format); counted here independently of the converter.
 const countTokens = (node: unknown): number =>
@@ -96,4 +98,40 @@ it("fails --check on a stale theme and passes on fresh ones", () => {
     writeFileSync(join(dir, "aegis.json"), "{}\n");
     expect(run(["--check", dir]).status).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// Plan 0.7.P1: the Mac point scale is folded into BOTH themes, in lockstep with type.desktop.
+it("folds the Mac type scale into both themes, verbatim and in lockstep with type.desktop", () => {
+  const { aegis, kiln } = themes(tokens, kilnTokens);
+  // Both themes carry it with the same values (theme lockstep, plan §2 rule 4).
+  expect(at(kiln, "type.mac")).toEqual(at(aegis, "type.mac"));
+  // The roles are exactly type.desktop's, so theme.rs's TypeScale stays in lockstep.
+  const desktop = at(aegis, "type.desktop") as Record<string, unknown>;
+  const mac = at(aegis, "type.mac") as Record<string, unknown>;
+  expect(Object.keys(mac).sort()).toEqual(Object.keys(desktop).sort());
+  // Emitted verbatim from the design file: body is 14/21 here; style.rs sets 22/20 by density.
+  expect(mac).toEqual(at(macTokens, "type.mac"));
+  expect(at(aegis, "type.mac.body")).toEqual({
+    font: "text", weight: 400, size: 14, lineHeight: 21, letterSpacingEm: 0, widthPercent: 100,
+  });
+  expect(at(aegis, "type.desktop.body")).toEqual({
+    font: "text", weight: 400, size: 14.5, lineHeight: 22, letterSpacingEm: 0, widthPercent: 100,
+  });
+  // A couple of Mac-only points prove the scale landed; Windows' type.desktop is unchanged above.
+  expect(at(aegis, "type.mac.displayS.size")).toBe(16);
+  expect(at(aegis, "type.mac.wordmark.size")).toBe(22);
+  expect(at(aegis, "type.mac.nav.size")).toBe(13.5);
+});
+
+it("refuses a Mac type scale that is missing a role, has an extra one, or breaks the type style shape", () => {
+  const withMac = (edit: (mac: Record<string, unknown>) => void): unknown => {
+    const copy = structuredClone(macTokens) as Record<string, unknown>;
+    const mac = (copy.type as Record<string, unknown>).mac as Record<string, unknown>;
+    edit(mac);
+    return copy;
+  };
+  expect(() => themes(tokens, kilnTokens, withMac((mac) => { delete mac.body; }))).toThrow(/type\.mac\.body/);
+  expect(() => themes(tokens, kilnTokens, withMac((mac) => { mac.extra = structuredClone(mac.body); }))).toThrow(/type\.mac\.extra/);
+  expect(() => themes(tokens, kilnTokens, withMac((mac) => { (mac.body as Record<string, unknown>).size = "14"; }))).toThrow(/type\.mac\.body\.size/);
+  expect(() => themes(tokens, kilnTokens, withMac((mac) => { delete (mac.body as Record<string, unknown>).widthPercent; }))).toThrow(/type\.mac\.body/);
 });

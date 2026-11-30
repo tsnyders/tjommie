@@ -71,6 +71,15 @@ const PRODUCTION_FEED: Option<&str> =
 #[cfg(not(tjommie_identity = "production"))]
 const PRODUCTION_FEED: Option<&str> = None;
 
+/// The GitHub Releases API address the Mac checks for a newer `.dmg` (plan 0.7.U1, owner decision Q4). Same repository
+/// as `PRODUCTION_FEED`, but a different path for a different purpose: the feed's `.../releases/latest/download/...` is
+/// the Windows installer's `latest.yml`, while this is the REST endpoint that lists a release's assets.
+pub const PRODUCTION_RELEASES: &str =
+    "https://api.github.com/repos/tsnyders/tjommie/releases/latest";
+/// A `.dmg`'s `browser_download_url` must start with this prefix before the Mac offers it. Anything else isn't ours.
+pub const PRODUCTION_DOWNLOAD_PREFIX: &str =
+    "https://github.com/tsnyders/tjommie/releases/download/";
+
 pub const PRODUCTION: Identity = Identity {
     kind: Kind::Production,
     name: "production",
@@ -157,6 +166,14 @@ impl Identity {
             )),
         }
     }
+
+    /// The Mac's release-check endpoints (plan 0.7.U1): the GitHub Releases API address and the prefix a `.dmg`
+    /// download must use. `None` for every non-production app, so only production ever polls GitHub. The addresses are
+    /// public URLs, not the Windows `latest.yml` feed the binary-hygiene scan hides; a dev binary can't become
+    /// production at run time (`CURRENT` is fixed at build time), so no dev run ever asks for them.
+    pub fn release_api(&self) -> Option<(&'static str, &'static str)> {
+        (self.kind == Kind::Production).then_some((PRODUCTION_RELEASES, PRODUCTION_DOWNLOAD_PREFIX))
+    }
 }
 
 /// Where the apps' data folders live: %LOCALAPPDATA%, or on macOS `$HOME/Library/Application Support`. `None` when the
@@ -205,6 +222,22 @@ mod tests {
             CURRENT.kind == Kind::Production,
             cfg!(tjommie_identity = "production")
         );
+    }
+
+    #[test]
+    fn only_production_has_the_release_check_endpoints() {
+        // Plan 0.7.U1: the release check is a production-only feature. The other three must never see the addresses.
+        for identity in [DEV, UPDATE_TEST, E2E] {
+            assert!(identity.release_api().is_none(), "{}", identity.name);
+        }
+        assert_eq!(
+            PRODUCTION.release_api(),
+            Some((PRODUCTION_RELEASES, PRODUCTION_DOWNLOAD_PREFIX))
+        );
+        // Both endpoints name the same repository as the Windows feed.
+        for endpoint in [PRODUCTION_RELEASES, PRODUCTION_DOWNLOAD_PREFIX] {
+            assert!(endpoint.contains("tsnyders/tjommie"), "{endpoint}");
+        }
     }
 
     #[cfg(target_os = "macos")]

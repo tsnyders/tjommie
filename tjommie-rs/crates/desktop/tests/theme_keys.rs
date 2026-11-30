@@ -140,6 +140,55 @@ fn calm_spring_is_stiffness_260_and_damping_ratio_1() {
     assert_eq!((calm.stiffness, calm.damping_ratio), (260.0, 1.0));
 }
 
+/// Plan 0.7.P1 (theme lockstep, §2 rule 4): the Mac point scale (M2.M1) is folded into BOTH themes from the same
+/// design file, with the same roles as type.desktop, so theme.rs's Typography reads it. Its body is 14/21 here;
+/// style.rs swaps the body line height to 22/20 by density.
+#[test]
+fn both_themes_carry_the_mac_type_scale_in_lockstep() {
+    for (name, text) in [("aegis", AEGIS), ("kiln", KILN)] {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mac = &value["type"]["mac"];
+        assert!(mac.is_object(), "{name} has no type.mac");
+        let desktop = value["type"]["desktop"].as_object().unwrap();
+        let roles: BTreeSet<_> = mac.as_object().unwrap().keys().collect();
+        assert_eq!(
+            roles,
+            desktop.keys().collect::<BTreeSet<_>>(),
+            "{name} type.mac roles differ from type.desktop"
+        );
+        for (role, style) in mac.as_object().unwrap() {
+            let fields = style.as_object().unwrap();
+            assert_eq!(fields.len(), 6, "{name} type.mac.{role} shape");
+            for field in [
+                "font",
+                "weight",
+                "size",
+                "lineHeight",
+                "letterSpacingEm",
+                "widthPercent",
+            ] {
+                assert!(
+                    fields.contains_key(field),
+                    "{name} type.mac.{role} lacks {field}"
+                );
+            }
+        }
+        assert_eq!(
+            mac["body"]["size"].as_f64(),
+            Some(14.0),
+            "{name} type.mac.body size"
+        );
+        assert_eq!(
+            mac["body"]["lineHeight"].as_f64(),
+            Some(21.0),
+            "{name} type.mac.body lineHeight"
+        );
+    }
+    // Theme reads both with the mac field now (deny_unknown_fields keeps the JSON and struct in lockstep).
+    assert!(Theme::aegis().is_ok(), "aegis.json does not match Theme");
+    assert!(Theme::kiln().is_ok(), "kiln.json does not match Theme");
+}
+
 /// WCAG 2's relative luminance of an opaque colour.
 fn luminance(color: gpui::Rgba) -> f32 {
     let channel = |c: f32| {

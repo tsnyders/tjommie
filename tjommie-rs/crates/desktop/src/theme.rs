@@ -134,7 +134,9 @@ tokens! {
 
     /// Font family lists, the bundled family first.
     Fonts { text: Vec<String>, display: Vec<String>, mono: Vec<String> }
-    Typography { desktop: TypeScale, phone: TypeScale }
+    /// Three scales of the same roles: Windows/phone today and the Mac point scale (M2.M1, plan 0.7.P1), folded into
+    /// both theme files by scripts/aegis-theme.ts. `type_scale` picks one; deny_unknown_fields keeps them in lockstep.
+    Typography { desktop: TypeScale, phone: TypeScale, mac: TypeScale }
     TypeScale {
         display_l: TextStyle,
         display_m: TextStyle,

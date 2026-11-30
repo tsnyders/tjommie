@@ -392,6 +392,7 @@ impl Render for ExchangeView {
         }
         let theme = theme(cx);
         let colors = palette(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let id = self.id.clone();
         let avatar = |bot: Option<&Bot>| -> AnyElement {
             match bot {
@@ -526,7 +527,9 @@ impl Render for ExchangeView {
                             .child(avatar(to.as_ref())),
                     )
                     .child(
-                        div()
+                        // plan 0.7.K0.4: the exchange's title and meta are plain text, so on a Mac the empty
+                        // header space around them moves the window; the close button stays a flex sibling.
+                        crate::ui::shell::drags_the_window(div(), chrome, "exchange.drag")
                             .flex_1()
                             .min_w_0()
                             .child(

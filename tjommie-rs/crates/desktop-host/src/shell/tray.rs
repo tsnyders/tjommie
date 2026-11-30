@@ -6,8 +6,9 @@
 //! messages into typed `TrayEvent`s on a channel; it never calls into the UI and never panics (a panic across a window
 //! procedure aborts the process).
 //!
-//! The icon is Windows-only. The menu and the still-running hint are plain logic and build everywhere; on macOS
-//! [`Tray::start`] refuses until the macOS plan's M2 (a menu-bar `NSStatusItem`).
+//! The menu and the still-running hint are plain logic and build everywhere. Windows draws a notification-area icon;
+//! macOS draws a menu-bar `NSStatusItem` (plan 0.7.C1), with a template image and a menu built from the same
+//! [`menu_items`]; any other OS keeps the refusing stub.
 
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -16,6 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
+#[cfg(not(target_os = "macos"))]
 use std::sync::mpsc::Sender;
 #[cfg(windows)]
 use std::sync::{Arc, Mutex};
@@ -113,6 +115,43 @@ pub enum TrayEvent {
     Quit,
 }
 
+/// One line of the Mac's menu bar menu, reduced to plain data (plan 0.7.C1). This is the single source of truth for
+/// the title, whether the line is enabled and the event it sends; keeping it free of AppKit lets the mapping be tested
+/// on every OS, without a main-thread run loop. The Windows menu keeps its own byte-identical builder.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MenuEntry {
+    /// `None` marks a separator line (no title, no event, not enabled).
+    title: Option<String>,
+    enabled: bool,
+    event: Option<TrayEvent>,
+}
+
+/// The (title, enabled, event) for one `TrayItem` (plan 0.7.C1). Info lines are greyed-out and send nothing, and a
+/// separator has no title. `DownloadUpdate` maps to `TrayEvent::DownloadUpdate`, the Mac-only update event.
+#[cfg(any(target_os = "macos", test))]
+fn entry_for(item: &TrayItem) -> MenuEntry {
+    let (enabled, event) = match item {
+        TrayItem::Open => (true, Some(TrayEvent::Show)),
+        TrayItem::RestartToUpdate { .. } => (true, Some(TrayEvent::Restart)),
+        TrayItem::DownloadUpdate { .. } => (true, Some(TrayEvent::DownloadUpdate)),
+        TrayItem::Quit => (true, Some(TrayEvent::Quit)),
+        // A greyed-out info line and a separator both do nothing.
+        TrayItem::Info(_) | TrayItem::Separator => (false, None),
+    };
+    MenuEntry {
+        title: item.label(),
+        enabled,
+        event,
+    }
+}
+
+/// The whole menu for an update state, as plain data (plan 0.7.C1).
+#[cfg(any(target_os = "macos", test))]
+fn menu_entries(state: &UpdateState) -> Vec<MenuEntry> {
+    menu_items(state).iter().map(entry_for).collect()
+}
+
 #[cfg(windows)]
 const ID_OPEN: usize = 1;
 #[cfg(windows)]
@@ -199,18 +238,370 @@ impl IconState {
     }
 }
 
-/// macOS: no menu-bar icon until the macOS plan's M2. Nothing can make one (it holds an `Infallible`), so every method
-/// past `start` is unreachable by construction.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use mac::Tray;
+
+/// macOS: the menu bar icon (`NSStatusItem`, plan 0.7.C1). Everything AppKit lives here and is only touched on the
+/// main thread; `Tray` itself is `Send + Sync` because `services` keeps it in an `Arc` and the updater's listener calls
+/// [`Tray::set_update_state`] from its own thread.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::mpsc::Sender;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_app_kit::{NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem};
+    use objc2_foundation::{NSSize, NSString};
+
+    use super::{IconState, MenuEntry, TrayConfig, TrayEvent, UpdateState, menu_entries};
+
+    /// Apple's `NSVariableStatusItemLength` (-1.0): the item is as wide as its (18 pt, square) template image needs.
+    const VARIABLE_LENGTH: f64 = -1.0;
+    /// The template image's point size, so it reads cleanly in the menu bar at 1x and 2x.
+    const ICON_POINTS: f64 = 18.0;
+    /// A crisp monochrome SF Symbol (available since macOS 11; the deployment target is 15.0). Its accessibility
+    /// description is the tooltip, so VoiceOver reads the app's name rather than "image".
+    const SYMBOL: &str = "message.fill";
+
+    /// Pure, thread-safe state shared with the off-main-thread updater listener and the Objective-C delegate. No AppKit
+    /// crosses this boundary: `set_update_state` only writes `state`, and `menuNeedsUpdate:` reads it on the main thread.
+    struct Shared {
+        state: Mutex<UpdateState>,
+        events: Sender<TrayEvent>,
+    }
+
+    /// Every AppKit object the icon owns. Created, rebuilt, removed and dropped only on the main thread. The menu,
+    /// delegate and image are held purely to keep their Objective-C objects alive for the icon's lifetime (the menu's
+    /// delegate and item targets are weak references), so they are never read back — hence the allow.
+    #[allow(dead_code)]
+    struct MacState {
+        status_bar: Retained<NSStatusBar>,
+        status_item: Retained<NSStatusItem>,
+        menu: Retained<NSMenu>,
+        delegate: Retained<MenuDelegate>,
+        image: Option<Retained<NSImage>>,
+    }
+
+    /// A `MainThreadBound`-style wrapper: it makes the main-thread-only `MacState` `Send + Sync` so `Tray` can be held
+    /// in an `Arc`. Every accessor takes a `MainThreadMarker` as proof the inner value is touched on the main thread;
+    /// the only way to get the value out is [`MainThreadBound::into_inner`].
+    struct MainThreadBound<T>(T);
+
+    // SAFETY: the inner `T` is only ever created (with a `MainThreadMarker`), moved, and consumed by `into_inner`
+    // (also with a `MainThreadMarker`) on the main thread. `Tray::remove`/`Drop` never release it off the main thread:
+    // off-thread they take it out and `mem::forget` it, so no AppKit object is ever messaged from another thread.
+    #[allow(clippy::non_send_fields_in_send_ty)]
+    unsafe impl<T> Send for MainThreadBound<T> {}
+
+    impl<T> MainThreadBound<T> {
+        fn new(value: T, _mtm: MainThreadMarker) -> Self {
+            Self(value)
+        }
+
+        fn into_inner(self, _mtm: MainThreadMarker) -> T {
+            self.0
+        }
+    }
+
+    // The single Objective-C object behind the menu: it is the `NSMenuDelegate` that rebuilds the items before they
+    // are shown, and the target whose action selectors send the chosen `TrayEvent`. The menu keeps delegate and
+    // targets weakly; `MacState` holds this object strongly for the icon's whole life.
+    define_class!(
+        // SAFETY: NSObject has no further subclassing requirements, and the class adds no `Drop` of its own.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "TjommieMenuDelegate"]
+        #[ivars = Arc<Shared>]
+        struct MenuDelegate;
+
+        // SAFETY: NSObjectProtocol asks nothing more of a subclass of NSObject.
+        unsafe impl NSObjectProtocol for MenuDelegate {}
+
+        // SAFETY: each selector and type is NSMenuDelegate's. Only `menuNeedsUpdate:`/`menuWillOpen:` are implemented;
+        // the protocol's other methods are optional. Both rebuild from the shared state (status-item menus are not
+        // guaranteed to call `menuNeedsUpdate:`, so `menuWillOpen:` is the reliable hook).
+        unsafe impl NSMenuDelegate for MenuDelegate {
+            #[unsafe(method(menuNeedsUpdate:))]
+            fn menu_needs_update(&self, menu: &NSMenu) {
+                rebuild_menu(self, menu);
+            }
+
+            #[unsafe(method(menuWillOpen:))]
+            fn menu_will_open(&self, menu: &NSMenu) {
+                rebuild_menu(self, menu);
+            }
+        }
+
+        // Action selectors. AppKit sends `(id)sender`; each just forwards the mapped event.
+        impl MenuDelegate {
+            #[unsafe(method(openTjommie:))]
+            fn open_tjommie(&self, _sender: &AnyObject) {
+                emit(self, TrayEvent::Show);
+            }
+
+            #[unsafe(method(restartToUpdate:))]
+            fn restart_to_update(&self, _sender: &AnyObject) {
+                emit(self, TrayEvent::Restart);
+            }
+
+            #[unsafe(method(downloadUpdate:))]
+            fn download_update(&self, _sender: &AnyObject) {
+                emit(self, TrayEvent::DownloadUpdate);
+            }
+
+            #[unsafe(method(quitTjommie:))]
+            fn quit_tjommie(&self, _sender: &AnyObject) {
+                emit(self, TrayEvent::Quit);
+            }
+        }
+    );
+
+    impl MenuDelegate {
+        fn new(shared: Arc<Shared>, mtm: MainThreadMarker) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(shared);
+            // SAFETY: NSObject's `init`, on an object just allocated on the main thread.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// Sends an event from an Objective-C action method. A panic unwinding across the AppKit boundary would abort the
+    /// process, so the send is caught here (plan 0.7.C1); a closed receiver is simply ignored.
+    fn emit(delegate: &MenuDelegate, event: TrayEvent) {
+        let _ = crate::crash::catching(|| {
+            let _ = delegate.ivars().events.send(event);
+        });
+    }
+
+    /// The action selector for an event; matches the selectors on `MenuDelegate`.
+    fn event_selector(event: TrayEvent) -> Sel {
+        match event {
+            TrayEvent::Show => sel!(openTjommie:),
+            TrayEvent::Restart => sel!(restartToUpdate:),
+            TrayEvent::DownloadUpdate => sel!(downloadUpdate:),
+            TrayEvent::Quit => sel!(quitTjommie:),
+        }
+    }
+
+    /// Rebuilds the menu from the current shared state (plan 0.7.C1). Called on the main thread before the menu is
+    /// shown, so it never holds the state lock across an AppKit call. The delegate is the (weakly held) target of every
+    /// enabled item; `MacState` keeps it alive.
+    fn rebuild_menu(delegate: &MenuDelegate, menu: &NSMenu) {
+        let state = {
+            let guard = delegate
+                .ivars()
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (*guard).clone()
+        };
+        let mtm = delegate.mtm();
+        let target: &AnyObject = delegate;
+        menu.removeAllItems();
+        for entry in menu_entries(&state) {
+            let MenuEntry {
+                title,
+                enabled,
+                event,
+            } = entry;
+            let Some(title) = title else {
+                let separator = NSMenuItem::separatorItem(mtm);
+                menu.addItem(&separator);
+                continue;
+            };
+            let action = event.map(event_selector);
+            // SAFETY: plain strings, a registered selector (or none), and an empty key equivalent.
+            let item = unsafe {
+                menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(&title),
+                    action,
+                    &NSString::from_str(""),
+                )
+            };
+            item.setEnabled(enabled);
+            if let Some(selector) = action {
+                // SAFETY: the delegate answers every action selector (they are defined above); the selector is valid.
+                unsafe {
+                    item.setTarget(Some(target));
+                    item.setAction(Some(selector));
+                }
+            }
+            // A disabled info line (or a stray enabled line with no event) keeps a nil target/action: it does nothing.
+        }
+    }
+
+    /// The template image. An SF Symbol is a monochrome vector glyph that `setTemplate(true)` makes follow light/dark
+    /// menu bars; the tooltip doubles as its accessibility description (plan 0.7.C1).
+    fn status_image(tip: &NSString) -> Option<Retained<NSImage>> {
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(SYMBOL),
+            Some(tip),
+        )
+    }
+
+    /// The macOS menu-bar `Tray` (plan 0.7.C1). AppKit state is held behind `MainThreadBound`; the rest is thread-safe.
+    pub struct Tray {
+        shared: Arc<Shared>,
+        appkit: Mutex<Option<MainThreadBound<MacState>>>,
+    }
+
+    // `services` keeps `Tray` in an `Arc` and calls `set_update_state` from the updater's own thread (plan 0.7.C1), so
+    // `Tray` must be `Send + Sync`. Prove it here: a regression fails this crate's build, not a later consumer's.
+    const _: fn() = || {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Tray>();
+    };
+
+    impl Tray {
+        /// Creates the `NSStatusItem` on the system status bar and attaches the menu. Called on the app's main thread;
+        /// off it, there is no `MainThreadMarker` and the icon is refused cleanly rather than touching AppKit.
+        pub fn start(config: TrayConfig, events: Sender<TrayEvent>) -> Result<Tray, String> {
+            let mtm = MainThreadMarker::new()
+                .ok_or_else(|| "The menu bar icon must be made on the main thread.".to_string())?;
+
+            let shared = Arc::new(Shared {
+                state: Mutex::new(UpdateState::Idle),
+                events,
+            });
+
+            let status_bar = NSStatusBar::systemStatusBar();
+            // `statusItemWithLength:` is gated behind objc2-app-kit's `objc2-core-foundation` feature (not enabled), so
+            // call the selector directly. `VARIABLE_LENGTH` is Apple's `NSVariableStatusItemLength`; `msg_send!` returns
+            // the retained status item the bar also owns (plan 0.7.C1).
+            let status_item: Retained<NSStatusItem> =
+                unsafe { msg_send![&*status_bar, statusItemWithLength: VARIABLE_LENGTH] };
+
+            let tip = NSString::from_str(&config.tooltip);
+            let image = status_image(&tip);
+            if let Some(image) = &image {
+                image.setSize(NSSize::new(ICON_POINTS, ICON_POINTS));
+                image.setTemplate(true);
+            }
+            if let Some(button) = status_item.button(mtm) {
+                button.setImage(image.as_deref());
+                button.setToolTip(Some(&tip));
+                if image.is_none() {
+                    // A build without the SF Symbol catalog still shows a short, clickable title.
+                    button.setTitle(&NSString::from_str("T"));
+                }
+            }
+
+            let menu = NSMenu::new(mtm);
+            // Our `setEnabled` is authoritative: AppKit must not re-enable the greyed-out info lines.
+            menu.setAutoenablesItems(false);
+            let delegate = MenuDelegate::new(Arc::clone(&shared), mtm);
+            menu.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            rebuild_menu(&delegate, &menu);
+            // Assigning a menu is the standard macOS way to show it on a click of the icon; "Open Tjommie" is first.
+            status_item.setMenu(Some(&*menu));
+
+            Ok(Tray {
+                shared,
+                appkit: Mutex::new(Some(MainThreadBound::new(
+                    MacState {
+                        status_bar,
+                        status_item,
+                        menu,
+                        delegate,
+                        image,
+                    },
+                    mtm,
+                ))),
+            })
+        }
+
+        /// Stores the new state only. The menu is rebuilt lazily by `menuNeedsUpdate:`/`menuWillOpen:` on the main
+        /// thread, so this is safe from the updater's thread without dispatching or a main-thread run loop (plan 0.7.C1).
+        pub fn set_update_state(&self, state: UpdateState) {
+            *self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = state;
+        }
+
+        /// `Added` while the status item exists; `Failed` once `remove`/`Drop` has taken it away.
+        pub fn icon_state(&self) -> IconState {
+            if self
+                .appkit
+                .lock()
+                .map(|guard| guard.is_some())
+                .unwrap_or(false)
+            {
+                IconState::Added
+            } else {
+                IconState::Failed
+            }
+        }
+
+        pub fn icon_added(&self) -> bool {
+            self.icon_state() == IconState::Added
+        }
+
+        /// A macOS status item has no window handle; 0 keeps the shared signature honest.
+        pub fn window(&self) -> isize {
+            0
+        }
+
+        /// Removes the status item now (plan 0.7.C1). In the app this runs on the main thread from the quit path.
+        pub fn remove(&self) {
+            self.cleanup_or_leak();
+        }
+
+        fn cleanup(&self, mtm: MainThreadMarker) {
+            let taken = self
+                .appkit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(bound) = taken {
+                let state = bound.into_inner(mtm);
+                // SAFETY: on the main thread (`mtm`). Remove the item from the bar before releasing our retains.
+                state.status_bar.removeStatusItem(&state.status_item);
+                // `state` (and all its `Retained` AppKit objects) is dropped here, on the main thread.
+                drop(state);
+            }
+        }
+
+        /// Cleanup that never messages AppKit off the main thread: off it, the state is forgotten (leaked at process
+        /// teardown) rather than dropped on the wrong thread. The app's `remove`/`Drop` run on the main thread.
+        fn cleanup_or_leak(&self) {
+            match MainThreadMarker::new() {
+                Some(mtm) => self.cleanup(mtm),
+                None => {
+                    let taken = self
+                        .appkit
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some(bound) = taken {
+                        std::mem::forget(bound);
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for Tray {
+        fn drop(&mut self) {
+            self.cleanup_or_leak();
+        }
+    }
+}
+
+/// Any other non-Windows OS: no menu-bar icon. Nothing can make one (it holds an `Infallible`), so every method past
+/// `start` is unreachable by construction.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct Tray {
     never: std::convert::Infallible,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Tray {
     /// Always refused, in words the app can log.
     pub fn start(_config: TrayConfig, _events: Sender<TrayEvent>) -> Result<Tray, String> {
-        Err("The menu bar icon on macOS is coming in Milestone M2.".into())
+        Err("The menu bar icon is only available on Windows and macOS.".into())
     }
 
     pub fn set_update_state(&self, _state: UpdateState) {
@@ -700,6 +1091,97 @@ mod tests {
         ] {
             assert_eq!(labels(&state).len(), 3);
         }
+    }
+
+    /// Plan 0.7.C1: the (title, enabled, event) mapping is pure, so it is pinned on every OS without a main-thread
+    /// run loop. `DownloadUpdate` must reach `TrayEvent::DownloadUpdate`, and Info lines must be greyed out.
+    #[test]
+    fn every_tray_item_maps_to_a_title_enabled_and_event() {
+        use TrayEvent::{DownloadUpdate, Quit, Restart, Show};
+        let entries: Vec<MenuEntry> = [
+            TrayItem::Open,
+            TrayItem::Separator,
+            TrayItem::RestartToUpdate {
+                version: "1.2.3".into(),
+            },
+            TrayItem::DownloadUpdate {
+                version: "0.7.2".into(),
+            },
+            TrayItem::Info("Couldn't check for updates"),
+            TrayItem::Quit,
+        ]
+        .iter()
+        .map(entry_for)
+        .collect();
+        assert_eq!(
+            entries,
+            vec![
+                MenuEntry {
+                    title: Some("Open Tjommie".into()),
+                    enabled: true,
+                    event: Some(Show),
+                },
+                MenuEntry {
+                    title: None,
+                    enabled: false,
+                    event: None,
+                },
+                MenuEntry {
+                    title: Some("Restart to update to v1.2.3".into()),
+                    enabled: true,
+                    event: Some(Restart),
+                },
+                MenuEntry {
+                    title: Some("Download v0.7.2".into()),
+                    enabled: true,
+                    event: Some(DownloadUpdate),
+                },
+                MenuEntry {
+                    title: Some("Couldn't check for updates".into()),
+                    enabled: false,
+                    event: None,
+                },
+                MenuEntry {
+                    title: Some("Quit Tjommie".into()),
+                    enabled: true,
+                    event: Some(Quit),
+                },
+            ]
+        );
+    }
+
+    /// Plan 0.7.C1: the whole menu for an available Mac update offers its download, and an update error is a greyed-out
+    /// info line that sends nothing. Both come from the same pure mapping the AppKit menu is built from.
+    #[test]
+    fn menu_entries_follow_the_update_state() {
+        let available = UpdateState::Available {
+            version: "0.7.2".into(),
+            download_url: "https://github.com/owner/repo/releases/download/v0.7.2/Tjommie.dmg"
+                .into(),
+        };
+        let entries = menu_entries(&available);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[2].title.as_deref(), Some("Download v0.7.2"));
+        assert_eq!(entries[2].event, Some(TrayEvent::DownloadUpdate));
+        assert!(entries[2].enabled);
+
+        let error = UpdateState::Error {
+            message: SHUTDOWN_FAILURE.into(),
+        };
+        let entries = menu_entries(&error);
+        assert_eq!(
+            entries[2].title.as_deref(),
+            Some("Couldn't install the update")
+        );
+        assert!(!entries[2].enabled, "info lines are greyed out");
+        assert_eq!(entries[2].event, None);
+
+        // The plain idle menu: Open, a separator, Quit.
+        let idle = menu_entries(&UpdateState::Idle);
+        assert_eq!(idle.len(), 3);
+        assert_eq!(idle[0].event, Some(TrayEvent::Show));
+        assert_eq!(idle[1].title, None);
+        assert_eq!(idle[2].event, Some(TrayEvent::Quit));
     }
 
     #[test]

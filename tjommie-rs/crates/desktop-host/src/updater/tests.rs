@@ -1221,3 +1221,409 @@ async fn an_update_flows_through_the_real_client_to_ready() {
     updater.check().await;
     assert_eq!(updater.state(), ready("0.7.0"));
 }
+
+// ---- the Mac release-check mode (plan 0.7.U1) ------------------------------------------------------------------
+//
+// These tests never reach a server: `MockReleaseHttp` hands the state machine canned GitHub answers. The OS/capability
+// is pinned through `resolve_release_check_on`'s `is_mac` argument (plan §2 rule 8), so the matrix holds on every CI
+// runner.
+
+const RELEASE_API: &str = "https://api.github.com/example/app/releases/latest";
+const DOWNLOAD_PREFIX: &str = "https://github.com/example/app/releases/download/";
+
+fn dmg_url(tag: &str) -> String {
+    format!("{DOWNLOAD_PREFIX}{tag}/Tjommie-{tag}.dmg")
+}
+
+/// The shape of GitHub's `releases/latest` answer: a tag, its flags, and named assets with download addresses.
+fn release_json(tag: &str, draft: bool, prerelease: bool, assets: &[(&str, &str)]) -> String {
+    let list: Vec<serde_json::Value> = assets
+        .iter()
+        .map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url }))
+        .collect();
+    serde_json::json!({
+        "tag_name": tag,
+        "draft": draft,
+        "prerelease": prerelease,
+        "assets": list,
+    })
+    .to_string()
+}
+
+fn ok_response(etag: &str, body: String) -> ReleaseResponse {
+    ReleaseResponse {
+        status: 200,
+        etag: Some(etag.into()),
+        body,
+    }
+}
+
+fn release_config(current: &str) -> ReleaseCheckConfig {
+    ReleaseCheckConfig {
+        current: Version::parse(current).unwrap(),
+        api_url: Url::parse(RELEASE_API).unwrap(),
+        download_prefix: DOWNLOAD_PREFIX.to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct MockReleaseHttp {
+    answers: Mutex<VecDeque<Result<ReleaseResponse, String>>>,
+    etags: Mutex<Vec<Option<String>>>,
+    urls: Mutex<Vec<String>>,
+}
+
+impl MockReleaseHttp {
+    fn new(answers: Vec<Result<ReleaseResponse, String>>) -> Arc<MockReleaseHttp> {
+        Arc::new(MockReleaseHttp {
+            answers: Mutex::new(answers.into()),
+            ..Default::default()
+        })
+    }
+    fn etags(&self) -> Vec<Option<String>> {
+        self.etags.lock().unwrap().clone()
+    }
+    fn urls(&self) -> Vec<String> {
+        self.urls.lock().unwrap().clone()
+    }
+}
+
+impl ReleaseHttp for MockReleaseHttp {
+    fn latest<'a>(
+        &'a self,
+        url: &'a Url,
+        etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ReleaseResponse, String>> {
+        self.etags.lock().unwrap().push(etag.map(String::from));
+        self.urls.lock().unwrap().push(url.to_string());
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("the mock ran out of answers".into()));
+        async move {
+            tokio::task::yield_now().await;
+            answer
+        }
+        .boxed()
+    }
+}
+
+fn release_updater(http: Arc<MockReleaseHttp>, current: &str) -> Updater {
+    Updater::release_check(release_config(current), http, Handle::current())
+}
+
+#[tokio::test]
+async fn a_newer_release_with_a_dmg_reports_available() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[
+            ("Tjommie-0.7.1.dmg", dmg.as_str()),
+            (
+                "Tjommie-Setup-0.7.1.exe",
+                &format!("{DOWNLOAD_PREFIX}v0.7.1/Setup.exe"),
+            ),
+        ],
+    );
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _stop = updater.on_state(move |s| sink.lock().unwrap().push(s.clone()));
+
+    assert_eq!(updater.state(), UpdateState::Idle);
+    updater.check_now().await;
+    let available = UpdateState::Available {
+        version: "0.7.1".into(),
+        download_url: dmg,
+    };
+    assert_eq!(updater.state(), available);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [UpdateState::Checking, available],
+        "a manual check shows Checking, then the result"
+    );
+    assert_eq!(
+        http.etags(),
+        vec![None],
+        "the first check sends no If-None-Match"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_release_with_only_an_exe_reports_none() {
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[
+            (
+                "Tjommie-Setup-0.7.1.exe",
+                &format!("{DOWNLOAD_PREFIX}v0.7.1/Setup.exe"),
+            ),
+            ("latest.yml", &format!("{DOWNLOAD_PREFIX}v0.7.1/latest.yml")),
+        ],
+    );
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    assert_eq!(
+        updater.state(),
+        UpdateState::None,
+        "no .dmg means nothing to offer"
+    );
+}
+
+#[tokio::test]
+async fn same_and_older_releases_report_none() {
+    for tag in ["v0.7.0", "v0.6.9"] {
+        let dmg = dmg_url(tag);
+        let body = release_json(tag, false, false, &[("Tjommie.dmg", dmg.as_str())]);
+        let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+        let updater = release_updater(http, "0.7.0");
+        updater.check_now().await;
+        assert_eq!(updater.state(), UpdateState::None, "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_download_url_is_rejected() {
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[(
+            "Tjommie-0.7.1.dmg",
+            "https://evil.example/Tjommie-0.7.1.dmg",
+        )],
+    );
+    // The parser refuses an address off the repository's download prefix.
+    assert!(parse_latest(&body, &Version::new(0, 7, 0), DOWNLOAD_PREFIX).is_err());
+    // A manual check surfaces that refusal as a clean error, never an Available.
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    assert!(matches!(updater.state(), UpdateState::Error { .. }));
+}
+
+#[tokio::test]
+async fn http_304_keeps_the_prior_state_and_sends_if_none_match() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = MockReleaseHttp::new(vec![
+        Ok(ok_response("etag-1", body)),
+        Ok(ReleaseResponse {
+            status: 304,
+            etag: Some("etag-1".into()),
+            body: String::new(),
+        }),
+    ]);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+    updater.check_now().await;
+    let available = UpdateState::Available {
+        version: "0.7.1".into(),
+        download_url: dmg,
+    };
+    assert_eq!(updater.state(), available);
+    updater.check_now().await;
+    assert_eq!(updater.state(), available, "a 304 keeps the prior state");
+    assert_eq!(
+        http.etags(),
+        vec![None, Some("etag-1".into())],
+        "the second check sends If-None-Match"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_a_clean_error_manually_and_silent_when_scheduled() {
+    for status in [403u16, 429] {
+        let limited = ReleaseResponse {
+            status,
+            etag: None,
+            body: String::new(),
+        };
+        // A manual "Check now" tells the user, in plain words.
+        let http = MockReleaseHttp::new(vec![Ok(limited.clone())]);
+        let updater = release_updater(http, "0.7.0");
+        updater.check_now().await;
+        assert_eq!(
+            updater.state(),
+            UpdateState::Error {
+                message: "GitHub is limiting update checks; try again later.".into()
+            },
+            "manual {status}"
+        );
+        // A scheduled check stays quiet: no error replaces the prior state.
+        let http = MockReleaseHttp::new(vec![Ok(limited.clone())]);
+        let updater = release_updater(http, "0.7.0");
+        updater.run_check(CheckKind::Scheduled).await;
+        assert_eq!(
+            updater.state(),
+            UpdateState::Idle,
+            "scheduled {status} is silent"
+        );
+    }
+    // And a scheduled failure must not replace an already-known Available.
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = MockReleaseHttp::new(vec![
+        Ok(ok_response("etag-1", body)),
+        Ok(ReleaseResponse {
+            status: 429,
+            etag: None,
+            body: String::new(),
+        }),
+    ]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    let available = updater.state();
+    updater.run_check(CheckKind::Scheduled).await;
+    assert_eq!(
+        updater.state(),
+        available,
+        "a scheduled failure keeps Available"
+    );
+}
+
+#[test]
+fn resolve_release_check_depends_on_kind_env_and_os() {
+    let production = crate::identity::PRODUCTION;
+    let none = UpdateEnv::default();
+
+    // The public resolver pins the OS to the build it ships on.
+    assert_eq!(
+        resolve_release_check(&production, &none).is_some(),
+        cfg!(target_os = "macos")
+    );
+
+    // macOS + Production + a normal run gives the compiled-in endpoints.
+    let config = resolve_release_check_on(&production, &none, true)
+        .expect("a production Mac checks releases");
+    assert_eq!(
+        config.api_url.as_str(),
+        crate::identity::PRODUCTION_RELEASES
+    );
+    assert_eq!(
+        config.download_prefix,
+        crate::identity::PRODUCTION_DOWNLOAD_PREFIX
+    );
+    assert_eq!(config.current, this_version());
+
+    // Not macOS (Windows and everything else): nothing to check.
+    assert!(resolve_release_check_on(&production, &none, false).is_none());
+    // Dev, e2e and update-test builds never check.
+    for identity in [
+        crate::identity::DEV,
+        crate::identity::UPDATE_TEST,
+        crate::identity::E2E,
+    ] {
+        assert!(
+            resolve_release_check_on(&identity, &none, true).is_none(),
+            "{}",
+            identity.name
+        );
+    }
+    // TJOMMIE_UPDATES=off turns it off; any other value leaves it on.
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                updates: Some("off"),
+                ..none
+            },
+            true,
+        )
+        .is_none()
+    );
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                updates: Some("on"),
+                ..none
+            },
+            true,
+        )
+        .is_some()
+    );
+    // A smoke run with its own user-data folder never checks; an empty value doesn't count as set.
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                user_data: Some("/tmp/smoke"),
+                ..none
+            },
+            true,
+        )
+        .is_none()
+    );
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                user_data: Some(""),
+                ..none
+            },
+            true,
+        )
+        .is_some()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_check_start_checks_after_the_first_delay_then_every_six_hours() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let answers = (0..3)
+        .map(|_| Ok(ok_response("etag-1", body.clone())))
+        .collect();
+    let http = MockReleaseHttp::new(answers);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+
+    updater.start();
+    tokio::task::yield_now().await; // the timers register their sleeps now, not after the clock moves
+    tokio::time::advance(Duration::from_secs(59)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 0, "no check before 60 s");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 1, "the first check ran at 60 s");
+    assert_eq!(
+        updater.state(),
+        UpdateState::Available {
+            version: "0.7.1".into(),
+            download_url: dmg
+        }
+    );
+    // The six-hourly check is six hours after start, not six after the first.
+    tokio::time::advance(CHECK_EVERY - FIRST_CHECK).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 2, "the six-hourly check ran");
+    updater.stop();
+}
+
+#[tokio::test]
+async fn release_check_restart_and_install_on_quit_do_nothing() {
+    let http = MockReleaseHttp::new(vec![]);
+    let updater = release_updater(http, "0.7.0");
+    updater.restart();
+    assert_eq!(updater.install_on_quit(), Ok(false));
+    assert!(!updater.installation_pending());
+    updater.shutdown_failed();
+    assert_eq!(
+        updater.state(),
+        UpdateState::Idle,
+        "nothing is downloaded or installed"
+    );
+}

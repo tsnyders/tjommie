@@ -11,7 +11,8 @@ use crate::assets::{DISPLAY_FAMILY, MONO_FAMILY, TEXT_FAMILY};
 use crate::guard::guarded;
 #[cfg(target_os = "macos")]
 use crate::guard::guarded_async;
-use crate::theme::{FontRole, Palette, Shadow, TextStyle, Theme};
+use crate::theme::{FontRole, Palette, Shadow, TextStyle, Theme, TypeScale};
+use crate::ui::shell::Chrome;
 
 pub fn theme(cx: &App) -> &Theme {
     cx.global::<Theme>()
@@ -55,13 +56,245 @@ pub fn appearance(cx: &App) -> Appearance {
     cx.try_global::<Appearance>().copied().unwrap_or_default()
 }
 
-/// The gap between cards in a grid: 16 px, or 8 px in compact spacing (`[data-slot="bot-list"]` in `globals.css`).
-pub fn card_gap(cx: &App) -> Rems {
-    if appearance(cx).compact() {
-        r(8.)
-    } else {
-        r(theme(cx).space.s16)
+/// A three-sided inset (sides, top, bottom) in design px, for the composer's outer box and its card. The struct holds
+/// numbers only; callers keep today's unit (`r()` rems or `px()`) when they apply them (plan 0.7.P1, §5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Insets3 {
+    pub sides: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// The Mac spacing pass's layout constants (plan 0.7.P1, §5), in design px. `spacing(cx)` picks the Windows (0.7.0)
+/// or the Mac Comfortable/Compact profile by the window's chrome and the chosen density; a later worker (0.7.P2)
+/// applies the values at the call sites. Windows stays byte-identical to 0.7.0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spacing {
+    pub header_height: f32,
+    pub header_hairline: f32,
+    pub header_pr: f32,
+    pub thread_top: f32,
+    pub stamp_py: f32,
+    pub thread_side: f32,
+    pub thread_bottom: f32,
+    pub row_gap: f32,
+    pub turn_gap: f32,
+    pub routine_above_gap: f32,
+    pub routine_to_run_gap: f32,
+    pub meta_gap: f32,
+    pub bubble_px: f32,
+    pub bubble_py: f32,
+    pub bubble_max_w_ratio: f32,
+    pub bubble_max_w_px: Option<f32>,
+    pub tool_row_height: f32,
+    pub tool_row_gap: f32,
+    pub tool_block_inset: f32,
+    pub md_paragraph_gap: f32,
+    pub md_list_gap: f32,
+    pub body_line_height: f32,
+    pub composer_outer: Insets3,
+    pub composer_card: Insets3,
+    pub composer_text_to_buttons: f32,
+    pub sidebar_nav_height: f32,
+    pub sidebar_nav_gap: f32,
+    pub sidebar_divider_my: f32,
+    pub sidebar_recent_height: f32,
+    pub sidebar_recent_gap: f32,
+    pub sidebar_footer_top: f32,
+    pub sidebar_footer_gap: f32,
+    pub sidebar_footer_bottom: f32,
+    pub settings_row_py: f32,
+    pub settings_row_min_h: Option<f32>,
+    pub settings_row_gap: f32,
+    pub card_gap: f32,
+}
+
+impl Spacing {
+    /// Windows 0.7.0's exact layout constants, each verified against the §5 call sites. Only the settings row's
+    /// padding/min height and the card grid gap differ in compact spacing.
+    pub fn windows(compact: bool) -> Spacing {
+        Spacing {
+            header_height: 52.,
+            header_hairline: 0.,
+            header_pr: 16.,
+            thread_top: 10.,
+            stamp_py: 8.,
+            thread_side: 28.,
+            thread_bottom: 12.,
+            row_gap: 10.,
+            turn_gap: 10.,
+            routine_above_gap: 10.,
+            routine_to_run_gap: 10.,
+            meta_gap: 6.,
+            bubble_px: 16.,
+            bubble_py: 8.,
+            bubble_max_w_ratio: 0.9,
+            bubble_max_w_px: None,
+            tool_row_height: 28.,
+            tool_row_gap: 0.,
+            tool_block_inset: 0.,
+            md_paragraph_gap: 12.,
+            md_list_gap: 3.6,
+            body_line_height: 22.,
+            composer_outer: Insets3 {
+                sides: 16.,
+                top: 0.,
+                bottom: 16.,
+            },
+            composer_card: Insets3 {
+                sides: 12.,
+                top: 12.,
+                bottom: 10.,
+            },
+            composer_text_to_buttons: 10.,
+            sidebar_nav_height: 40.,
+            sidebar_nav_gap: 2.,
+            sidebar_divider_my: 16.,
+            sidebar_recent_height: 36.,
+            sidebar_recent_gap: 1.,
+            sidebar_footer_top: 8.,
+            sidebar_footer_gap: 8.,
+            sidebar_footer_bottom: 16.,
+            settings_row_py: if compact { 8. } else { 14. },
+            settings_row_min_h: if compact { Some(44.) } else { None },
+            settings_row_gap: 0.,
+            card_gap: if compact { 8. } else { 16. },
+        }
     }
+
+    /// The owner-approved Mac Comfortable / Compact values from design/macos/spacing/index.html (plan 0.7.P0, §5).
+    pub fn mac(compact: bool) -> Spacing {
+        if compact {
+            Spacing {
+                header_height: 52.,
+                header_hairline: 1.,
+                header_pr: 16.,
+                thread_top: 12.,
+                stamp_py: 8.,
+                thread_side: 24.,
+                thread_bottom: 12.,
+                row_gap: 8.,
+                turn_gap: 14.,
+                routine_above_gap: 14.,
+                routine_to_run_gap: 8.,
+                meta_gap: 6.,
+                bubble_px: 16.,
+                bubble_py: 9.,
+                bubble_max_w_ratio: 0.82,
+                bubble_max_w_px: Some(520.),
+                tool_row_height: 28.,
+                tool_row_gap: 2.,
+                tool_block_inset: 2.,
+                md_paragraph_gap: 8.,
+                md_list_gap: 4.,
+                body_line_height: 20.,
+                composer_outer: Insets3 {
+                    sides: 20.,
+                    top: 4.,
+                    bottom: 12.,
+                },
+                composer_card: Insets3 {
+                    sides: 14.,
+                    top: 10.,
+                    bottom: 10.,
+                },
+                composer_text_to_buttons: 8.,
+                sidebar_nav_height: 36.,
+                sidebar_nav_gap: 2.,
+                sidebar_divider_my: 12.,
+                sidebar_recent_height: 34.,
+                sidebar_recent_gap: 1.,
+                sidebar_footer_top: 10.,
+                sidebar_footer_gap: 8.,
+                sidebar_footer_bottom: 12.,
+                settings_row_py: 10.,
+                settings_row_min_h: Some(44.),
+                settings_row_gap: 2.,
+                card_gap: 10.,
+            }
+        } else {
+            Spacing {
+                header_height: 52.,
+                header_hairline: 1.,
+                header_pr: 18.,
+                thread_top: 20.,
+                stamp_py: 12.,
+                thread_side: 32.,
+                thread_bottom: 20.,
+                row_gap: 12.,
+                turn_gap: 22.,
+                routine_above_gap: 22.,
+                routine_to_run_gap: 12.,
+                meta_gap: 8.,
+                bubble_px: 18.,
+                bubble_py: 12.,
+                bubble_max_w_ratio: 0.76,
+                bubble_max_w_px: Some(520.),
+                tool_row_height: 32.,
+                tool_row_gap: 4.,
+                tool_block_inset: 4.,
+                md_paragraph_gap: 14.,
+                md_list_gap: 6.,
+                body_line_height: 22.,
+                composer_outer: Insets3 {
+                    sides: 24.,
+                    top: 6.,
+                    bottom: 16.,
+                },
+                composer_card: Insets3 {
+                    sides: 16.,
+                    top: 14.,
+                    bottom: 14.,
+                },
+                composer_text_to_buttons: 10.,
+                sidebar_nav_height: 40.,
+                sidebar_nav_gap: 4.,
+                sidebar_divider_my: 18.,
+                sidebar_recent_height: 38.,
+                sidebar_recent_gap: 3.,
+                sidebar_footer_top: 14.,
+                sidebar_footer_gap: 10.,
+                sidebar_footer_bottom: 16.,
+                settings_row_py: 16.,
+                settings_row_min_h: None,
+                settings_row_gap: 4.,
+                card_gap: 20.,
+            }
+        }
+    }
+}
+
+/// The layout constants for this window (plan 0.7.P1): Windows keeps 0.7.0's values byte-identical; a Mac takes its
+/// Comfortable/Compact profile. `Chrome` is a Global a test can set to either value on any OS.
+pub fn spacing(cx: &App) -> Spacing {
+    let compact = appearance(cx).compact();
+    match Chrome::of(cx) {
+        Chrome::Windows => Spacing::windows(compact),
+        Chrome::Mac => Spacing::mac(compact),
+    }
+}
+
+/// The type scale for this window (plan 0.7.P1): exactly type.desktop on Windows; on a Mac, type.mac with the body and
+/// body_strong line heights replaced by `spacing(cx).body_line_height` (22 Comfortable / 20 Compact). Owned: TypeScale
+/// is small and the Mac line heights differ from the file's 21 by density.
+pub fn type_scale(cx: &App) -> TypeScale {
+    let typography = &theme(cx).typography;
+    match Chrome::of(cx) {
+        Chrome::Windows => typography.desktop.clone(),
+        Chrome::Mac => {
+            let mut mac = typography.mac.clone();
+            let line_height = spacing(cx).body_line_height;
+            mac.body.line_height = line_height;
+            mac.body_strong.line_height = line_height;
+            mac
+        }
+    }
+}
+
+/// The gap between cards in a grid (plan 0.7.P1): Windows keeps 0.7.0's 16 px / compact 8 px (r(theme.space.s16) is
+/// r(16.)); a Mac takes its spacing profile. `[data-slot="bot-list"]` in `globals.css`.
+pub fn card_gap(cx: &App) -> Rems {
+    r(spacing(cx).card_gap)
 }
 
 /// The Aegis theme as it loaded, with both modes: the theme shown is made from it (or from Kiln).
@@ -367,14 +600,16 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+    use desktop_host::device_settings::{Density, Theme as Mode, ThemeSkin};
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
-        Appearance, GivenBackdrop, LessTransparency, backdrop_for, palette, set_less_transparency,
-        show_appearance, shown, shown_skin, window_background,
+        Appearance, GivenBackdrop, Insets3, LessTransparency, Spacing, backdrop_for, card_gap,
+        palette, r, set_less_transparency, show_appearance, shown, shown_skin, spacing, theme,
+        type_scale, window_background,
     };
     use crate::theme::Theme;
+    use crate::ui::shell::Chrome;
 
     /// Plan Track K, owner decision: Kiln is for macOS only.
     #[test]
@@ -518,5 +753,308 @@ mod tests {
             mac.then_some(WindowBackgroundAppearance::Blurred),
             "a Mac's window takes it; Windows' windows are left as they are"
         );
+    }
+
+    /// Sets the globals `spacing`, `type_scale` and `card_gap` read: the theme, the window chrome and the density.
+    fn set_up(cx: &mut TestAppContext, chrome: Chrome, density: Density) {
+        cx.update(|cx| {
+            cx.set_global(Theme::aegis().unwrap());
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Appearance::default()
+            });
+        });
+    }
+
+    /// Plan 0.7.P1: every field of the four Spacing profiles, pinned to the §5 values (Windows = 0.7.0 today).
+    #[test]
+    fn spacing_windows_comfortable_pins_every_field() {
+        assert_eq!(
+            Spacing::windows(false),
+            Spacing {
+                header_height: 52.,
+                header_hairline: 0.,
+                header_pr: 16.,
+                thread_top: 10.,
+                stamp_py: 8.,
+                thread_side: 28.,
+                thread_bottom: 12.,
+                row_gap: 10.,
+                turn_gap: 10.,
+                routine_above_gap: 10.,
+                routine_to_run_gap: 10.,
+                meta_gap: 6.,
+                bubble_px: 16.,
+                bubble_py: 8.,
+                bubble_max_w_ratio: 0.9,
+                bubble_max_w_px: None,
+                tool_row_height: 28.,
+                tool_row_gap: 0.,
+                tool_block_inset: 0.,
+                md_paragraph_gap: 12.,
+                md_list_gap: 3.6,
+                body_line_height: 22.,
+                composer_outer: Insets3 {
+                    sides: 16.,
+                    top: 0.,
+                    bottom: 16.
+                },
+                composer_card: Insets3 {
+                    sides: 12.,
+                    top: 12.,
+                    bottom: 10.
+                },
+                composer_text_to_buttons: 10.,
+                sidebar_nav_height: 40.,
+                sidebar_nav_gap: 2.,
+                sidebar_divider_my: 16.,
+                sidebar_recent_height: 36.,
+                sidebar_recent_gap: 1.,
+                sidebar_footer_top: 8.,
+                sidebar_footer_gap: 8.,
+                sidebar_footer_bottom: 16.,
+                settings_row_py: 14.,
+                settings_row_min_h: None,
+                settings_row_gap: 0.,
+                card_gap: 16.,
+            }
+        );
+    }
+
+    #[test]
+    fn spacing_windows_compact_pins_every_field() {
+        assert_eq!(
+            Spacing::windows(true),
+            Spacing {
+                header_height: 52.,
+                header_hairline: 0.,
+                header_pr: 16.,
+                thread_top: 10.,
+                stamp_py: 8.,
+                thread_side: 28.,
+                thread_bottom: 12.,
+                row_gap: 10.,
+                turn_gap: 10.,
+                routine_above_gap: 10.,
+                routine_to_run_gap: 10.,
+                meta_gap: 6.,
+                bubble_px: 16.,
+                bubble_py: 8.,
+                bubble_max_w_ratio: 0.9,
+                bubble_max_w_px: None,
+                tool_row_height: 28.,
+                tool_row_gap: 0.,
+                tool_block_inset: 0.,
+                md_paragraph_gap: 12.,
+                md_list_gap: 3.6,
+                body_line_height: 22.,
+                composer_outer: Insets3 {
+                    sides: 16.,
+                    top: 0.,
+                    bottom: 16.,
+                },
+                composer_card: Insets3 {
+                    sides: 12.,
+                    top: 12.,
+                    bottom: 10.,
+                },
+                composer_text_to_buttons: 10.,
+                sidebar_nav_height: 40.,
+                sidebar_nav_gap: 2.,
+                sidebar_divider_my: 16.,
+                sidebar_recent_height: 36.,
+                sidebar_recent_gap: 1.,
+                sidebar_footer_top: 8.,
+                sidebar_footer_gap: 8.,
+                sidebar_footer_bottom: 16.,
+                settings_row_py: 8.,
+                settings_row_min_h: Some(44.),
+                settings_row_gap: 0.,
+                card_gap: 8.,
+            },
+            "compact changes only the settings row and the card gap"
+        );
+    }
+
+    #[test]
+    fn spacing_mac_comfortable_pins_every_field() {
+        assert_eq!(
+            Spacing::mac(false),
+            Spacing {
+                header_height: 52.,
+                header_hairline: 1.,
+                header_pr: 18.,
+                thread_top: 20.,
+                stamp_py: 12.,
+                thread_side: 32.,
+                thread_bottom: 20.,
+                row_gap: 12.,
+                turn_gap: 22.,
+                routine_above_gap: 22.,
+                routine_to_run_gap: 12.,
+                meta_gap: 8.,
+                bubble_px: 18.,
+                bubble_py: 12.,
+                bubble_max_w_ratio: 0.76,
+                bubble_max_w_px: Some(520.),
+                tool_row_height: 32.,
+                tool_row_gap: 4.,
+                tool_block_inset: 4.,
+                md_paragraph_gap: 14.,
+                md_list_gap: 6.,
+                body_line_height: 22.,
+                composer_outer: Insets3 {
+                    sides: 24.,
+                    top: 6.,
+                    bottom: 16.
+                },
+                composer_card: Insets3 {
+                    sides: 16.,
+                    top: 14.,
+                    bottom: 14.
+                },
+                composer_text_to_buttons: 10.,
+                sidebar_nav_height: 40.,
+                sidebar_nav_gap: 4.,
+                sidebar_divider_my: 18.,
+                sidebar_recent_height: 38.,
+                sidebar_recent_gap: 3.,
+                sidebar_footer_top: 14.,
+                sidebar_footer_gap: 10.,
+                sidebar_footer_bottom: 16.,
+                settings_row_py: 16.,
+                settings_row_min_h: None,
+                settings_row_gap: 4.,
+                card_gap: 20.,
+            }
+        );
+    }
+
+    #[test]
+    fn spacing_mac_compact_pins_every_field() {
+        assert_eq!(
+            Spacing::mac(true),
+            Spacing {
+                header_height: 52.,
+                header_hairline: 1.,
+                header_pr: 16.,
+                thread_top: 12.,
+                stamp_py: 8.,
+                thread_side: 24.,
+                thread_bottom: 12.,
+                row_gap: 8.,
+                turn_gap: 14.,
+                routine_above_gap: 14.,
+                routine_to_run_gap: 8.,
+                meta_gap: 6.,
+                bubble_px: 16.,
+                bubble_py: 9.,
+                bubble_max_w_ratio: 0.82,
+                bubble_max_w_px: Some(520.),
+                tool_row_height: 28.,
+                tool_row_gap: 2.,
+                tool_block_inset: 2.,
+                md_paragraph_gap: 8.,
+                md_list_gap: 4.,
+                body_line_height: 20.,
+                composer_outer: Insets3 {
+                    sides: 20.,
+                    top: 4.,
+                    bottom: 12.
+                },
+                composer_card: Insets3 {
+                    sides: 14.,
+                    top: 10.,
+                    bottom: 10.
+                },
+                composer_text_to_buttons: 8.,
+                sidebar_nav_height: 36.,
+                sidebar_nav_gap: 2.,
+                sidebar_divider_my: 12.,
+                sidebar_recent_height: 34.,
+                sidebar_recent_gap: 1.,
+                sidebar_footer_top: 10.,
+                sidebar_footer_gap: 8.,
+                sidebar_footer_bottom: 12.,
+                settings_row_py: 10.,
+                settings_row_min_h: Some(44.),
+                settings_row_gap: 2.,
+                card_gap: 10.,
+            }
+        );
+    }
+
+    /// Plan 0.7.P1: Windows resolves type.desktop and the Windows spacing exactly; Mac resolves type.mac with the
+    /// body line height from spacing (22 Comfortable / 20 Compact).
+    #[gpui::test]
+    fn spacing_and_type_scale_follow_the_chrome_and_density(cx: &mut TestAppContext) {
+        for (chrome, density, compact) in [
+            (Chrome::Windows, Density::Comfortable, false),
+            (Chrome::Windows, Density::Compact, true),
+            (Chrome::Mac, Density::Comfortable, false),
+            (Chrome::Mac, Density::Compact, true),
+        ] {
+            set_up(cx, chrome, density);
+            cx.update(|cx| {
+                let expected = if chrome == Chrome::Mac {
+                    Spacing::mac(compact)
+                } else {
+                    Spacing::windows(compact)
+                };
+                assert_eq!(spacing(cx), expected, "{chrome:?} {density:?} spacing");
+                let typography = &theme(cx).typography;
+                let mut want = if chrome == Chrome::Mac {
+                    typography.mac.clone()
+                } else {
+                    typography.desktop.clone()
+                };
+                if chrome == Chrome::Mac {
+                    want.body.line_height = expected.body_line_height;
+                    want.body_strong.line_height = expected.body_line_height;
+                    assert_eq!(want.body.line_height, if compact { 20. } else { 22. });
+                }
+                assert_eq!(type_scale(cx), want, "{chrome:?} {density:?} type_scale");
+                if chrome == Chrome::Windows {
+                    assert_eq!(
+                        type_scale(cx),
+                        typography.desktop,
+                        "Windows is exactly type.desktop"
+                    );
+                }
+            });
+        }
+    }
+
+    /// Plan 0.7.P1: card_gap reads spacing(cx) and keeps Windows byte-identical to 0.7.0's r(s16) / r(8.).
+    #[gpui::test]
+    fn card_gap_uses_spacing_and_keeps_windows_identical(cx: &mut TestAppContext) {
+        for (chrome, density, compact) in [
+            (Chrome::Windows, Density::Comfortable, false),
+            (Chrome::Windows, Density::Compact, true),
+            (Chrome::Mac, Density::Comfortable, false),
+            (Chrome::Mac, Density::Compact, true),
+        ] {
+            set_up(cx, chrome, density);
+            cx.update(|cx| {
+                let s16 = theme(cx).space.s16;
+                assert_eq!(card_gap(cx), r(spacing(cx).card_gap));
+                if chrome == Chrome::Windows {
+                    assert_eq!(
+                        card_gap(cx),
+                        if compact { r(8.) } else { r(s16) },
+                        "Windows unchanged"
+                    );
+                } else {
+                    assert_eq!(
+                        card_gap(cx),
+                        if compact { r(10.) } else { r(20.) },
+                        "Mac card_gap"
+                    );
+                }
+                // r(theme.space.s16) is exactly r(16.) today (plan 0.7.P1).
+                assert_eq!(r(s16), r(16.));
+            });
+        }
     }
 }

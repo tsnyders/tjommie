@@ -316,6 +316,27 @@ pub fn drag_areas(
     (areas, inside)
 }
 
+/// plan 0.7.K0.4: the drag handles `names` that sit, at a non-zero size, in the main pane's top band (its first
+/// ~60 pt), and every interactive control that lies in any of `names` (in band or not). A screen passes only when it
+/// has a handle of its own: the global `window.drag.top` strip is never one of `names`, so it cannot stand in for a
+/// missing screen handle.
+pub fn drag_areas_in_top_band(
+    cx: &mut VisualTestContext,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    let (areas, inside) = drag_areas(cx, names);
+    let main_top = node("main").expect("the main pane").bounds.y;
+    let top = areas
+        .into_iter()
+        .filter(|area| {
+            let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+            let y = f32::from(area.origin.y);
+            w > 0. && h > 0. && y >= main_top - 1. && y < main_top + 60.
+        })
+        .collect();
+    (top, inside)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
