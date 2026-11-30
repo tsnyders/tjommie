@@ -204,8 +204,7 @@ impl Client {
         let params =
             serde_json::to_value(params).map_err(|error| RpcError::BadParams(error.to_string()))?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let text =
-            json!({ "type": "req", "id": id, "method": M::NAME, "params": params }).to_string();
+        let text = request_text(id, M::NAME, params);
         let (reply, answer) = oneshot::channel();
         let call = Command::Call {
             id,
@@ -256,6 +255,11 @@ impl Client {
             .clone()
             .unwrap_or_else(|| CloseReason::new(1006, "The connection is closed", true))
     }
+}
+
+/// A request as it goes on the wire: the text a local socket or a PC's encrypted channel sends.
+fn request_text(id: i64, method: &str, params: Value) -> String {
+    json!({ "type": "req", "id": id, "method": method, "params": params }).to_string()
 }
 
 fn close_reason(frame: Option<(u16, String)>, opened: bool) -> CloseReason {
@@ -429,5 +433,47 @@ fn route(
             Ok(())
         }
         _ => Err("Unknown envelope type".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use protocol::attachments::{AttachmentUploadWrite, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES};
+    use protocol::wire::method;
+    use protocol::{Method, Request};
+    use transport::Failed;
+    use transport::channel::{Cipher, EncryptedMessages};
+
+    use super::request_text;
+
+    /// Records in the clear: only the framing is under test.
+    struct Plain;
+
+    impl Cipher for Plain {
+        fn encrypt(&mut self, plain: &[u8]) -> Result<Vec<u8>, Failed> {
+            Ok(plain.to_vec())
+        }
+        fn decrypt(&mut self, cipher: &[u8]) -> Result<Vec<u8>, Failed> {
+            Ok(cipher.to_vec())
+        }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn a_full_upload_write_fits_one_noise_record() {
+        let write = AttachmentUploadWrite {
+            // Upload ids are uuids, always 36 characters.
+            upload_id: "ffffffff-ffff-4fff-bfff-ffffffffffff".to_owned(),
+            offset: MAX_ATTACHMENT_BYTES,
+            bytes: STANDARD.encode(vec![0xff; UPLOAD_CHUNK_BYTES as usize]),
+        };
+        let params = serde_json::to_value(&write).unwrap();
+        // The worst case is still a request the daemon accepts.
+        Request::decode(method::AttachmentsUploadWrite::NAME, params.clone()).unwrap();
+        let text = request_text(i64::MAX, method::AttachmentsUploadWrite::NAME, params);
+        let records = EncryptedMessages::new(Plain).encode(&text).unwrap();
+        assert_eq!(records.len(), 1, "a {}-byte request split", text.len());
     }
 }
