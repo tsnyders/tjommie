@@ -88,10 +88,21 @@ libc = "0.2"
 block2 = "0.6.2"
 objc2 = "0.6.5"
 # M1.3: Reduce Motion (`NSWorkspace`, `NSAccessibility`) and the Logins window's sharing type (`NSView`, `NSWindow`).
+# 0.7.C1: the menu bar icon and its menu (`NSStatusBar`, `NSStatusItem`, `NSStatusBarButton`, `NSMenu`, `NSMenuItem`,
+# `NSImage`; `NSButton`, `NSControl` and `NSCell` for the status item's button).
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSAccessibility",
+  "NSButton",
+  "NSCell",
+  "NSControl",
+  "NSImage",
+  "NSMenu",
+  "NSMenuItem",
   "NSResponder",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
   "NSView",
   "NSWindow",
   "NSWorkspace",
@@ -105,6 +116,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSNotification",
   "NSOperation",
   "NSString",
+] }
+# 0.7.L1: start at login through `SMAppService.mainApp`.
+objc2-service-management = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "SMAppService",
+  "objc2",
+  "objc2-foundation",
 ] }
 # M1.3: notifications, their permission, and the click that comes back.
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
