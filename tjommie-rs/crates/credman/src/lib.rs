@@ -134,6 +134,61 @@ mod tests {
         assert!(free_for_another(name.as_str()), "released after it");
     }
 
+    /// Two threads of this process share `lock`: the second can't enter while the first is inside its call.
+    fn one_caller_at_a_time(lock: &Lock) {
+        let (inside, is_inside) = mpsc::channel();
+        let (leave, may_leave) = mpsc::channel::<()>();
+        let (entered, has_entered) = mpsc::channel();
+        std::thread::scope(|scope| {
+            // Owned in here, so that a failed assert below drops it and the first caller ends instead of waiting.
+            let leave = leave;
+            scope.spawn(move || {
+                lock.with(|| {
+                    inside.send(()).expect("told");
+                    let _ = may_leave.recv();
+                })
+            });
+            is_inside.recv().expect("the first is inside");
+            scope.spawn(move || lock.with(|| entered.send(()).expect("told")));
+
+            assert!(
+                has_entered
+                    .recv_timeout(Duration::from_millis(300))
+                    .is_err(),
+                "the second caller got in while the first was inside"
+            );
+            leave.send(()).expect("let go");
+            has_entered
+                .recv_timeout(WAIT)
+                .expect("the second caller got in after");
+        });
+    }
+
+    #[test]
+    fn one_lock_lets_one_thread_in_at_a_time() {
+        // The process lock alone: what is left when the cross-process lock can't be had.
+        one_caller_at_a_time(&Lock::new(None, WAIT));
+        // With the cross-process lock too, which on Unix doesn't keep out a thread using the same open file.
+        let name = os::test_name("one-at-a-time");
+        one_caller_at_a_time(&Lock::new(Some(name.as_str()), WAIT));
+    }
+
+    #[test]
+    fn a_call_that_panics_leaves_the_lock_usable() {
+        let name = os::test_name("panic");
+        let lock = Lock::new(Some(name.as_str()), WAIT);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock.with(|| panic!("a call that panics"))
+        }));
+
+        assert!(panicked.is_err());
+        assert!(
+            free_for_another(name.as_str()),
+            "the cross-process lock was let go"
+        );
+        assert_eq!(lock.with(|| 7), 7, "the next call runs");
+    }
+
     #[test]
     fn a_name_that_cannot_be_opened_still_runs_the_call() {
         let name = os::test_name("squatted");

@@ -120,6 +120,64 @@ mod tests {
         });
     }
 
+    /// Starts `call` on another thread while this one holds [`crate::locked`]: it must not finish until the lock is let
+    /// go, and must finish after.
+    fn waits_for_the_lock(call: impl FnOnce() + Send + 'static) {
+        let (done, finished) = mpsc::channel();
+        let thread = crate::locked(|| {
+            let thread = std::thread::spawn(move || {
+                call();
+                let _ = done.send(());
+            });
+            assert!(
+                finished.recv_timeout(Duration::from_millis(300)).is_err(),
+                "it ran while another call held the lock"
+            );
+            thread
+        });
+        finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("it ran once the lock was free");
+        thread.join().expect("the call");
+    }
+
+    #[test]
+    fn a_write_waits_while_the_lock_is_held() {
+        within_a_minute(|| {
+            let target = TestTarget::new("write-waits");
+            let name = target.0.clone();
+            waits_for_the_lock(move || write_blob(&name, b"bytes").expect("written"));
+            assert_eq!(
+                read_blob(&target.0).expect("read").as_deref(),
+                Some(&b"bytes".to_vec())
+            );
+        });
+    }
+
+    #[test]
+    fn a_read_waits_while_the_lock_is_held() {
+        within_a_minute(|| {
+            let target = TestTarget::new("read-waits");
+            write_blob(&target.0, b"bytes").expect("written");
+            let name = target.0.clone();
+            waits_for_the_lock(move || {
+                let read = read_blob(&name).expect("read");
+                assert_eq!(read.as_deref(), Some(&b"bytes".to_vec()));
+            });
+        });
+    }
+
+    #[test]
+    fn a_delete_waits_while_the_lock_is_held() {
+        within_a_minute(|| {
+            let target = TestTarget::new("delete-waits");
+            write_blob(&target.0, b"bytes").expect("written");
+            let name = target.0.clone();
+            waits_for_the_lock(move || delete_blob(&name).expect("deleted"));
+            assert!(read_blob(&target.0).expect("read").is_none());
+        });
+    }
+
     #[test]
     fn targets_are_kept_apart() {
         within_a_minute(|| {
