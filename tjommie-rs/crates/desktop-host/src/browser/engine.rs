@@ -6,8 +6,9 @@
 //! engine's state; the state changes only in the engine's own methods and in [`Engine::apply_event`].
 //!
 //! The engine itself is Windows-only. What it is told and what it answers (the types up to [`ToolView`]) build
-//! everywhere; on macOS [`Engine`], [`TabHandle`] and [`AutomationSession`] come from `unsupported.rs`, where nothing
-//! can make one and `Engine::new` refuses: a local browser on the Mac is the macOS plan's M3.
+//! everywhere; on macOS [`Engine`], [`TabHandle`], [`ToolGuard`] and [`AutomationSession`] come from `unsupported.rs`,
+//! with the same methods, where nothing can make one and `Engine::new` refuses: a local browser on the Mac is the
+//! macOS plan's M3.
 
 #[cfg(windows)]
 use std::cell::{Cell, RefCell};
@@ -67,7 +68,7 @@ use super::keyboard::{Chord, FocusDirection};
 use super::lifecycle::{MemoryLevel, Need, Placement, Timeouts};
 use super::policy::PolicyError;
 use super::profiles::ProfileError;
-use super::{Bounds, ComError};
+use super::{Bounds, ComError, ParentWindow};
 use crate::browser::tools::ToolReply;
 use crate::identity::Identity;
 #[cfg(windows)]
@@ -97,7 +98,7 @@ mod vault;
 #[cfg(windows)]
 pub use automation::AutomationSession;
 #[cfg(not(windows))]
-pub use unsupported::{AutomationSession, Engine, TabHandle};
+pub use unsupported::{AutomationSession, Engine, TabHandle, ToolGuard};
 
 /// Where a page that a tool or a stream keeps awake sits while no panel shows it: outside the window's client
 /// area, still "visible" to WebView2 (hiding it would stop it rendering).
@@ -192,8 +193,7 @@ impl From<windows::core::Error> for EngineError {
 /// What the engine needs from its host. Fields are public so a test can set the seams.
 pub struct EngineConfig {
     /// The app's window. Each bot's pages live in a child of it.
-    #[cfg(windows)]
-    pub parent: HWND,
+    pub parent: ParentWindow,
     /// `<root>/data/webview2`.
     pub user_data_folder: PathBuf,
     /// Which build this is: it decides which roots may be used (`owner_safety`).
@@ -214,14 +214,8 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
-    /// On macOS there is no parent window to give (and no engine to give it to, until M3).
-    pub fn new(
-        #[cfg(windows)] parent: HWND,
-        user_data_folder: PathBuf,
-        identity: Identity,
-    ) -> Self {
+    pub fn new(parent: ParentWindow, user_data_folder: PathBuf, identity: Identity) -> Self {
         Self {
-            #[cfg(windows)]
             parent,
             user_data_folder,
             identity,

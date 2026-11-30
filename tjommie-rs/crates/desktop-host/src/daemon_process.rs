@@ -5,8 +5,9 @@
 //! Left out on purpose: the Electron-only pieces (`userDataFor`, `daemonExecutable`, the `runAsNode` switch for 0.4.2's
 //! Node daemon, an isolated test build's data root). What the panel hosts do when the daemon restarts is T3.2's.
 //!
-//! macOS runs no local daemon until the macOS plan's M3 (the Mac is a remote client of a Windows PC): [`daemon_exe_for`]
-//! refuses there, so nothing below it (the start, `taskkill`) is ever reached on a Mac. The pure parts build everywhere.
+//! macOS runs no local daemon until the macOS plan's M3 (the Mac is a remote client of a Windows PC): [`daemon_exe_for`],
+//! [`start`] and so [`Supervisor::start`] refuse there, so nothing is spawned or killed on a Mac. The pure parts build
+//! everywhere.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -446,6 +447,7 @@ impl RunningDaemon {
 }
 
 /// `taskkill /PID <pid> /T /F`, unless the process has already exited.
+#[cfg(windows)]
 async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize>>) {
     let Some(pid) = pid else { return };
     if exit.borrow().is_some() {
@@ -465,6 +467,10 @@ async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize
         .status()
         .await;
 }
+
+/// Off Windows no daemon ever starts ([`start`] refuses), so there is never a tree to kill.
+#[cfg(not(windows))]
+async fn kill_tree(_pid: Option<u32>, _exit: &Exit, _probe: Option<&Arc<AtomicUsize>>) {}
 
 /// Reads a pipe, forwarding every chunk to `sink` and keeping its last `cap` bytes in `tail`.
 fn pump(
@@ -505,6 +511,9 @@ fn last_line(text: &str) -> &str {
 /// when this process quits or crashes. A daemon that stops first reports its own last stderr line; one that is silent past
 /// `start_timeout` is killed.
 pub async fn start(launch: &DaemonLaunch, on_output: Output) -> Result<RunningDaemon, DaemonError> {
+    if cfg!(not(windows)) {
+        return Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()));
+    }
     let token = new_token()?;
     let desktop_host_token = new_token()?;
     let mut command = spawn::command(&launch.exe);
@@ -827,20 +836,39 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    #[test]
-    fn a_mac_never_starts_a_local_daemon_until_m3() {
+    #[tokio::test]
+    async fn a_mac_never_starts_a_local_daemon_until_m3() {
         use crate::identity::{DEV, PRODUCTION};
+        let refused = DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned());
+        // Even a program that is there is never started: start refuses, and the supervisor reports it as its failure.
+        let launch = DaemonLaunch::new(PathBuf::from("/usr/bin/true"), Vec::new());
+        let output: Output = Arc::new(|_| {});
+        assert_eq!(
+            start(&launch, output.clone()).await.err(),
+            Some(refused.clone())
+        );
+        let supervisor = Supervisor::start(launch, output);
+        let mut state = supervisor.state();
+        let failed = state
+            .wait_for(|state| matches!(state, DaemonState::Failed(_)))
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(failed, DaemonState::Failed(refused.to_string()));
+        assert!(
+            supervisor
+                .stop_before_quit(Duration::from_secs(1))
+                .await
+                .is_none()
+        );
         for identity in [PRODUCTION, DEV] {
-            let refused = daemon_exe_for(
+            let found = daemon_exe_for(
                 &identity,
                 Path::new("/Applications/Tjommie.app"),
                 &[],
                 |_| true,
             );
-            assert_eq!(
-                refused,
-                Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()))
-            );
+            assert_eq!(found, Err(refused.clone()));
         }
     }
 

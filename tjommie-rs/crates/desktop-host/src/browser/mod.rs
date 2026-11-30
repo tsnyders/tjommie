@@ -75,6 +75,15 @@ impl From<windows::Win32::Foundation::RECT> for Bounds {
     }
 }
 
+/// The app window a bot's pages or the media player live in: its `HWND` on Windows. A Mac has no local browser or
+/// player to give one to until the macOS plan's M3, so there it is an empty marker; either way the constructors that
+/// take it have one signature.
+#[cfg(windows)]
+pub type ParentWindow = windows::Win32::Foundation::HWND;
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentWindow;
+
 /// A WebView2 failure, in words. The HRESULT's own message is kept. It is plain text, so the errors built on it
 /// (`EngineError`, `CdpError`, `MediaError`) have one shape on every platform; only Windows ever makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,3 +96,34 @@ impl std::fmt::Display for ComError {
 }
 
 impl std::error::Error for ComError {}
+
+/// Folder links for tests: what another program could plant to lead a write out of its folder.
+#[cfg(test)]
+pub(crate) mod test_links {
+    use std::path::Path;
+
+    /// Makes `link` point at the folder `target`: a junction on Windows (it needs no privilege, unlike a symlink:
+    /// `mklink /J`), a symbolic link elsewhere.
+    pub fn link_folder(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        {
+            let made = crate::spawn::command("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink failed");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// Removes the link itself, never what it points at.
+    pub fn unlink_folder(link: &Path) {
+        #[cfg(windows)]
+        std::fs::remove_dir(link).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(link).unwrap();
+    }
+}

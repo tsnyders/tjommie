@@ -33,20 +33,17 @@ use webview2_com::{
     WebResourceRequestedEventHandler, take_pwstr,
 };
 #[cfg(windows)]
-use windows::Win32::Foundation::{E_OUTOFMEMORY, HWND};
+use windows::Win32::Foundation::E_OUTOFMEMORY;
 #[cfg(windows)]
 use windows::Win32::UI::Shell::SHCreateMemStream;
 #[cfg(windows)]
 use windows::core::{HSTRING, Interface as _, PWSTR, w};
 
+use crate::browser::engine::Shield;
 use crate::browser::keyboard::FocusDirection;
-use crate::browser::{Bounds, ComError};
+use crate::browser::{Bounds, ComError, ParentWindow};
 #[cfg(windows)]
-use {
-    crate::browser::com,
-    crate::browser::engine::{Shield, png_size},
-    crate::browser::flags,
-};
+use {crate::browser::com, crate::browser::engine::png_size, crate::browser::flags};
 
 /// The most one read asks for, and one answer carries: 256 KiB, the daemon's `attachments.read` chunk.
 pub const CHUNK: usize = 256 * 1024;
@@ -91,8 +88,7 @@ pub enum MediaError {
     WebView(ComError),
     /// The player page did not load.
     Page,
-    /// There is no player on this platform yet.
-    #[cfg(not(windows))]
+    /// There is no player on this platform yet (macOS, until the macOS plan's M3).
     Unsupported,
 }
 
@@ -107,7 +103,6 @@ impl std::fmt::Display for MediaError {
             }
             Self::WebView(error) => write!(f, "The media player could not start: {error}"),
             Self::Page => f.write_str("The media player did not load."),
-            #[cfg(not(windows))]
             Self::Unsupported => {
                 f.write_str("Playing audio and video on macOS is coming in Milestone M3.")
             }
@@ -184,7 +179,7 @@ impl MediaViewer {
     /// It returns once the page has loaded. Dropped before then (a caller that stops waiting), or failing, the player
     /// is closed again.
     pub async fn open(
-        parent: HWND,
+        parent: ParentWindow,
         bounds: Bounds,
         source: Arc<dyn MediaSource>,
         video: bool,
@@ -326,8 +321,9 @@ pub struct MediaViewer {
 
 #[cfg(not(windows))]
 impl MediaViewer {
-    /// Always [`MediaError::Unsupported`]. Windows takes the app's window as `parent` first.
+    /// Always [`MediaError::Unsupported`].
     pub async fn open(
+        _parent: ParentWindow,
         _bounds: Bounds,
         _source: Arc<dyn MediaSource>,
         _video: bool,
@@ -354,6 +350,15 @@ impl MediaViewer {
         _leave: impl FnMut(FocusDirection) + 'static,
         _keys: impl FnMut(u32, bool, bool, bool) -> bool + 'static,
     ) -> Result<(), MediaError> {
+        match self.never {}
+    }
+
+    pub fn raise_shield(&self) -> impl Future<Output = Shield> + use<> {
+        let never = self.never;
+        async move { match never {} }
+    }
+
+    pub fn lower_shield(&self) {
         match self.never {}
     }
 
@@ -889,6 +894,36 @@ mod tests {
         for address in refused {
             assert_eq!(route(address), Route::Refused, "{address}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_has_no_player_until_m3() {
+        struct Nothing;
+        impl MediaSource for Nothing {
+            fn len(&self) -> u64 {
+                0
+            }
+            fn content_type(&self) -> &str {
+                "audio/wav"
+            }
+            fn read(&self, _: u64, _: usize) -> Result<Vec<u8>, String> {
+                Err("nothing".into())
+            }
+        }
+        let spawn: Spawn = Rc::new(|_| {});
+        let opened = futures::executor::block_on(MediaViewer::open(
+            ParentWindow,
+            Bounds::default(),
+            Arc::new(Nothing),
+            false,
+            &std::env::temp_dir(),
+            spawn,
+        ));
+        assert_eq!(
+            opened.err().map(|error| error.to_string()).as_deref(),
+            Some("Playing audio and video on macOS is coming in Milestone M3.")
+        );
     }
 
     #[test]

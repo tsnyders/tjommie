@@ -6,17 +6,21 @@
 //! construction (`match self.never {}`), not by a check that could be wrong at run time.
 
 use std::convert::Infallible;
+use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::future::LocalBoxFuture;
-use protocol::browser::BrowserState;
-use protocol::native_browser::{NativeBrowserCommand, NativeBrowserUiCommand};
+use protocol::browser::{BrowserControl, BrowserState};
+use protocol::native_browser::{
+    NativeBrowserCommand, NativeBrowserRemoteCommand, NativeBrowserUiCommand,
+};
 use protocol::vault::{LoginOrigin, VaultFillTarget};
 
 use super::{
-    Actor, BotEvent, Check, EngineConfig, EngineError, HostEvent, Notification, Panel, PruneReport,
-    Reply, Shield, ToolView, VaultFinish,
+    Actor, BotEvent, BotSnapshot, Check, DeleteOutcome, EngineConfig, EngineError, HostEvent,
+    Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish,
 };
 use crate::browser::cdp::{CdpError, Method};
 use crate::browser::keyboard::Chord;
@@ -40,7 +44,89 @@ impl Engine {
         Err(EngineError::refused(REFUSAL))
     }
 
+    pub fn profile_root(&self) -> PathBuf {
+        match self.never {}
+    }
+
+    pub fn profile_folders(&self) -> Result<Vec<String>, EngineError> {
+        match self.never {}
+    }
+
     pub async fn open(self: &Rc<Self>, _bot: &BotIdentity) -> Result<(), EngineError> {
+        match self.never {}
+    }
+
+    pub async fn begin_tool(self: &Rc<Self>, _bot: &BotIdentity) -> Result<ToolGuard, EngineError> {
+        match self.never {}
+    }
+
+    pub fn set_streaming(&self, _id: &str, _on: bool) -> Result<(), EngineError> {
+        match self.never {}
+    }
+
+    pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
+        match self.never {}
+    }
+
+    pub async fn delete_profile(self: &Rc<Self>, _id: &str) -> Result<DeleteOutcome, EngineError> {
+        match self.never {}
+    }
+
+    pub fn snapshot(&self, _id: &str) -> Option<BotSnapshot> {
+        match self.never {}
+    }
+
+    pub fn clock(&self) -> Instant {
+        match self.never {}
+    }
+
+    pub fn allow_bot(&self, _id: &str) {
+        match self.never {}
+    }
+
+    pub async fn control(
+        self: &Rc<Self>,
+        _bot: &BotIdentity,
+        _control: BrowserControl,
+        _owner: &str,
+        _explicit: bool,
+        _check: Option<Check<'_>>,
+    ) -> Result<BrowserState, EngineError> {
+        match self.never {}
+    }
+
+    pub async fn remote(
+        self: &Rc<Self>,
+        _bot: &BotIdentity,
+        _command: &NativeBrowserRemoteCommand,
+    ) -> Result<Reply, EngineError> {
+        match self.never {}
+    }
+
+    pub fn occlude_bot(&self, _id: &str) {
+        match self.never {}
+    }
+
+    pub fn set_occluded(&self, _value: bool) {
+        match self.never {}
+    }
+
+    pub async fn begin_private(
+        self: &Rc<Self>,
+        _bot: &BotIdentity,
+        _owner: &str,
+        _control_epoch: u64,
+    ) -> Result<u64, EngineError> {
+        match self.never {}
+    }
+
+    pub async fn end_private(
+        self: &Rc<Self>,
+        _bot: &BotIdentity,
+        _owner: &str,
+        _private_epoch: u64,
+        _safe_to_resume: impl Future<Output = Result<(), EngineError>>,
+    ) -> Result<BrowserState, EngineError> {
         match self.never {}
     }
 
@@ -276,6 +362,24 @@ impl TabHandle {
     }
 }
 
+pub struct ToolGuard {
+    never: Infallible,
+}
+
+impl ToolGuard {
+    pub fn tab(&self) -> Result<TabHandle, EngineError> {
+        match self.never {}
+    }
+
+    pub fn tab_by_id(&self, _id: &str) -> Result<TabHandle, EngineError> {
+        match self.never {}
+    }
+
+    pub fn end(self) {
+        match self.never {}
+    }
+}
+
 pub struct AutomationSession {
     never: Infallible,
 }
@@ -297,11 +401,12 @@ impl AutomationSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::ParentWindow;
 
     #[test]
     fn a_mac_engine_refuses_to_start_and_says_when_it_comes() {
         let root = std::env::temp_dir().join("tjommie-engine-refusal");
-        let config = EngineConfig::new(root, crate::identity::E2E);
+        let config = EngineConfig::new(ParentWindow, root, crate::identity::E2E);
         let (events, _) = async_channel::unbounded();
         let (notify, _) = async_channel::unbounded();
         let refused = Engine::new(config, events, notify)

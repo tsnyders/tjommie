@@ -9,8 +9,8 @@
 //! Dev, e2e and update-test builds never write it (`allowed` is false), and neither does a run with its own
 //! `TJOMMIE_USER_DATA`, which is a smoke run beside a real install.
 //!
-//! macOS has no Run key: there `for_this_run` is never allowed, so nothing is read or written. Its own login item
-//! (`SMAppService`) is the macOS plan's M3.
+//! macOS has no Run key: there `for_this_run` is never allowed, so nothing is read or written, and turning it on says
+//! so ([`MAC_NOT_YET`]). Its own login item (`SMAppService`) is the macOS plan's M3.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +25,8 @@ pub const APPROVED_KEY: &str =
 const ARGS: &str = "--hidden";
 /// The marker Electron's `syncLoginItem` leaves in its userData folder once it has made its one-time default.
 const MARKER: &str = "login-item-set";
+/// What [`LoginItem::set`] answers on a Mac, where no build may write a login item yet.
+pub const MAC_NOT_YET: &str = "Start at login on macOS is coming in Milestone M3.";
 
 /// `startsHidden`: NSIS relaunches an updated app with `--updated`; that restart stays in the tray too.
 pub fn starts_hidden(argv: &[String]) -> bool {
@@ -115,9 +117,15 @@ impl LoginItem {
             && self.approved()
     }
 
+    /// A build that may not write a login item leaves it alone: silently on Windows (a dev or test build), and on a Mac,
+    /// where no build may yet, with [`MAC_NOT_YET`] for the person who asked.
     pub fn set(&self, on: bool) -> Result<(), String> {
         if !self.config.allowed {
-            return Ok(());
+            return if cfg!(windows) {
+                Ok(())
+            } else {
+                Err(MAC_NOT_YET.into())
+            };
         }
         let name = &self.config.value_name;
         if on {
@@ -169,7 +177,8 @@ mod tests {
         let registry = Arc::new(Fake::default());
         let login = LoginItem::new(Arc::clone(&registry) as Arc<dyn Registry>, config);
         login.sync().unwrap();
-        login.set(true).unwrap();
+        assert_eq!(login.set(true), Err(MAC_NOT_YET.to_string()));
+        assert_eq!(login.set(false), Err(MAC_NOT_YET.to_string()));
         assert!(!login.get());
         assert_eq!(registry.writes(), 0);
     }
@@ -215,8 +224,11 @@ mod tests {
         let registry = Arc::new(Fake::default());
         let login = item(&registry, user_data.path(), false);
         login.sync().unwrap();
-        login.set(true).unwrap();
-        login.set(false).unwrap();
+        // A Mac says it can't (a_mac_never_touches_a_login_item_until_m3); a Windows build that may not stays quiet.
+        if cfg!(windows) {
+            login.set(true).unwrap();
+            login.set(false).unwrap();
+        }
         assert!(!login.get());
         assert_eq!(registry.writes(), 0);
         assert!(!user_data.path().join("login-item-set").exists());
@@ -227,7 +239,11 @@ mod tests {
         use crate::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};
         let user_data = tempfile::tempdir().unwrap();
         let config = LoginItemConfig::for_this_run(&PRODUCTION, user_data.path(), None).unwrap();
-        assert!(config.allowed);
+        assert_eq!(
+            config.allowed,
+            cfg!(windows),
+            "a Mac writes no login item until M3"
+        );
         assert_eq!(config.value_name, "com.tsnyders.tjommie");
         assert_eq!(config.exe, std::env::current_exe().unwrap());
         assert_eq!(config.user_data, user_data.path());
