@@ -36,9 +36,18 @@ pub fn assert_root_allowed(root: &Path, identity: &Identity) -> Result<(), Refus
     Ok(())
 }
 
-/// A fresh folder under %TEMP% for one test, removed when dropped.
+/// A fresh folder under %TEMP% for one test, removed when dropped. On Unix it is made under the temp folder as the OS
+/// resolves it: macOS reaches `/var/folders/…` through `/var`, a link to `/private/var`, and code that refuses any link
+/// on the way (the login vault's records) must not meet the OS's own in a test's root.
 pub fn test_root() -> std::io::Result<tempfile::TempDir> {
-    let root = tempfile::Builder::new().prefix("tjommie-test-").tempdir()?;
+    let temp = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        std::fs::canonicalize(std::env::temp_dir())?
+    };
+    let root = tempfile::Builder::new()
+        .prefix("tjommie-test-")
+        .tempdir_in(temp)?;
     if within(root.path(), &std::env::temp_dir()) {
         Ok(root)
     } else {
@@ -229,6 +238,18 @@ mod tests {
             "/Tjommie-e2e"
         };
         assert!(assert_root_allowed(Path::new(elsewhere), &E2E).is_err());
+    }
+
+    /// macOS follow-up to M1.3: a test's root has no link on its way (macOS's temp folder is reached through `/var`, a
+    /// link), so code that refuses links, as the login vault's records do, can be tested in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_root_has_no_link_on_its_way() {
+        let root = test_root().unwrap();
+        for folder in root.path().ancestors() {
+            let link = std::fs::symlink_metadata(folder).unwrap().is_symlink();
+            assert!(!link, "{} is a link", folder.display());
+        }
     }
 
     /// Review F3: without LOCALAPPDATA or APPDATA the owner's folders are unknown, so a non-production root is refused

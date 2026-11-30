@@ -90,8 +90,53 @@ pub fn cpu_percent(earlier: CpuTimes, later: CpuTimes) -> Option<f32> {
     Some(((total - idle) as f64 * 100. / total as f64) as f32)
 }
 
+/// macOS's Mach calls for the system's CPU ticks (`host_statistics`, flavour `HOST_CPU_LOAD_INFO`), declared here as
+/// `perf.rs` declares its own: libc marks its Mach copies deprecated.
+#[cfg(target_os = "macos")]
+mod mach {
+    unsafe extern "C" {
+        pub fn mach_host_self() -> u32;
+        pub fn host_statistics(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    pub const HOST_CPU_LOAD_INFO: i32 = 3;
+    /// `cpu_ticks[CPU_STATE_MAX]`: user, system, idle, nice.
+    pub const CPU_STATES: usize = 4;
+    pub const CPU_STATE_IDLE: usize = 2;
+}
+
 impl CpuTimes {
+    /// macOS: every CPU's ticks since boot, as Activity Monitor reads them; `None` if the kernel won't say.
+    #[cfg(target_os = "macos")]
+    pub fn now() -> Option<CpuTimes> {
+        use std::sync::OnceLock;
+        // One send right to the host port, kept: asking for a new one every 250 ms would add a reference each time.
+        static HOST: OnceLock<u32> = OnceLock::new();
+        // SAFETY: no arguments; it returns this task's host port name.
+        let host = *HOST.get_or_init(|| unsafe { mach::mach_host_self() });
+        let mut ticks = [0i32; mach::CPU_STATES];
+        let mut count = mach::CPU_STATES as u32;
+        // SAFETY: `ticks` holds `count` integers, the most `HOST_CPU_LOAD_INFO` writes, and the call says how many it wrote.
+        let done = unsafe {
+            mach::host_statistics(
+                host,
+                mach::HOST_CPU_LOAD_INFO,
+                ticks.as_mut_ptr(),
+                &mut count,
+            )
+        };
+        if done != 0 {
+            return None;
+        }
+        // The kernel's counters are unsigned 32-bit values in `integer_t`s.
+        let ticks = ticks.map(|tick| u64::from(tick as u32));
+        Some(CpuTimes {
+            idle: *ticks.get(mach::CPU_STATE_IDLE)?,
+            total: ticks.iter().sum(),
+        })
+    }
+
     /// The system's times now; `None` if Windows won't say.
+    #[cfg(windows)]
     pub fn now() -> Option<CpuTimes> {
         use windows::Win32::Foundation::FILETIME;
         use windows::Win32::System::Threading::GetSystemTimes;

@@ -18,9 +18,22 @@ pub fn local_file_path(path: &str) -> bool {
     (drive_rooted || rooted) && !network_or_device
 }
 
-/// `path.resolve`: absolute and with `.` and `..` folded away, without touching the disk.
+/// `path.resolve`: absolute and with `.` and `..` folded away, without touching the disk. Windows' `absolute` folds them
+/// already; POSIX's keeps `..` (macOS follow-up to M1.3), so they are folded here by name, as Node does. The folded path
+/// is the one opened, so a `..` after a link can't lead anywhere the check didn't see.
 fn resolve(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut folded = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => folded.push(part),
+        }
+    }
+    folded
 }
 
 /// Windows compares paths without regard to case.

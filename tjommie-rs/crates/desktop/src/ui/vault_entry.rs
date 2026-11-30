@@ -337,16 +337,24 @@ fn forget(view: &Entity<EntryView>, cx: &mut App) -> Option<AnyWindowHandle> {
     }
 }
 
-/// Keeps the window out of screenshots and screen recordings. Whether Windows did; a failure is logged loudly.
+/// Keeps the window out of screenshots and screen recordings (Windows' display affinity; macOS's `NSWindowSharingNone`).
+/// Whether the OS did; a failure is logged loudly.
 fn hide_from_capture(window: &Window) -> bool {
     let hidden = match raw_window_handle::HasWindowHandle::window_handle(window)
         .map(|handle| handle.as_raw())
     {
+        #[cfg(windows)]
         Ok(raw_window_handle::RawWindowHandle::Win32(handle)) => {
             desktop_host::vault::entry::exclude_from_capture(handle.hwnd.get())
                 .map_err(|error| error.to_string())
         }
-        Ok(other) => Err(format!("not a Win32 window: {other:?}")),
+        // SAFETY: GPUI's own window's content view, live while the window is (this runs inside its update), on the
+        // main thread.
+        #[cfg(target_os = "macos")]
+        Ok(raw_window_handle::RawWindowHandle::AppKit(handle)) => unsafe {
+            desktop_host::vault::entry::exclude_from_capture_ns_window(handle.ns_view)
+        },
+        Ok(other) => Err(format!("not a window this OS can hide: {other:?}")),
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = &hidden {

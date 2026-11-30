@@ -4,10 +4,16 @@
 //! `semantic()`, with its AccessKit role and text as Windows UI Automation sees them. Only the current user may open
 //! the pipe. The app creates it as the name's first instance and the client checks that the app it launched serves it,
 //! so a process that takes the name first can't stand in for the app (review F10).
+//!
+//! On macOS (plan M1.6) the pipe is the Unix socket `$TMPDIR/tjommie-ui-<pid>.sock`, made `0600` (and the temp folder is
+//! the user's own), with the same lines; the client checks the socket's peer process (`LOCAL_PEERPID`) is the app it
+//! launched, as the pipe's server process is checked on Windows.
 
 use std::cell::RefCell;
+#[cfg(windows)]
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead, BufReader, Write};
+#[cfg(windows)]
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -23,22 +29,29 @@ use gpui::{
     Styled, Window, point, px,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
 };
+#[cfg(windows)]
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+#[cfg(windows)]
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(windows)]
 use windows::core::{HSTRING, PWSTR};
 
 use crate::guard::{guarded, guarded_async};
@@ -52,10 +65,72 @@ const _: () = assert!(
     "the test driver never builds into the production identity"
 );
 
+#[cfg(windows)]
 const PIPE_PREFIX: &str = r"\\.\pipe\tjommie-ui-";
 
+#[cfg(windows)]
 pub fn pipe_name(pid: u32) -> String {
     format!("{PIPE_PREFIX}{pid}")
+}
+
+/// The app's socket: in the per-user temp folder, named for its process.
+#[cfg(unix)]
+pub fn pipe_name(pid: u32) -> String {
+    std::env::temp_dir()
+        .join(format!("tjommie-ui-{pid}.sock"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// One end of the driver's connection: a pipe handle, or on Unix a socket.
+#[cfg(windows)]
+type Pipe = File;
+#[cfg(unix)]
+type Pipe = std::os::unix::net::UnixStream;
+
+/// The client's end, opened by name.
+#[cfg(windows)]
+fn open_pipe(name: &str) -> io::Result<Pipe> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)
+}
+
+#[cfg(unix)]
+fn open_pipe(name: &str) -> io::Result<Pipe> {
+    Pipe::connect(name)
+}
+
+/// The process serving the other end: the pipe's server.
+#[cfg(windows)]
+fn server_pid(pipe: &Pipe) -> io::Result<u32> {
+    let mut server = 0;
+    // SAFETY: `pipe` is an open pipe handle and `server` outlives the call.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server) }?;
+    Ok(server)
+}
+
+/// macOS: the socket's peer process, as the kernel recorded it when the connection was made.
+#[cfg(target_os = "macos")]
+fn server_pid(pipe: &Pipe) -> io::Result<u32> {
+    use std::os::fd::AsRawFd as _;
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: an open socket, and a `pid_t` with its size for the option to fill.
+    let read = unsafe {
+        libc::getsockopt(
+            pipe.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut size,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(pid).map_err(io::Error::other)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,8 +279,8 @@ pub struct UiBounds {
 /// An e2e test's handle on a running app: launched on a root, driven through its pipe, killed on drop.
 pub struct Client {
     app: std::process::Child,
-    reader: BufReader<File>,
-    writer: File,
+    reader: BufReader<Pipe>,
+    writer: Pipe,
 }
 
 impl Client {
@@ -234,17 +309,9 @@ impl Client {
         let name = pipe_name(app.id());
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&name)
-            {
+            match open_pipe(&name) {
                 Ok(pipe) => {
-                    let mut server = 0;
-                    // SAFETY: `pipe` is an open pipe handle and `server` outlives the call.
-                    unsafe {
-                        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)
-                    }?;
+                    let server = server_pid(&pipe)?;
                     if server != app.id() {
                         let _ = app.kill();
                         return Err(io::Error::other(format!(
@@ -383,6 +450,7 @@ impl Client {
     }
 
     /// The pipe's access list as Windows reports it, in SDDL.
+    #[cfg(windows)]
     pub fn pipe_dacl(&self) -> io::Result<String> {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         let mut text = PWSTR::null();
@@ -422,6 +490,7 @@ impl Drop for Client {
 }
 
 /// The current user's SID, e.g. `S-1-5-21-…`.
+#[cfg(windows)]
 pub fn current_user_sid() -> io::Result<String> {
     let mut token = HANDLE::default();
     // SAFETY: the token handle is closed below; the buffer is u64-aligned for TOKEN_USER and sized by the first call;
@@ -686,6 +755,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// The pipe, open to the current user only, and remote clients refused.
+#[cfg(windows)]
 fn create_pipe() -> io::Result<File> {
     let sddl = format!("D:P(A;;GA;;;{})", current_user_sid()?);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -722,6 +792,19 @@ fn create_pipe() -> io::Result<File> {
     }
 }
 
+/// The socket, reachable by the current user only: `0600`, in the user's own temp folder. A socket left by an earlier
+/// process with this pid is replaced.
+#[cfg(unix)]
+fn create_pipe() -> io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let name = pipe_name(std::process::id());
+    let _ = std::fs::remove_file(&name);
+    let listener = std::os::unix::net::UnixListener::bind(&name)?;
+    std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
 fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
     let pipe = create_pipe()?;
     loop {
@@ -732,21 +815,41 @@ fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
         {
             return Err(error.into());
         }
-        let mut reader = BufReader::new(&pipe);
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
-            let response = match serde_json::from_str::<Request>(&line) {
-                Ok(request) => answer(request, asks),
-                Err(error) => Response::failed(format!("not a request: {error}")),
-            };
-            line.clear();
-            let mut out = serde_json::to_string(&response)?;
-            out.push('\n');
-            (&pipe).write_all(out.as_bytes())?;
-        }
+        converse(BufReader::new(&pipe), &pipe, asks)?;
         // SAFETY: as above.
         let _ = unsafe { DisconnectNamedPipe(HANDLE(pipe.as_raw_handle())) };
     }
+}
+
+/// One client at a time, as the pipe has one instance.
+#[cfg(unix)]
+fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
+    let listener = create_pipe()?;
+    for connection in listener.incoming() {
+        let connection = connection?;
+        converse(BufReader::new(&connection), &connection, asks)?;
+    }
+    Ok(())
+}
+
+/// Answers a client's lines until it goes: one JSON request in, one JSON response out.
+fn converse(
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+    asks: &UnboundedSender<Ask>,
+) -> io::Result<()> {
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+        let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => answer(request, asks),
+            Err(error) => Response::failed(format!("not a request: {error}")),
+        };
+        line.clear();
+        let mut out = serde_json::to_string(&response)?;
+        out.push('\n');
+        writer.write_all(out.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// `wait` polls snapshots here, off the UI thread; everything else is answered by the UI thread.
@@ -1051,5 +1154,24 @@ mod click_tests {
         assert_eq!(aim("half", window), Ok((50., 390.)));
         assert!(aim("flat", window).unwrap_err().contains("has no size"));
         assert!(aim("gone", window).unwrap_err().contains("not on screen"));
+    }
+}
+
+/// macOS: the driver's socket is the user's alone, and a client sees which process serves it (review F10's check).
+#[cfg(all(test, target_os = "macos"))]
+mod socket_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn the_socket_is_owner_only_and_names_its_server() {
+        let listener = create_pipe().unwrap();
+        let name = pipe_name(std::process::id());
+        let mode = std::fs::metadata(&name).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let client = open_pipe(&name).unwrap();
+        assert_eq!(server_pid(&client).unwrap(), std::process::id());
+        drop(listener);
+        let _ = std::fs::remove_file(&name);
     }
 }

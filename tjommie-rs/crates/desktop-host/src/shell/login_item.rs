@@ -244,7 +244,13 @@ mod tests {
             cfg!(windows),
             "a Mac writes no login item until M3"
         );
-        assert_eq!(config.value_name, "com.tsnyders.tjommie");
+        // The identity's id, which on Windows is the Run key's value name and must never change.
+        let id = if cfg!(windows) {
+            "com.tsnyders.tjommie"
+        } else {
+            "dev.tjommie.app"
+        };
+        assert_eq!(config.value_name, id);
         assert_eq!(config.exe, std::env::current_exe().unwrap());
         assert_eq!(config.user_data, user_data.path());
         // Not for a smoke run beside a real install, and never for the other identities.

@@ -1,6 +1,6 @@
 //! Tjommie's desktop app: the GPUI shell in the Aegis design (Phase 3 plan).
-// No console window, ever (spec §1).
-#![windows_subsystem = "windows"]
+// No console window, ever (spec §1). Windows only: a Mac app has no console to hide.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::Path;
 use std::process::ExitCode;
