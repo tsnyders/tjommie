@@ -161,7 +161,9 @@ pub struct TransferId {
 pub const MAX_UPLOAD_FILES_PER_MESSAGE: usize = 8;
 pub const MAX_UPLOAD_MESSAGE_BYTES: u64 = 200 * 1024 * 1024;
 /// The host's default [`AttachmentUploadOpen::chunk_bytes`]. It may allow more, never above [`ATTACHMENT_CHUNK_BYTES`].
-pub const UPLOAD_CHUNK_BYTES: u32 = 48 * 1024;
+/// 47 KiB is 64,172 base64 characters, so a whole `attachments.uploadWrite` request fits one Noise record (65,514 bytes of
+/// message) and never splits; `client` tests that against the real framing.
+pub const UPLOAD_CHUNK_BYTES: u32 = 47 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

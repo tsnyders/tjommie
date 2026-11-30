@@ -5,9 +5,11 @@ export const ATTACHMENT_CHUNK_BYTES = 256 * 1024;
 export const MAX_ATTACHMENT_COMPANIONS = 64;
 // Uploads from a paired device: at most this many files per message, together at most this many bytes. The host picks each
 // upload's chunkBytes, UPLOAD_CHUNK_BYTES unless it allows more (never above ATTACHMENT_CHUNK_BYTES); clients obey it.
+// 47 KiB is 64,172 base64 characters, so a whole attachments.uploadWrite request fits one Noise record (65,514 bytes of
+// message) and never splits; the Rust client tests that against the real framing.
 export const MAX_UPLOAD_FILES_PER_MESSAGE = 8;
 export const MAX_UPLOAD_MESSAGE_BYTES = 200 * 1024 * 1024;
-export const UPLOAD_CHUNK_BYTES = 48 * 1024;
+export const UPLOAD_CHUNK_BYTES = 47 * 1024;
 export function attachmentCompanionName(source: string): string | null {
   if (!source || source.length > 1024) return null;
   let name: string;
