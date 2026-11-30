@@ -34,6 +34,7 @@ pub mod state;
 pub mod store;
 pub mod suggestions;
 pub mod timeline;
+pub mod upload;
 pub mod usage;
 
 #[cfg(any(test, feature = "test-driver"))]

@@ -9,16 +9,23 @@
 //! The draft is kept across a send (`use-draft.ts`): the send carries what was in the box when it was pressed, its
 //! success clears the text only if nothing was typed since, and only the files that went. One send at a time; the field
 //! is never disabled meanwhile.
+//!
+//! On this PC's chat a file goes as its path. On another PC's chat it is uploaded to that PC as soon as it is attached
+//! (`model::upload`, off the UI thread), its chip showing how far it got, and the message claims the uploads by id. Send
+//! waits until every upload there has finished; a failed one says why and offers Retry. A PC from before uploads makes
+//! Attach say to update it.
 
 use std::path::PathBuf;
 
+use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, svg,
 };
 use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
+use protocol::attachments::{AttachmentUploadCancel, MAX_UPLOAD_FILES_PER_MESSAGE};
 use protocol::model::{
     ApprovalData, ApprovalStatus, Bot, BotPatch, BotState, Message, MessageData, MessageKind,
     ModelInfo, Provider, message_data,
@@ -33,9 +40,12 @@ use crate::model::attachments::{MAX_FILES, add_files, file_name};
 use crate::model::dictation::{
     DraftEdit, InsertionRange, TRANSCRIPT_ADDED, TRANSCRIPT_MOVED, insert_transcript, move_range,
 };
+use crate::model::document_ranges::Signal;
 use crate::model::labels::{error_text, model_label};
+use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
 use crate::model::state::Connection;
+use crate::model::upload::{UPLOADS_UNSUPPORTED, UploadError, UploadSupport, upload_file};
 use crate::motion::{clock, reduced, spring::Spring};
 use crate::semantic::{SemanticExt as _, SemanticFocus as _};
 use crate::theme::TextStyle;
@@ -105,12 +115,84 @@ fn byte_of(text: &str, unit: usize) -> usize {
     text.len()
 }
 
-/// A file to send, by its path on this PC. Its chip shows the name only, as the TypeScript's did: nothing is read from
-/// the disk on the UI thread (M4 review A3).
+/// A file to send. Its chip shows the name only, as the TypeScript's did: nothing is read from the disk on the UI thread
+/// (M4 review A3).
 #[derive(Clone)]
 struct Attachment {
     id: u64,
+    /// Where it is on this computer.
     path: String,
+    /// `None`: it goes to this PC by path. Otherwise its upload to the PC whose chat it was attached in.
+    upload: Option<Upload>,
+}
+
+impl Attachment {
+    /// Whether it goes with a message on `host`'s chat (`None`: this PC's).
+    fn goes_to(&self, host: &Option<String>) -> bool {
+        match (&self.upload, host) {
+            (None, None) => true,
+            (Some(upload), Some(host)) => upload.host == *host,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Upload {
+    host: String,
+    /// The connection it went over, for remembering that a PC can't take uploads.
+    link: Option<u64>,
+    state: UploadState,
+    /// Aborted to cancel it.
+    signal: Signal,
+}
+
+#[derive(Clone, PartialEq)]
+enum UploadState {
+    Sending {
+        sent: u64,
+        total: u64,
+    },
+    /// On that PC, waiting for the message to claim it.
+    Ready {
+        attachment_id: String,
+    },
+    Failed(String),
+}
+
+/// What a running upload reports to the composer.
+enum Uploaded {
+    Progress(u64, u64),
+    Done(Result<protocol::attachments::AttachmentInfo, UploadError>),
+}
+
+/// The connection that said it can't take uploads, for every chat's composer.
+#[derive(Default)]
+struct Refusals(UploadSupport);
+
+impl Global for Refusals {}
+
+/// The PC shown and its connection's generation, as uploads go over it.
+fn connection_now(cx: &App) -> (Option<String>, Option<u64>) {
+    let live = store::live_state(cx);
+    (live.selected_host(), live.daemon_generation())
+}
+
+/// Whether the PC shown, on this connection, said it can't take uploads.
+fn uploads_refused(cx: &App) -> bool {
+    let (host, link) = connection_now(cx);
+    cx.try_global::<Refusals>()
+        .is_some_and(|refusals| refusals.0.refused(&host, link))
+}
+
+/// Cancels an upload on the PC that holds it, whenever the call gets there.
+fn forget_upload(upload_id: String, cx: &App) {
+    let call =
+        store::request::<method::AttachmentsUploadCancel>(cx, AttachmentUploadCancel { upload_id });
+    cx.background_spawn(async move {
+        let _ = call.await;
+    })
+    .detach();
 }
 
 /// The "@..." being typed, and the highlighted completion.
@@ -180,10 +262,12 @@ impl Composer {
                 guarded("follow dictation", || this.follow_speech(event, window, cx));
             }),
         ];
-        // Leaving the chat ends its dictation: the microphone never listens for a chat that's gone.
+        // Leaving the chat ends its dictation: the microphone never listens for a chat that's gone. Its uploads go too,
+        // on the way or waiting on another PC: nothing can send them any more.
         cx.on_release(|this, cx| {
-            guarded("end a dictation with its chat", || {
-                this.cancel_dictation(cx)
+            guarded("end a chat's dictation and uploads", || {
+                this.cancel_dictation(cx);
+                this.drop_uploads(cx);
             });
         })
         .detach();
@@ -377,10 +461,38 @@ impl Composer {
         });
     }
 
+    /// Why Send waits on another PC's chat: a file still uploading, or one that failed and wants Retry or Remove.
+    fn held(&self, host: &Option<String>) -> Option<&'static str> {
+        let states = self
+            .files
+            .iter()
+            .filter(|file| host.is_some() && file.goes_to(host))
+            .filter_map(|file| file.upload.as_ref().map(|upload| &upload.state));
+        let mut held = None;
+        for state in states {
+            match state {
+                UploadState::Sending { .. } => {
+                    return Some("Wait for the files to finish uploading.");
+                }
+                UploadState::Failed(_) => {
+                    held = Some("Retry or remove the files that didn't upload.")
+                }
+                UploadState::Ready { .. } => {}
+            }
+        }
+        held
+    }
+
     /// Sends the draft (Enter or Send). A working agent takes it as steering, or queues it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.draft(cx);
         if self.sending || text.trim().is_empty() {
+            return;
+        }
+        let host = store::state(cx).host.clone();
+        if let Some(held) = self.held(&host) {
+            self.problem = Some(held.into());
+            cx.notify();
             return;
         }
         self.sending = true;
@@ -388,21 +500,35 @@ impl Composer {
         self.mention = None;
         self.cancel_dictation(cx);
         // What this send carries, fixed now. Its success clears the text only if nothing was typed since, and only
-        // these files. A file is a path on this PC, so another PC's chat sends none.
+        // these files: on this PC's chat by path, on another PC's by the ids of what was uploaded there.
         let sent_revision = self.revision;
-        let local = store::state(cx).host.is_none();
-        let sent: Vec<Attachment> = if local {
-            self.files.clone()
-        } else {
-            Vec::new()
-        };
+        let sent: Vec<Attachment> = self
+            .files
+            .iter()
+            .filter(|file| file.goes_to(&host))
+            .cloned()
+            .collect();
+        let attachment_ids = sent
+            .iter()
+            .filter_map(
+                |file| match file.upload.as_ref().map(|upload| &upload.state) {
+                    Some(UploadState::Ready { attachment_id }) => Some(attachment_id.clone()),
+                    _ => None,
+                },
+            )
+            .collect();
+        let paths = sent
+            .iter()
+            .filter(|file| file.upload.is_none())
+            .map(|file| file.path.clone())
+            .collect();
         let call = store::request::<method::ChatSend>(
             cx,
             ChatSend {
                 bot_id: self.bot_id.to_string(),
                 text,
-                files: sent.iter().map(|file| file.path.clone()).collect(),
-                attachment_ids: Vec::new(),
+                files: paths,
+                attachment_ids,
             },
         );
         let sent_ids: Vec<u64> = sent.iter().map(|file| file.id).collect();
@@ -459,35 +585,170 @@ impl Composer {
         cx.notify();
     }
 
-    /// Adds files, as the attachments are now, so a file a send cleared never comes back.
+    /// Adds files, as the attachments are now, so a file a send cleared never comes back. On another PC's chat each one
+    /// starts uploading to that PC at once.
     fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let current: Vec<String> = self.files.iter().map(|file| file.path.clone()).collect();
+        let host = store::state(cx).host.clone();
+        if host.is_some() && uploads_refused(cx) {
+            self.problem = Some(UPLOADS_UNSUPPORTED.into());
+            cx.notify();
+            return;
+        }
+        let current: Vec<String> = self
+            .files
+            .iter()
+            .filter(|file| file.goes_to(&host))
+            .map(|file| file.path.clone())
+            .collect();
         let incoming: Vec<String> = paths
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        match add_files(&current, &incoming) {
-            Some(next) => {
-                for path in next.into_iter().skip(current.len()) {
-                    self.next_file += 1;
-                    self.files.push(Attachment {
-                        id: self.next_file,
-                        path,
-                    });
-                }
-                self.problem = None;
+        let most = if host.is_some() {
+            MAX_UPLOAD_FILES_PER_MESSAGE
+        } else {
+            MAX_FILES
+        };
+        let Some(next) = add_files(&current, &incoming).filter(|next| next.len() <= most) else {
+            self.problem = Some(format!("A message can carry up to {most} files.").into());
+            cx.notify();
+            return;
+        };
+        let link = connection_now(cx).1;
+        for path in next.into_iter().skip(current.len()) {
+            self.next_file += 1;
+            let upload = host.clone().map(|host| Upload {
+                host,
+                link,
+                state: UploadState::Sending { sent: 0, total: 0 },
+                signal: Signal::new(),
+            });
+            self.files.push(Attachment {
+                id: self.next_file,
+                path,
+                upload,
+            });
+            if host.is_some() {
+                self.start_upload(self.next_file, cx);
             }
-            None => {
-                self.problem = Some(format!("A message can carry up to {MAX_FILES} files.").into())
+        }
+        self.problem = None;
+        cx.notify();
+    }
+
+    /// Uploads a file of another PC's chat to that PC, off the UI thread, and follows how far it gets.
+    fn start_upload(&mut self, file_id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.files.iter_mut().find(|file| file.id == file_id) else {
+            return;
+        };
+        let Some(upload) = file.upload.as_mut() else {
+            return;
+        };
+        let signal = Signal::new();
+        upload.signal = signal.clone();
+        upload.state = UploadState::Sending { sent: 0, total: 0 };
+        let path = PathBuf::from(&file.path);
+        let rpc = store::rpc(cx);
+        let (events, mut arrivals) = futures::channel::mpsc::unbounded();
+        cx.background_spawn(async move {
+            let report = events.clone();
+            let outcome = upload_file(&rpc, &path, &signal, |sent, total| {
+                let _ = report.unbounded_send(Uploaded::Progress(sent, total));
+            })
+            .await;
+            let _ = events.unbounded_send(Uploaded::Done(outcome));
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            guarded_async("follow an upload", async move {
+                while let Some(event) = arrivals.next().await {
+                    let followed =
+                        this.update(cx, |this, cx| this.follow_upload(file_id, event, cx));
+                    if followed.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// What an upload reported: how far it got, or how it ended.
+    fn follow_upload(&mut self, file_id: u64, event: Uploaded, cx: &mut Context<Self>) {
+        // A file removed meanwhile is forgotten: its upload was cancelled.
+        let Some(file) = self.files.iter_mut().find(|file| file.id == file_id) else {
+            return;
+        };
+        let name = file_name(&file.path).to_owned();
+        let Some(upload) = file.upload.as_mut() else {
+            return;
+        };
+        match event {
+            Uploaded::Progress(sent, total) => {
+                upload.state = UploadState::Sending { sent, total };
+            }
+            Uploaded::Done(Ok(info)) => {
+                upload.state = UploadState::Ready {
+                    attachment_id: info.id,
+                };
+            }
+            Uploaded::Done(Err(UploadError::Cancelled)) => {
+                self.files.retain(|file| file.id != file_id);
+            }
+            Uploaded::Done(Err(UploadError::Unsupported)) => {
+                // That PC predates uploads: it isn't asked again on this connection.
+                let (host, link) = (upload.host.clone(), upload.link);
+                cx.default_global::<Refusals>().0.refuse(Some(host), link);
+                self.files.retain(|file| file.id != file_id);
+                self.problem = Some(UPLOADS_UNSUPPORTED.into());
+            }
+            Uploaded::Done(Err(UploadError::Failed(why))) => {
+                self.problem = Some(format!("{name} couldn't be uploaded. {why}").into());
+                upload.state = UploadState::Failed(why);
             }
         }
         cx.notify();
     }
 
-    /// The + button: the file picker, on this PC.
+    /// Removes a file. An upload on its way is cancelled (it tells its PC), and one waiting on its PC is deleted there.
+    fn remove_file(&mut self, file_id: u64, cx: &mut Context<Self>) {
+        if let Some(upload) = self
+            .files
+            .iter()
+            .find(|file| file.id == file_id)
+            .and_then(|file| file.upload.as_ref())
+        {
+            upload.signal.abort();
+            if let UploadState::Ready { attachment_id } = &upload.state {
+                forget_upload(attachment_id.clone(), cx);
+            }
+        }
+        self.files.retain(|file| file.id != file_id);
+        cx.notify();
+    }
+
+    /// Uploads a file that failed again, from the start.
+    fn retry_upload(&mut self, file_id: u64, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.start_upload(file_id, cx);
+        cx.notify();
+    }
+
+    /// Ends every upload of this chat, on its way or waiting on its PC.
+    fn drop_uploads(&mut self, cx: &mut App) {
+        for upload in self.files.iter().filter_map(|file| file.upload.as_ref()) {
+            upload.signal.abort();
+            if let UploadState::Ready { attachment_id } = &upload.state {
+                forget_upload(attachment_id.clone(), cx);
+            }
+        }
+    }
+
+    /// The + button: the file picker. On another PC's chat the files it picks upload to that PC.
     fn pick_files(&mut self, cx: &mut Context<Self>) {
-        if store::state(cx).host.is_some() {
-            self.problem = Some(ELSEWHERE.into());
+        if store::state(cx).host.is_some() && uploads_refused(cx) {
+            self.problem = Some(UPLOADS_UNSUPPORTED.into());
             cx.notify();
             return;
         }
@@ -648,8 +909,6 @@ impl Composer {
     }
 }
 
-const ELSEWHERE: &str = "Attach files in Tjommie on that PC.";
-
 /// A new dictation session's id.
 fn session_id() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -692,6 +951,9 @@ impl Render for Composer {
         let stop = !has_text && can_stop(bot.state, messages);
         let waiting_on_you = bot.state == BotState::Waiting && messages.iter().any(holds_turn);
         let local = state.host.is_none();
+        let host = state.host.clone();
+        let refused = !local && uploads_refused(cx);
+        let held = self.held(&host).is_some();
         let options = self
             .mention
             .as_ref()
@@ -754,54 +1016,103 @@ impl Render for Composer {
             None
         };
 
-        let chips: Vec<AnyElement> = if local {
-            self.files
-                .iter()
-                .map(|file| {
-                    let name = SharedString::from(file_name(&file.path).to_owned());
-                    let remove = {
-                        let (entity, file_id) = (entity.clone(), file.id);
-                        IconButton::new(
-                            format!("composer.{id}.file.{}.remove", file.id),
-                            "x",
-                            format!("Remove {name}"),
-                        )
-                        .on_press(move |_, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.files.retain(|file| file.id != file_id);
-                                cx.notify();
-                            });
-                        })
-                    };
-                    div()
-                        .semantic(format!("composer.{id}.file.{}", file.id), Role::ListItem)
-                        .aria_label(name.clone())
-                        .h(r(36.))
-                        .max_w(r(280.))
-                        .flex()
-                        .items_center()
-                        .gap(r(theme.space.s8))
-                        .pl(r(theme.space.s12))
-                        .pr(r(theme.space.s4))
-                        .rounded(r(theme.radius.field))
-                        .bg(hsla(colors.surface.panel))
-                        .type_style(&theme.typography.desktop.small)
-                        .text_color(hsla(colors.text.primary))
-                        .child(
-                            svg()
-                                .path("icons/i/175/file-text.svg")
-                                .size(r(15.))
+        // The files of this chat's PC: on another PC's chat, each with how its upload is going.
+        let chips: Vec<AnyElement> = self
+            .files
+            .iter()
+            .filter(|file| file.goes_to(&host))
+            .map(|file| {
+                let name = SharedString::from(file_name(&file.path).to_owned());
+                let state = file.upload.as_ref().map(|upload| upload.state.clone());
+                let (status, failed) = match &state {
+                    Some(UploadState::Sending { sent, total }) => {
+                        let percent = if *total == 0 { 0 } else { sent * 100 / total };
+                        (Some(format!("{percent}%")), false)
+                    }
+                    Some(UploadState::Failed(_)) => (Some("Couldn't upload".to_owned()), true),
+                    _ => (None, false),
+                };
+                let label = match &state {
+                    Some(UploadState::Sending { .. }) => {
+                        format!("{name}, uploading {}", status.clone().unwrap_or_default())
+                    }
+                    Some(UploadState::Failed(why)) => format!("{name}, couldn't upload: {why}"),
+                    _ => name.to_string(),
+                };
+                let remove = {
+                    let (entity, file_id) = (entity.clone(), file.id);
+                    let sending = matches!(state, Some(UploadState::Sending { .. }));
+                    IconButton::new(
+                        format!("composer.{id}.file.{}.remove", file.id),
+                        "x",
+                        if sending {
+                            format!("Cancel uploading {name}")
+                        } else {
+                            format!("Remove {name}")
+                        },
+                    )
+                    .on_press(move |_, cx| {
+                        let _ = entity.update(cx, |this, cx| this.remove_file(file_id, cx));
+                    })
+                };
+                let retry = failed.then(|| {
+                    let (entity, file_id) = (entity.clone(), file.id);
+                    IconButton::new(
+                        format!("composer.{id}.file.{}.retry", file.id),
+                        "rotate-cw",
+                        format!("Retry uploading {name}"),
+                    )
+                    .on_press(move |_, cx| {
+                        let _ = entity.update(cx, |this, cx| this.retry_upload(file_id, cx));
+                    })
+                });
+                div()
+                    .semantic(format!("composer.{id}.file.{}", file.id), Role::ListItem)
+                    .aria_label(SharedString::from(label))
+                    .h(r(36.))
+                    .max_w(r(280.))
+                    .flex()
+                    .items_center()
+                    .gap(r(theme.space.s8))
+                    .pl(r(theme.space.s12))
+                    .pr(r(theme.space.s4))
+                    .rounded(r(theme.radius.field))
+                    .bg(hsla(colors.surface.panel))
+                    .type_style(&theme.typography.desktop.small)
+                    .text_color(hsla(colors.text.primary))
+                    .child(
+                        svg()
+                            .path(if failed {
+                                "icons/i/175/circle-alert.svg"
+                            } else {
+                                "icons/i/175/file-text.svg"
+                            })
+                            .size(r(15.))
+                            .flex_none()
+                            .text_color(hsla(if failed {
+                                colors.danger.text
+                            } else {
+                                colors.icon.base
+                            })),
+                    )
+                    .child(div().min_w_0().truncate().child(name))
+                    .when_some(status, |chip, status| {
+                        chip.child(
+                            div()
                                 .flex_none()
-                                .text_color(hsla(colors.icon.base)),
+                                .text_color(hsla(if failed {
+                                    colors.danger.text
+                                } else {
+                                    colors.text.secondary
+                                }))
+                                .child(status),
                         )
-                        .child(div().min_w_0().truncate().child(name))
-                        .child(remove)
-                        .into_any_element()
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                    })
+                    .children(retry)
+                    .child(remove)
+                    .into_any_element()
+            })
+            .collect();
 
         let mention_list = self
             .mention
@@ -936,18 +1247,18 @@ impl Render for Composer {
             menu
         };
 
-        // A file goes as its path on this PC, so on another PC's chat Attach is unavailable and its name says where to
-        // attach instead (the TypeScript's aria-disabled with its reason).
+        // Attach works on every chat: another PC's takes the files as uploads. A PC from before uploads can't, and then
+        // Attach is unavailable and its name says what to do (the TypeScript's aria-disabled with its reason).
         let attach = {
             let entity = entity.clone();
-            let name = if local {
-                "Attach files"
+            let name = if refused {
+                UPLOADS_UNSUPPORTED.trim_end_matches('.')
             } else {
-                ELSEWHERE.trim_end_matches('.')
+                "Attach files"
             };
             IconButton::new(format!("composer.{id}.attach"), "plus", name)
                 .variant(IconVariant::Grey)
-                .disabled(!local)
+                .disabled(refused)
                 .on_press(move |_, cx| {
                     let _ = entity.update(cx, |this, cx| this.pick_files(cx));
                 })
@@ -994,14 +1305,16 @@ impl Render for Composer {
             } else {
                 ("arrow-up", "Send".into())
             };
+            // Send waits while a file of this chat is still uploading, or failed.
+            let can_send = has_text && !held;
             IconButton::new(format!("composer.{id}.round"), icon, name)
                 .icon_scale(pop)
-                .variant(if stop || has_text {
+                .variant(if stop || can_send {
                     IconVariant::Dark
                 } else {
                     IconVariant::Grey
                 })
-                .disabled(!stop && !has_text)
+                .disabled(!stop && !can_send)
                 .on_press(move |window, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         if stop {
@@ -1163,19 +1476,14 @@ impl Render for Composer {
                     } else {
                         &theme.shadow.light.raised
                     }))
-                    // Files dropped on the card come in as attachments; on another PC's chat they can't.
+                    // Files dropped on the card come in as attachments; on another PC's chat they upload to it.
                     .drag_over::<ExternalPaths>(|style, _, _, cx| {
                         style.bg(hsla(palette(cx).surface.panel))
                     })
                     .on_drop(move |paths: &ExternalPaths, _, cx| {
                         guarded("drop files", || {
                             let _ = drop.update(cx, |this, cx| {
-                                if store::state(cx).host.is_some() {
-                                    this.problem = Some(ELSEWHERE.into());
-                                    cx.notify();
-                                } else {
-                                    this.attach(paths.paths().to_vec(), cx);
-                                }
+                                this.attach(paths.paths().to_vec(), cx);
                             });
                         });
                     })
@@ -1720,11 +2028,287 @@ mod tests {
                 node("composer.b1.model.haiku").is_some(),
                 "but that PC's own"
             );
-            // There, a file of this PC's can't be attached: Attach is unavailable and says where to attach (A-N5).
+            // There, a file goes up to that PC (M1.U3): Attach stays available until that PC says it can't take
+            // uploads, which `an_older_pc_refuses_uploads_once_and_attach_says_to_update` covers.
+            assert_eq!(text("composer.b1.attach"), "Attach files");
+        }
+
+        use std::path::PathBuf;
+
+        use gpui::{ExternalPaths, FileDropEvent, PlatformInput, VisualTestContext};
+        use protocol::attachments::{
+            AttachmentInfo, AttachmentUploadAck, AttachmentUploadCommitted, AttachmentUploadOpen,
+        };
+        use protocol::wire::Empty;
+
+        use crate::model::upload::UPLOADS_UNSUPPORTED;
+        use crate::ui::testing::ids;
+
+        const UPLOADED: &str = "41f8bac7-358c-48cf-9f48-a3a358804da6";
+
+        /// The chat of b1 on another PC.
+        fn on_another_pc() -> crate::model::state::AppState {
+            let mut state = chat(turns(2), false);
+            state.host = Some("pc-2".into());
+            state
+        }
+
+        /// A file named `name` holding `bytes`, in a folder of its own.
+        fn file(name: &str, bytes: &[u8]) -> PathBuf {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let folder = std::env::temp_dir().join(format!(
+                "tjommie-composer-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        /// `rpc`, on a PC that takes uploads in chunks of `chunk` bytes. Its first `failing` commits fail as a full disk
+        /// does.
+        fn takes_uploads(rpc: FakeRpc, chunk: u32, mut failing: usize) -> FakeRpc {
+            rpc.on::<method::AttachmentsUploadBegin>(move |params| {
+                Ok(AttachmentUploadOpen {
+                    upload_id: "u1".into(),
+                    chunk_bytes: chunk,
+                    max_bytes: params["byteLength"].as_u64().unwrap_or(0),
+                    expires_at: "2026-11-30T00:05:00.000Z".into(),
+                })
+            })
+            .on::<method::AttachmentsUploadWrite>(|params| {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(params["bytes"].as_str().unwrap_or(""))
+                    .unwrap_or_default();
+                Ok(AttachmentUploadAck {
+                    upload_id: "u1".into(),
+                    received_bytes: params["offset"].as_u64().unwrap_or(0) + bytes.len() as u64,
+                })
+            })
+            .on::<method::AttachmentsUploadCommit>(move |params| {
+                if failing > 0 {
+                    failing -= 1;
+                    return Err(client::RpcError::Daemon {
+                        code: protocol::ErrorCode::Unavailable,
+                        message: "The PC is low on disk space.".into(),
+                    });
+                }
+                Ok(AttachmentUploadCommitted {
+                    attachment: AttachmentInfo {
+                        id: UPLOADED.into(),
+                        host_id: "pc-2".into(),
+                        name: "notes.md".into(),
+                        size: 10,
+                        content_type: "text/markdown".into(),
+                        sha256: params["sha256"].as_str().unwrap_or("").into(),
+                    },
+                })
+            })
+            .on::<method::AttachmentsUploadCancel>(|_| Ok(Empty {}))
+        }
+
+        /// Drops `paths` on the composer's field as the platform does (the pointer moves in, the files enter, drop and
+        /// leave), without running what that starts: the uploads wait until the test draws.
+        fn drop_files(cx: &mut VisualTestContext, paths: Vec<PathBuf>) {
+            let position = cx
+                .debug_bounds("composer.b1.field")
+                .unwrap_or_else(|| panic!("the field is on screen"))
+                .center();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: gpui::Modifiers::none(),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::FileDrop(FileDropEvent::Entered {
+                        position,
+                        paths: ExternalPaths(paths.into()),
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+                    cx,
+                );
+                // The platform ends its drag session after the drop.
+                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
+            });
+        }
+
+        /// A frame of what's on screen now, without running anything pending.
+        fn frame(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        /// Clicks `id` without running anything pending between the press and the release (`click` runs it all, and
+        /// an upload that finishes meanwhile shrinks its chip under the pointer).
+        fn press_now(cx: &mut VisualTestContext, id: &'static str) {
+            let position = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is on screen"))
+                .center();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Left,
+                        position,
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        button: gpui::MouseButton::Left,
+                        position,
+                        modifiers: gpui::Modifiers::none(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            });
+        }
+
+        /// M1.U3: on another PC's chat a dropped file uploads to that PC in the chunks it chose, Send waits for it, and
+        /// the message claims it by id: no path of this computer goes.
+        #[gpui::test]
+        fn another_pcs_chat_uploads_a_dropped_file_and_sends_it_by_id(cx: &mut TestAppContext) {
+            let path = file("notes.md", b"0123456789");
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                on_another_pc(),
+                takes_uploads(sends(), 4, 0),
+            );
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Read this");
+            drop_files(cx, vec![path]);
+            frame(cx);
+            assert_eq!(text("composer.b1.file.1"), "notes.md, uploading 0%");
+            assert!(
+                !node("composer.b1.round").is_some_and(|round| round.enabled),
+                "Send waits for the upload"
+            );
+            cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            });
+            frame(cx);
+            assert_eq!(
+                text("composer.b1.problem"),
+                "Wait for the files to finish uploading."
+            );
+            assert!(calls_to(&calls, "chat.send").is_empty());
+            // The upload runs: three chunks of at most 4 bytes, in order.
+            draw(cx);
+            assert_eq!(text("composer.b1.file.1"), "notes.md");
+            let begun = calls_to(&calls, "attachments.uploadBegin");
+            assert_eq!(begun.len(), 1);
+            assert_eq!(begun[0]["name"], "notes.md");
+            assert_eq!(begun[0]["byteLength"], 10);
+            let offsets: Vec<u64> = calls_to(&calls, "attachments.uploadWrite")
+                .iter()
+                .filter_map(|write| write["offset"].as_u64())
+                .collect();
+            assert_eq!(offsets, [0, 4, 8]);
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let sent = calls_to(&calls, "chat.send");
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0]["text"], "Read this");
+            assert_eq!(sent[0]["attachmentIds"], serde_json::json!([UPLOADED]));
+            assert_eq!(sent[0]["files"], serde_json::json!([]));
+            assert!(ids("composer.b1.file.").is_empty(), "the file went");
+        }
+
+        /// M1.U3: a PC from before uploads (0.6.0) answers `unknown_method`. Attach then says to update it, and that
+        /// PC isn't asked again on this connection; another PC's connection is.
+        #[gpui::test]
+        fn an_older_pc_refuses_uploads_once_and_attach_says_to_update(cx: &mut TestAppContext) {
+            let path = file("notes.md", b"0123456789");
+            // No upload answers: the fake answers them unknown_method, as a 0.6.0 daemon does.
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), on_another_pc(), sends());
+            drop_files(cx, vec![path.clone()]);
+            draw(cx);
             assert_eq!(
                 text("composer.b1.attach"),
-                "Attach files in Tjommie on that PC, unavailable"
+                "Update Tjommie on that PC to 0.6.1 or later to attach files, unavailable"
             );
+            assert_eq!(text("composer.b1.problem"), UPLOADS_UNSUPPORTED);
+            assert!(ids("composer.b1.file.").is_empty());
+            drop_files(cx, vec![path]);
+            draw(cx);
+            assert_eq!(
+                calls_to(&calls, "attachments.uploadBegin").len(),
+                1,
+                "asked once on this connection"
+            );
+            cx.update(|_, cx| {
+                store::update(cx, |state| {
+                    state.host = Some("pc-3".into());
+                    true
+                })
+            });
+            draw(cx);
+            assert_eq!(text("composer.b1.attach"), "Attach files");
+        }
+
+        /// M1.U3: a failed upload says why and offers Retry; removing an uploaded file deletes it on that PC; a file
+        /// removed before its upload began asks that PC nothing.
+        #[gpui::test]
+        fn a_failed_upload_retries_and_a_removed_one_is_cancelled_on_that_pc(
+            cx: &mut TestAppContext,
+        ) {
+            let path = file("notes.md", b"0123456789");
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                on_another_pc(),
+                takes_uploads(sends(), 64, 1),
+            );
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Read this");
+            drop_files(cx, vec![path.clone()]);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.file.1"),
+                "notes.md, couldn't upload: The PC is low on disk space."
+            );
+            assert_eq!(
+                text("composer.b1.problem"),
+                "notes.md couldn't be uploaded. The PC is low on disk space."
+            );
+            assert!(!node("composer.b1.round").is_some_and(|round| round.enabled));
+            click(cx, "composer.b1.file.1.retry");
+            assert_eq!(text("composer.b1.file.1"), "notes.md");
+            assert!(node("composer.b1.round").is_some_and(|round| round.enabled));
+            click(cx, "composer.b1.file.1.remove");
+            assert!(ids("composer.b1.file.").is_empty());
+            let cancelled = calls_to(&calls, "attachments.uploadCancel");
+            assert_eq!(
+                cancelled.last(),
+                Some(&serde_json::json!({ "uploadId": UPLOADED })),
+                "the uploaded file is deleted on that PC: {cancelled:?}"
+            );
+            // Removed before its upload began: nothing reaches that PC.
+            let begun = calls_to(&calls, "attachments.uploadBegin").len();
+            drop_files(cx, vec![path]);
+            frame(cx);
+            assert_eq!(
+                node("composer.b1.file.2.remove").map(|remove| remove.text),
+                Some("Cancel uploading notes.md".to_owned())
+            );
+            press_now(cx, "composer.b1.file.2.remove");
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty());
+            assert_eq!(calls_to(&calls, "attachments.uploadBegin").len(), begun);
         }
     }
 

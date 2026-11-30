@@ -1,0 +1,486 @@
+//! Files attached in another PC's chat (plan M1.U3). A file there can't go as a path on this computer: it goes up to that
+//! PC first, through `attachments.upload*`, in order and in the chunks the PC chose, with its SHA-256 worked out on the
+//! way. The message then claims it by id (`chat.send`'s `attachmentIds`). A PC from before uploads (0.6.0) answers
+//! `unknown_method`; [`UploadSupport`] remembers that for the connection, so Attach says to update that PC and nothing
+//! asks it again until the next connection. No GPUI here: the composer runs [`upload_file`] off the UI thread and draws
+//! what it reports.
+
+use std::io::Read;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use client::{Rpc, RpcError};
+use protocol::ErrorCode;
+use protocol::attachments::{
+    ATTACHMENT_CHUNK_BYTES, AttachmentInfo, AttachmentUploadBegin, AttachmentUploadCancel,
+    AttachmentUploadCommit, AttachmentUploadWrite, MAX_ATTACHMENT_BYTES,
+};
+use protocol::wire::method;
+use sha2::{Digest, Sha256};
+
+use super::attachments::file_name;
+use super::document_ranges::Signal;
+
+/// What Attach says on a PC from before uploads.
+pub const UPLOADS_UNSUPPORTED: &str =
+    "Update Tjommie on that PC to 0.6.1 or later to attach files.";
+
+/// Why an upload didn't finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadError {
+    /// The PC is from before uploads: it doesn't know the methods.
+    Unsupported,
+    /// The person cancelled it.
+    Cancelled,
+    /// Why, in words for the file's chip.
+    Failed(String),
+}
+
+fn failed(text: &str) -> UploadError {
+    UploadError::Failed(text.to_owned())
+}
+
+/// A daemon error as the chip says it. The daemon words its upload errors for people ("The PC is low on disk space."),
+/// so they're shown as they come.
+fn rpc_failure(error: RpcError) -> UploadError {
+    match error {
+        RpcError::Daemon {
+            code: ErrorCode::UnknownMethod,
+            ..
+        } => UploadError::Unsupported,
+        RpcError::Daemon { message, .. } => UploadError::Failed(message),
+        RpcError::Closed(_) => failed("That PC is offline. Reconnect and try again."),
+        RpcError::BadParams(_) | RpcError::BadResult(_) => {
+            failed("The file couldn't be uploaded. Try again.")
+        }
+    }
+}
+
+/// Which connection said it can't take uploads: a PC (`None`: this one) and its connection's generation. Another PC, or
+/// a new connection to the same one, asks again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadSupport {
+    refused: Option<(Option<String>, Option<u64>)>,
+}
+
+impl UploadSupport {
+    pub fn refuse(&mut self, host: Option<String>, link: Option<u64>) {
+        self.refused = Some((host, link));
+    }
+
+    pub fn refused(&self, host: &Option<String>, link: Option<u64>) -> bool {
+        self.refused
+            .as_ref()
+            .is_some_and(|(refused_host, refused_link)| {
+                refused_host == host && *refused_link == link
+            })
+    }
+}
+
+/// Uploads the file at `path` (read here, so run it off the UI thread). See [`upload`].
+pub async fn upload_file<R: Rpc>(
+    rpc: &R,
+    path: &Path,
+    signal: &Signal,
+    progress: impl FnMut(u64, u64),
+) -> Result<AttachmentInfo, UploadError> {
+    let unreadable = || failed("The file couldn't be read.");
+    let mut file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let metadata = file.metadata().map_err(|_| unreadable())?;
+    if !metadata.is_file() {
+        return Err(unreadable());
+    }
+    let name = file_name(&path.to_string_lossy()).to_owned();
+    upload(rpc, &name, metadata.len(), &mut file, signal, progress).await
+}
+
+/// Uploads `len` bytes of `source` as `name`: begin, then each chunk in order at most the size the PC chose, then a
+/// commit with the SHA-256 of what was sent. `progress` hears each chunk the PC acknowledged, as (sent, total). An
+/// aborted `signal` stops between chunks; whatever was begun is then cancelled on the PC, as it is after any failure,
+/// and after a cancel that came during the commit.
+pub async fn upload<R: Rpc>(
+    rpc: &R,
+    name: &str,
+    len: u64,
+    source: &mut (impl Read + ?Sized),
+    signal: &Signal,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<AttachmentInfo, UploadError> {
+    if len > MAX_ATTACHMENT_BYTES {
+        return Err(failed("The file exceeds the 200 MB sharing limit."));
+    }
+    if signal.aborted() {
+        return Err(UploadError::Cancelled);
+    }
+    let open = rpc
+        .call::<method::AttachmentsUploadBegin>(AttachmentUploadBegin {
+            name: name.to_owned(),
+            byte_length: len,
+            sha256: None,
+        })
+        .await
+        .map_err(rpc_failure)?;
+    let upload_id = open.upload_id;
+    let sent = send(
+        rpc,
+        &upload_id,
+        open.chunk_bytes,
+        len,
+        source,
+        signal,
+        &mut progress,
+    )
+    .await;
+    match sent {
+        Ok(info) if !signal.aborted() => Ok(info),
+        outcome => {
+            let _ = rpc
+                .call::<method::AttachmentsUploadCancel>(AttachmentUploadCancel { upload_id })
+                .await;
+            Err(match outcome {
+                Err(error) if !signal.aborted() => error,
+                _ => UploadError::Cancelled,
+            })
+        }
+    }
+}
+
+/// The chunks and the commit of a begun upload.
+async fn send<R: Rpc>(
+    rpc: &R,
+    upload_id: &str,
+    chunk_bytes: u32,
+    len: u64,
+    source: &mut (impl Read + ?Sized),
+    signal: &Signal,
+    progress: &mut impl FnMut(u64, u64),
+) -> Result<AttachmentInfo, UploadError> {
+    if chunk_bytes == 0 || chunk_bytes > ATTACHMENT_CHUNK_BYTES {
+        return Err(failed("That PC asked for chunks of a size it can't take."));
+    }
+    let changed = || failed("The file changed while it was uploading. Attach it again.");
+    let mut hash = Sha256::new();
+    let mut sent = 0u64;
+    while sent < len {
+        if signal.aborted() {
+            return Err(UploadError::Cancelled);
+        }
+        let want = u64::from(chunk_bytes).min(len - sent);
+        let mut chunk = vec![0u8; usize::try_from(want).map_err(|_| changed())?];
+        source.read_exact(&mut chunk).map_err(|_| changed())?;
+        hash.update(&chunk);
+        let ack = rpc
+            .call::<method::AttachmentsUploadWrite>(AttachmentUploadWrite {
+                upload_id: upload_id.to_owned(),
+                offset: sent,
+                bytes: STANDARD.encode(&chunk),
+            })
+            .await
+            .map_err(rpc_failure)?;
+        sent += want;
+        if ack.received_bytes != sent {
+            return Err(failed("That PC lost track of the upload. Try again."));
+        }
+        progress(sent, len);
+    }
+    // A file that grew since it was measured has more to read.
+    if source.read(&mut [0u8; 1]).map_err(|_| changed())? != 0 {
+        return Err(changed());
+    }
+    if signal.aborted() {
+        return Err(UploadError::Cancelled);
+    }
+    rpc.call::<method::AttachmentsUploadCommit>(AttachmentUploadCommit {
+        upload_id: upload_id.to_owned(),
+        sha256: format!("{:x}", hash.finalize()),
+    })
+    .await
+    .map(|committed| committed.attachment)
+    .map_err(rpc_failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use client::CloseReason;
+    use futures::executor::block_on;
+    use protocol::attachments::{
+        AttachmentUploadAck, AttachmentUploadCommitted, AttachmentUploadOpen,
+    };
+    use protocol::wire::Empty;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::model::testing::FakeRpc;
+
+    const ID: &str = "41f8bac7-358c-48cf-9f48-a3a358804da6";
+
+    fn info(size: u64, sha256: &str) -> AttachmentInfo {
+        AttachmentInfo {
+            id: ID.into(),
+            host_id: "pc-2".into(),
+            name: "notes.md".into(),
+            size,
+            content_type: "text/markdown".into(),
+            sha256: sha256.into(),
+        }
+    }
+
+    /// A PC that takes uploads in chunks of `chunk` bytes: it acknowledges what it was sent and commits whatever the
+    /// digest says.
+    fn host(chunk: u32) -> FakeRpc {
+        FakeRpc::new()
+            .on::<method::AttachmentsUploadBegin>(move |params| {
+                Ok(AttachmentUploadOpen {
+                    upload_id: "u1".into(),
+                    chunk_bytes: chunk,
+                    max_bytes: params["byteLength"].as_u64().unwrap_or(0),
+                    expires_at: "2026-11-30T00:05:00.000Z".into(),
+                })
+            })
+            .on::<method::AttachmentsUploadWrite>(|params| {
+                let bytes = STANDARD
+                    .decode(params["bytes"].as_str().unwrap_or(""))
+                    .unwrap_or_default();
+                Ok(AttachmentUploadAck {
+                    upload_id: "u1".into(),
+                    received_bytes: params["offset"].as_u64().unwrap_or(0) + bytes.len() as u64,
+                })
+            })
+            .on::<method::AttachmentsUploadCommit>(|params| {
+                Ok(AttachmentUploadCommitted {
+                    attachment: info(0, params["sha256"].as_str().unwrap_or("")),
+                })
+            })
+            .on::<method::AttachmentsUploadCancel>(|_| Ok(Empty {}))
+    }
+
+    fn called(rpc: &FakeRpc, name: &str) -> Vec<Value> {
+        rpc.calls()
+            .into_iter()
+            .filter(|(method, _)| *method == name)
+            .map(|(_, params)| params)
+            .collect()
+    }
+
+    fn run(
+        rpc: &FakeRpc,
+        bytes: &[u8],
+        signal: &Signal,
+    ) -> (Result<AttachmentInfo, UploadError>, Vec<(u64, u64)>) {
+        let mut reports = Vec::new();
+        let outcome = block_on(upload(
+            rpc,
+            "notes.md",
+            bytes.len() as u64,
+            &mut &bytes[..],
+            signal,
+            |sent, total| reports.push((sent, total)),
+        ));
+        (outcome, reports)
+    }
+
+    #[test]
+    fn sends_the_chunks_the_pc_chose_in_order_and_commits_their_digest() {
+        let rpc = host(4);
+        let bytes = b"0123456789";
+        let (outcome, reports) = run(&rpc, bytes, &Signal::new());
+        let expected = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(outcome, Ok(info(0, &expected)));
+        assert_eq!(
+            called(&rpc, "attachments.uploadBegin"),
+            [serde_json::json!({ "name": "notes.md", "byteLength": 10 })]
+        );
+        let writes = called(&rpc, "attachments.uploadWrite");
+        let offsets: Vec<u64> = writes
+            .iter()
+            .filter_map(|write| write["offset"].as_u64())
+            .collect();
+        assert_eq!(offsets, [0, 4, 8]);
+        let sent: Vec<u8> = writes
+            .iter()
+            .flat_map(|write| {
+                STANDARD
+                    .decode(write["bytes"].as_str().unwrap_or(""))
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(sent, bytes);
+        assert_eq!(reports, [(4, 10), (8, 10), (10, 10)]);
+        assert_eq!(
+            called(&rpc, "attachments.uploadCommit"),
+            [serde_json::json!({ "uploadId": "u1", "sha256": expected })]
+        );
+        assert!(called(&rpc, "attachments.uploadCancel").is_empty());
+    }
+
+    #[test]
+    fn an_empty_file_commits_without_a_chunk() {
+        let rpc = host(4);
+        let (outcome, reports) = run(&rpc, b"", &Signal::new());
+        assert!(outcome.is_ok());
+        assert!(called(&rpc, "attachments.uploadWrite").is_empty());
+        assert!(reports.is_empty());
+        assert_eq!(called(&rpc, "attachments.uploadCommit").len(), 1);
+    }
+
+    #[test]
+    fn a_cancel_stops_between_chunks_and_cancels_the_upload_on_the_pc() {
+        let signal = Signal::new();
+        let writes = Arc::new(Mutex::new(0));
+        let (cancel, counted) = (signal.clone(), writes.clone());
+        let rpc = host(4).on::<method::AttachmentsUploadWrite>(move |params| {
+            // The person cancels while the first chunk is on its way.
+            *counted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            cancel.abort();
+            Ok(AttachmentUploadAck {
+                upload_id: "u1".into(),
+                received_bytes: params["offset"].as_u64().unwrap_or(0) + 4,
+            })
+        });
+        let (outcome, _) = run(&rpc, b"0123456789", &signal);
+        assert_eq!(outcome, Err(UploadError::Cancelled));
+        assert_eq!(
+            *writes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            1
+        );
+        assert!(called(&rpc, "attachments.uploadCommit").is_empty());
+        assert_eq!(
+            called(&rpc, "attachments.uploadCancel"),
+            [serde_json::json!({ "uploadId": "u1" })]
+        );
+    }
+
+    #[test]
+    fn a_cancel_before_it_starts_asks_the_pc_nothing() {
+        let rpc = host(4);
+        let signal = Signal::new();
+        signal.abort();
+        let (outcome, _) = run(&rpc, b"0123", &signal);
+        assert_eq!(outcome, Err(UploadError::Cancelled));
+        assert!(rpc.calls().is_empty());
+    }
+
+    #[test]
+    fn an_older_pc_is_unsupported_and_asked_nothing_more() {
+        // FakeRpc answers a method it has no answer for as unknown_method, as a 0.6.0 daemon does.
+        let rpc = FakeRpc::new();
+        let (outcome, _) = run(&rpc, b"0123", &Signal::new());
+        assert_eq!(outcome, Err(UploadError::Unsupported));
+        assert_eq!(rpc.calls().len(), 1, "only the begin");
+    }
+
+    #[test]
+    fn the_pcs_own_words_explain_a_refusal_and_the_upload_is_cancelled() {
+        let rpc = host(4).on::<method::AttachmentsUploadWrite>(|_| {
+            Err(RpcError::Daemon {
+                code: ErrorCode::Unavailable,
+                message: "The PC is low on disk space.".into(),
+            })
+        });
+        let (outcome, _) = run(&rpc, b"0123456789", &Signal::new());
+        assert_eq!(
+            outcome,
+            Err(UploadError::Failed("The PC is low on disk space.".into()))
+        );
+        assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
+        let offline = host(4).on::<method::AttachmentsUploadBegin>(|_| {
+            Err(RpcError::Closed(CloseReason {
+                code: 1006,
+                reason: String::new(),
+                opened: true,
+            }))
+        });
+        let (outcome, _) = run(&offline, b"0123", &Signal::new());
+        assert_eq!(
+            outcome,
+            Err(UploadError::Failed(
+                "That PC is offline. Reconnect and try again.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn refuses_a_file_over_the_limit_or_one_that_changed_size() {
+        let rpc = host(4);
+        let mut nothing: &[u8] = b"";
+        let outcome = block_on(upload(
+            &rpc,
+            "huge.bin",
+            MAX_ATTACHMENT_BYTES + 1,
+            &mut nothing,
+            &Signal::new(),
+            |_, _| {},
+        ));
+        assert_eq!(
+            outcome,
+            Err(UploadError::Failed(
+                "The file exceeds the 200 MB sharing limit.".into()
+            ))
+        );
+        assert!(rpc.calls().is_empty());
+        let changed = Err(UploadError::Failed(
+            "The file changed while it was uploading. Attach it again.".into(),
+        ));
+        // Shorter than measured, then longer.
+        for (said, bytes) in [(10, &b"01234"[..]), (4, &b"0123456789"[..])] {
+            let rpc = host(4);
+            let mut source = bytes;
+            let outcome = block_on(upload(
+                &rpc,
+                "notes.md",
+                said,
+                &mut source,
+                &Signal::new(),
+                |_, _| {},
+            ));
+            assert_eq!(outcome, changed);
+            assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
+            assert!(called(&rpc, "attachments.uploadCommit").is_empty());
+        }
+    }
+
+    #[test]
+    fn uploads_a_file_from_disk_by_its_name() {
+        let path =
+            std::env::temp_dir().join(format!("tjommie-upload-test-{}.md", std::process::id()));
+        std::fs::write(&path, b"# Notes\n").unwrap_or_default();
+        let rpc = host(64);
+        let outcome = block_on(upload_file(&rpc, &path, &Signal::new(), |_, _| {}));
+        let _ = std::fs::remove_file(&path);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(
+            called(&rpc, "attachments.uploadBegin")
+                .first()
+                .and_then(|begin| begin["name"].as_str().map(str::to_owned)),
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        );
+        let missing = block_on(upload_file(&rpc, &path, &Signal::new(), |_, _| {}));
+        assert_eq!(
+            missing,
+            Err(UploadError::Failed("The file couldn't be read.".into()))
+        );
+    }
+
+    #[test]
+    fn remembers_a_refusal_for_its_pc_and_connection_only() {
+        let mut support = UploadSupport::default();
+        let pc = Some("pc-2".to_owned());
+        assert!(!support.refused(&pc, Some(1)));
+        support.refuse(pc.clone(), Some(1));
+        assert!(support.refused(&pc, Some(1)));
+        assert!(
+            !support.refused(&pc, Some(2)),
+            "a new connection asks again"
+        );
+        assert!(!support.refused(&Some("pc-3".to_owned()), Some(1)));
+        assert!(!support.refused(&None, Some(1)));
+    }
+}
