@@ -237,9 +237,10 @@ struct Quit {
 
 impl Global for Quit {}
 
-/// Whether this run uses in-memory stand-ins for the tray, the toasts and the registry: an e2e build.
+/// Whether this run uses in-memory stand-ins for the tray, the toasts and the registry: an e2e build, or a unit test
+/// that starts the services (never a real tray icon or toast on the test machine).
 fn uses_fakes(identity: &Identity) -> bool {
-    cfg!(feature = "test-driver") && identity.kind == Kind::E2e
+    cfg!(any(test, feature = "test-driver")) && identity.kind == Kind::E2e
 }
 
 /// The start-at-sign-in setting of this run: allowed for an identity that has one, never for a run with its own
@@ -439,6 +440,8 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
         None => {
             let own = Arc::new(desktop_host::hosts::WindowFacts::default());
             own.show();
+            own.set_visible(window.is_visible());
+            own.set_focused(window.is_window_active());
             Facts::Own(own)
         }
     };
@@ -1527,6 +1530,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// What asking a login item that may not write to change answers: nothing on Windows (a dev or test build stays
+    /// silent), and on a Mac, where none may until the macOS plan's M3, the reason, for the person who asked.
+    fn refused_change() -> Result<(), String> {
+        if cfg!(windows) {
+            Ok(())
+        } else {
+            Err(desktop_host::shell::login_item::MAC_NOT_YET.to_owned())
+        }
+    }
+
+    /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
+    /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
+    /// the window is in front and shown once it isn't.
+    #[gpui::test]
+    fn the_services_start_without_the_local_hosts_and_follow_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Tokio(runtime.handle().clone()));
+            cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+        });
+        assert!(
+            cx.update(|cx| !cx.has_global::<AppHosts>()),
+            "no local hosts here"
+        );
+        let window = cx.add_window(|_, _| Blank);
+        window
+            .update(cx, |_, window, cx| start(&E2E, window, cx))
+            .unwrap();
+        let services = cx
+            .update(|cx| cx.try_global::<Services>().cloned())
+            .expect("the services start without the local hosts");
+        assert!(
+            matches!(services.facts, Facts::Own(_)),
+            "the services' own facts"
+        );
+        let fakes = services.fakes.clone().expect("a test run's fakes");
+        let notice = || Notify::Done {
+            bot_id: "bot".into(),
+            title: "Done".into(),
+            body: "Finished".into(),
+            room_id: None,
+        };
+        fakes.focused.store(true, Ordering::SeqCst);
+        cx.update(|cx| services.look_at_window(cx));
+        assert!(services.facts.get().visible_and_focused(), "in front");
+        assert!(
+            services.notifier.show_notice(&notice()),
+            "skipped, but taken"
+        );
+        assert!(
+            fakes.toasts.shown.lock().unwrap().is_empty(),
+            "nothing shown while in front"
+        );
+        fakes.focused.store(false, Ordering::SeqCst);
+        cx.update(|cx| services.look_at_window(cx));
+        assert!(!services.facts.get().visible_and_focused(), "not in front");
+        assert!(services.notifier.show_notice(&notice()));
+        assert_eq!(
+            fakes.toasts.shown.lock().unwrap().len(),
+            1,
+            "shown once not in front"
+        );
+    }
+
     /// Re-review M1: where the folders were refused (or the exe path can't be read) the start-at-sign-in setting stands in as
     /// one that is never allowed, and the updater has no feed; neither writes or fetches anything.
     #[test]
@@ -1534,7 +1607,7 @@ mod tests {
         let registry = Arc::new(Counting::default());
         let item = disallowed_login_item(&PRODUCTION, registry.clone());
         item.sync().unwrap();
-        item.set(true).unwrap();
+        assert_eq!(item.set(true), refused_change());
         assert!(!item.get());
         assert_eq!(registry.writes.load(Ordering::SeqCst), 0);
 
@@ -1614,8 +1687,8 @@ mod tests {
             let registry = Arc::new(Counting::default());
             let item = login_item_for(identity, &folder.0, None, registry.clone()).unwrap();
             item.sync().unwrap();
-            item.set(true).unwrap();
-            item.set(false).unwrap();
+            assert_eq!(item.set(true), refused_change(), "{}", identity.name);
+            assert_eq!(item.set(false), refused_change(), "{}", identity.name);
             assert!(!item.get(), "{}", identity.name);
             assert_eq!(
                 registry.writes.load(Ordering::SeqCst),
@@ -1631,7 +1704,24 @@ mod tests {
         }
     }
 
+    /// macOS: production's first run writes no login item, leaves no marker and says nothing (no loop, no log, no nag);
+    /// only turning it on in Settings answers, with the reason. Windows' first run is the test below.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_first_run_leaves_start_at_login_alone_and_says_why_when_asked() {
+        let folder = Folder::new("production-mac");
+        let registry = Arc::new(Counting::default());
+        let item = login_item_for(&PRODUCTION, &folder.0, None, registry.clone()).unwrap();
+        item.sync().unwrap();
+        item.sync().unwrap();
+        assert!(!item.get());
+        assert_eq!(item.set(true), refused_change());
+        assert_eq!(registry.writes.load(Ordering::SeqCst), 0);
+        assert!(!folder.0.exists(), "a marker or a folder was left");
+    }
+
     /// T6.3: the first packaged run turns it on once, and a later choice is left alone.
+    #[cfg(windows)]
     #[test]
     fn the_first_packaged_run_sets_start_at_sign_in_once() {
         let folder = Folder::new("production");

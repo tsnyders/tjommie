@@ -144,7 +144,7 @@ fn not_private(what: &std::path::Path, found: &std::fs::Metadata) -> std::io::Er
 /// - the folder, made `0700` if it is missing and opened with `O_NOFOLLOW` (a link in its place fails), must be a folder
 ///   owned by this user with mode exactly `0700`.
 #[cfg(unix)]
-fn private_dir(base: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+pub fn private_dir(base: &std::path::Path) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let open_dir = |path: &std::path::Path, no_follow: libc::c_int| {
         std::fs::OpenOptions::new()
