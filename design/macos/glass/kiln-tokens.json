@@ -27,7 +27,7 @@
         "base": "#B57A1F",
         "text": "#895709",
         "tint": "#F5E8D2",
-        "marker": "#AC711F"
+        "marker": "#774D13"
       },
       "text": {
         "tertiary": "#443D34",
@@ -365,9 +365,9 @@
           "surface.paper"
         ],
         "min": 3,
-        "light": 3.42,
+        "light": 6.16,
         "dark": 6.06,
-        "lightSolid": 3.89,
+        "lightSolid": 7,
         "darkSolid": 6.9
       },
       {

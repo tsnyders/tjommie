@@ -546,94 +546,97 @@ impl Render for EntryView {
         let asks = self.fields.is_some() || matches!(self.ask, Ask::Confirm(_));
         // The frame under the paper, as the main window's panels sit on it: Kiln's paper is glass, and straight over the
         // blur its text would fall under AA (Track K review M1). Aegis's paper is solid, so Windows looks the same.
-        div().size_full().bg(hsla(colors.surface.frame)).child(
         div()
-            .semantic("logins.window", Role::Dialog)
-            .aria_label(words.title)
-            .key_context(LOGINS)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|view, _: &CancelLogins, window, cx| {
-                guarded("cancel the Logins window by key", || {
-                    view.cancel();
-                    view.done(window, cx);
-                });
-            }))
             .size_full()
-            .flex()
-            .flex_col()
-            .gap(r(theme.space.s16))
-            .p(r(theme.space.s24))
-            .bg(hsla(colors.surface.paper))
-            .type_style(&theme.typography.desktop.body)
-            .text_color(hsla(colors.text.primary))
+            .bg(hsla(colors.surface.frame))
             .child(
                 div()
-                    .semantic("logins.title", Role::Heading)
+                    .semantic("logins.window", Role::Dialog)
                     .aria_label(words.title)
-                    .type_style(&theme.typography.desktop.display_s)
-                    .child(words.title),
-            )
-            .child(div().text_color(hsla(colors.text.secondary)).child(words.description))
-            .when(!self.hidden, |body| {
-                let said = if matches!(self.ask, Ask::Entry { .. }) {
-                    CAPTURE_REFUSED
-                } else {
-                    CAPTURE_WARNING
-                };
-                body.child(
-                    div()
-                        .semantic("logins.capture", Role::Alert)
-                        .aria_label(said)
-                        .text_color(hsla(colors.danger.text))
-                        .child(said),
-                )
-            })
-            .when(!words.destination.is_empty(), |body| {
-                body.child(
-                    div()
-                        .semantic("logins.destination", Role::Paragraph)
-                        .aria_label(SharedString::from(words.destination.clone()))
-                        .type_style(&theme.typography.desktop.code)
-                        .child(words.destination.clone()),
-                )
-            })
-            .when_some(self.fields.as_ref(), |body, fields| {
-                body.child(field("logins.name", "Login name", &fields.name))
-                    .child(field("logins.origin", "Exact HTTPS origin", &fields.origin))
-                    .child(field("logins.username", "Username", &fields.username))
-                    .child(field("logins.password", "Password", &fields.password))
-            })
-            .when_some(self.problem, |body, problem| {
-                body.child(
-                    div()
-                        .semantic("logins.problem", Role::Alert)
-                        .aria_label(problem)
-                        .text_color(hsla(colors.danger.text))
-                        .child(problem),
-                )
-            })
-            .child(
-                div()
+                    .key_context(LOGINS)
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(|view, _: &CancelLogins, window, cx| {
+                        guarded("cancel the Logins window by key", || {
+                            view.cancel();
+                            view.done(window, cx);
+                        });
+                    }))
+                    .size_full()
                     .flex()
-                    .justify_end()
-                    .gap(r(theme.space.s8))
-                    .child(Pill::new("logins.cancel", "Cancel").on_press(cancel))
-                    // An entry window that takes no login has nothing to save.
-                    .when(asks, |buttons| {
-                        buttons.child(
-                            Pill::new("logins.confirm", words.button)
-                                .variant(PillVariant::Primary)
-                                .on_press(confirm),
+                    .flex_col()
+                    .gap(r(theme.space.s16))
+                    .p(r(theme.space.s24))
+                    .bg(hsla(colors.surface.paper))
+                    .type_style(&theme.typography.desktop.body)
+                    .text_color(hsla(colors.text.primary))
+                    .child(
+                        div()
+                            .semantic("logins.title", Role::Heading)
+                            .aria_label(words.title)
+                            .type_style(&theme.typography.desktop.display_s)
+                            .child(words.title),
+                    )
+                    .child(div().text_color(hsla(colors.text.secondary)).child(words.description))
+                    .when(!self.hidden, |body| {
+                        let said = if matches!(self.ask, Ask::Entry { .. }) {
+                            CAPTURE_REFUSED
+                        } else {
+                            CAPTURE_WARNING
+                        };
+                        body.child(
+                            div()
+                                .semantic("logins.capture", Role::Alert)
+                                .aria_label(said)
+                                .text_color(hsla(colors.danger.text))
+                                .child(said),
                         )
-                    }),
+                    })
+                    .when(!words.destination.is_empty(), |body| {
+                        body.child(
+                            div()
+                                .semantic("logins.destination", Role::Paragraph)
+                                .aria_label(SharedString::from(words.destination.clone()))
+                                .type_style(&theme.typography.desktop.code)
+                                .child(words.destination.clone()),
+                        )
+                    })
+                    .when_some(self.fields.as_ref(), |body, fields| {
+                        body.child(field("logins.name", "Login name", &fields.name))
+                            .child(field("logins.origin", "Exact HTTPS origin", &fields.origin))
+                            .child(field("logins.username", "Username", &fields.username))
+                            .child(field("logins.password", "Password", &fields.password))
+                    })
+                    .when_some(self.problem, |body, problem| {
+                        body.child(
+                            div()
+                                .semantic("logins.problem", Role::Alert)
+                                .aria_label(problem)
+                                .text_color(hsla(colors.danger.text))
+                                .child(problem),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(r(theme.space.s8))
+                            .child(Pill::new("logins.cancel", "Cancel").on_press(cancel))
+                            // An entry window that takes no login has nothing to save.
+                            .when(asks, |buttons| {
+                                buttons.child(
+                                    Pill::new("logins.confirm", words.button)
+                                        .variant(PillVariant::Primary)
+                                        .on_press(confirm),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .type_style(&theme.typography.desktop.small)
+                            .text_color(hsla(colors.text.tertiary))
+                            .child("Secrets stay on this host. The website receiving a login can read or expose it. Tjommie keeps browser automation and captures paused until the private interaction is finished."),
+                    ),
             )
-            .child(
-                div()
-                    .type_style(&theme.typography.desktop.small)
-                    .text_color(hsla(colors.text.tertiary))
-                    .child("Secrets stay on this host. The website receiving a login can read or expose it. Tjommie keeps browser automation and captures paused until the private interaction is finished."),
-            )
-        )
     }
 }
 

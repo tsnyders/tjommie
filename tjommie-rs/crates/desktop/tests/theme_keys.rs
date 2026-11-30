@@ -256,7 +256,7 @@ fn worst(palette: &Palette, text: &str, layers: &[&str]) -> f32 {
 /// Danger pill; the sidebar straight on the frame, hovered (and the PC switcher while its menu is open) and selected;
 /// rows, buttons, menu items and cards on the panel, hovered; the composer's chip; and the Logins window, its paper on
 /// the frame. Text needs 4.5:1, icons and the Recents rows' marks 3:1.
-const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 23] = [
+const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 24] = [
     (
         "Errors on the panel",
         "danger.text",
@@ -415,10 +415,40 @@ const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 23] = [
         &["surface.frame", "surface.paper"],
         4.5,
     ),
+    (
+        "A mention in your own room post",
+        "accent.text",
+        &["surface.frame", "surface.panel", "surface.sunk"],
+        4.5,
+    ),
 ];
 
-/// Track K review I1: in every theme, light and dark, on glass and on the solid fills, the text the app draws clears AA
-/// over any wallpaper.
+/// The needs-you dot, the one sign on a sidebar row that an agent waits for you, so 3:1 (Track K re-review 2, I1): on the
+/// frame, on a hovered row and on the selected one. Kiln only: Aegis's light dot on a hovered row is 2.96:1, the look
+/// Windows ships, which this lane doesn't change (noted in the report).
+const WHERE_KILNS_DOT_SITS: [(&str, &str, &[&str], f32); 3] = [
+    (
+        "The needs-you dot on the frame",
+        "accent.marker",
+        &["surface.frame"],
+        3.,
+    ),
+    (
+        "The needs-you dot on a hovered row",
+        "accent.marker",
+        &["surface.frame", "state.hover"],
+        3.,
+    ),
+    (
+        "The needs-you dot on the selected row",
+        "accent.marker",
+        &["surface.frame", "surface.raised"],
+        3.,
+    ),
+];
+
+/// Track K reviews I1 and N1, re-review 2 I1: in every theme, light and dark, on glass and on the solid fills, the text
+/// the app draws clears AA over any wallpaper, and so does Kiln's needs-you dot.
 #[test]
 fn every_theme_clears_aa_where_the_app_draws_text() {
     for (name, theme) in [
@@ -434,8 +464,10 @@ fn every_theme_clears_aa_where_the_app_draws_text() {
             ("dark", &theme.color.dark, &theme.reduce_transparency.dark),
         ] {
             let solid = colours.clone().solid(fills);
+            let dots = WHERE_KILNS_DOT_SITS.iter().filter(|_| name == "kiln");
+            let rows: Vec<_> = WHERE_TEXT_SITS.iter().chain(dots).collect();
             for (fill, palette) in [("glass", colours), ("solid", &solid)] {
-                for (label, text, layers, min) in WHERE_TEXT_SITS {
+                for &&(label, text, layers, min) in &rows {
                     let ratio = worst(palette, text, layers);
                     assert!(
                         ratio >= min,
