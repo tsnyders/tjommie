@@ -225,9 +225,7 @@ pub struct MacOsKeychain;
 #[cfg(target_os = "macos")]
 impl CredentialStore for MacOsKeychain {
     fn read(&self, target: &str) -> io::Result<Option<String>> {
-        let Some(blob) =
-            tracked(|| credman::keychain::read_blob(target)).map_err(io::Error::other)?
-        else {
+        let Some(blob) = tracked(|| credman::keychain::read_blob(target))? else {
             return Ok(None);
         };
         if blob.len() > MAX_BLOB {
@@ -241,11 +239,10 @@ impl CredentialStore for MacOsKeychain {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         tracked(|| credman::keychain::write_blob(target, value.as_bytes()))
-            .map_err(io::Error::other)
     }
 
     fn delete(&self, target: &str) -> io::Result<()> {
-        tracked(|| credman::keychain::delete_blob(target)).map_err(io::Error::other)
+        tracked(|| credman::keychain::delete_blob(target))
     }
 }
 

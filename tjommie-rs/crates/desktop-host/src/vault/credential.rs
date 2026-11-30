@@ -51,7 +51,7 @@ pub fn read_blob(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
 /// Reads a Keychain item's bytes. A missing target is `None`. The copy is wiped on drop.
 #[cfg(target_os = "macos")]
 pub fn read_blob(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let blob = tracked(|| credman::keychain::read_blob(target)).map_err(io::Error::other)?;
+    let blob = tracked(|| credman::keychain::read_blob(target))?;
     match blob {
         Some(blob) if blob.len() > MAX_BLOB => Err(io::ErrorKind::InvalidData.into()),
         blob => Ok(blob),
@@ -109,13 +109,13 @@ pub fn write_blob(target: &str, blob: &[u8]) -> io::Result<()> {
     if blob.is_empty() || blob.len() > MAX_BLOB {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    tracked(|| credman::keychain::write_blob(target, blob)).map_err(io::Error::other)
+    tracked(|| credman::keychain::write_blob(target, blob))
 }
 
 /// Deletes a Keychain item. A missing target is not an error.
 #[cfg(target_os = "macos")]
 pub fn delete_blob(target: &str) -> io::Result<()> {
-    tracked(|| credman::keychain::delete_blob(target)).map_err(io::Error::other)
+    tracked(|| credman::keychain::delete_blob(target))
 }
 
 /// Writes a generic, local-machine credential under user name `Tjommie`, as the TypeScript transport does.
