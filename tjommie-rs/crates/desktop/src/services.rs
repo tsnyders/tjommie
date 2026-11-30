@@ -433,6 +433,13 @@ fn disallowed_login_item(identity: &Identity, registry: Arc<dyn Registry>) -> Lo
 /// updater's HTTP client come in the background (M6 re-review Nit 3). Until Windows has taken the icon, closing the
 /// window quits, as it does with no tray.
 pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
+    // The Kiln theme (plan Track K, macOS only): the window takes the theme's backdrop before its first frame, and the
+    // theme follows Reduce transparency and Increase contrast from now on.
+    #[cfg(target_os = "macos")]
+    {
+        crate::ui::style::give_backdrop(window, cx);
+        crate::ui::style::follow_less_transparency(cx);
+    }
     // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
     // its notifications, its updater and its quit.
     let facts = match cx.try_global::<AppHosts>() {
@@ -1556,11 +1563,16 @@ mod tests {
 
     /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
     /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
-    /// the window is in front and shown once it isn't.
+    /// the window is in front and shown once it isn't. And (Track K review I2) the window takes the theme's backdrop as
+    /// they start, before its first frame: the blur under Kiln's glass on a Mac; on Windows nothing is given. One test
+    /// for both, since two runs of the real services start in one test process race each other's threads.
     #[gpui::test]
     fn the_services_start_without_the_local_hosts_and_follow_the_window(
         cx: &mut gpui::TestAppContext,
     ) {
+        // The services start threads of their own, which wake the app's tasks, sometimes after the test has ended (it
+        // then aborted under load): not a deterministic test.
+        cx.executor().allow_parking();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1569,6 +1581,11 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(Tokio(runtime.handle().clone()));
             cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+            cx.set_global(crate::ui::style::Appearance {
+                skin: desktop_host::device_settings::ThemeSkin::Kiln,
+                ..crate::ui::style::Appearance::default()
+            });
+            cx.set_global(crate::ui::style::LessTransparency(false));
         });
         assert!(
             cx.update(|cx| !cx.has_global::<AppHosts>()),
@@ -1578,6 +1595,15 @@ mod tests {
         window
             .update(cx, |_, window, cx| start(&E2E, window, cx))
             .unwrap();
+        let given = cx.update(|cx| {
+            cx.try_global::<crate::ui::style::GivenBackdrop>()
+                .map(|given| given.0)
+        });
+        let blur = cfg!(target_os = "macos").then_some(gpui::WindowBackgroundAppearance::Blurred);
+        assert_eq!(
+            given, blur,
+            "a Mac's window, before its first frame; Windows' as it is"
+        );
         let services = cx
             .update(|cx| cx.try_global::<Services>().cloned())
             .expect("the services start without the local hosts");

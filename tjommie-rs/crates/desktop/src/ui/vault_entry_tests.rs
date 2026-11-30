@@ -2,8 +2,9 @@
 //! its own and handed over, refused fields keep it open, a confirmation answers yes or no, one window at a time, and the
 //! vault cancelling closes it.
 
+use desktop_host::device_settings::ThemeSkin;
 use desktop_host::vault::login::{Cancel, Confirmation, EntryWindow};
-use gpui::TestAppContext;
+use gpui::{TestAppContext, WindowBackgroundAppearance};
 use protocol::vault::{FinishMode, LoginEntry, LoginOrigin};
 
 use super::*;
@@ -82,6 +83,34 @@ fn entry() -> LoginEntry {
         created_at: String::new(),
         updated_at: String::new(),
     }
+}
+
+/// Track K review I2: a Logins window takes the theme's backdrop as it opens: the blur under Kiln's glass on a Mac; on
+/// Windows nothing is given, and windows keep theirs.
+#[gpui::test]
+async fn a_logins_window_takes_the_themes_backdrop(cx: &mut TestAppContext) {
+    let windows = start(cx);
+    cx.update(|cx| {
+        cx.set_global(crate::ui::style::Appearance {
+            skin: ThemeSkin::Kiln,
+            ..crate::ui::style::Appearance::default()
+        });
+        cx.set_global(crate::ui::style::LessTransparency(false));
+    });
+    let (_fire, cancel) = Cancel::pair();
+    let asking = windows.clone();
+    let _answer = ask(
+        cx,
+        async move { asking.entry("b1".into(), None, cancel).await },
+    );
+    cx.run_until_parked();
+    assert!(shown(cx).is_some(), "the entry window opened");
+    let given = cx.update(|cx| {
+        cx.try_global::<crate::ui::style::GivenBackdrop>()
+            .map(|given| given.0)
+    });
+    let blur = cfg!(target_os = "macos").then_some(WindowBackgroundAppearance::Blurred);
+    assert_eq!(given, blur);
 }
 
 #[gpui::test]

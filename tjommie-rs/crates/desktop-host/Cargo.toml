@@ -96,7 +96,16 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSWindow",
   "NSWorkspace",
 ] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+# Kiln (plan Track K): the observer of Reduce transparency (`NSNotification`, `NSOperation`, `block2`).
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "NSBundle",
+  "NSError",
+  "NSNotification",
+  "NSOperation",
+  "NSString",
+] }
 # M1.3: notifications, their permission, and the click that comes back.
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
   "std",

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 
 use desktop_host::device_settings::{
-    Density, DeviceSettings, MAX_HOSTS, RemoteHost, TextSize, Theme, export_file, load_or_import,
-    save, settings_file,
+    Density, DeviceSettings, MAX_HOSTS, RemoteHost, TextSize, Theme, ThemeSkin, export_file,
+    load_or_import, save, settings_file,
 };
 use serde_json::{Value, json};
 
@@ -407,6 +407,47 @@ fn an_unreadable_settings_file_is_left_as_it_is_and_the_defaults_are_used_for_th
         assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), text, "{name}");
         assert!(logged_for(root.path()).iter().any(|line| line.starts_with("WARN") && line.contains("as it is")), "{name}");
     }
+}
+
+/// Plan Track K: which theme a Mac shows sits beside the mode. A file from before it reads as Aegis, and Aegis isn't
+/// written, so a Windows PC's file stays exactly as it was; Kiln is written and reads back.
+#[test]
+fn the_theme_skin_is_aegis_unless_kiln_is_chosen_and_aegis_is_never_written() {
+    let root = root();
+    let file = settings_file(root.path());
+    write(file.clone(), r#"{"version":1,"theme":"light"}"#);
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.theme_skin, ThemeSkin::Aegis);
+    save(root.path(), &settings).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved.get("themeSkin").is_none(), "{saved}");
+    let kiln = DeviceSettings {
+        theme_skin: ThemeSkin::Kiln,
+        ..settings
+    };
+    save(root.path(), &kiln).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["themeSkin"], json!("kiln"));
+    assert_eq!(load_or_import(root.path()), kiln);
+}
+
+/// Track K review I3: a theme a later build added reads as Aegis here, and the rest of the file, its paired PCs among
+/// them, still reads: a file a newer build wrote must read after a downgrade.
+#[test]
+fn a_theme_this_build_does_not_know_reads_as_aegis_and_the_rest_still_reads() {
+    let root = root();
+    for skin in [json!("aurora"), json!(7)] {
+        let file = json!({ "version": 1, "theme": "light", "themeSkin": skin, "hosts": [host(1, json!({}))] });
+        write(settings_file(root.path()), &file.to_string());
+        let settings = load_or_import(root.path());
+        assert_eq!(settings.theme_skin, ThemeSkin::Aegis, "{skin}");
+        assert_eq!(settings.theme, Theme::Light);
+        assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    }
+    assert!(
+        copies(root.path()).is_empty(),
+        "never kept aside as unreadable"
+    );
 }
 
 #[test]

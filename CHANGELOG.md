@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.
+
 ## 0.7.0 — 2026-11-30
 
 - Tjommie now runs on a Mac with Apple silicon and macOS 15 or later, as a remote for Tjommie on your Windows PC: pair it with your PC, then chat with the PC's agents, send them files, approve or deny what they ask, stop a turn, watch or take over their browsers, and open PDFs. Download the disk image from the release and drag Tjommie into Applications. It isn't signed with an Apple Developer ID, so macOS blocks each new version once until you choose Open Anyway under Privacy & Security in System Settings, and then asks to let it use each key it saved: choose Always Allow. It doesn't update itself yet: a new version is a new disk image.
