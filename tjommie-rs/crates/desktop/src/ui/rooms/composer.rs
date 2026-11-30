@@ -490,7 +490,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
     use protocol::model::BotState;
 
     use super::*;

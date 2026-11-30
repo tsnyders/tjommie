@@ -51,8 +51,10 @@ pub fn read_string(path: &Path, name: &str) -> Result<String, String> {
             let pairs = std::slice::from_raw_parts(languages.cast::<u16>(), (length / 2) as usize);
             blocks.extend(
                 pairs
-                    .chunks_exact(2)
-                    .filter_map(|pair| Some((*pair.first()?, *pair.get(1)?))),
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[language, page]| (language, page)),
             );
         }
         blocks.extend([

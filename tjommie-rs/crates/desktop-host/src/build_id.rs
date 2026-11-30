@@ -142,8 +142,10 @@ pub fn parse(head: &[u8], mut at: impl FnMut(u64, usize) -> Option<Vec<u8>>) -> 
         return Some(build(None));
     };
     let pdb = directory
-        .chunks_exact(DEBUG_ENTRY)
-        .find(|entry| u32_at(entry, 12) == Some(IMAGE_DEBUG_TYPE_CODEVIEW))
+        .as_chunks::<DEBUG_ENTRY>()
+        .0
+        .iter()
+        .find(|entry| u32_at(entry.as_slice(), 12) == Some(IMAGE_DEBUG_TYPE_CODEVIEW))
         .and_then(|entry| {
             let size = usize_at(entry, 16)?;
             let raw = u32_at(entry, 24)?;

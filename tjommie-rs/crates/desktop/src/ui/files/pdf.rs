@@ -305,7 +305,7 @@ pub fn bmp(width: u32, height: u32, bgra: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&u32::try_from(pixels).ok()?.to_le_bytes());
     out.extend_from_slice(&[0; 16]);
     for line in bgra.chunks_exact(columns * 4).take(rows) {
-        for pixel in line.chunks_exact(4) {
+        for pixel in line.as_chunks::<4>().0 {
             out.extend_from_slice(pixel.get(..3)?);
         }
         out.resize(out.len() + stride - columns * 3, 0);
