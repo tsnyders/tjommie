@@ -522,7 +522,8 @@ fn the_close_notification_and_login_choices_round_trip() {
     };
     save(root.path(), &settings).unwrap();
     let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
     assert_eq!(saved["closeBehavior"], json!("quit"));
     assert_eq!(saved["notifications"]["sound"], json!(false));
     assert_eq!(saved["notifications"]["routineFailed"], json!(false));
@@ -531,12 +532,14 @@ fn the_close_notification_and_login_choices_round_trip() {
     let unset = DeviceSettings::default();
     save(root.path(), &unset).unwrap();
     let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
     assert!(saved.get("startAtLogin").is_none(), "{saved}");
 }
 
 #[test]
-fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_the_rest_still_reads() {
+fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_the_rest_still_reads()
+ {
     let root = root();
     write(
         settings_file(root.path()),
@@ -556,7 +559,10 @@ fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_t
     assert_eq!(settings.start_at_login, None);
     assert_eq!(settings.theme, Theme::Light);
     assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
-    assert!(copies(root.path()).is_empty(), "never kept aside as unreadable");
+    assert!(
+        copies(root.path()).is_empty(),
+        "never kept aside as unreadable"
+    );
 
     // One field of the notifications missing is on; the others are read.
     write(

@@ -53,6 +53,10 @@ pub enum TrayItem {
     RestartToUpdate {
         version: String,
     },
+    /// A Mac's newer release (plan 0.7.U1): opens its disk image's download in the browser.
+    DownloadUpdate {
+        version: String,
+    },
     /// A greyed-out line that says what went wrong; never the raw error text, which can carry request headers.
     Info(&'static str),
     Quit,
@@ -67,6 +71,7 @@ impl TrayItem {
             TrayItem::RestartToUpdate { version } => {
                 Some(format!("Restart to update to v{version}"))
             }
+            TrayItem::DownloadUpdate { version } => Some(format!("Download v{version}")),
             TrayItem::Info(text) => Some((*text).into()),
             TrayItem::Quit => Some("Quit Tjommie".into()),
         }
@@ -78,6 +83,9 @@ pub fn menu_items(state: &UpdateState) -> Vec<TrayItem> {
     let mut items = vec![TrayItem::Open, TrayItem::Separator];
     match state {
         UpdateState::Ready { version } => items.push(TrayItem::RestartToUpdate {
+            version: version.clone(),
+        }),
+        UpdateState::Available { version, .. } => items.push(TrayItem::DownloadUpdate {
             version: version.clone(),
         }),
         UpdateState::Error { message } => {
@@ -100,6 +108,8 @@ pub enum TrayEvent {
     Show,
     /// Restart to install the ready update.
     Restart,
+    /// Open the available update's download (a Mac's menu bar icon, plan 0.7.U1).
+    DownloadUpdate,
     Quit,
 }
 
@@ -554,6 +564,8 @@ fn open_menu(hwnd: HWND, shared: &Shared) {
                 TrayItem::Open => (MF_STRING, ID_OPEN),
                 TrayItem::Separator => (MF_SEPARATOR, 0),
                 TrayItem::RestartToUpdate { .. } => (MF_STRING, ID_RESTART),
+                // Windows' updater installs its own updates and never reports one only to download.
+                TrayItem::DownloadUpdate { .. } => continue,
                 TrayItem::Info(_) => (MF_STRING | MF_GRAYED, ID_INFO),
                 TrayItem::Quit => (MF_STRING, ID_QUIT),
             };
@@ -618,6 +630,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         tray
+    }
+
+    /// Plan 0.7.U1 and 0.7.C1: a Mac's menu bar menu offers the newer release's disk image once one is available.
+    #[test]
+    fn an_available_update_offers_its_download() {
+        let available = UpdateState::Available {
+            version: "0.7.2".into(),
+            download_url: "https://github.com/owner/repo/releases/download/v0.7.2/Tjommie.dmg"
+                .into(),
+        };
+        assert_eq!(
+            labels(&available),
+            [
+                "Open Tjommie",
+                "separator",
+                "Download v0.7.2",
+                "Quit Tjommie"
+            ]
+        );
+        assert_eq!(
+            menu_items(&available)[2],
+            TrayItem::DownloadUpdate {
+                version: "0.7.2".into()
+            }
+        );
     }
 
     // `updater.test.ts` "shows restart in the tray only after an update is ready".

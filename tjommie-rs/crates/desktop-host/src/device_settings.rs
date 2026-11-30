@@ -270,7 +270,10 @@ pub struct DeviceSettings {
     pub notifications: NotificationPrefs,
     /// Whether this Mac's person wants Tjommie to start at login (plan 0.7.L1): kept so a launch after an update can see
     /// that macOS dropped the login item (an ad-hoc build's code hash changes with each version). `None` until chosen.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "or_default")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
     pub start_at_login: Option<bool>,
 }
 

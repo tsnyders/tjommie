@@ -682,6 +682,13 @@ pub fn tray_event(event: TrayEvent, cx: &mut App) {
     match event {
         TrayEvent::Show => show_window(services.window, cx),
         TrayEvent::Restart => services.updater.restart(),
+        TrayEvent::DownloadUpdate => {
+            if let UpdateState::Available { download_url, .. } = services.updater.state()
+                && let Err(error) = desktop_host::links::open_external(&download_url)
+            {
+                log::warn!("The update's download did not open: {error}");
+            }
+        }
         TrayEvent::Quit => begin_quit(cx),
     }
 }
