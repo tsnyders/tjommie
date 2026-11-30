@@ -103,6 +103,18 @@ describe("the GitHub workflows", () => {
       pinned(job);
     });
 
+    it("proves the bundler on every mac/** push with a stand-in app, and may not fail", () => {
+      const mac = workflow("mac-dev.yml");
+      const job = mac.jobs["bundle-smoke"];
+      expect(job["runs-on"]).toMatch(/^macos-/);
+      expect(job["continue-on-error"]).toBeUndefined();
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      for (const command of ["installer/macos/bundle-app.sh --identity dev", "tools/fetch-pdfium.sh", "codesign --verify --deep --strict", "ditto -x -k", "cmp "]) {
+        expect(runs).toContain(command);
+      }
+      pinned(job);
+    });
+
     // The bundle's names are the app's own: identity.rs's macOS bundle id, product and executable for each identity it bundles.
     it("names each bundle as crates/desktop-host/src/identity.rs names that identity on macOS", () => {
       const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
