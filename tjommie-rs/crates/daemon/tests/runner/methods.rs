@@ -7,7 +7,7 @@ use daemon::context::{Context, handlers};
 use daemon::server::{Handlers, Server, ServerOptions};
 
 struct Api {
-    _server: Server,
+    server: Server,
     client: Client,
 }
 
@@ -68,10 +68,7 @@ async fn api_with(h: &Harness, files: bool) -> Api {
         .unwrap();
     let mut client = connect(server.port()).await;
     client.hello("t").await;
-    Api {
-        _server: server,
-        client,
-    }
+    Api { server, client }
 }
 
 fn error_of(response: &Value) -> (String, String) {
@@ -137,6 +134,13 @@ async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
         fs::read(inbox.join("notes.md")).unwrap(),
         b"an earlier file"
     );
+    // Windows treats the copy as downloaded from the internet, as a browser's download would be.
+    let mut zone = inbox.join(&name).into_os_string();
+    zone.push(":Zone.Identifier");
+    assert_eq!(
+        fs::read_to_string(zone).unwrap(),
+        "[ZoneTransfer]\r\nZoneId=3\r\n"
+    );
     wait_for(|| h.sent(0) > 0).await;
     assert_eq!(
         h.session(0).sent()[0],
@@ -174,6 +178,47 @@ async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
         )
         .await;
     assert_eq!(error_of(&again).0, "unavailable", "claimed once only");
+}
+
+#[tokio::test]
+async fn refuses_a_paired_devices_chat_send_that_names_files_on_this_pc() {
+    use daemon::server::{Principal, RequestContext};
+    use tokio_util::sync::CancellationToken;
+    let h = harness();
+    let bot = h.bot(json!({}));
+    let api = api(&h).await;
+    let secret = h.root.0.join("on-this-pc.txt");
+    fs::write(&secret, "only for this PC").unwrap();
+    let params = json!({ "botId": bot.id, "text": "Take this", "files": [secret] });
+    let context = |principal| RequestContext {
+        connection_id: "connection".into(),
+        principal,
+        signal: CancellationToken::new(),
+    };
+    let phone = Principal::Device {
+        device_id: "phone".into(),
+    };
+    let refused = api
+        .server
+        .dispatch("chat.send", params.clone(), Some(context(phone)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
+    let inbox = std::path::Path::new(&bot.home_folder).join("inbox");
+    assert!(!inbox.join("on-this-pc.txt").exists());
+    assert!(history(&h.db(), &bot.id, None, 50).unwrap().is_empty());
+    assert_eq!(h.session_count(), 0);
+    // This PC still attaches its own files.
+    let sent = api
+        .server
+        .dispatch("chat.send", params, Some(context(Principal::Local)))
+        .await
+        .unwrap();
+    assert_eq!(sent["data"]["files"], json!(["on-this-pc.txt"]));
+    assert_eq!(
+        fs::read_to_string(inbox.join("on-this-pc.txt")).unwrap(),
+        "only for this PC"
+    );
 }
 
 #[tokio::test]

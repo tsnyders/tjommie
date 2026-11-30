@@ -71,7 +71,7 @@ use crate::queue::{
     NewWork, WorkItem, WorkSource, WorkStatus, enqueue, get_work_item, last_item_for_message,
     new_chain, next_queued, next_steerable, recover_after_restart, set_status,
 };
-use crate::server::{Handlers, RequestContext, RpcError};
+use crate::server::{Handlers, Principal, RequestContext, RpcError};
 use crate::setup::Setup;
 use crate::usage::{CostSource, UsageInput, record_usage};
 
@@ -347,19 +347,35 @@ pub fn copy_into_inbox_at(home_folder: &Path, file: &Path, now_ms: i64) -> io::R
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut name = original.clone();
-    if inbox.join(&name).exists() {
-        let mut attempt = 1;
-        loop {
-            name = inbox_name(&original, now_ms, attempt);
-            attempt += 1;
-            if !inbox.join(&name).exists() {
-                break;
-            }
+    let (name, placeholder) = create_in_inbox(&inbox, &original, now_ms)?;
+    drop(placeholder);
+    // `fs::copy` replaces only the empty file just made for it, and keeps the source's attributes and streams.
+    if let Err(error) = fs::copy(file, inbox.join(&name)) {
+        let _ = fs::remove_file(inbox.join(&name));
+        return Err(error);
+    }
+    Ok(name)
+}
+
+/// Creates the first free inbox name for `original`, new, so a copy racing this one can neither take the same name nor
+/// overwrite it.
+fn create_in_inbox(inbox: &Path, original: &str, now_ms: i64) -> io::Result<(String, fs::File)> {
+    for attempt in 0..1000 {
+        let name = inbox_name(original, now_ms, attempt);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(inbox.join(&name))
+        {
+            Ok(file) => return Ok((name, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
-    fs::copy(file, inbox.join(&name))?;
-    Ok(name)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "The bot's inbox has no free name for this file.",
+    ))
 }
 
 /// The inbox name for `original`'s `attempt`th try: itself, then `<now>-<original>`, then `<now>-<n>-<original>`.
@@ -371,9 +387,8 @@ fn inbox_name(original: &str, now_ms: i64, attempt: u32) -> String {
     }
 }
 
-/// Copies an uploaded file into the bot's inbox as `name`, which [`crate::attachments::upload_name`] checked. Each
-/// name is created new, so an inbox file is never overwritten, even by a copy racing this one; a junction in place of
-/// the inbox is refused.
+/// Copies an uploaded file into the bot's inbox as `name`, which [`crate::attachments::upload_name`] checked, never
+/// over an existing file. A junction in place of the inbox is refused.
 pub fn copy_upload_into_inbox(home_folder: &Path, file: &Path, name: &str) -> io::Result<String> {
     let inbox = home_folder.join("inbox");
     fs::create_dir_all(&inbox)?;
@@ -381,27 +396,23 @@ pub fn copy_upload_into_inbox(home_folder: &Path, file: &Path, name: &str) -> io
         return Err(io::Error::other("The bot's inbox is a link."));
     }
     let mut source = fs::File::open(file)?;
-    let now_ms = jiff::Timestamp::now().as_millisecond();
-    let mut attempt = 0;
-    let (name, mut output) = loop {
-        let candidate = inbox_name(name, now_ms, attempt);
-        attempt += 1;
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(inbox.join(&candidate))
-        {
-            Ok(output) => break (candidate, output),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 1000 => {}
-            Err(error) => return Err(error),
-        }
-    };
+    let (name, mut output) =
+        create_in_inbox(&inbox, name, jiff::Timestamp::now().as_millisecond())?;
     if let Err(error) = io::copy(&mut source, &mut output).and_then(|_| output.sync_all()) {
         drop(output);
         let _ = fs::remove_file(inbox.join(&name));
         return Err(error);
     }
     Ok(name)
+}
+
+/// Marks a file as downloaded from the internet, as a browser does (`Zone.Identifier`, zone 3), so Windows warns
+/// before running it.
+#[cfg(windows)]
+pub fn mark_from_internet(path: &Path) -> io::Result<()> {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
 fn retry_data(item: &WorkItem) -> Option<ErrorData> {
@@ -1275,7 +1286,14 @@ impl Core<'_> {
         // for about a second. Copy before taking the lock if that shows.
         for file in claim.iter().flat_map(|claim| &claim.files) {
             match copy_upload_into_inbox(home, &file.path, &file.name) {
-                Ok(name) => attached.push(name),
+                Ok(name) => {
+                    // Best effort: the file is already checked, so a missing mark doesn't stop the message.
+                    #[cfg(windows)]
+                    if let Err(error) = mark_from_internet(&home.join("inbox").join(&name)) {
+                        self.log("Marking an uploaded file as downloaded", &error.to_string());
+                    }
+                    attached.push(name);
+                }
                 Err(failure) => {
                     crate::team::remove_inbox_copies(&bot.home_folder, &attached[local..]);
                     return Err(failure.into());
@@ -3485,7 +3503,16 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             async move { page }
         })
         .on::<method::ChatSend, _>(move |params, context| {
-            let message = if params.attachment_ids.is_empty() {
+            let from_device = context
+                .as_ref()
+                .is_some_and(|context| matches!(context.principal, Principal::Device { .. }));
+            // `files` names files on this PC. A paired device has none to name: it uploads them (`attachmentIds`).
+            let message = if from_device && !params.files.is_empty() {
+                Err(RpcError::new(
+                    ErrorCode::Forbidden,
+                    "A paired device sends files by uploading them, not by naming files on this PC.",
+                ))
+            } else if params.attachment_ids.is_empty() {
                 send.submit(&params.bot_id, &params.text, &params.files)
             } else {
                 match m6.get() {
