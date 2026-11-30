@@ -560,6 +560,24 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
     let theme = theme(cx);
     let colors = palette(cx);
     let body = &theme.typography.desktop.body;
+    let motion = &theme.motion;
+    view.style(text_view_style(cx))
+        .font_family(crate::ui::style::family(body.font))
+        .text_size(r(body.size))
+        .line_height(r(body.line_height))
+        .text_color(hsla(colors.text.primary))
+        .motion(
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_secs_f32(motion.duration.base / 1000.))
+                .with_stream_fade_stagger(Duration::from_millis(34)),
+        )
+}
+
+/// The colours and boxes `styled` gives gpui-kit's `TextView`, in the theme shown (light or dark).
+fn text_view_style(cx: &App) -> TextViewStyle {
+    let theme = theme(cx);
+    let colors = palette(cx);
+    let body = &theme.typography.desktop.body;
     let code = &theme.typography.desktop.code;
     let block = StyleRefinement::default()
         .bg(hsla(colors.surface.raised))
@@ -580,7 +598,7 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
         .rounded(r(theme.radius.xs))
         .px(px(5.))
         .py(px(1.));
-    let style = TextViewStyle::default()
+    TextViewStyle::default()
         .with_foreground(hsla(colors.text.primary))
         .with_muted_foreground(hsla(colors.text.secondary))
         .with_link(hsla(colors.text.primary))
@@ -588,23 +606,71 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
         .with_code_background(hsla(colors.surface.sunk))
         .with_border(hsla(colors.line.base))
         .with_code_block(block)
-        .with_inline_code_style(inline);
-    let motion = &theme.motion;
-    view.style(style)
-        .font_family(crate::ui::style::family(body.font))
-        .text_size(r(body.size))
-        .line_height(r(body.line_height))
-        .text_color(hsla(colors.text.primary))
-        .motion(
-            TextViewMotion::default()
-                .with_stream_fade(Duration::from_secs_f32(motion.duration.base / 1000.))
-                .with_stream_fade_stagger(Duration::from_millis(34)),
-        )
+        .with_inline_code_style(inline)
+        // A table's body: gpui-kit paints it with its own theme's surface unless told, and Tjommie doesn't run gpui-kit's
+        // theme, so in dark mode the light text sat on white cells, all but unreadable (0.7.0).
+        // The card surface: white in light mode as before, dark in dark mode. The header keeps `code_background`.
+        .with_table(StyleRefinement::default().bg(hsla(colors.surface.raised)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG's contrast ratio of `text` on `under` (both opaque).
+    fn contrast(text: gpui::Hsla, under: gpui::Hsla) -> f32 {
+        fn luminance(color: gpui::Hsla) -> f32 {
+            let rgb = color.to_rgb();
+            let channel = |c: f32| {
+                if c <= 0.039_28 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+        }
+        let (a, b) = (luminance(text), luminance(under));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// In dark mode a reply's table had white body cells under light grey text. In light and dark,
+    /// a table's body text reads on its body as gpui-kit paints it (the table's own fill, else gpui-kit's surface), and
+    /// the header and inline code read on theirs, at 4.5:1 or more.
+    #[gpui::test]
+    fn tables_read_in_light_and_dark(cx: &mut gpui::TestAppContext) {
+        for dark in [false, true] {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                let mut theme = crate::theme::Theme::aegis().unwrap();
+                if dark {
+                    theme.color.light = theme.color.dark.clone();
+                }
+                cx.set_global(theme);
+            });
+            let (style, kit_surface) = cx.update(|cx| {
+                (
+                    text_view_style(cx),
+                    gpui_kit::base::Theme::global(cx).tokens.colors.surface,
+                )
+            });
+            let body = style
+                .table()
+                .background
+                .as_ref()
+                .and_then(|fill| fill.color())
+                .and_then(|background| background.as_solid())
+                .unwrap_or(kit_surface);
+            let mode = if dark { "dark" } else { "light" };
+            let reads = contrast(style.foreground(), body);
+            assert!(
+                reads >= 4.5,
+                "{mode}: a table's body text on its cells reads at {reads:.2}:1"
+            );
+            let head = contrast(style.foreground(), style.code_background());
+            assert!(head >= 4.5, "{mode}: the header reads at {head:.2}:1");
+        }
+    }
 
     /// M4 review B-N6: a streaming reply is rewritten at most every 100 ms, not on each delta; a finished one at once.
     #[gpui::test]

@@ -8,6 +8,8 @@
 - On a Mac, Tjommie starts with Pair with your PC: paste the pairing code from your Windows PC (Settings, then Devices, then Pair a device), and Tjommie pairs and connects. The PC switcher at the foot of the sidebar lists your PCs, forgets one, and pairs another.
 - Connect to another computer… and Pair again now open a form for the other PC's pairing code, and Tjommie pairs and connects to it at once.
 - When a file you attach can't be read, Tjommie now says why instead of saying the file changed.
+- In dark mode, tables in an agent's replies and in Markdown files now have dark cells, so their text is readable.
+- At the foot of the sidebar, a saved PC's name too long for the space now ends with … instead of running under the New agent button.
 
 ## 0.6.1 — 2026-11-30
 

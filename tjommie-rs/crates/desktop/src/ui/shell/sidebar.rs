@@ -345,17 +345,10 @@ pub(super) fn sidebar(
                 .gap(r(theme.space.s8))
                 .pt(r(theme.space.s8))
                 .pl(r(theme.space.s4))
-                // The host button gives way to the pill (`.host-btn`'s min-width: 0): a long PC name runs into the gap.
+                // The host button gives way to New agent (`.host-btn`'s min-width: 0): a PC name too long for the space ends
+                // with "…" at the button's edge, 8 px clear of New agent (`host_line`).
                 .child(div().flex_1().min_w_0().child(host))
-                .child(
-                    div().flex_none().child(
-                        Pill::new("sidebar.new", "New agent")
-                            .variant(PillVariant::Primary)
-                            .tight()
-                            .icon("plus")
-                            .on_press(|_, cx| cx.navigate(Route::NewBot)),
-                    ),
-                ),
+                .child(div().flex_none().child(new_agent(chrome))),
         )
         .into_any_element()
 }
@@ -796,6 +789,36 @@ fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: b
     .note_with_id("host.this-mac", THIS_MAC)
 }
 
+/// New agent at the sidebar's foot: the pill on Windows; on a Mac, whose sidebar is narrower, the rail's icon button (its
+/// accessible name "New agent"), so a PC's name beside it shows whole (pre-0.7.0 review I1).
+fn new_agent(chrome: super::Chrome) -> AnyElement {
+    match chrome {
+        super::Chrome::Mac => {
+            crate::ui::primitives::button::IconButton::new("sidebar.new", "plus", "New agent")
+                .variant(crate::ui::primitives::button::IconVariant::Dark)
+                .on_press(|_, cx| cx.navigate(Route::NewBot))
+                .into_any_element()
+        }
+        super::Chrome::Windows => Pill::new("sidebar.new", "New agent")
+            .variant(PillVariant::Primary)
+            .tight()
+            .icon("plus")
+            .on_press(|_, cx| cx.navigate(Route::NewBot))
+            .into_any_element(),
+    }
+}
+
+/// A line of the host button's text (the PC's name, or how it is reached): shortened with "…" when the foot is short of
+/// room, and clipped to its box, so it never paints under New agent beside it. Without it, a name wider than its share of
+/// the foot ran on past the host's edge, under the pill (a six-letter name on a Mac's 264 px sidebar; on Windows too, by a little less).
+fn host_line(style: &crate::theme::TextStyle, color: gpui::Rgba) -> gpui::Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .type_style(style)
+        .text_color(hsla(color))
+}
+
 fn host_trigger(
     button: HostButton,
     via: Option<SharedString>,
@@ -840,7 +863,9 @@ fn host_trigger(
         .gap(r(theme.space.s10))
         .min_w_0()
         .p(r(theme.space.s4))
-        .when(!compact, |host| host.pr(r(theme.space.s8)))
+        // The name may run to the button's own edge, where it is clipped: one that fits beside New agent shows whole
+        // (pre-0.7.0 review I1: an inner right padding cut Windows' "This PC" short).
+        .when(!compact, |host| host.pr_0())
         .rounded_full()
         .cursor_pointer()
         .when(open, |host| host.bg(hsla(colors.state.hover)))
@@ -854,17 +879,13 @@ fn host_trigger(
                     .flex_col()
                     .min_w_0()
                     .child(
-                        div()
-                            .type_style(&theme.typography.desktop.ui_strong)
-                            .text_color(hsla(colors.text.primary))
-                            .whitespace_nowrap()
+                        host_line(&theme.typography.desktop.ui_strong, colors.text.primary)
+                            .debug_selector(|| "sidebar.host.name".into())
                             .child(button.name),
                     )
                     .when_some(via, |lines, via| {
                         lines.child(
-                            div()
-                                .type_style(&theme.typography.desktop.meta)
-                                .text_color(hsla(colors.text.tertiary))
+                            host_line(&theme.typography.desktop.meta, colors.text.tertiary)
                                 .child(via),
                         )
                     }),
@@ -954,6 +975,127 @@ mod tests {
             motion.leaving().is_empty(),
             "back before it was gone: it is a row again, not a ghost"
         );
+    }
+
+    /// On a Mac, New agent painted over the PC's name at the sidebar's foot. Now a name that fits beside New agent (up to
+    /// the host button's own edge) shows whole, a longer one ends with "…" at that edge, and nothing paints under New agent.
+    /// On a Mac New agent is the icon button, so a typical name fits (pre-0.7.0 review I1). Names are invented. GPUI's test
+    /// text system measures every character 0.6 em (8.4 px): "Lab 4" (42 px) fits Windows' 44 only if nothing clips it
+    /// short of the edge, and "Garage" (50.4) and "Studio Mac 2" (100.8) fit a Mac's foot only beside the icon button.
+    #[gpui::test]
+    fn the_pcs_name_shows_whole_where_it_fits_and_never_runs_under_new_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::shell::Chrome::{Mac, Windows};
+        let long = "The studio workstation upstairs";
+        for (chrome, name, fits) in [
+            (Windows, Some("Lab 4"), Some(true)),
+            // "This PC": 58.8 px in the test's metric, more than the room beside the pill; Archivo's is narrower and fits.
+            (Windows, None, None),
+            (Windows, Some(long), Some(false)),
+            (Mac, Some("Garage"), Some(true)),
+            (Mac, Some("Studio Mac 2"), Some(true)),
+            (Mac, Some(long), Some(false)),
+        ] {
+            foot_shows_the_name(cx, chrome, name, fits);
+        }
+    }
+
+    /// The foot of `chrome`'s sidebar with `name` saved and on (none: This PC), measured: the name's line, the room up to
+    /// the host button's edge, where it paints, and New agent. `fits` says whether the name should fit that room.
+    fn foot_shows_the_name(
+        cx: &mut gpui::TestAppContext,
+        chrome: crate::ui::shell::Chrome,
+        name: Option<&'static str>,
+        fits: Option<bool>,
+    ) {
+        use crate::ui::testing::{draw, node};
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                host: name.map(|_| HOME.into()),
+                saved: name
+                    .map(|name| {
+                        vec![SavedHost {
+                            id: HOME.into(),
+                            name: name.into(),
+                        }]
+                    })
+                    .unwrap_or_default(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing {
+                remote_only: chrome == crate::ui::shell::Chrome::Mac,
+                ..pair_pc::Pairing::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        draw(cx);
+        let shown = name.unwrap_or("This PC");
+        let host = node("sidebar.host").expect("the host button").bounds;
+        let new = node("sidebar.new").expect("New agent").bounds;
+        let line = cx
+            .debug_bounds("sidebar.host.name")
+            .expect("the name's line");
+        let (x, width) = (f32::from(line.origin.x), f32::from(line.size.width));
+        let host_end = host.x + host.width;
+        // How wide the name is when nothing shortens it, in the line's own type.
+        let natural = cx.update(|window, cx| {
+            let style = &crate::ui::style::theme(cx).typography.desktop.ui_strong;
+            let font = gpui::Font {
+                weight: gpui::FontWeight(style.weight),
+                ..gpui::font(crate::ui::style::family(style.font))
+            };
+            let run = gpui::TextRun {
+                len: shown.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(shown.into(), px(style.size), &[run], None)
+                    .width,
+            )
+        });
+        // A line that clips paints within its box; one that doesn't paints all of its text.
+        let mut probe = cx.update(|_, cx| {
+            let theme = crate::ui::style::theme(cx);
+            host_line(
+                &theme.typography.desktop.ui_strong,
+                palette(cx).text.primary,
+            )
+        });
+        let clips = gpui::Styled::style(&mut probe).overflow.x == Some(gpui::Overflow::Hidden);
+        let painted_end = if clips {
+            x + width
+        } else {
+            x + width.max(natural)
+        };
+        let room = host_end - x;
+        let case =
+            format!("{chrome:?} {shown:?} (natural {natural}, room {room}, line {x} + {width})");
+        assert!(
+            host_end + 8. <= new.x + 0.5,
+            "{case}: the host ends 8 px before New agent {new:?}"
+        );
+        assert!(
+            painted_end <= host_end + 0.5,
+            "{case}: the name paints to {painted_end}, past its button's edge {host_end}"
+        );
+        if natural <= room {
+            assert!(width + 0.5 >= natural, "{case}: it fits, so it shows whole");
+        }
+        if let Some(fits) = fits {
+            assert_eq!(natural <= room, fits, "{case}: fits beside New agent");
+        }
     }
 
     fn hosts() -> Vec<SavedHost> {
