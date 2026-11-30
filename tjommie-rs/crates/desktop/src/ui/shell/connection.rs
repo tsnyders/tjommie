@@ -1,5 +1,6 @@
 //! The connection screen, the status pill and the failed-load row (Phase 3 plan T2.1; `connection-screen.tsx`,
-//! `app-shell.tsx`'s `StatusPill`, `failed-load.tsx`).
+//! `app-shell.tsx`'s `StatusPill`, `failed-load.tsx`). A device that reaches only saved PCs (a Mac until the macOS plan's
+//! M3) with none saved shows "Pair with your PC" here, with the pairing form (`pair_pc`).
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,6 +9,7 @@ use gpui::{
 };
 
 use super::data::{Command, Connection, OfflineReason, SavedHost, ShellData};
+use super::pair_pc;
 use crate::guard::guarded;
 use crate::motion::{clock, reduced};
 use crate::semantic::SemanticExt as _;
@@ -34,11 +36,12 @@ pub(super) struct Offer {
 
 /// The connection screen's words (`ConnectionScreen`, `RemovedScreen`), or `None` while the connection doesn't block.
 /// `host` is the saved PC this window is on, `None` for This PC; another PC is named, since it isn't this PC's own
-/// Tjommie that is starting or failing.
+/// Tjommie that is starting or failing. `remote_only`: this device reaches only saved PCs, so with none it pairs.
 pub(super) fn words(
     connection: &Connection,
     host: Option<&str>,
     saved: &[SavedHost],
+    remote_only: bool,
 ) -> Option<Words> {
     let pc = host.map(|host| {
         saved
@@ -87,6 +90,9 @@ pub(super) fn words(
                  Tjommie, then open it again.",
             ),
         ),
+        Connection::Outside if remote_only => {
+            words("Pair with your PC".into(), Some(pair_pc::INSTRUCTIONS))
+        }
         Connection::Outside => words(
             "Open Tjommie from the desktop app".into(),
             Some(
@@ -140,6 +146,26 @@ pub(super) fn screen(
         }
     }
     let spinner = words.spinner.then(|| spinner(20., window, cx));
+    // A connection that reads a PC's key may wait on the Keychain's dialog (a new ad-hoc build asks once): say so.
+    let keychain = if data.connection == Connection::Connecting {
+        pair_pc::look_again_soon(window, cx);
+        pair_pc::keychain_note(cx)
+    } else {
+        None
+    };
+    // No PC yet on a device that reaches only saved PCs: the pairing form, on the stone card of a form.
+    let pairing = (data.connection == Connection::Outside && pair_pc::remote_only(cx)).then(|| {
+        let theme = theme(cx);
+        div()
+            .w_full()
+            .max_w(r(440.))
+            .mt(r(theme.space.s8))
+            .p(r(theme.space.s20))
+            .rounded(r(theme.radius.card))
+            .bg(hsla(palette(cx).surface.raised))
+            .shadow(shadows(&theme.shadow.light.card))
+            .child(pair_pc::screen_form(window, cx))
+    });
     let theme = theme(cx);
     let colors = palette(cx);
     let problem = (data.connection == Connection::Removed)
@@ -177,6 +203,8 @@ pub(super) fn screen(
                     .child(body),
             )
         })
+        .children(keychain)
+        .children(pairing)
         .when_some(problem, |screen, problem| {
             screen.child(
                 div()
@@ -363,7 +391,7 @@ mod tests {
     }
 
     fn on_home(connection: Connection) -> Words {
-        words(&connection, Some(HOME), &saved()).expect("a blocking connection")
+        words(&connection, Some(HOME), &saved(), false).expect("a blocking connection")
     }
 
     #[test]
@@ -409,7 +437,7 @@ mod tests {
 
     #[test]
     fn keeps_the_desktops_own_words_for_this_pc() {
-        let this_pc = |connection| words(&connection, None, &saved()).unwrap().title;
+        let this_pc = |connection| words(&connection, None, &saved(), false).unwrap().title;
         assert_eq!(this_pc(Connection::Connecting), "Starting Tjommie");
         assert_eq!(
             this_pc(Connection::Failed { reason: "x".into() }),
@@ -419,8 +447,62 @@ mod tests {
 
     #[test]
     fn says_nothing_while_the_connection_is_usable() {
-        assert_eq!(words(&Connection::Ready, None, &[]), None);
-        assert_eq!(words(&Connection::Reconnecting, None, &[]), None);
+        assert_eq!(words(&Connection::Ready, None, &[], false), None);
+        assert_eq!(words(&Connection::Reconnecting, None, &[], true), None);
+    }
+
+    /// macOS plan M1.7: a Mac with no PC saved asks to pair; the desktop's own outside words stay the desktop's.
+    #[test]
+    fn a_device_that_reaches_only_saved_pcs_asks_to_pair_when_it_has_none() {
+        let mac = words(&Connection::Outside, None, &[], true).expect("a blocking screen");
+        assert_eq!(mac.title, "Pair with your PC");
+        assert_eq!(
+            mac.body.as_deref(),
+            Some(
+                "On your Windows PC, open Tjommie \u{2192} Settings \u{2192} Devices \u{2192} Pair a device, then \
+                 copy the pairing code."
+            )
+        );
+        assert!(mac.offers.is_empty() && !mac.spinner);
+        let desktop = words(&Connection::Outside, None, &[], false).unwrap();
+        assert_eq!(desktop.title, "Open Tjommie from the desktop app");
+    }
+
+    #[gpui::test]
+    fn the_pair_screen_shows_the_form_only_where_it_pairs(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Outside,
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing {
+                remote_only: true,
+                ..pair_pc::Pairing::default()
+            });
+        });
+        let cx = test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            let remote_only = pair_pc::remote_only(cx);
+            let shown = words(&data.connection, None, &data.saved, remote_only).unwrap();
+            screen(&data, shown, window, cx)
+        });
+        crate::ui::testing::draw(cx);
+        assert_eq!(
+            crate::ui::testing::text("connection.title"),
+            "Pair with your PC"
+        );
+        assert!(crate::ui::testing::node("pair_pc.code").is_some());
+        assert!(crate::ui::testing::node("pair_pc.name").is_some());
+        assert!(crate::ui::testing::node("pair_pc.submit").is_some());
+
+        // The desktop, outside (a page outside the app): no form.
+        cx.update(|_, cx| cx.set_global(pair_pc::Pairing::default()));
+        crate::ui::testing::draw(cx);
+        assert_eq!(
+            crate::ui::testing::text("connection.title"),
+            "Open Tjommie from the desktop app"
+        );
+        assert!(crate::ui::testing::node("pair_pc.code").is_none());
     }
 
     #[test]
@@ -462,7 +544,7 @@ mod tests {
         });
         let cx = test_window(cx, |window, cx| {
             let data = cx.global::<ShellData>().clone();
-            let shown = words(&data.connection, data.host.as_deref(), &data.saved).unwrap();
+            let shown = words(&data.connection, data.host.as_deref(), &data.saved, false).unwrap();
             screen(&data, shown, window, cx)
         });
         cx.run_until_parked();
@@ -493,7 +575,7 @@ mod tests {
         });
         let cx = test_window(cx, |window, cx| {
             let data = cx.global::<ShellData>().clone();
-            let shown = words(&data.connection, data.host.as_deref(), &data.saved).unwrap();
+            let shown = words(&data.connection, data.host.as_deref(), &data.saved, false).unwrap();
             screen(&data, shown, window, cx)
         });
         assert!(

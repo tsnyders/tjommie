@@ -49,8 +49,8 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
-# The test driver's socket: who serves it (`LOCAL_PEERPID`). macOS plan M1.6.
-[target.'cfg(target_os = "macos")'.dependencies]
+# The Mac's host name: the device name pairing offers (macOS plan M1.7).
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

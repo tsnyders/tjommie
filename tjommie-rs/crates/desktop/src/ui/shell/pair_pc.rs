@@ -1,0 +1,703 @@
+//! Pairing this device with a PC (macOS plan M1.7): the code a PC shows under Settings, Devices, Pair a device, and this
+//! device's name for it, sent through the live connection (`live::Live::pair_remote`), which saves the PC and connects to
+//! it. On a device that reaches only saved PCs (a Mac until M3) the form is the first screen, "Pair with your PC"
+//! ([`screen_form`]); anywhere, "Pair with another PC…" and "Pair again" open it as a dialog ([`open_dialog`]).
+//!
+//! The Mac's Keychain can wait on its owner (it asks once per new ad-hoc build), so while a pairing or a connection has
+//! waited on the key store for over a second, the screen says so ([`keychain_note`]).
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use desktop_host::device_keys::credential_wait;
+use desktop_host::remote_hosts::HostError;
+use futures::future::LocalBoxFuture;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Focusable as _, Global,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
+};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+
+use crate::guard::{guarded, guarded_async};
+use crate::semantic::{SemanticExt as _, SemanticFocus as _};
+use crate::ui::fields::{TextField, label, problem};
+use crate::ui::primitives::button::{Pill, PillVariant};
+use crate::ui::primitives::dialog::{self, title};
+use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
+
+/// What the first screen asks of the person, on their PC.
+pub const INSTRUCTIONS: &str = "On your Windows PC, open Tjommie \u{2192} Settings \u{2192} Devices \u{2192} Pair a \
+     device, then copy the pairing code.";
+/// What the screen says once the key store has kept a pairing or a connection waiting for [`KEYCHAIN_AFTER`].
+pub const KEYCHAIN: &str = "Waiting for Keychain permission\u{2026}";
+const KEYCHAIN_AFTER: Duration = Duration::from_secs(1);
+/// How often a screen that waits on the key store looks at it again.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// A device name, as the PC takes one (`RemoteName`): 1 to 80 characters once trimmed.
+const NAME_CHARS: usize = 80;
+const NOT_READY: &str = "Tjommie is still starting. Try again in a moment.";
+
+/// Pairs with the PC a code names, as a name for this device; `Err` says why not, in words for the person.
+pub type PairFn = Rc<dyn Fn(String, String) -> LocalBoxFuture<'static, Result<(), String>>>;
+
+/// How this window pairs with a PC, and whether it may connect to anything else. `live` sets it once the connection is
+/// wired; until then nothing can pair.
+#[derive(Clone, Default)]
+pub struct Pairing {
+    /// This device reaches only saved PCs (`live::remote_only`): with none it shows the pair screen, and the host list
+    /// has no This PC.
+    pub remote_only: bool,
+    /// What the name field starts with: this device's own name ([`default_device_name`]).
+    pub device_name: SharedString,
+    pub pair: Option<PairFn>,
+}
+
+impl Global for Pairing {}
+
+/// Whether this window's device reaches only saved PCs.
+pub fn remote_only(cx: &App) -> bool {
+    cx.try_global::<Pairing>()
+        .is_some_and(|pairing| pairing.remote_only)
+}
+
+/// This device's name to offer a PC: the Mac's host name (without `.local`), Windows' computer name, or a plain one.
+pub fn default_device_name() -> String {
+    device_name_from(system_name().as_deref())
+}
+
+fn device_name_from(found: Option<&str>) -> String {
+    let fallback = if cfg!(windows) { "My PC" } else { "My Mac" };
+    found
+        .map(|name| name.trim().trim_end_matches(".local").trim())
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .map_or_else(
+            || fallback.to_owned(),
+            |name| name.chars().take(NAME_CHARS).collect(),
+        )
+}
+
+#[cfg(unix)]
+fn system_name() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    // SAFETY: gethostname writes at most the buffer's length into the buffer, which outlives the call.
+    let failed = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0;
+    if failed {
+        return None;
+    }
+    let end = buffer.iter().position(|&byte| byte == 0)?;
+    String::from_utf8(buffer.get(..end)?.to_vec()).ok()
+}
+
+#[cfg(windows)]
+fn system_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+/// The field a problem is about, which gets the problem edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Code,
+    Name,
+}
+
+/// Why the form can't go as it is, before anything leaves this device; the PC checks again. `now` is milliseconds since
+/// the Unix epoch, for the code's expiry.
+fn check(code: &str, name: &str, now: i64) -> Result<(), (Field, String)> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Err((
+            Field::Code,
+            "Paste the pairing code from your PC.".to_owned(),
+        ));
+    }
+    protocol::remote::parse_pairing_code(code, now)
+        .map_err(|invalid| (Field::Code, invalid.to_string()))?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > NAME_CHARS || name.chars().any(char::is_control) {
+        return Err((Field::Name, HostError::BadName.to_string()));
+    }
+    Ok(())
+}
+
+/// The pairing form: the code, this device's name, and what went wrong. The pair screen keeps one; each dialog has its own.
+pub struct PairForm {
+    code: Entity<InputState>,
+    name: Entity<InputState>,
+    busy: bool,
+    problem: Option<SharedString>,
+    bad: Option<Field>,
+    /// The dialog the form is in (`dialog::opened` once it opened), `None` on the pair screen. A pairing that works closes
+    /// only that dialog, if it is still the one in front.
+    dialog: Option<u64>,
+    window: AnyWindowHandle,
+    _enter: [Subscription; 2],
+}
+
+impl PairForm {
+    fn new(dialog: Option<u64>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let device = cx
+            .try_global::<Pairing>()
+            .map(|pairing| pairing.device_name.clone())
+            .unwrap_or_default();
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("tjommie://pair#\u{2026}"));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(device));
+        // Enter in either field pairs, as the form's submit.
+        let code_enter = cx.subscribe_in(&code, window, |form, _, event: &InputEvent, _, cx| {
+            guarded("pair from the code's Enter", || {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    form.submit(cx);
+                }
+            });
+        });
+        let name_enter = cx.subscribe_in(&name, window, |form, _, event: &InputEvent, _, cx| {
+            guarded("pair from the name's Enter", || {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    form.submit(cx);
+                }
+            });
+        });
+        PairForm {
+            code,
+            name,
+            busy: false,
+            problem: None,
+            bad: None,
+            dialog,
+            window: window.window_handle(),
+            _enter: [code_enter, name_enter],
+        }
+    }
+
+    /// Checks the form and pairs: the answer arrives on the UI thread, and the form looks at the key store every quarter
+    /// second while it waits (the Keychain may be asking the owner).
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let code = self.code.read(cx).value().trim().to_owned();
+        let name = self.name.read(cx).value().trim().to_owned();
+        if let Err((field, why)) = check(&code, &name, jiff::Timestamp::now().as_millisecond()) {
+            self.problem = Some(why.into());
+            self.bad = Some(field);
+            cx.notify();
+            return;
+        }
+        let Some(pair) = cx
+            .try_global::<Pairing>()
+            .and_then(|pairing| pairing.pair.clone())
+        else {
+            self.problem = Some(NOT_READY.into());
+            self.bad = None;
+            cx.notify();
+            return;
+        };
+        self.busy = true;
+        self.problem = None;
+        self.bad = None;
+        cx.notify();
+        let pending = pair(code, name);
+        cx.spawn(async move |form, cx| {
+            guarded_async("pair with a PC", async move {
+                let paired = pending.await;
+                let _ = form.update(cx, |form, cx| form.finish(paired, cx));
+            })
+            .await;
+        })
+        .detach();
+        cx.spawn(async move |form, cx| {
+            guarded_async("watch a pairing wait", async move {
+                loop {
+                    cx.background_executor().timer(LOOK_AGAIN).await;
+                    let waiting = form.update(cx, |form, cx| {
+                        cx.notify();
+                        form.busy
+                    });
+                    if !matches!(waiting, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The pairing's answer. Paired: the code is used up, and a dialog closes (the window is connecting to the PC). Not
+    /// paired: why, and the form stays as it was.
+    fn finish(&mut self, paired: Result<(), String>, cx: &mut Context<Self>) {
+        self.busy = false;
+        match paired {
+            Ok(()) => {
+                self.problem = None;
+                let (code, dialog) = (self.code.clone(), self.dialog);
+                let _ = self.window.update(cx, |_, window, cx| {
+                    code.update(cx, |code, cx| code.set_value("", window, cx));
+                    if let Some(opened) = dialog
+                        && window.has_active_dialog(cx)
+                        && dialog::opened(cx) == opened
+                    {
+                        window.close_dialog(cx);
+                    }
+                });
+            }
+            Err(why) => self.problem = Some(why.into()),
+        }
+        cx.notify();
+    }
+
+    /// Whether the key store has kept this pairing waiting long enough to say so.
+    fn waiting_on_keychain(&self) -> bool {
+        self.busy && credential_wait().is_some_and(|waited| waited >= KEYCHAIN_AFTER)
+    }
+}
+
+impl Render for PairForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let inline = self.dialog.is_none();
+        // In a dialog the problem and the actions are pinned under its body (`open_dialog`); on the screen they follow.
+        let actions = if inline {
+            let waiting = self.waiting_on_keychain();
+            Some(actions(cx.entity(), self.busy, waiting, false, window, cx))
+        } else {
+            None
+        };
+        let problem_line = inline
+            .then(|| self.problem.clone())
+            .flatten()
+            .map(|why| problem("pair_pc.problem", why, cx));
+        let theme = theme(cx);
+        let fields = div()
+            .flex()
+            .flex_col()
+            .gap(r(theme.space.s16))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(label("Pairing code", cx))
+                    .child(code_field(
+                        &self.code,
+                        self.bad == Some(Field::Code),
+                        window,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(label("Device name", cx))
+                    .child(
+                        TextField::new("pair_pc.name", "Device name", &self.name)
+                            .bad(self.bad == Some(Field::Name)),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(r(theme.space.s16))
+            .w_full()
+            .child(fields)
+            .children(problem_line)
+            .children(actions)
+    }
+}
+
+/// The pairing code's field: a one-line field (`fields::TextField`'s frame) in the mono face, as codes are shown.
+fn code_field(state: &Entity<InputState>, bad: bool, window: &Window, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let colors = palette(cx);
+    let focus = state.focus_handle(cx);
+    let ring = focus_visible(&focus, window);
+    div()
+        .semantic("pair_pc.code", Role::TextInput)
+        .aria_label("Pairing code")
+        .semantic_focus(&focus)
+        .relative()
+        .flex()
+        .items_center()
+        .min_h(r(40.))
+        .px(r(theme.space.s12))
+        .rounded(r(theme.radius.field))
+        .border(px(if bad { 2. } else { 1. }))
+        .border_color(hsla(if bad {
+            colors.text.primary
+        } else {
+            colors.line.field
+        }))
+        .bg(hsla(colors.surface.raised))
+        .type_style(&theme.typography.desktop.code)
+        .text_color(hsla(colors.text.primary))
+        .when(ring, |frame| {
+            frame.child(focus_ring(theme.radius.field, cx))
+        })
+        .child(
+            Input::new(state)
+                .appearance(false)
+                .aria_label("Pairing code"),
+        )
+        .into_any_element()
+}
+
+/// The form's actions: while it pairs, the spinner and, once the key store has kept it waiting, why; Cancel in a dialog;
+/// and Pair & Connect.
+fn actions(
+    form: Entity<PairForm>,
+    busy: bool,
+    waiting: bool,
+    in_dialog: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let spinner = busy.then(|| crate::ui::shell::connection::spinner(16., window, cx));
+    let theme = theme(cx);
+    let colors = palette(cx);
+    let progress = spinner.map(|spinner| {
+        div()
+            .flex()
+            .items_center()
+            .gap(r(theme.space.s8))
+            .child(spinner)
+            .when(waiting, |progress| {
+                progress.child(
+                    div()
+                        .semantic("pair_pc.keychain", Role::Status)
+                        .aria_label(KEYCHAIN)
+                        .type_style(&theme.typography.desktop.small)
+                        .text_color(hsla(colors.text.secondary))
+                        .child(KEYCHAIN),
+                )
+            })
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(r(theme.space.s8))
+        .child(div().flex_1().min_w_0().children(progress))
+        .when(in_dialog, |row| {
+            row.child(
+                Pill::new("pair_pc.cancel", "Cancel")
+                    .variant(PillVariant::Grey)
+                    .on_press(|window, cx| window.close_dialog(cx)),
+            )
+        })
+        .child(
+            Pill::new(
+                "pair_pc.submit",
+                if busy {
+                    "Pairing\u{2026}"
+                } else {
+                    "Pair & Connect"
+                },
+            )
+            .variant(PillVariant::Primary)
+            .disabled(busy)
+            .on_press(move |_, cx| form.update(cx, |form, cx| form.submit(cx))),
+        )
+        .into_any_element()
+}
+
+/// The pair screen's form, kept for as long as the screen shows (`Pair with your PC`, `ui::shell::connection`).
+pub fn screen_form(window: &mut Window, cx: &mut App) -> AnyElement {
+    window
+        .use_keyed_state("pair_pc.screen", cx, |window, cx| {
+            PairForm::new(None, window, cx)
+        })
+        .into_any_element()
+}
+
+/// "Pair with a PC" as a dialog: "Pair with another PC…" in the host list and "Pair again" on the removed screen. It
+/// closes once the pairing works, and the window goes to that PC.
+pub fn open_dialog(window: &mut Window, cx: &mut App) {
+    let form = cx.new(|cx| PairForm::new(Some(0), window, cx));
+    let code = form.read(cx).code.clone();
+    let shown = form.clone();
+    dialog::open_dialog(window, cx, move |surface, window, cx| {
+        let theme = theme(cx);
+        let colors = palette(cx);
+        let state = shown.read(cx);
+        let failed = state.problem.clone();
+        let (busy, waiting) = (state.busy, state.waiting_on_keychain());
+        surface
+            .w(window.rem_size() * 28.)
+            .title(title("Pair with a PC", cx))
+            // Enter in a field pairs (the form's own submit): the dialog's Confirm never closes it unpaired.
+            // unguarded: returns a constant, nothing in it can panic
+            .on_ok(|_, _, _| false)
+            .child(
+                div()
+                    .mt(r(theme.space.s8))
+                    .mb(r(theme.space.s16))
+                    .type_style(&theme.typography.desktop.body)
+                    .text_color(hsla(colors.text.secondary))
+                    .child(INSTRUCTIONS),
+            )
+            .child(shown.clone())
+            .problem(failed.map(|why| problem("pair_pc.problem", why, cx)))
+            .footer(actions(shown.clone(), busy, waiting, true, window, cx))
+    });
+    // The form knows its dialog now, so a pairing that works closes this one and no other.
+    let opened = dialog::opened(cx);
+    form.update(cx, |form, _| form.dialog = Some(opened));
+    window.defer(cx, move |window, cx| {
+        guarded("focus the pairing code", || {
+            code.update(cx, |code, cx| code.focus(window, cx))
+        });
+    });
+}
+
+/// "Waiting for Keychain permission…", while the key store has kept this device's calls waiting a second or more (a
+/// connection that reads a PC's key, on a new ad-hoc build). The caller asks again soon ([`look_again_soon`]).
+pub fn keychain_note(cx: &App) -> Option<AnyElement> {
+    let waited = credential_wait()?;
+    (waited >= KEYCHAIN_AFTER).then(|| {
+        let theme = theme(cx);
+        div()
+            .semantic("connection.keychain", Role::Status)
+            .aria_label(KEYCHAIN)
+            .type_style(&theme.typography.desktop.ui)
+            .text_color(hsla(palette(cx).text.secondary))
+            .text_center()
+            .child(KEYCHAIN)
+            .into_any_element()
+    })
+}
+
+/// Draws the window again in a quarter second, once however often it is asked meanwhile: a screen that waits on the key
+/// store sees it change even when nothing else moves (reduced motion, a window in the back).
+pub fn look_again_soon(window: &mut Window, cx: &mut App) {
+    let pending = window.use_keyed_state("pair_pc.look_again", cx, |_, _| false);
+    if *pending.read(cx) {
+        return;
+    }
+    pending.update(cx, |pending, _| *pending = true);
+    cx.spawn(async move |cx| {
+        guarded_async("look at the key store again", async move {
+            cx.background_executor().timer(LOOK_AGAIN).await;
+            cx.update(|cx| {
+                pending.update(cx, |pending, _| *pending = false);
+                cx.refresh_windows();
+            });
+        })
+        .await;
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::ui::primitives::test_window;
+    use crate::ui::testing::{click, draw, node, text};
+
+    /// A code as a PC makes one (`encode_pairing_code`), good for ten minutes from `now`. Invented values.
+    fn code(now: i64) -> String {
+        use protocol::remote::{
+            LanEndpoint, PairingCode, RemoteKey, RemoteName, encode_pairing_code,
+        };
+        let expires = jiff::Timestamp::from_millisecond(now + 600_000)
+            .expect("a time")
+            .to_string();
+        encode_pairing_code(&PairingCode {
+            v: 2,
+            relay: None,
+            pairing_id: "8074dc6f-2eb2-4e53-84d5-6263dfe4c0a2".into(),
+            host_id: "5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11".into(),
+            host_name: RemoteName::new("Home PC").expect("a name"),
+            host_key: RemoteKey::new(format!("AQ{}", "A".repeat(41))).expect("a key"),
+            secret: RemoteKey::new(format!("Ag{}", "A".repeat(41))).expect("a secret"),
+            lan: vec![LanEndpoint {
+                host: "192.168.1.2".into(),
+                port: 47101,
+            }],
+            expires,
+        })
+        .expect("a pairing code")
+    }
+
+    #[test]
+    fn a_device_name_is_the_hosts_without_local_or_a_plain_one() {
+        assert_eq!(device_name_from(Some("Studio-Mac.local")), "Studio-Mac");
+        assert_eq!(device_name_from(Some("  Desk PC  ")), "Desk PC");
+        let plain = if cfg!(windows) { "My PC" } else { "My Mac" };
+        assert_eq!(device_name_from(None), plain);
+        assert_eq!(device_name_from(Some(".local")), plain);
+        assert_eq!(device_name_from(Some("bad\u{7}name")), plain);
+        assert_eq!(device_name_from(Some(&"m".repeat(200))).chars().count(), 80);
+        assert!(!default_device_name().is_empty());
+    }
+
+    #[test]
+    fn the_form_says_what_is_wrong_before_anything_is_sent() {
+        let now = jiff::Timestamp::now().as_millisecond();
+        let good = code(now);
+        assert_eq!(check(&good, "Studio Mac", now), Ok(()));
+        assert_eq!(
+            check(&format!("tjommie://pair#{good}"), "Studio Mac", now),
+            Ok(())
+        );
+        assert_eq!(
+            check("  ", "Studio Mac", now),
+            Err((
+                Field::Code,
+                "Paste the pairing code from your PC.".to_owned()
+            ))
+        );
+        assert_eq!(
+            check("not a code", "Studio Mac", now),
+            Err((
+                Field::Code,
+                "This pairing code is invalid or expired.".to_owned()
+            ))
+        );
+        // A code that ran out.
+        assert!(matches!(
+            check(&good, "Studio Mac", now + 700_000),
+            Err((Field::Code, _))
+        ));
+        for bad in ["", "   ", "tab\there", &"m".repeat(81)] {
+            assert_eq!(
+                check(&good, bad, now),
+                Err((Field::Name, HostError::BadName.to_string())),
+                "{bad:?}"
+            );
+        }
+    }
+
+    type Asked = Rc<RefCell<Vec<(String, String)>>>;
+
+    /// A window with the pairing form, and a pairing that notes what it was asked and answers `answer`.
+    fn form_window(
+        cx: &mut gpui::TestAppContext,
+        answer: Result<(), String>,
+    ) -> (&mut gpui::VisualTestContext, Entity<PairForm>, Asked) {
+        let asked: Asked = Rc::default();
+        let noted = asked.clone();
+        cx.update(|cx| {
+            cx.set_global(Pairing {
+                remote_only: true,
+                device_name: "Studio Mac".into(),
+                pair: Some(Rc::new(move |code, name| {
+                    noted.borrow_mut().push((code, name));
+                    Box::pin(std::future::ready(answer.clone()))
+                })),
+            })
+        });
+        let made: Rc<RefCell<Option<Entity<PairForm>>>> = Rc::default();
+        let keep = made.clone();
+        let cx = test_window(cx, move |window, cx| {
+            let form = keep
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| PairForm::new(None, window, cx)))
+                .clone();
+            form.into_any_element()
+        });
+        draw(cx);
+        let form = made.borrow().clone().expect("the form");
+        (cx, form, asked)
+    }
+
+    fn type_code(cx: &mut gpui::VisualTestContext, form: &Entity<PairForm>, value: String) {
+        let field = cx.update(|_, cx| form.read(cx).code.clone());
+        cx.update(|window, cx| field.update(cx, |field, cx| field.set_value(value, window, cx)));
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn offers_this_devices_name_and_says_why_a_bad_code_isnt_sent(cx: &mut gpui::TestAppContext) {
+        let (cx, form, asked) = form_window(cx, Ok(()));
+        let name = cx.update(|_, cx| form.read(cx).name.read(cx).value().to_string());
+        assert_eq!(name, "Studio Mac");
+        assert!(node("pair_pc.code").is_some() && node("pair_pc.name").is_some());
+        type_code(cx, &form, "not a code".into());
+        click(cx, "pair_pc.submit");
+        assert_eq!(
+            text("pair_pc.problem"),
+            "This pairing code is invalid or expired."
+        );
+        assert!(asked.borrow().is_empty(), "nothing was sent");
+    }
+
+    #[gpui::test]
+    fn sends_the_code_and_name_and_shows_why_the_pc_refused(cx: &mut gpui::TestAppContext) {
+        let refusal = "Can't reach your PC. Check that it's awake with Tjommie open.";
+        let (cx, form, asked) = form_window(cx, Err(refusal.to_owned()));
+        let good = code(jiff::Timestamp::now().as_millisecond());
+        type_code(cx, &form, format!("  {good} "));
+        click(cx, "pair_pc.submit");
+        draw(cx);
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(good.clone(), "Studio Mac".to_owned())]
+        );
+        assert_eq!(text("pair_pc.problem"), refusal);
+        assert!(!cx.update(|_, cx| form.read(cx).busy), "ready to try again");
+    }
+
+    #[gpui::test]
+    fn a_pairing_that_works_uses_the_code_up(cx: &mut gpui::TestAppContext) {
+        let (cx, form, asked) = form_window(cx, Ok(()));
+        let good = code(jiff::Timestamp::now().as_millisecond());
+        type_code(cx, &form, good);
+        click(cx, "pair_pc.submit");
+        draw(cx);
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(node("pair_pc.problem").is_none());
+        let left = cx.update(|_, cx| form.read(cx).code.read(cx).value().to_string());
+        assert_eq!(left, "", "the used code is gone");
+    }
+
+    #[gpui::test]
+    fn says_so_when_nothing_can_pair_yet(cx: &mut gpui::TestAppContext) {
+        let (cx, form, _) = form_window(cx, Ok(()));
+        cx.update(|_, cx| cx.set_global(Pairing::default()));
+        type_code(cx, &form, code(jiff::Timestamp::now().as_millisecond()));
+        click(cx, "pair_pc.submit");
+        assert_eq!(text("pair_pc.problem"), NOT_READY);
+    }
+
+    /// "Pair with another PC…" and "Pair again": the same form in a dialog, which fits a small window and closes once the
+    /// pairing works (the window then goes to that PC).
+    #[gpui::test]
+    fn the_dialog_pairs_and_closes_once_it_works(cx: &mut gpui::TestAppContext) {
+        let asked: Asked = Rc::default();
+        let noted = asked.clone();
+        cx.update(|cx| {
+            cx.set_global(Pairing {
+                remote_only: false,
+                device_name: "Desk PC".into(),
+                pair: Some(Rc::new(move |code, name| {
+                    noted.borrow_mut().push((code, name));
+                    Box::pin(std::future::ready(Ok(())))
+                })),
+            })
+        });
+        let cx = test_window(cx, |_, _| div().into_any_element());
+        cx.update(open_dialog);
+        draw(cx);
+        assert_eq!(text("dialog.title"), "Pair with a PC");
+        crate::ui::testing::dialog_fits(cx, &["pair_pc.cancel", "pair_pc.submit"]);
+        let field = crate::test_driver::nodes()
+            .into_iter()
+            .find(|node| node.id == "pair_pc.code")
+            .expect("the code field");
+        assert!(field.focused, "the code has the keyboard");
+        let code_text = code(jiff::Timestamp::now().as_millisecond());
+        cx.simulate_input(&code_text);
+        click(cx, "pair_pc.submit");
+        draw(cx);
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(code_text, "Desk PC".to_owned())]
+        );
+        assert!(
+            !cx.update(|window, cx| window.has_active_dialog(cx)),
+            "paired: the dialog closed"
+        );
+    }
+}
