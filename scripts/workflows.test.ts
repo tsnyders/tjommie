@@ -56,7 +56,7 @@ describe("the GitHub workflows", () => {
 
   // The Mac app (macOS plan M1.8). ci.yml's rust-macos-client is a pull-request job of its own that nothing may switch off or let
   // fail; it also runs the bundler on a stand-in app. rust-dev.yml's dev-macos builds the ad-hoc signed app with
-  // installer/macos/bundle-app.sh and uploads only its zip.
+  // installer/macos/bundle-app.sh and uploads only its disk image, the Mac installer.
   describe("the Mac app", () => {
     type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; "continue-on-error"?: unknown };
     type Job = Record<string, unknown> & { "runs-on": string; env?: Record<string, string>; steps: Step[] };
@@ -128,7 +128,7 @@ describe("the GitHub workflows", () => {
       expect(env?.DESKTOP).toBe(stage.desktop);
     });
 
-    it("builds the dev app on a Mac, signed ad hoc, and uploads its zip", () => {
+    it("builds the dev app on a Mac, signed ad hoc, and uploads its disk image", () => {
       const dev = workflow("rust-dev.yml");
       expect(Object.keys(dev.on)).toEqual(expect.arrayContaining(["push", "workflow_dispatch"]));
       expect(dev.permissions).toEqual({ contents: "read" });
@@ -145,7 +145,7 @@ describe("the GitHub workflows", () => {
       const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
       expect(upload?.with).toEqual({
         name: "Tjommie-macos-arm64",
-        path: "${{ runner.temp }}/app/Tjommie-macos-arm64.zip",
+        path: "${{ runner.temp }}/app/Tjommie-macos-arm64.dmg",
         "if-no-files-found": "error",
         "retention-days": 14,
       });
@@ -183,6 +183,10 @@ describe("the GitHub workflows", () => {
       expect(at('codesign --verify --deep --strict --verbose=2 "$app"')).toBeGreaterThan(sign);
       expect(at('[ "$(sha256 "$contents/Frameworks/libpdfium.dylib")" = "$pinned" ] ||')).toBeGreaterThan(sign);
       expect(at('ditto -c -k --keepParent "$app" "$zip"')).toBeGreaterThan(sign);
+      // The disk image is made from the signed app, beside the link users drag it onto.
+      expect(at('ditto "$app" "$staging/$product.app"')).toBeGreaterThan(sign);
+      at('ln -s /Applications "$staging/Applications"');
+      expect(at('hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"')).toBeGreaterThan(sign);
       expect(script).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>15\.0<\/string>/);
     });
 

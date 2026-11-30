@@ -46,8 +46,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The Mac app (macOS plan M1.8): the dev identity's Tjommie RS.app for Apple silicon, signed ad hoc, zipped as a
-  # workflow artifact only. Built with the newest Xcode for macOS 15 and later (LSMinimumSystemVersion 15.0).
+  # The Mac app (macOS plan M1.8): the dev identity's Tjommie RS.app for Apple silicon, signed ad hoc, in a disk image
+  # uploaded as a workflow artifact only. Built with the newest Xcode for macOS 15 and later (LSMinimumSystemVersion 15.0).
   dev-macos:
     runs-on: macos-latest
     timeout-minutes: 90
@@ -86,6 +86,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Tjommie-macos-arm64
-          path: ${{ runner.temp }}/app/Tjommie-macos-arm64.zip
+          path: ${{ runner.temp }}/app/Tjommie-macos-arm64.dmg
           if-no-files-found: error
           retention-days: 14

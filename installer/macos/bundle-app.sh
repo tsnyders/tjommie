@@ -5,8 +5,9 @@
 #   installer/macos/bundle-app.sh --identity dev --version 0.6.0 --binary target/release/tjommie-desktop \
 #       --pdfium <libpdfium.dylib> --pdfium-licenses <folder> --icon <a square PNG, 256 px or more> --out <folder>
 #
-# It writes <out>/<product>.app and <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and
-# the executable's mode). The bundle:
+# It writes <out>/<product>.app, <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and the
+# executable's mode) and <out>/Tjommie-macos-arm64.dmg, the installer: the app beside a link to Applications, to drag it
+# onto. Neither is notarised (no Apple Developer ID yet), so the README tells users to choose Open Anyway. The bundle:
 #   Contents/Info.plist                     the identity's bundle id, product and executable; the version; macOS 15.0
 #   Contents/MacOS/<executable>             the binary
 #   Contents/Frameworks/libpdfium.dylib     the pinned pdfium, checked here against the pin before and after signing
@@ -72,10 +73,12 @@ size=$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ { print $2 }')
 app="$out/$product.app"
 contents="$app/Contents"
 zip="$out/Tjommie-macos-arm64.zip"
+dmg="$out/Tjommie-macos-arm64.dmg"
 iconset="$out/AppIcon.iconset"
-# Nothing of an earlier run survives a failed one, and the icon's scratch never outlives this one.
-rm -rf -- "$app" "$zip"
-trap 'rm -rf -- "$iconset"' EXIT
+staging="$out/dmg"
+# Nothing of an earlier run survives a failed one, and neither scratch folder outlives this one.
+rm -rf -- "$app" "$zip" "$dmg"
+trap 'rm -rf -- "$iconset" "$staging"' EXIT
 mkdir -p -- "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/pdfium-licenses"
 
 cp -- "$binary" "$contents/MacOS/$executable"
@@ -145,3 +148,10 @@ codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)
 
 ditto -c -k --keepParent "$app" "$zip"
 printf '%s\n' "$zip"
+
+rm -rf -- "$staging"
+mkdir -p -- "$staging"
+ditto "$app" "$staging/$product.app"
+ln -s /Applications "$staging/Applications"
+hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"
+printf '%s\n' "$dmg"
