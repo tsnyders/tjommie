@@ -25,7 +25,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, svg,
 };
 use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
-use protocol::attachments::{AttachmentUploadCancel, MAX_UPLOAD_FILES_PER_MESSAGE};
+use protocol::attachments::{
+    AttachmentUploadCancel, MAX_ATTACHMENT_BYTES, MAX_UPLOAD_FILES_PER_MESSAGE,
+    MAX_UPLOAD_MESSAGE_BYTES,
+};
 use protocol::model::{
     ApprovalData, ApprovalStatus, Bot, BotPatch, BotState, Message, MessageData, MessageKind,
     ModelInfo, Provider, message_data,
@@ -45,7 +48,10 @@ use crate::model::labels::{error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
 use crate::model::state::Connection;
-use crate::model::upload::{UPLOADS_UNSUPPORTED, UploadError, UploadSupport, upload_file};
+use crate::model::upload::{
+    ProgressSteps, UPLOADS_UNSUPPORTED, UploadError, UploadSupport, percent, upload_file,
+    uploads_to_start,
+};
 use crate::motion::{clock, reduced, spring::Spring};
 use crate::semantic::{SemanticExt as _, SemanticFocus as _};
 use crate::theme::TextStyle;
@@ -140,15 +146,19 @@ impl Attachment {
 #[derive(Clone)]
 struct Upload {
     host: String,
-    /// The connection it went over, for remembering that a PC can't take uploads.
+    /// The connection its latest attempt went over, for remembering that a PC can't take uploads.
     link: Option<u64>,
     state: UploadState,
     /// Aborted to cancel it.
     signal: Signal,
+    /// The file's size, once measured (off the UI thread): it starts only then, within the message's 200 MB.
+    size: Option<u64>,
 }
 
 #[derive(Clone, PartialEq)]
 enum UploadState {
+    /// Measuring, or waiting for one of the two running uploads to finish.
+    Queued,
     Sending {
         sent: u64,
         total: u64,
@@ -471,7 +481,7 @@ impl Composer {
         let mut held = None;
         for state in states {
             match state {
-                UploadState::Sending { .. } => {
+                UploadState::Queued | UploadState::Sending { .. } => {
                     return Some("Wait for the files to finish uploading.");
                 }
                 UploadState::Failed(_) => {
@@ -586,7 +596,7 @@ impl Composer {
     }
 
     /// Adds files, as the attachments are now, so a file a send cleared never comes back. On another PC's chat each one
-    /// starts uploading to that PC at once.
+    /// is measured off the UI thread, then uploads to that PC, two at a time; a failed one attached again is retried.
     fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let host = store::state(cx).host.clone();
         if host.is_some() && uploads_refused(cx) {
@@ -594,15 +604,29 @@ impl Composer {
             cx.notify();
             return;
         }
+        let incoming: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let again: Vec<u64> = self
+            .files
+            .iter()
+            .filter(|file| file.goes_to(&host) && incoming.contains(&file.path))
+            .filter(|file| {
+                file.upload
+                    .as_ref()
+                    .is_some_and(|upload| matches!(upload.state, UploadState::Failed(_)))
+            })
+            .map(|file| file.id)
+            .collect();
+        for file_id in again {
+            self.retry_upload(file_id, cx);
+        }
         let current: Vec<String> = self
             .files
             .iter()
             .filter(|file| file.goes_to(&host))
             .map(|file| file.path.clone())
-            .collect();
-        let incoming: Vec<String> = paths
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
             .collect();
         let most = if host.is_some() {
             MAX_UPLOAD_FILES_PER_MESSAGE
@@ -614,46 +638,181 @@ impl Composer {
             cx.notify();
             return;
         };
-        let link = connection_now(cx).1;
+        let mut added = Vec::new();
         for path in next.into_iter().skip(current.len()) {
             self.next_file += 1;
             let upload = host.clone().map(|host| Upload {
                 host,
-                link,
-                state: UploadState::Sending { sent: 0, total: 0 },
+                link: None,
+                state: UploadState::Queued,
                 signal: Signal::new(),
+                size: None,
             });
             self.files.push(Attachment {
                 id: self.next_file,
                 path,
                 upload,
             });
+            added.push(self.next_file);
+        }
+        if !added.is_empty() {
+            self.problem = None;
             if host.is_some() {
-                self.start_upload(self.next_file, cx);
+                self.measure(added, cx);
             }
         }
-        self.problem = None;
         cx.notify();
+    }
+
+    /// Measures files of another PC's chat off the UI thread, then checks them against the message's limits.
+    fn measure(&mut self, file_ids: Vec<u64>, cx: &mut Context<Self>) {
+        let paths: Vec<(u64, PathBuf)> = self
+            .files
+            .iter()
+            .filter(|file| file_ids.contains(&file.id))
+            .map(|file| (file.id, PathBuf::from(&file.path)))
+            .collect();
+        let measured = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .map(|(file_id, path)| {
+                    let size = std::fs::metadata(&path)
+                        .ok()
+                        .filter(|metadata| metadata.is_file())
+                        .map(|metadata| metadata.len());
+                    (file_id, size)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            guarded_async("measure attached files", async move {
+                let sizes = measured.await;
+                let _ = this.update(cx, |this, cx| this.follow_sizes(sizes, cx));
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// The measured files: one too large, or that would take the message past its 200 MB, is refused at once, before
+    /// a byte of it goes; one that can't be read fails with Retry. The rest wait their turn to upload.
+    fn follow_sizes(&mut self, sizes: Vec<(u64, Option<u64>)>, cx: &mut Context<Self>) {
+        for (file_id, size) in sizes {
+            // A file removed meanwhile is gone.
+            let Some((name, host)) =
+                self.files
+                    .iter()
+                    .find(|file| file.id == file_id)
+                    .and_then(|file| {
+                        let upload = file.upload.as_ref()?;
+                        Some((file_name(&file.path).to_owned(), upload.host.clone()))
+                    })
+            else {
+                continue;
+            };
+            let others: u64 = self
+                .files
+                .iter()
+                .filter(|file| file.id != file_id)
+                .filter_map(|file| file.upload.as_ref())
+                .filter(|upload| upload.host == host)
+                .filter_map(|upload| upload.size)
+                .sum();
+            let refused = match size {
+                Some(size) if size > MAX_ATTACHMENT_BYTES => {
+                    Some(format!("{name} is larger than the 200 MB a file can be."))
+                }
+                Some(size) if others.saturating_add(size) > MAX_UPLOAD_MESSAGE_BYTES => {
+                    Some(format!(
+                        "{name} doesn't fit: the files in one message can total at most 200 MB."
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(refused) = refused {
+                self.files.retain(|file| file.id != file_id);
+                self.problem = Some(refused.into());
+                continue;
+            }
+            let Some(upload) = self
+                .files
+                .iter_mut()
+                .find(|file| file.id == file_id)
+                .and_then(|file| file.upload.as_mut())
+            else {
+                continue;
+            };
+            match size {
+                Some(size) => upload.size = Some(size),
+                None => {
+                    let why = "The file couldn't be read.";
+                    upload.state = UploadState::Failed(why.to_owned());
+                    self.problem = Some(format!("{name} couldn't be uploaded. {why}").into());
+                }
+            }
+        }
+        self.start_waiting(cx);
+        cx.notify();
+    }
+
+    /// Starts waiting uploads of the PC shown, measured and in order, while fewer than two run. An upload of another
+    /// PC's chat waits until that PC is shown again: uploads go over the connection shown.
+    fn start_waiting(&mut self, cx: &mut Context<Self>) {
+        let host = store::state(cx).host.clone();
+        if host.is_none() || uploads_refused(cx) {
+            return;
+        }
+        let running = self
+            .files
+            .iter()
+            .filter_map(|file| file.upload.as_ref())
+            .filter(|upload| matches!(upload.state, UploadState::Sending { .. }))
+            .count();
+        let waiting: Vec<u64> = self
+            .files
+            .iter()
+            .filter(|file| file.goes_to(&host))
+            .filter(|file| {
+                file.upload.as_ref().is_some_and(|upload| {
+                    upload.state == UploadState::Queued && upload.size.is_some()
+                })
+            })
+            .map(|file| file.id)
+            .collect();
+        for file_id in uploads_to_start(running, waiting) {
+            self.start_upload(file_id, cx);
+        }
     }
 
     /// Uploads a file of another PC's chat to that PC, off the UI thread, and follows how far it gets.
     fn start_upload(&mut self, file_id: u64, cx: &mut Context<Self>) {
+        // The connection this attempt goes over, now: not the one of an attempt before (I1).
+        let link = connection_now(cx).1;
         let Some(file) = self.files.iter_mut().find(|file| file.id == file_id) else {
             return;
         };
         let Some(upload) = file.upload.as_mut() else {
             return;
         };
+        upload.signal.abort();
         let signal = Signal::new();
         upload.signal = signal.clone();
-        upload.state = UploadState::Sending { sent: 0, total: 0 };
+        upload.link = link;
+        upload.state = UploadState::Sending {
+            sent: 0,
+            total: upload.size.unwrap_or(0),
+        };
         let path = PathBuf::from(&file.path);
         let rpc = store::rpc(cx);
         let (events, mut arrivals) = futures::channel::mpsc::unbounded();
         cx.background_spawn(async move {
             let report = events.clone();
+            // The chip hears only a new percentage, not every chunk.
+            let mut steps = ProgressSteps::default();
             let outcome = upload_file(&rpc, &path, &signal, |sent, total| {
-                let _ = report.unbounded_send(Uploaded::Progress(sent, total));
+                if steps.next(sent, total).is_some() {
+                    let _ = report.unbounded_send(Uploaded::Progress(sent, total));
+                }
             })
             .await;
             let _ = events.unbounded_send(Uploaded::Done(outcome));
@@ -662,10 +821,18 @@ impl Composer {
         cx.spawn(async move |this, cx| {
             guarded_async("follow an upload", async move {
                 while let Some(event) = arrivals.next().await {
+                    let committed = match &event {
+                        Uploaded::Done(Ok(info)) => Some(info.id.clone()),
+                        _ => None,
+                    };
                     let followed =
                         this.update(cx, |this, cx| this.follow_upload(file_id, event, cx));
-                    if followed.is_err() {
-                        break;
+                    // The chat closed: nothing can send this upload any more. It hears on until its end, and if it
+                    // committed anyway, its PC deletes it.
+                    if followed.is_err()
+                        && let Some(upload_id) = committed
+                    {
+                        cx.update(|cx| forget_upload(upload_id, cx));
                     }
                 }
             })
@@ -674,16 +841,21 @@ impl Composer {
         .detach();
     }
 
-    /// What an upload reported: how far it got, or how it ended.
+    /// What an upload reported: how far it got, or how it ended. Then the next waiting upload may start.
     fn follow_upload(&mut self, file_id: u64, event: Uploaded, cx: &mut Context<Self>) {
-        // A file removed meanwhile is forgotten: its upload was cancelled.
         let Some(file) = self.files.iter_mut().find(|file| file.id == file_id) else {
+            // Removed while it committed: nothing can send it, so its PC deletes it.
+            if let Uploaded::Done(Ok(info)) = event {
+                forget_upload(info.id, cx);
+            }
+            self.start_waiting(cx);
             return;
         };
         let name = file_name(&file.path).to_owned();
         let Some(upload) = file.upload.as_mut() else {
             return;
         };
+        let ended = matches!(event, Uploaded::Done(_));
         match event {
             Uploaded::Progress(sent, total) => {
                 upload.state = UploadState::Sending { sent, total };
@@ -697,16 +869,27 @@ impl Composer {
                 self.files.retain(|file| file.id != file_id);
             }
             Uploaded::Done(Err(UploadError::Unsupported)) => {
-                // That PC predates uploads: it isn't asked again on this connection.
+                // That PC predates uploads: it isn't asked again on this connection, and its files waiting to upload
+                // go with this one.
                 let (host, link) = (upload.host.clone(), upload.link);
-                cx.default_global::<Refusals>().0.refuse(Some(host), link);
-                self.files.retain(|file| file.id != file_id);
+                cx.default_global::<Refusals>()
+                    .0
+                    .refuse(Some(host.clone()), link);
+                self.files.retain(|file| {
+                    file.id != file_id
+                        && !file.upload.as_ref().is_some_and(|upload| {
+                            upload.host == host && upload.state == UploadState::Queued
+                        })
+                });
                 self.problem = Some(UPLOADS_UNSUPPORTED.into());
             }
             Uploaded::Done(Err(UploadError::Failed(why))) => {
                 self.problem = Some(format!("{name} couldn't be uploaded. {why}").into());
                 upload.state = UploadState::Failed(why);
             }
+        }
+        if ended {
+            self.start_waiting(cx);
         }
         cx.notify();
     }
@@ -725,13 +908,32 @@ impl Composer {
             }
         }
         self.files.retain(|file| file.id != file_id);
+        self.start_waiting(cx);
         cx.notify();
     }
 
-    /// Uploads a file that failed again, from the start.
+    /// Uploads a file that failed again, from the start: measured again, then in its turn. Not on a PC that said it
+    /// can't take uploads (the file goes, and Attach says why).
     fn retry_upload(&mut self, file_id: u64, cx: &mut Context<Self>) {
+        let Some(upload) = self
+            .files
+            .iter_mut()
+            .find(|file| file.id == file_id)
+            .and_then(|file| file.upload.as_mut())
+            .filter(|upload| matches!(upload.state, UploadState::Failed(_)))
+        else {
+            return;
+        };
+        if uploads_refused(cx) {
+            self.files.retain(|file| file.id != file_id);
+            self.problem = Some(UPLOADS_UNSUPPORTED.into());
+            cx.notify();
+            return;
+        }
+        upload.state = UploadState::Queued;
+        upload.size = None;
         self.problem = None;
-        self.start_upload(file_id, cx);
+        self.measure(vec![file_id], cx);
         cx.notify();
     }
 
@@ -1025,14 +1227,15 @@ impl Render for Composer {
                 let name = SharedString::from(file_name(&file.path).to_owned());
                 let state = file.upload.as_ref().map(|upload| upload.state.clone());
                 let (status, failed) = match &state {
+                    Some(UploadState::Queued) => (Some("Waiting".to_owned()), false),
                     Some(UploadState::Sending { sent, total }) => {
-                        let percent = if *total == 0 { 0 } else { sent * 100 / total };
-                        (Some(format!("{percent}%")), false)
+                        (Some(format!("{}%", percent(*sent, *total))), false)
                     }
                     Some(UploadState::Failed(_)) => (Some("Couldn't upload".to_owned()), true),
                     _ => (None, false),
                 };
                 let label = match &state {
+                    Some(UploadState::Queued) => format!("{name}, waiting to upload"),
                     Some(UploadState::Sending { .. }) => {
                         format!("{name}, uploading {}", status.clone().unwrap_or_default())
                     }
@@ -1041,7 +1244,10 @@ impl Render for Composer {
                 };
                 let remove = {
                     let (entity, file_id) = (entity.clone(), file.id);
-                    let sending = matches!(state, Some(UploadState::Sending { .. }));
+                    let sending = matches!(
+                        state,
+                        Some(UploadState::Queued | UploadState::Sending { .. })
+                    );
                     IconButton::new(
                         format!("composer.{id}.file.{}.remove", file.id),
                         "x",
@@ -2038,6 +2244,7 @@ mod tests {
         use gpui::{ExternalPaths, FileDropEvent, PlatformInput, VisualTestContext};
         use protocol::attachments::{
             AttachmentInfo, AttachmentUploadAck, AttachmentUploadCommitted, AttachmentUploadOpen,
+            MAX_ATTACHMENT_BYTES, MAX_UPLOAD_MESSAGE_BYTES,
         };
         use protocol::wire::Empty;
 
@@ -2053,18 +2260,55 @@ mod tests {
             state
         }
 
-        /// A file named `name` holding `bytes`, in a folder of its own.
-        fn file(name: &str, bytes: &[u8]) -> PathBuf {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let folder = std::env::temp_dir().join(format!(
-                "tjommie-composer-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            ));
-            std::fs::create_dir_all(&folder).unwrap();
-            let path = folder.join(name);
-            std::fs::write(&path, bytes).unwrap();
-            path
+        /// A folder of the test's own, deleted with it.
+        struct Folder(PathBuf);
+
+        impl Folder {
+            fn new() -> Self {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let folder = std::env::temp_dir().join(format!(
+                    "tjommie-composer-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                ));
+                std::fs::create_dir_all(&folder).unwrap();
+                Folder(folder)
+            }
+
+            /// A file named `name` holding `bytes`.
+            fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+                let path = self.0.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                path
+            }
+
+            /// A file named `name` of `len` bytes, sized without writing them.
+            fn sized(&self, name: &str, len: u64) -> PathBuf {
+                let path = self.0.join(name);
+                std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+                path
+            }
+        }
+
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// Runs one task at a time until `arrived`, so a test can act between two of them (the upload's own task and
+        /// the composer's that follows it).
+        fn step_until(cx: &mut VisualTestContext, arrived: impl Fn() -> bool) {
+            for _ in 0..10_000 {
+                if arrived() {
+                    return;
+                }
+                if !cx.executor().tick() {
+                    break;
+                }
+            }
+            assert!(arrived(), "it never arrived");
         }
 
         /// `rpc`, on a PC that takes uploads in chunks of `chunk` bytes. Its first `failing` commits fail as a full disk
@@ -2177,11 +2421,12 @@ mod tests {
             });
         }
 
-        /// M1.U3: on another PC's chat a dropped file uploads to that PC in the chunks it chose, Send waits for it, and
-        /// the message claims it by id: no path of this computer goes.
+        /// M1.U3: on another PC's chat a dropped file is measured, uploads to that PC in the chunks it chose, Send waits
+        /// for it, and the message claims it by id: no path of this computer goes.
         #[gpui::test]
         fn another_pcs_chat_uploads_a_dropped_file_and_sends_it_by_id(cx: &mut TestAppContext) {
-            let path = file("notes.md", b"0123456789");
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
             let (cx, calls) = app(
                 cx,
                 Route::Chat("b1".into()),
@@ -2192,7 +2437,7 @@ mod tests {
             cx.simulate_input("Read this");
             drop_files(cx, vec![path]);
             frame(cx);
-            assert_eq!(text("composer.b1.file.1"), "notes.md, uploading 0%");
+            assert_eq!(text("composer.b1.file.1"), "notes.md, waiting to upload");
             assert!(
                 !node("composer.b1.round").is_some_and(|round| round.enabled),
                 "Send waits for the upload"
@@ -2228,11 +2473,171 @@ mod tests {
             assert!(ids("composer.b1.file.").is_empty(), "the file went");
         }
 
+        /// Review I4: this PC's own chat still attaches a dropped file by its path, and uploads nothing.
+        #[gpui::test]
+        fn this_pcs_chat_attaches_a_dropped_file_by_its_path(cx: &mut TestAppContext) {
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(turns(2), false),
+                takes_uploads(sends(), 4, 0),
+            );
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Read this");
+            drop_files(cx, vec![path.clone()]);
+            draw(cx);
+            assert_eq!(text("composer.b1.file.1"), "notes.md");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let sent = calls_to(&calls, "chat.send");
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(
+                sent[0]["files"],
+                serde_json::json!([path.to_string_lossy()])
+            );
+            assert!(sent[0].get("attachmentIds").is_none());
+            assert!(
+                calls
+                    .calls()
+                    .iter()
+                    .all(|(method, _)| !method.starts_with("attachments.")),
+                "nothing uploads on this PC's chat"
+            );
+        }
+
+        /// Review I3: another PC's chat takes at most 8 files, and no file over 200 MB or past the message's 200 MB, said
+        /// at once and before a byte of it goes.
+        #[gpui::test]
+        fn refuses_a_ninth_file_and_files_past_the_messages_200_mb(cx: &mut TestAppContext) {
+            let folder = Folder::new();
+            let nine: Vec<PathBuf> = (0..9)
+                .map(|n| folder.file(&format!("{n}.txt"), b"nine"))
+                .collect();
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                on_another_pc(),
+                takes_uploads(sends(), 64, 0),
+            );
+            drop_files(cx, nine);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.problem"),
+                "A message can carry up to 8 files."
+            );
+            assert!(ids("composer.b1.file.").is_empty());
+            assert!(calls_to(&calls, "attachments.uploadBegin").is_empty());
+            // A small file fits; 200 MB more doesn't, and one over 200 MB never does.
+            let small = folder.file("small.txt", b"0123456789");
+            let full = folder.sized("full.bin", MAX_UPLOAD_MESSAGE_BYTES);
+            drop_files(cx, vec![small, full]);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.problem"),
+                "full.bin doesn't fit: the files in one message can total at most 200 MB."
+            );
+            assert_eq!(
+                ids("composer.b1.file."),
+                ["composer.b1.file.1", "composer.b1.file.1.remove"]
+            );
+            let huge = folder.sized("huge.bin", MAX_ATTACHMENT_BYTES + 1);
+            drop_files(cx, vec![huge]);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.problem"),
+                "huge.bin is larger than the 200 MB a file can be."
+            );
+            assert_eq!(
+                calls_to(&calls, "attachments.uploadBegin").len(),
+                1,
+                "only the small file went"
+            );
+        }
+
+        /// Review I3: of three files, two upload at once and the third waits its turn; then all three go.
+        #[gpui::test]
+        fn uploads_two_files_at_a_time_and_then_the_rest(cx: &mut TestAppContext) {
+            let folder = Folder::new();
+            let three: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt"]
+                .into_iter()
+                .map(|name| folder.file(name, b"0123456789"))
+                .collect();
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                on_another_pc(),
+                takes_uploads(sends(), 64, 0),
+            );
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Three files");
+            drop_files(cx, three);
+            // The first upload's own task has run; the composer hasn't heard of its end yet.
+            step_until(cx, || {
+                calls_to(&calls, "attachments.uploadCommit").len() == 1
+            });
+            frame(cx);
+            assert_eq!(text("composer.b1.file.3"), "c.txt, waiting to upload");
+            draw(cx);
+            assert_eq!(calls_to(&calls, "attachments.uploadBegin").len(), 3);
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let sent = calls_to(&calls, "chat.send");
+            assert_eq!(sent[0]["attachmentIds"].as_array().map(Vec::len), Some(3));
+        }
+
+        /// Review I2: leaving the chat deletes its uploads on that PC, a finished one and one that committed as the chat
+        /// closed alike; so does removing a file whose upload is committing.
+        #[gpui::test]
+        fn leaving_the_chat_or_removing_a_file_leaves_no_upload_on_that_pc(
+            cx: &mut TestAppContext,
+        ) {
+            use crate::ui::shell::route::Navigate as _;
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                on_another_pc(),
+                takes_uploads(sends(), 64, 0),
+            );
+            let cancels = || calls_to(&calls, "attachments.uploadCancel");
+            let commits = || calls_to(&calls, "attachments.uploadCommit").len();
+            // Finished, then the chat closes.
+            drop_files(cx, vec![path.clone()]);
+            draw(cx);
+            cx.update(|_, cx| cx.navigate(Route::Agents));
+            draw(cx);
+            assert_eq!(cancels(), [serde_json::json!({ "uploadId": UPLOADED })]);
+            // Committed as the chat closed: the composer hears of it only after it's gone.
+            cx.update(|_, cx| cx.navigate(Route::Chat("b1".into())));
+            draw(cx);
+            drop_files(cx, vec![path.clone()]);
+            step_until(cx, || commits() == 2);
+            cx.update(|_, cx| cx.navigate(Route::Agents));
+            frame(cx);
+            assert!(ids("composer.b1.").is_empty(), "the chat closed");
+            draw(cx);
+            assert_eq!(cancels().len(), 2, "{:?}", cancels());
+            // Committed as its file was removed.
+            cx.update(|_, cx| cx.navigate(Route::Chat("b1".into())));
+            draw(cx);
+            drop_files(cx, vec![path]);
+            step_until(cx, || commits() == 3);
+            frame(cx);
+            press_now(cx, "composer.b1.file.1.remove");
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty());
+            assert_eq!(cancels().len(), 3, "{:?}", cancels());
+        }
+
         /// M1.U3: a PC from before uploads (0.6.0) answers `unknown_method`. Attach then says to update it, and that
         /// PC isn't asked again on this connection; another PC's connection is.
         #[gpui::test]
         fn an_older_pc_refuses_uploads_once_and_attach_says_to_update(cx: &mut TestAppContext) {
-            let path = file("notes.md", b"0123456789");
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
             // No upload answers: the fake answers them unknown_method, as a 0.6.0 daemon does.
             let (cx, calls) = app(cx, Route::Chat("b1".into()), on_another_pc(), sends());
             drop_files(cx, vec![path.clone()]);
@@ -2260,13 +2665,106 @@ mod tests {
             assert_eq!(text("composer.b1.attach"), "Attach files");
         }
 
+        /// Review I1: Retry on a PC that has said it can't take uploads asks it nothing; the file goes and Attach says
+        /// why.
+        #[gpui::test]
+        fn a_retry_on_a_pc_that_refused_uploads_asks_it_nothing(cx: &mut TestAppContext) {
+            let folder = Folder::new();
+            let (first, second) = (
+                folder.file("first.md", b"0123456789"),
+                folder.file("second.md", b"0123456789"),
+            );
+            let mut begins = 0;
+            let rpc =
+                takes_uploads(sends(), 64, 1).on::<method::AttachmentsUploadBegin>(move |_| {
+                    begins += 1;
+                    if begins == 1 {
+                        Ok(AttachmentUploadOpen {
+                            upload_id: "u1".into(),
+                            chunk_bytes: 64,
+                            max_bytes: 10,
+                            expires_at: "2026-11-30T00:05:00.000Z".into(),
+                        })
+                    } else {
+                        Err(client::RpcError::Daemon {
+                            code: protocol::ErrorCode::UnknownMethod,
+                            message: "Unknown method".into(),
+                        })
+                    }
+                });
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), on_another_pc(), rpc);
+            // The first upload fails at its commit, and waits for Retry.
+            drop_files(cx, vec![first]);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.file.1"),
+                "first.md, couldn't upload: The PC is low on disk space."
+            );
+            // The second finds that the PC can't take uploads.
+            drop_files(cx, vec![second]);
+            draw(cx);
+            assert_eq!(text("composer.b1.problem"), UPLOADS_UNSUPPORTED);
+            click(cx, "composer.b1.file.1.retry");
+            assert_eq!(calls_to(&calls, "attachments.uploadBegin").len(), 2);
+            assert!(ids("composer.b1.file.").is_empty());
+            assert_eq!(text("composer.b1.problem"), UPLOADS_UNSUPPORTED);
+        }
+
+        /// Review I1: a file that failed while the PC was offline, retried once it's back, goes over the new connection,
+        /// and that connection's refusal is remembered.
+        #[gpui::test]
+        fn a_retry_after_reconnecting_remembers_the_new_connections_refusal(
+            cx: &mut TestAppContext,
+        ) {
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
+            let mut begins = 0;
+            let rpc = sends().on::<method::AttachmentsUploadBegin>(move |_| {
+                begins += 1;
+                Err(if begins == 1 {
+                    client::RpcError::Closed(client::CloseReason {
+                        code: 1006,
+                        reason: String::new(),
+                        opened: true,
+                    })
+                } else {
+                    client::RpcError::Daemon {
+                        code: protocol::ErrorCode::UnknownMethod,
+                        message: "Unknown method".into(),
+                    }
+                })
+            });
+            let mut offline = on_another_pc();
+            offline.connection = Connection::Reconnecting;
+            let (cx, _) = app(cx, Route::Chat("b1".into()), offline, rpc);
+            drop_files(cx, vec![path]);
+            draw(cx);
+            assert_eq!(
+                text("composer.b1.file.1"),
+                "notes.md, couldn't upload: That PC is offline. Reconnect and try again."
+            );
+            cx.update(|_, cx| {
+                store::update(cx, |state| {
+                    state.connection = Connection::Ready;
+                    true
+                })
+            });
+            draw(cx);
+            click(cx, "composer.b1.file.1.retry");
+            assert_eq!(
+                text("composer.b1.attach"),
+                "Update Tjommie on that PC to 0.6.1 or later to attach files, unavailable"
+            );
+        }
+
         /// M1.U3: a failed upload says why and offers Retry; removing an uploaded file deletes it on that PC; a file
         /// removed before its upload began asks that PC nothing.
         #[gpui::test]
         fn a_failed_upload_retries_and_a_removed_one_is_cancelled_on_that_pc(
             cx: &mut TestAppContext,
         ) {
-            let path = file("notes.md", b"0123456789");
+            let folder = Folder::new();
+            let path = folder.file("notes.md", b"0123456789");
             let (cx, calls) = app(
                 cx,
                 Route::Chat("b1".into()),

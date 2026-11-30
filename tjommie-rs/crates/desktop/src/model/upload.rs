@@ -65,8 +65,12 @@ pub struct UploadSupport {
 }
 
 impl UploadSupport {
+    /// Remembers a refusal on a concrete connection. An upload that went over none (it started while offline) proves
+    /// nothing about the next one, so it isn't remembered.
     pub fn refuse(&mut self, host: Option<String>, link: Option<u64>) {
-        self.refused = Some((host, link));
+        if link.is_some() {
+            self.refused = Some((host, link));
+        }
     }
 
     pub fn refused(&self, host: &Option<String>, link: Option<u64>) -> bool {
@@ -75,6 +79,42 @@ impl UploadSupport {
             .is_some_and(|(refused_host, refused_link)| {
                 refused_host == host && *refused_link == link
             })
+    }
+}
+
+/// At most this many uploads run at once from one chat; the rest wait their turn, so eight 200 MB files don't all stream
+/// at once.
+pub const RUNNING_UPLOADS: usize = 2;
+
+/// Which waiting uploads may start now: the first ones, while fewer than [`RUNNING_UPLOADS`] run.
+pub fn uploads_to_start<T>(running: usize, waiting: impl IntoIterator<Item = T>) -> Vec<T> {
+    waiting
+        .into_iter()
+        .take(RUNNING_UPLOADS.saturating_sub(running))
+        .collect()
+}
+
+/// How far an upload got, as the whole percentage its chip shows.
+pub fn percent(sent: u64, total: u64) -> u64 {
+    (sent.min(total) * 100).checked_div(total).unwrap_or(0)
+}
+
+/// Lets an upload's progress through only when its percentage moves: a 200 MB file is 4,358 chunks of 47 KiB, but its
+/// chip has 101 percentages to show.
+#[derive(Debug, Default)]
+pub struct ProgressSteps {
+    shown: Option<u64>,
+}
+
+impl ProgressSteps {
+    /// The new percentage, or `None` when it is the one already shown.
+    pub fn next(&mut self, sent: u64, total: u64) -> Option<u64> {
+        let now = percent(sent, total);
+        if self.shown == Some(now) {
+            return None;
+        }
+        self.shown = Some(now);
+        Some(now)
     }
 }
 
@@ -470,6 +510,89 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_chunk_size_the_pc_cant_take_and_cancels_the_upload() {
+        for chunk in [0, ATTACHMENT_CHUNK_BYTES + 1] {
+            let rpc = host(chunk);
+            let (outcome, _) = run(&rpc, b"0123", &Signal::new());
+            assert_eq!(
+                outcome,
+                Err(UploadError::Failed(
+                    "That PC asked for chunks of a size it can't take.".into()
+                )),
+                "{chunk}"
+            );
+            assert!(called(&rpc, "attachments.uploadWrite").is_empty());
+            assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
+        }
+    }
+
+    #[test]
+    fn stops_when_the_pc_acknowledges_another_length_than_was_sent() {
+        let rpc = host(4).on::<method::AttachmentsUploadWrite>(|_| {
+            Ok(AttachmentUploadAck {
+                upload_id: "u1".into(),
+                received_bytes: 3,
+            })
+        });
+        let (outcome, reports) = run(&rpc, b"0123456789", &Signal::new());
+        assert_eq!(
+            outcome,
+            Err(UploadError::Failed(
+                "That PC lost track of the upload. Try again.".into()
+            ))
+        );
+        assert_eq!(called(&rpc, "attachments.uploadWrite").len(), 1);
+        assert!(reports.is_empty());
+        assert!(called(&rpc, "attachments.uploadCommit").is_empty());
+        assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
+    }
+
+    #[test]
+    fn a_cancel_during_the_commit_deletes_the_committed_upload_on_the_pc() {
+        let signal = Signal::new();
+        let cancel = signal.clone();
+        let rpc = host(4).on::<method::AttachmentsUploadCommit>(move |params| {
+            // The person cancels while the commit is on its way: the PC commits anyway.
+            cancel.abort();
+            Ok(AttachmentUploadCommitted {
+                attachment: info(0, params["sha256"].as_str().unwrap_or("")),
+            })
+        });
+        let (outcome, _) = run(&rpc, b"0123456789", &signal);
+        assert_eq!(outcome, Err(UploadError::Cancelled));
+        assert_eq!(called(&rpc, "attachments.uploadCommit").len(), 1);
+        assert_eq!(
+            called(&rpc, "attachments.uploadCancel"),
+            [serde_json::json!({ "uploadId": "u1" })]
+        );
+    }
+
+    #[test]
+    fn reports_progress_only_when_the_percentage_moves() {
+        let total = MAX_ATTACHMENT_BYTES;
+        let chunk = 47 * 1024;
+        let mut steps = ProgressSteps::default();
+        let mut shown = Vec::new();
+        let mut sent = 0;
+        while sent < total {
+            sent = (sent + chunk).min(total);
+            shown.extend(steps.next(sent, total));
+        }
+        assert_eq!(shown.len(), 101, "0 to 100, once each, of 4,358 chunks");
+        assert!(shown.windows(2).all(|pair| pair.first() < pair.last()));
+        assert_eq!(shown.last(), Some(&100));
+        assert_eq!(percent(0, 0), 0);
+    }
+
+    #[test]
+    fn lets_two_uploads_run_at_once_and_the_rest_wait() {
+        assert_eq!(uploads_to_start(0, [1, 2, 3]), [1, 2]);
+        assert_eq!(uploads_to_start(1, [2, 3]), [2]);
+        assert!(uploads_to_start(2, [3]).is_empty());
+        assert!(uploads_to_start(3, [4]).is_empty());
+    }
+
+    #[test]
     fn remembers_a_refusal_for_its_pc_and_connection_only() {
         let mut support = UploadSupport::default();
         let pc = Some("pc-2".to_owned());
@@ -482,5 +605,10 @@ mod tests {
         );
         assert!(!support.refused(&Some("pc-3".to_owned()), Some(1)));
         assert!(!support.refused(&None, Some(1)));
+        // A refusal over no connection (an upload that started offline) proves nothing and isn't remembered.
+        let mut offline = UploadSupport::default();
+        offline.refuse(pc.clone(), None);
+        assert!(!offline.refused(&pc, None));
+        assert_eq!(offline, UploadSupport::default());
     }
 }
