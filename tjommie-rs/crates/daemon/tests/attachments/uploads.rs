@@ -648,3 +648,326 @@ async fn answers_every_upload_method_within_the_manifest() {
     assert_eq!(refused.code, ErrorCode::Forbidden);
     server.close().await;
 }
+
+/// Pauses the next commit inside the statement that records its upload, while it holds the database lock: `entered`
+/// says it is paused, and it goes on when `release` is sent or dropped. Like [`hold_a_read_in_progress`], the seam is the
+/// test's own: a temporary trigger on the shared connection calls a function that waits on a channel, once.
+fn pause_the_next_record(db: &Db) -> Held {
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (paused, released) = (
+        std::sync::atomic::AtomicBool::new(false),
+        Mutex::new(released),
+    );
+    let connection = db.lock().unwrap();
+    connection
+        .create_scalar_function(
+            "pause_the_record",
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            move |_| {
+                if !paused.swap(true, Ordering::SeqCst) {
+                    let _ = entered_tx.send(());
+                    let _ = released.lock().unwrap().recv();
+                }
+                Ok(1)
+            },
+        )
+        .unwrap();
+    connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER pause_the_record AFTER INSERT ON main.attachments
+             BEGIN SELECT pause_the_record(); END;",
+        )
+        .unwrap();
+    Held {
+        entered,
+        _release: release,
+    }
+}
+
+/// Gives a racing thread up to a second to get somewhere. Only the code before fix round 1 gets there while the test
+/// holds the database; the fixed code waits for the lock instead. The test goes on either way, and what it asserts
+/// after doesn't depend on how long this took.
+fn up_to_a_second(arrived: impl Fn() -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(1);
+    while !arrived() && std::time::Instant::now() < until {
+        std::thread::yield_now();
+    }
+}
+
+/// I1: a cleanup that runs while a message holds an upload, and gives it back before letting go of the database, keeps
+/// it.
+#[test]
+fn a_cleanup_keeps_an_upload_a_message_gives_back_before_letting_go_of_the_database() {
+    let f = fixture();
+    f.service.set_upload_limits(no_limits());
+    let held = f.upload("held.txt", b"held", &f.context);
+    // A stray partial file, which cleanup deletes: the code before the fix did so before it took the database.
+    let stray = f
+        .uploads_dir()
+        .join(format!("{}.upload.part", daemon::ids::new_id()));
+    fs::write(&stray, b"stray").unwrap();
+    let db = f.db.lock().unwrap();
+    let claim = f
+        .service
+        .claim_uploads_in(&db, std::slice::from_ref(&held.id), Some(&f.context))
+        .unwrap();
+    let service = f.service.clone();
+    let cleanup = std::thread::spawn(move || service.cleanup());
+    up_to_a_second(|| !stray.exists());
+    drop(claim);
+    drop(db);
+    cleanup.join().unwrap().unwrap();
+    assert!(f.stored(&held).exists(), "the waiting upload's file stays");
+    f.send(std::slice::from_ref(&held.id), &f.context).unwrap();
+}
+
+/// I2: a cancel that arrives while the commit of the same upload is publishing it waits for the commit, then removes
+/// the committed upload. It never answers `{}` while the upload lives on.
+#[test]
+fn a_cancel_during_a_commit_removes_the_upload_once_the_commit_is_done() {
+    let f = fixture();
+    f.service.set_upload_limits(no_limits());
+    let bytes = b"committing";
+    let open = f
+        .begin("racing.txt", bytes.len() as u64, &f.context)
+        .unwrap();
+    f.write(&open.upload_id, 0, bytes, &f.context).unwrap();
+    let pause = pause_the_next_record(&f.db);
+    let commit = {
+        let (service, context, id) = (f.service.clone(), f.context.clone(), open.upload_id.clone());
+        std::thread::spawn(move || {
+            let input = AttachmentUploadCommit {
+                upload_id: id,
+                sha256: sha(bytes),
+            };
+            service.upload_commit(&input, Some(&context))
+        })
+    };
+    pause.entered.recv().unwrap();
+    let (cancelled_tx, cancelled) = mpsc::channel();
+    {
+        let (service, context, id) = (f.service.clone(), f.context.clone(), open.upload_id.clone());
+        std::thread::spawn(move || {
+            let input = AttachmentUploadCancel { upload_id: id };
+            let _ = cancelled_tx.send(service.upload_cancel(&input, Some(&context)));
+        });
+    }
+    let early = cancelled.recv_timeout(Duration::from_secs(1)).ok();
+    drop(pause);
+    let info = commit.join().unwrap().unwrap().attachment;
+    let cancel = early.unwrap_or_else(|| cancelled.recv().unwrap());
+    assert!(cancel.is_ok(), "{cancel:?}");
+    assert!(!f.stored(&info).exists());
+    assert_eq!(f.records(), 0);
+    assert_eq!(
+        code(f.claim(std::slice::from_ref(&info.id), &f.context)),
+        ErrorCode::Unavailable
+    );
+}
+
+/// I3: a commit after the upload sat idle past its lease is refused, and the partial file goes.
+#[tokio::test(start_paused = true)]
+async fn refuses_a_commit_after_the_upload_sat_idle() {
+    let f = fixture();
+    f.service.set_upload_limits(no_limits());
+    let open = f.begin("idle.txt", 4, &f.context).unwrap();
+    f.write(&open.upload_id, 0, b"idle", &f.context).unwrap();
+    tokio::time::advance(Duration::from_millis(5 * 60 * 1000 + 1)).await;
+    assert_eq!(
+        code(f.commit(&open.upload_id, &sha(b"idle"), &f.context)),
+        ErrorCode::Expired
+    );
+    assert!(f.parts().is_empty());
+    assert_eq!(f.records(), 0);
+}
+
+/// I4: one owner can't hold the whole quota by declaring big uploads it never sends.
+#[test]
+fn caps_what_one_owner_holds_so_others_can_still_upload() {
+    let f = fixture();
+    f.service.set_upload_limits(UploadLimits {
+        quota_bytes: 1000,
+        owner_bytes: 100,
+        ..no_limits()
+    });
+    f.begin("declared.bin", 60, &f.context).unwrap();
+    assert_eq!(code(f.begin("more.bin", 41, &f.context)), ErrorCode::Busy);
+    let phone = paired(&f, "phone");
+    f.begin("theirs.bin", 100, &phone).unwrap();
+}
+
+/// I4: what a revoked device holds, in flight or committed, is freed by the next begin or sweep, with its quota.
+#[test]
+fn frees_what_a_revoked_device_held_at_the_next_begin_or_sweep() {
+    let f = fixture();
+    let phone = paired(&f, "phone");
+    let committed = f.upload("committed.txt", b"committed", &phone);
+    let open = f.begin("flight.txt", 6, &phone).unwrap();
+    f.write(&open.upload_id, 0, b"fli", &phone).unwrap();
+    f.service.set_upload_limits(UploadLimits {
+        quota_bytes: 15,
+        ..no_limits()
+    });
+    assert_eq!(code(f.begin("mine.txt", 1, &f.context)), ErrorCode::Busy);
+    let Principal::Device { device_id } = &phone.principal else {
+        unreachable!()
+    };
+    // Revoked in the database only: the device's connections stay open, so nothing else ends its uploads.
+    revoke_device(&f.db.lock().unwrap(), device_id).unwrap();
+    f.begin("mine.txt", 15, &f.context).unwrap();
+    assert!(!f.stored(&committed).exists());
+    assert_eq!(f.records(), 0);
+    assert_eq!(f.parts().len(), 1, "only this PC's new upload is left");
+
+    let tablet = paired(&f, "tablet");
+    f.service.set_upload_limits(no_limits());
+    let waiting = f.upload("waiting.txt", b"waiting", &tablet);
+    let Principal::Device { device_id } = &tablet.principal else {
+        unreachable!()
+    };
+    revoke_device(&f.db.lock().unwrap(), device_id).unwrap();
+    f.service.sweep_uploads().unwrap();
+    assert!(!f.stored(&waiting).exists());
+    assert_eq!(f.records(), 0);
+}
+
+/// I4: a device revoked while its commit flushes publishes nothing. The test's own view of `devices` answers "still
+/// paired" to the commit's first check and "revoked" to the second, as if the revocation landed in between.
+#[test]
+fn a_device_revoked_during_its_commit_publishes_nothing() {
+    let f = fixture();
+    f.service.set_upload_limits(no_limits());
+    let phone = paired(&f, "phone");
+    let open = f.begin("late.txt", 4, &phone).unwrap();
+    f.write(&open.upload_id, 0, b"late", &phone).unwrap();
+    {
+        let connection = f.db.lock().unwrap();
+        let checks = AtomicUsize::new(0);
+        connection
+            .create_scalar_function(
+                "paired_until_the_second_check",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| Ok(i64::from(checks.fetch_add(1, Ordering::SeqCst) == 0)),
+            )
+            .unwrap();
+        connection
+            .execute_batch(
+                "CREATE TEMP VIEW devices AS
+                   SELECT * FROM main.devices WHERE paired_until_the_second_check();",
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        code(f.commit(&open.upload_id, &sha(b"late"), &phone)),
+        ErrorCode::Forbidden
+    );
+    assert_eq!(f.records(), 0);
+    assert!(f.parts().is_empty());
+    assert!(
+        fs::read_dir(f.uploads_dir()).unwrap().next().is_none(),
+        "no stored copy either"
+    );
+}
+
+/// I5: a message that finds an upload's stored copy gone drops the upload instead of putting it back to wait, so it no
+/// longer counts against the quota.
+#[test]
+fn a_message_that_finds_an_upload_broken_drops_it() {
+    let f = fixture();
+    f.service.set_upload_limits(UploadLimits {
+        quota_bytes: 10,
+        ..no_limits()
+    });
+    let broken = f.upload("broken.txt", b"broken", &f.context);
+    fs::remove_file(f.stored(&broken)).unwrap();
+    assert_eq!(
+        code(f.claim(std::slice::from_ref(&broken.id), &f.context)),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(f.records(), 0);
+    f.begin("whole-quota.bin", 10, &f.context).unwrap();
+}
+
+/// I6: a sweep that can't delete one upload (its file held open, or its record refused) still deletes the rest, and
+/// keeps trying that one on the next sweep.
+#[tokio::test(start_paused = true)]
+async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = fixture();
+    f.service.set_upload_limits(no_limits());
+    let locked = f.upload("locked.txt", b"locked", &f.context);
+    let refused = f.upload("refused.txt", b"refused", &f.context);
+    let others: Vec<_> = (0..4)
+        .map(|n| f.upload(&format!("{n}.txt"), b"other", &f.context))
+        .collect();
+    tokio::time::advance(Duration::from_secs(30 * 60 + 1)).await;
+    // Windows won't delete a file another handle holds without sharing delete.
+    let holder = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(f.stored(&locked))
+        .unwrap();
+    f.db.lock()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse_the_delete BEFORE DELETE ON main.attachments
+             WHEN OLD.id = '{}' BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+            refused.id
+        ))
+        .unwrap();
+    assert!(f.service.sweep_uploads().is_err());
+    for other in &others {
+        assert!(!f.stored(other).exists());
+    }
+    assert!(f.stored(&locked).exists());
+    assert_eq!(
+        f.records(),
+        2,
+        "the locked and the refused upload are still recorded"
+    );
+    assert_eq!(
+        code(f.claim(std::slice::from_ref(&locked.id), &f.context)),
+        ErrorCode::Expired
+    );
+    drop(holder);
+    f.db.lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER refuse_the_delete;")
+        .unwrap();
+    f.service.sweep_uploads().unwrap();
+    assert!(!f.stored(&locked).exists());
+    assert_eq!(f.records(), 0);
+}
+
+/// Review finding I7 said a long name would break the copy or drop the mark past Windows' 260-character path limit.
+/// Rust's `std::fs` gives long absolute paths the `\\?\` prefix itself, so both work.
+#[test]
+fn copies_and_marks_a_long_named_upload_past_the_260_character_path_limit() {
+    let f = fixture();
+    let home = f
+        .root
+        .join("bots")
+        .join("an-agent-whose-folder-name-is-long-enough-to-matter");
+    let name = format!("{}.txt", "n".repeat(176));
+    assert_eq!(upload_name(&name).as_deref(), Some(name.as_str()));
+    let inbox = home.join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    // An earlier file of the same name makes the copy take the longer `<ms>-<name>` name.
+    fs::write(inbox.join(&name), b"earlier").unwrap();
+    let source = f.root.join("upload.bin");
+    fs::write(&source, b"uploaded").unwrap();
+    let copied = daemon::runner::copy_upload_into_inbox(&home, &source, &name).unwrap();
+    let path = inbox.join(&copied);
+    assert!(path.as_os_str().len() > 260, "{}", path.display());
+    daemon::runner::mark_from_internet(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"uploaded");
+    let mut zone = path.into_os_string();
+    zone.push(":Zone.Identifier");
+    assert_eq!(
+        fs::read_to_string(zone).unwrap(),
+        "[ZoneTransfer]\r\nZoneId=3\r\n"
+    );
+}

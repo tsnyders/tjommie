@@ -207,8 +207,10 @@ pub fn upload_name(name: &str) -> Option<String> {
 /// What uploads may hold on disk. [`UploadLimits::default`] is the daemon's; tests lower them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadLimits {
-    /// Upload bytes in flight and committed but not yet sent, across every device.
+    /// Upload bytes in flight (as declared) and committed but not yet sent, across every device.
     pub quota_bytes: u64,
+    /// The same, for one owner, so no device can hold the whole quota.
+    pub owner_bytes: u64,
     /// One message's uploads, together.
     pub message_bytes: u64,
     /// Free space the volume must keep after an upload's bytes.
@@ -219,6 +221,7 @@ impl Default for UploadLimits {
     fn default() -> Self {
         UploadLimits {
             quota_bytes: GIB,
+            owner_bytes: 2 * MAX_UPLOAD_MESSAGE_BYTES,
             message_bytes: MAX_UPLOAD_MESSAGE_BYTES,
             free_space_headroom: GIB,
         }
@@ -351,12 +354,15 @@ struct UploadState {
     sample: Vec<u8>,
     expires: Instant,
     closed: bool,
-    /// A commit is publishing the file: nothing may delete it meanwhile.
-    committing: bool,
 }
 
-/// An upload in flight. Lock order: the database, then the uploads map, then an upload's state; the pending map is
-/// taken alone or under the database. Nothing takes the database while holding an upload's state.
+/// An upload in flight.
+///
+/// The database lock owns every change to which uploads exist (the uploads map), which committed uploads wait (the
+/// pending map) and their records: begin, the publishing half of a commit, cancel, a message's claim, cleanup and the
+/// sweep all hold it, so none of them interleave. A write takes it only to authorize; then it holds just the upload's
+/// state. Lock order: the database, then the uploads map, then the pending map, then an upload's state. Nothing takes
+/// the database while holding an upload's state.
 struct Upload {
     id: String,
     connection_id: String,
@@ -376,25 +382,24 @@ impl Upload {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Closed, idle too long, or its connection ended; never while a commit is publishing it.
+    /// Closed, idle too long, or its connection ended.
     fn finished(&self, now: Instant) -> bool {
         let state = self.state();
-        !state.committing && (state.closed || self.signal.is_cancelled() || now >= state.expires)
+        state.closed || self.signal.is_cancelled() || now >= state.expires
     }
 
-    /// Ends the upload and deletes its partial file, unless a commit got there first.
+    /// Closes the upload and deletes its partial file. A file that can't go now is a stray part, which the next sweep
+    /// or start deletes.
     fn discard(&self) {
-        {
-            let mut state = self.state();
-            if state.committing {
-                return;
-            }
-            state.closed = true;
-            state.file = None;
-        }
+        Self::close(&mut self.state());
         self.done.cancel();
-        // A file that can't go now is a stray part: the next sweep or start deletes it.
         let _ = remove_if_present(&self.part);
+    }
+
+    /// Closes the upload under its state's lock, so no write slips in after a failure.
+    fn close(state: &mut UploadState) {
+        state.closed = true;
+        state.file = None;
     }
 }
 
@@ -1280,6 +1285,12 @@ impl Attachments {
         Ok(())
     }
 
+    /// Ends an upload: closes it, deletes its partial file and forgets it. Under the database lock.
+    fn end(&self, upload: &Upload) {
+        upload.discard();
+        self.uploads().remove(&upload.id);
+    }
+
     /// Ends uploads that are closed, idle or cut off, deleting their partial files.
     fn end_finished(uploads: &mut HashMap<String, Arc<Upload>>, now: Instant) {
         uploads.retain(|_, upload| {
@@ -1291,8 +1302,8 @@ impl Attachments {
         });
     }
 
-    /// Deletes ended uploads and any `<id>.upload.part` no live upload owns. The uploads lock is held throughout, so a
-    /// part being created by `upload_begin` is never mistaken for a stray one.
+    /// Deletes ended uploads and any `<id>.upload.part` no live upload owns. Under the database lock, so no begin is
+    /// making a partial file meanwhile.
     fn remove_stray_uploads(&self, now: Instant) {
         let mut uploads = self.uploads();
         Self::end_finished(&mut uploads, now);
@@ -1310,10 +1321,9 @@ impl Attachments {
         }
     }
 
-    /// Deletes an upload's stored copy and record, unless a message links it by now. A file that can't go keeps its
-    /// record, so a later cleanup retries.
-    fn remove_unlinked(&self, given: Option<&Connection>, id: &str) -> Result<(), RpcError> {
-        let db = self.handle(given);
+    /// Deletes an upload's stored copy and record, under the caller's database lock. `true` once it is gone, or a
+    /// message links it; `false` while its file can't be deleted (Windows keeps a file another process has open).
+    fn remove_unlinked(&self, db: &Connection, id: &str) -> Result<bool, RpcError> {
         let linked: Option<i64> = db
             .query_row(
                 "SELECT 1 FROM message_attachments WHERE attachment_id=?",
@@ -1322,21 +1332,96 @@ impl Attachments {
             )
             .optional()
             .map_err(database)?;
-        if linked.is_some() || remove_if_present(&self.root.join(format!("{id}.bin"))).is_err() {
-            return Ok(());
+        if linked.is_some() {
+            return Ok(true);
+        }
+        if remove_if_present(&self.root.join(format!("{id}.bin"))).is_err() {
+            return Ok(false);
         }
         db.execute(
             "DELETE FROM attachments WHERE id=? AND NOT EXISTS(SELECT 1 FROM message_attachments m WHERE m.attachment_id=attachments.id)",
             [id],
         )
-        .map(drop)
-        .map_err(database)
+        .map_err(database)?;
+        Ok(true)
     }
 
-    /// The caller's own upload. A connection that is no longer authorized (closed, or its device revoked) loses the
-    /// upload it names at once, partial file and all.
-    fn upload_for(
+    /// Deletes waiting uploads, under the caller's database lock, and stops them waiting. One that can't go yet keeps
+    /// waiting but expired, so no message can take it and the next sweep tries again. Every id is tried; the first
+    /// error comes back after.
+    fn remove_waiting(&self, db: &Connection, ids: &[String]) -> Result<(), RpcError> {
+        let mut failure = None;
+        for id in ids {
+            let removed = self.remove_unlinked(db, id);
+            let mut pending = self.pending();
+            if matches!(removed, Ok(true)) {
+                pending.remove(id);
+            } else if let Some(held) = pending.get_mut(id) {
+                held.expires = held.expires.min(Instant::now());
+            }
+            if let Err(error) = removed {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Ends the uploads of devices revoked since, and deletes what they committed, under the caller's database lock.
+    /// Revoking closes a device's connections, which ends its uploads in flight at once; this frees the rest, and the
+    /// device's share of the quota.
+    fn purge_revoked(&self, db: &Connection) -> Result<(), RpcError> {
+        let owners: HashSet<String> = {
+            let uploads = self.uploads();
+            let pending = self.pending();
+            uploads
+                .values()
+                .map(|upload| upload.owner.clone())
+                .chain(pending.values().map(|held| held.owner.clone()))
+                .collect()
+        };
+        let mut revoked = HashSet::new();
+        for owner in owners {
+            let Some(device) = owner.strip_prefix("device:") else {
+                continue;
+            };
+            let paired: Option<i64> = db
+                .query_row(
+                    "SELECT 1 FROM devices WHERE id=? AND revoked_at IS NULL",
+                    [device],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(database)?;
+            if paired.is_none() {
+                revoked.insert(owner);
+            }
+        }
+        if revoked.is_empty() {
+            return Ok(());
+        }
+        let ended: Vec<Arc<Upload>> = self
+            .uploads()
+            .values()
+            .filter(|upload| revoked.contains(&upload.owner))
+            .cloned()
+            .collect();
+        for upload in ended {
+            self.end(&upload);
+        }
+        let dropped: Vec<String> = self
+            .pending()
+            .iter()
+            .filter(|(_, held)| revoked.contains(&held.owner))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.remove_waiting(db, &dropped)
+    }
+
+    /// The caller's own upload, authorized under the caller's database lock. A connection that is no longer authorized
+    /// (closed, or its device revoked) loses the upload it names at once, partial file and all.
+    fn upload_in(
         &self,
+        db: &Connection,
         upload_id: &str,
         context: Option<&RequestContext>,
     ) -> Result<Arc<Upload>, RpcError> {
@@ -1344,14 +1429,13 @@ impl Attachments {
         let theirs = |upload: &Upload, context: &RequestContext| {
             upload.connection_id == context.connection_id && upload.owner == owner_of(context)
         };
-        let context = match self.authorize(context) {
+        let context = match self.authorize_with(Some(db), context) {
             Ok(context) => context,
             Err(refused) => {
                 if let (Some(upload), Some(context)) = (&upload, context)
                     && theirs(upload, context)
                 {
-                    upload.discard();
-                    self.uploads().remove(upload_id);
+                    self.end(upload);
                 }
                 return Err(refused);
             }
@@ -1372,7 +1456,8 @@ impl Attachments {
         input: &AttachmentUploadBegin,
         context: Option<&RequestContext>,
     ) -> Result<AttachmentUploadOpen, RpcError> {
-        let context = self.authorize(context)?;
+        let db = self.db();
+        let context = self.authorize_with(Some(&db), context)?;
         self.check_root()?;
         let name = upload_name(&input.name).ok_or_else(|| {
             error(
@@ -1386,34 +1471,37 @@ impl Attachments {
                 "The file exceeds the 200 MB sharing limit.",
             ));
         }
+        self.purge_revoked(&db)?;
         let limits = self.limits();
         let owner = owner_of(&context);
         let mut uploads = self.uploads();
         Self::end_finished(&mut uploads, Instant::now());
-        let (waiting, waiting_bytes) = {
-            let pending = self.pending();
-            let waiting = pending.values().filter(|held| held.owner == owner).count();
-            (waiting, pending.values().map(|held| held.size).sum::<u64>())
-        };
-        let mine = uploads
-            .values()
-            .filter(|upload| upload.owner == owner)
-            .count();
-        if uploads.len() >= MAX_UPLOADS
-            || mine >= UPLOADS_PER_OWNER
-            || mine + waiting >= HELD_PER_OWNER
-        {
+        // What this owner and everyone hold: uploads in flight as declared, and committed ones not yet sent.
+        let (mut mine, mut owner_bytes, mut all_bytes) = (0, 0u64, 0u64);
+        for upload in uploads.values() {
+            all_bytes += upload.byte_length;
+            if upload.owner == owner {
+                mine += 1;
+                owner_bytes += upload.byte_length;
+            }
+        }
+        let mut held = mine;
+        for waiting in self.pending().values() {
+            all_bytes += waiting.size;
+            if waiting.owner == owner {
+                held += 1;
+                owner_bytes += waiting.size;
+            }
+        }
+        if uploads.len() >= MAX_UPLOADS || mine >= UPLOADS_PER_OWNER || held >= HELD_PER_OWNER {
             return Err(error(
                 ErrorCode::Busy,
                 "Too many files are uploading or waiting to be sent. Send or remove some and try again.",
             ));
         }
-        let reserved = uploads
-            .values()
-            .map(|upload| upload.byte_length)
-            .sum::<u64>()
-            + waiting_bytes;
-        if reserved.saturating_add(input.byte_length) > limits.quota_bytes {
+        if owner_bytes.saturating_add(input.byte_length) > limits.owner_bytes
+            || all_bytes.saturating_add(input.byte_length) > limits.quota_bytes
+        {
             return Err(error(
                 ErrorCode::Busy,
                 "Too many uploaded files are waiting to be sent. Send or remove some and try again.",
@@ -1449,11 +1537,11 @@ impl Attachments {
                 sample: Vec::new(),
                 expires: Instant::now() + UPLOAD_IDLE,
                 closed: false,
-                committing: false,
             }),
         });
         uploads.insert(id.clone(), upload.clone());
         drop(uploads);
+        drop(db);
         // A closed connection deletes the partial file now, not at the next sweep.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -1471,13 +1559,21 @@ impl Attachments {
         })
     }
 
+    /// Ends `upload` after a refusal its state's lock already closed it for. Takes the database lock, so call it only
+    /// after letting go of the state.
+    fn end_refused(&self, upload: &Upload, refused: RpcError) -> RpcError {
+        let _db = self.db();
+        self.end(upload);
+        refused
+    }
+
     /// `attachments.uploadWrite`: the next bytes, exactly at the end of what arrived, at most `chunkBytes`.
     pub fn upload_write(
         &self,
         input: &AttachmentUploadWrite,
         context: Option<&RequestContext>,
     ) -> Result<AttachmentUploadAck, RpcError> {
-        let upload = self.upload_for(&input.upload_id, context)?;
+        let upload = self.upload_in(&self.db(), &input.upload_id, context)?;
         let bytes = STANDARD
             .decode(&input.bytes)
             .map_err(|_| error(ErrorCode::BadParams, "The upload's bytes are not base64."))?;
@@ -1489,17 +1585,16 @@ impl Attachments {
         }
         let headroom = self.limits().free_space_headroom;
         let mut state = upload.state();
-        if state.closed || state.committing {
+        if state.closed {
             return Err(error(ErrorCode::Forbidden, "This upload was closed."));
         }
         let now = Instant::now();
         if now >= state.expires {
+            Upload::close(&mut state);
             drop(state);
-            upload.discard();
-            self.uploads().remove(&upload.id);
-            return Err(error(
-                ErrorCode::Expired,
-                "This upload expired. Start it again.",
+            return Err(self.end_refused(
+                &upload,
+                error(ErrorCode::Expired, "This upload expired. Start it again."),
             ));
         }
         if input.offset != state.received {
@@ -1526,12 +1621,14 @@ impl Attachments {
             .as_mut()
             .is_some_and(|file| file.write_all(&bytes).is_ok());
         if !written {
+            Upload::close(&mut state);
             drop(state);
-            upload.discard();
-            self.uploads().remove(&upload.id);
-            return Err(error(
-                ErrorCode::Unavailable,
-                "The upload could not be saved. Start it again.",
+            return Err(self.end_refused(
+                &upload,
+                error(
+                    ErrorCode::Unavailable,
+                    "The upload could not be saved. Start it again.",
+                ),
             ));
         }
         let room = SAMPLE_BYTES.saturating_sub(state.sample.len());
@@ -1547,84 +1644,90 @@ impl Attachments {
         })
     }
 
-    /// `attachments.uploadCommit`: every byte arrived and matches the digest. The file becomes `<id>.bin` with its
-    /// record, unlinked, and waits for its message.
+    /// `attachments.uploadCommit`: every byte arrived, in time, and matches the digest. The flush runs first, outside
+    /// the database lock; then, under it, the file becomes `<id>.bin` with its record, unlinked, and waits for its
+    /// message.
     pub fn upload_commit(
         &self,
         input: &AttachmentUploadCommit,
         context: Option<&RequestContext>,
     ) -> Result<AttachmentUploadCommitted, RpcError> {
-        let upload = self.upload_for(&input.upload_id, context)?;
-        let (file, sha256, sample) = {
+        let upload = self.upload_in(&self.db(), &input.upload_id, context)?;
+        let sha256 = {
             let mut state = upload.state();
-            if state.closed || state.committing {
+            if state.closed {
                 return Err(error(ErrorCode::Forbidden, "This upload was closed."));
             }
-            if state.received != upload.byte_length {
+            let expired = Instant::now() >= state.expires;
+            if !expired && state.received != upload.byte_length {
                 return Err(error(ErrorCode::BadParams, "The upload is incomplete."));
             }
             let sha256 = format!("{:x}", state.hash.clone().finalize());
-            if sha256 != input.sha256 || upload.sha256.as_ref().is_some_and(|said| *said != sha256)
+            let refused = if expired {
+                Some(error(
+                    ErrorCode::Expired,
+                    "This upload expired. Start it again.",
+                ))
+            } else if sha256 != input.sha256
+                || upload.sha256.as_ref().is_some_and(|said| *said != sha256)
             {
-                drop(state);
-                upload.discard();
-                self.uploads().remove(&upload.id);
-                return Err(error(
+                Some(error(
                     ErrorCode::Corrupt,
                     "The uploaded file failed its content check. Upload it again.",
-                ));
+                ))
+            } else if !state
+                .file
+                .as_ref()
+                .is_some_and(|file| file.sync_all().is_ok())
+            {
+                Some(error(
+                    ErrorCode::Unavailable,
+                    "The uploaded file could not be saved.",
+                ))
+            } else {
+                None
+            };
+            if let Some(refused) = refused {
+                Upload::close(&mut state);
+                drop(state);
+                return Err(self.end_refused(&upload, refused));
             }
-            state.committing = true;
-            (state.file.take(), sha256, std::mem::take(&mut state.sample))
+            sha256
         };
-        // Waiting before its record exists, so no cleanup takes the new record for an orphan.
-        self.pending().insert(
-            upload.id.clone(),
-            Pending {
-                owner: upload.owner.clone(),
-                size: upload.byte_length,
-                expires: Instant::now() + UPLOAD_CLAIM,
-            },
-        );
-        let published = self.publish_upload(&upload, file, sha256, &sample);
-        self.uploads().remove(&upload.id);
-        match published {
-            Ok(info) => {
-                {
-                    let mut state = upload.state();
-                    state.committing = false;
-                    state.closed = true;
-                }
-                upload.done.cancel();
-                Ok(AttachmentUploadCommitted { attachment: info })
-            }
-            Err(failure) => {
-                self.pending().remove(&upload.id);
-                upload.state().committing = false;
-                upload.discard();
-                Err(failure)
-            }
+        let db = self.db();
+        let published = self.publish_upload(&db, &upload, sha256, context);
+        if published.is_err() {
+            self.end(&upload);
         }
+        published.map(|attachment| AttachmentUploadCommitted { attachment })
     }
 
-    /// Flushes the partial file, renames it to `<id>.bin` and records it. On failure nothing is left behind but the
-    /// partial file, which the caller discards.
+    /// Under the database lock: checks the caller again (a device revoked during the flush loses the upload), renames
+    /// the partial file to `<id>.bin`, records it and makes it wait for its message. On failure the caller ends the
+    /// upload; no stored copy or record is left.
     fn publish_upload(
         &self,
+        db: &Connection,
         upload: &Upload,
-        file: Option<File>,
         sha256: String,
-        sample: &[u8],
+        context: Option<&RequestContext>,
     ) -> Result<AttachmentInfo, RpcError> {
+        self.authorize_with(Some(db), context)?;
+        let sample = {
+            let mut state = upload.state();
+            if state.closed {
+                return Err(error(ErrorCode::Forbidden, "This upload was closed."));
+            }
+            // No more writes, and the handle closes before the rename.
+            Upload::close(&mut state);
+            std::mem::take(&mut state.sample)
+        };
         let failed = || {
             error(
                 ErrorCode::Unavailable,
                 "The uploaded file could not be saved.",
             )
         };
-        let file = file.ok_or_else(failed)?;
-        file.sync_all().map_err(|_| failed())?;
-        drop(file);
         if !fs::metadata(&upload.part).is_ok_and(|metadata| metadata.len() == upload.byte_length) {
             return Err(error(ErrorCode::Corrupt, "The uploaded file changed."));
         }
@@ -1633,7 +1736,7 @@ impl Attachments {
             host_id: self.host_id.clone(),
             name: upload.name.clone(),
             size: upload.byte_length,
-            content_type: attachment_content_type(&upload.name, sample).to_owned(),
+            content_type: attachment_content_type(&upload.name, &sample).to_owned(),
             sha256,
         };
         let shown = serde_json::to_value(&info).expect("attachment info serializes");
@@ -1647,7 +1750,7 @@ impl Attachments {
         let storage = format!("{}.bin", upload.id);
         let destination = self.root.join(&storage);
         fs::rename(&upload.part, &destination).map_err(|_| failed())?;
-        let recorded = self.db().execute(
+        let recorded = db.execute(
             "INSERT INTO attachments(id,host_id,storage_name,original_name,byte_length,content_type,sha256,created_at) VALUES(?,?,?,?,?,?,?,?)",
             params![info.id, info.host_id, storage, info.name, info.size as i64, info.content_type, info.sha256, now_iso()],
         );
@@ -1655,47 +1758,89 @@ impl Attachments {
             let _ = remove_if_present(&destination);
             return Err(failed());
         }
+        self.pending().insert(
+            info.id.clone(),
+            Pending {
+                owner: upload.owner.clone(),
+                size: info.size,
+                expires: Instant::now() + UPLOAD_CLAIM,
+            },
+        );
+        upload.done.cancel();
+        self.uploads().remove(&upload.id);
         Ok(info)
     }
 
     /// `attachments.uploadCancel`: ends an upload in flight, or deletes a committed one no message has taken yet.
-    /// Cancelling what is already gone is fine.
+    /// Cancelling what is already gone is fine. Under the database lock, so a cancel and a commit of the same upload
+    /// happen one after the other: a cancel that answers `{}` has always removed the file.
     pub fn upload_cancel(
         &self,
         input: &AttachmentUploadCancel,
         context: Option<&RequestContext>,
     ) -> Result<(), RpcError> {
-        if self.uploads().contains_key(&input.upload_id) {
-            let upload = self.upload_for(&input.upload_id, context)?;
-            upload.discard();
-            self.uploads().remove(&upload.id);
+        let db = self.db();
+        let id = &input.upload_id;
+        let in_flight = self.uploads().contains_key(id);
+        if in_flight {
+            let upload = self.upload_in(&db, id, context)?;
+            self.end(&upload);
             return Ok(());
         }
-        let context = self.authorize(context)?;
+        let context = self.authorize_with(Some(&db), context)?;
         let owner = owner_of(&context);
-        let removed = {
-            let mut pending = self.pending();
-            match pending.get(&input.upload_id) {
-                Some(held) if held.owner != owner => {
-                    return Err(error(
-                        ErrorCode::Forbidden,
-                        "This upload is not authorized.",
-                    ));
-                }
-                Some(_) => pending.remove(&input.upload_id),
-                None => None,
-            }
-        };
-        if removed.is_some() {
-            self.remove_unlinked(None, &input.upload_id)?;
+        let waiting = self.pending().get(id).map(|held| held.owner == owner);
+        match waiting {
+            Some(false) => Err(error(
+                ErrorCode::Forbidden,
+                "This upload is not authorized.",
+            )),
+            Some(true) => self.remove_waiting(&db, std::slice::from_ref(id)),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// The stored copy of a committed upload, if it is still whole and no message links it.
+    fn stored_upload(&self, db: &Connection, id: &str) -> Result<Option<ClaimedUpload>, RpcError> {
+        let linked: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM message_attachments WHERE attachment_id=?",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database)?;
+        let row = db
+            .query_row(
+                "SELECT * FROM attachments WHERE id=? AND host_id=?",
+                [id, &self.host_id],
+                read_row,
+            )
+            .optional()
+            .map_err(database)?;
+        let (None, Some(row)) = (linked, row) else {
+            return Ok(None);
+        };
+        if !storage_name_ok(&row.id, &row.storage_name) {
+            return Ok(None);
+        }
+        let Some(path) = Self::safe_file(&self.root, &self.root.join(&row.storage_name)) else {
+            return Ok(None);
+        };
+        let intact = u64::try_from(row.byte_length)
+            .is_ok_and(|size| fs::metadata(&path).is_ok_and(|stored| stored.len() == size));
+        Ok(intact.then_some(ClaimedUpload {
+            id: row.id,
+            name: row.original_name,
+            path,
+        }))
     }
 
     /// Takes committed uploads for one message, under the caller's database lock: each must be this principal's,
-    /// unexpired, not yet taken or linked, and stored intact, with no id twice and their sizes within one message's
-    /// limit. The caller copies [`UploadClaim::files`] into the bot's inbox, links them to the message, then calls
-    /// [`UploadClaim::finish`].
+    /// unexpired, not yet taken or linked, and stored whole, with no id twice and their sizes within one message's
+    /// limit. Every id is checked before any is taken. One that can never be sent (its copy is gone or damaged) stops
+    /// waiting and is deleted. The caller copies [`UploadClaim::files`] into the bot's inbox, links them to the message,
+    /// then calls [`UploadClaim::finish`]; dropping the claim first, still under the lock, puts them back.
     pub fn claim_uploads_in<'a>(
         &'a self,
         db: &Connection,
@@ -1723,14 +1868,9 @@ impl Attachments {
         };
         let owner = owner_of(&context);
         let now = Instant::now();
-        let mut claim = UploadClaim {
-            store: self,
-            taken: Vec::new(),
-            files: Vec::new(),
-        };
+        let mut total = 0u64;
         {
-            let mut pending = self.pending();
-            let mut total = 0u64;
+            let pending = self.pending();
             for id in ids {
                 let held = pending.get(id).ok_or_else(gone)?;
                 if held.owner != owner {
@@ -1747,74 +1887,54 @@ impl Attachments {
                 }
                 total += held.size;
             }
-            if total > self.limits().message_bytes {
-                return Err(error(
-                    ErrorCode::BadParams,
-                    "The files in one message must total at most 200 MB.",
-                ));
-            }
-            for id in ids {
-                if let Some(held) = pending.remove(id) {
-                    claim.taken.push((id.clone(), held));
-                }
-            }
         }
+        if total > self.limits().message_bytes {
+            return Err(error(
+                ErrorCode::BadParams,
+                "The files in one message must total at most 200 MB.",
+            ));
+        }
+        self.check_root()?;
+        let (mut files, mut broken) = (Vec::new(), Vec::new());
         for id in ids {
-            let linked: Option<i64> = db
-                .query_row(
-                    "SELECT 1 FROM message_attachments WHERE attachment_id=?",
-                    [id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(database)?;
-            let row = db
-                .query_row(
-                    "SELECT * FROM attachments WHERE id=? AND host_id=?",
-                    [id, &self.host_id],
-                    read_row,
-                )
-                .optional()
-                .map_err(database)?;
-            let (None, Some(row)) = (linked, row) else {
-                return Err(gone());
-            };
-            let path = self.path(&row)?;
-            let intact = u64::try_from(row.byte_length)
-                .is_ok_and(|size| fs::metadata(&path).is_ok_and(|stored| stored.len() == size));
-            if !intact {
-                return Err(error(ErrorCode::Corrupt, "An uploaded file changed."));
+            match self.stored_upload(db, id)? {
+                Some(file) => files.push(file),
+                None => broken.push(id.clone()),
             }
-            claim.files.push(ClaimedUpload {
-                id: row.id,
-                name: row.original_name,
-                path,
-            });
         }
-        Ok(claim)
+        if !broken.is_empty() {
+            let _ = self.remove_waiting(db, &broken);
+            return Err(gone());
+        }
+        let taken = {
+            let mut pending = self.pending();
+            ids.iter()
+                .filter_map(|id| pending.remove(id).map(|held| (id.clone(), held)))
+                .collect()
+        };
+        Ok(UploadClaim {
+            store: self,
+            taken,
+            files,
+        })
     }
 
-    /// Ends idle or cut-off uploads, deletes stray partial files, and deletes committed uploads no message took in
-    /// time. The daemon runs it every minute ([`Attachments::sweep_periodically`]).
+    /// Ends idle or cut-off uploads, deletes stray partial files, frees what revoked devices held, and deletes committed
+    /// uploads no message took in time. A file that can't be deleted yet is tried again on the next run. The daemon
+    /// runs it every minute ([`Attachments::sweep_periodically`]).
     pub fn sweep_uploads(&self) -> Result<(), RpcError> {
+        let db = self.db();
         let now = Instant::now();
         self.remove_stray_uploads(now);
-        let expired: Vec<String> = {
-            let mut pending = self.pending();
-            let expired: Vec<String> = pending
-                .iter()
-                .filter(|(_, held)| now >= held.expires)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in &expired {
-                pending.remove(id);
-            }
-            expired
-        };
-        for id in expired {
-            self.remove_unlinked(None, &id)?;
-        }
-        Ok(())
+        let revoked = self.purge_revoked(&db);
+        let expired: Vec<String> = self
+            .pending()
+            .iter()
+            .filter(|(_, held)| now >= held.expires)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let removed = self.remove_waiting(&db, &expired);
+        revoked.and(removed)
     }
 
     /// Runs [`Attachments::sweep_uploads`] every minute until the store closes. Needs a Tokio runtime.
@@ -1863,11 +1983,13 @@ impl Attachments {
             });
             leases.values().map(|lease| lease.info.id.clone()).collect()
         };
-        // Committed uploads are unlinked until their message claims them.
-        let waiting: HashSet<String> = self.pending().keys().cloned().collect();
+        // One database lock for the rest. Committed uploads are unlinked until their message claims them, and under the
+        // lock the waiting ones are exactly those recorded: a commit records and makes wait in one step, and a claim
+        // gives back what it took before it lets go.
+        let db = self.handle(given);
         self.remove_stray_uploads(now);
+        let waiting: HashSet<String> = self.pending().keys().cloned().collect();
         let orphans: Vec<Row> = {
-            let db = self.handle(given);
             let mut statement = db
                 .prepare("SELECT a.* FROM attachments a WHERE NOT EXISTS(SELECT 1 FROM message_attachments m WHERE m.attachment_id=a.id)")
                 .map_err(database)?;
@@ -1888,12 +2010,10 @@ impl Attachments {
                 Err(failure) if failure.kind() != io::ErrorKind::NotFound => continue,
                 _ => {}
             }
-            self.handle(given)
-                .execute("DELETE FROM attachments WHERE id=?", [&row.id])
+            db.execute("DELETE FROM attachments WHERE id=?", [&row.id])
                 .map_err(database)?;
         }
         let known: Vec<String> = {
-            let db = self.handle(given);
             let mut statement = db
                 .prepare("SELECT storage_name FROM attachments")
                 .map_err(database)?;
