@@ -1441,7 +1441,7 @@ impl Team {
 }
 
 /// Removes inbox copies made for a delivery that failed.
-fn remove_inbox_copies(home_folder: &str, names: &[String]) {
+pub(crate) fn remove_inbox_copies(home_folder: &str, names: &[String]) {
     for name in names {
         let _ = fs::remove_file(Path::new(home_folder).join("inbox").join(name));
     }
@@ -1457,9 +1457,17 @@ pub fn register(
     let exchange = context.clone();
     handlers
         .on::<method::RoomPost, _>(move |params, _| {
-            let post = with_host(&*access, |host| {
-                team.post_to_room(host, &params.room_id, &params.text)
-            });
+            // A room post reaches several bots' inboxes; uploads go to one bot, through `chat.send`, for now.
+            let post = if params.attachment_ids.is_empty() {
+                with_host(&*access, |host| {
+                    team.post_to_room(host, &params.room_id, &params.text)
+                })
+            } else {
+                Err(RpcError::new(
+                    ErrorCode::BadParams,
+                    "Uploaded files can be sent to one agent in its chat, not to a room yet.",
+                ))
+            };
             async move { post }
         })
         .on::<method::ExchangesGet, _>(move |Id { id }, _| {

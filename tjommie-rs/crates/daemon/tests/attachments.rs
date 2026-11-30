@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+#[path = "attachments/uploads.rs"]
+mod uploads;
+
 const CHUNK: usize = ATTACHMENT_CHUNK_BYTES as usize;
 
 struct Fixture {

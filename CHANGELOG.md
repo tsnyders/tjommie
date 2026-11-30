@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Your PC can now receive files sent to an agent's chat from your paired devices, up to 8 files and 200 MB per message. Each file lands in the agent's inbox folder without replacing a file already there, and files that are never sent are removed after half an hour.
+
 ## 0.6.0 — 2026-11-26
 
 - Tjommie is now a native Windows app, written in Rust, and a much smaller download. Your agents, chats, settings and logins carry over.
