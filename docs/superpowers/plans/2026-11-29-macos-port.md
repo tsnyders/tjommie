@@ -1,7 +1,7 @@
 # macOS Port Implementation Plan: Tjommie Rust Desktop App & Daemon
 
-- **Status:** Approved by the owner, 2026-11-29 (all decisions finalized and milestones re-ordered to Mac remote client first, 2026-11-30).
-- **Scope:** Port Tjommie's Rust workspace in `tjommie-rs/` (`protocol`, `transport`, `client`, `credman`, `daemon`, `desktop-host`, `desktop`, version `0.6.0`, Rust edition `2024`, toolchain `1.97.1` pinned in `tjommie-rs/rust-toolchain.toml`) to **macOS 15 (Sequoia) and later** (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion` `15.0`), starting with the **Mac app as the everyday remote client for the Windows PC's bots**, followed by native Mac polish + Notch, then Mac-local bots + signed public releases, and finally Mac worker isolation. Also ships the cross-platform **Kiln** (Glass) theme for macOS and Windows 11.
+- **Status:** Approved by the owner, 2026-11-29 (re-ordered to Mac remote client first and updated with M1 implementation decisions, 2026-11-30).
+- **Scope:** Port Tjommie's Rust workspace in `tjommie-rs/` (`protocol`, `transport`, `client`, `credman`, `daemon`, `desktop-host`, `desktop`, Rust edition `2024`, toolchain **`1.98.1`** pinned in `tjommie-rs/rust-toolchain.toml` — bumped from `1.97.1` on `mac/m1` because GPUI's macOS half requires 1.98) to **macOS 15 (Sequoia) and later** (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion` `15.0`), starting with the **Mac app as the everyday remote client for the Windows PC's bots** (shipping publicly in **`0.7.0`** as an ad-hoc signed `.dmg`), followed by native Mac polish + macOS-only **Kiln** (Glass) theme + Notch, then Mac-local bots + Mac auto-updater, and finally Mac worker isolation.
 - **Out of scope:** The Android companion app (`packages/mobile`) and iOS companion app, except verifying in Milestone M3 that the existing Android companion pairs with and connects to a macOS Tjommie host over LAN and relay without protocol changes.
 - **Workspace rules (`AGENTS.md`):** No `any` in TypeScript; every user-visible change adds a plain-English entry under `## Unreleased` in `CHANGELOG.md` in the same PR; release and distributable builds run on GitHub Actions only (never packaged locally for release); run `cargo` from inside `tjommie-rs/` so `rust-toolchain.toml` applies.
 
@@ -9,15 +9,14 @@
 
 ## 1. Executive Summary
 
-Tjommie's core protocol and networking crates (`protocol`, `transport`, `client`) are already 100% platform-independent, the GPUI UI layer (`gpui-pre =0.3.12` + `gpui-kit` rev `39ab849a93b5f15507b969164d49891db8d5b470`) is macOS-first via Metal/AppKit, and **`desktop` does not depend on `daemon` at all** (only `desktop-host` and `client` list `daemon` in `[dev-dependencies]`). Meanwhile, `desktop/src/ui/browser/remote.rs` already renders streamed remote bot browsers with zero Windows APIs, and `desktop-host/src/remote_hosts.rs` already implements LAN+relay Noise pairing and resuming.
+Tjommie's core protocol and networking crates (`protocol`, `transport`, `client`) are already 100% platform-independent, the GPUI UI layer (`gpui-pre =0.3.12` + `gpui-kit` rev `39ab849a93b5f15507b969164d49891db8d5b470`, requiring Rust `1.98.1` on macOS) is macOS-first via Metal/AppKit, and **`desktop` does not depend on `daemon` at all** (only `desktop-host` and `client` list `daemon` in `[dev-dependencies]`). Meanwhile, `desktop/src/ui/browser/remote.rs` already renders streamed remote bot browsers with zero Windows APIs, and `desktop-host/src/remote_hosts.rs` already implements LAN+relay Noise pairing and resuming.
 
-Because the owner's MacBook is their everyday device and the Windows PC already hosts their bots, browser engine, worker isolation, and setup, nothing is dropped — the work is **re-ordered into four milestones plus one independent cross-platform theme track**:
+Because the owner's MacBook is their everyday device and the Windows PC already hosts their bots, browser engine, worker isolation, and setup, nothing is dropped — the work proceeds across **four macOS milestones** (with Windows `0.6.1` already shipped 2026-11-30 for remote file uploads, and Kiln + every new theme scoped to **macOS-only**):
 
-1. **Track K — Kiln (Glass) Theme (`TK.0`–`TK.5`, Cross-platform; *can start immediately on Windows 11 in parallel with M1*):** Aegis remains the default theme, and **Kiln** (`design/macos/glass/direction-2.html`, final tokens in `design/macos/glass/kiln-tokens.json`) ships as a second switchable theme in Settings → Appearance on macOS and Windows 11 using today's GPUI (`Blurred` on macOS, `MicaAltBackdrop` on Windows 11, `Opaque` on Windows 10 and whenever OS transparency is reduced — translucent fills over a single whole-window backdrop, no in-window blur). Track K (and small Windows agent parity task `T2.W1`) have zero macOS dependencies and can land on Windows 11 first; macOS inherits Kiln automatically in M2.
-2. **Milestone M1 — Mac Remote Client (`M1.0`–`M1.9`, `M1.U1`–`M1.U4`, First Mac Deliverable):** The owner downloads an ad-hoc signed `Tjommie.app` artifact built on GitHub Actions, opens it once via *System Settings → Privacy & Security → Open Anyway*, pairs the Mac with the Windows PC via a new Mac-side **"Pair with your PC"** flow (wired to the existing `remote_hosts::Hosts::pair` backend), and immediately uses the Mac as their everyday screen for the Windows PC's bots: chat, **attach files from the Mac to Windows PC bots** (via new chunked `attachments.upload*` RPCs + `ChatSend.attachmentIds`, backed by a **`0.6.1`** or **`0.7.0`** Windows release), approve/deny, stop turns, watch & control the PC's bot browsers live (`remote.rs`), browse rooms & files (including PDFs via `libpdfium.dylib`), and receive native macOS notifications (`UNUserNotificationCenter`). No local daemon runs on the Mac (`daemon` still runs on Windows in M1, with `daemon` scoped to `[target.'cfg(windows)'.dev-dependencies]` in `client` and `desktop-host`; porting `daemon` to macOS itself remains in M3).
-3. **Milestone M2 — Mac Native Feel (`M2.M1`–`M2.M5`, `M2.S1`, `M2.N0`–`M2.N5`):** Makes the everyday Mac remote client feel unmistakably native macOS — all working directly against the Windows PC's bots: native borderless Aegis chrome (traffic lights inside a 264 px sidebar), macOS type scale (`mac-type-scale.json`), real macOS menus (`cx.set_menus` + `Agent` menu `Approve ⌘↩`/`Deny ⌘⌫`), separate `⌘,` Settings window + footer gear, Dock badge for waiting approvals (`NSApp.dockTile.badgeLabel`), menu-bar `NSStatusItem`, Kiln macOS `Blurred` backdrop + Reduce transparency/Increase contrast hookup, and the **Tjommie Notch** (macOS-only, silent, always-black camera notch / themed opaque pill on non-notch displays, badge-by-priority, §7 — v1 follows the active host so it shows the Windows PC's bots immediately). Enrolling the Apple Developer Program ($99/yr) here (or before M3 public release) eliminates ad-hoc Gatekeeper/Keychain prompts on updates.
-4. **Milestone M3 — Mac-Local Bots (`M3.1`–`M3.9`):** Ports the Rust `daemon` crate to macOS (formerly `T1.3`, `T1.4a`, `T1.4b`), restores unconditional `daemon` dev-deps and full `cargo test --workspace` CI on `macos-latest`, unlocks `"This Mac"` local agents (Claude/Codex CLIs, worktrees, Android↔Mac LAN/relay pairing), adds the Mac local browser engine (Managed Chromium over CDP + in-panel screencast + pop-out, Decision 1d), native `WKWebView`/`AVPlayerView` media viewer, Metal-enabled local speech (`whisper-cli`), `SMAppService` login item, custom `latest-mac.yml` auto-updater, and full Developer ID signed & notarised `.dmg` releases in `.github/workflows/release.yml` (§10).
-5. **Milestone M4 — Mac Worker Isolation (Formerly Phase 3, Decision 2b):** Ports OS-level worker isolation to macOS (hidden local users + privileged `launchd` helper + APFS ACLs + Seatbelt + cross-denial acceptance + managed-policy observer), unlocking macOS Login Vault and Project Review (which stay fail-closed with a plain in-app explanation until M4).
+1. **Milestone M1 — Mac Remote Client (`M1.0`–`M1.9`, `M1.M2`, `M1.U1`–`M1.U4`, Ships Publicly in `0.7.0`):** Ships a production ad-hoc signed `Tjommie-<version>-arm64.dmg` from `.github/workflows/release.yml` (no Apple Developer Program for now; users click *Open Anyway* once and *"Always Allow"* on Keychain after updates; no Mac auto-update until M3). Pairs with the Windows PC (already updated to **`v0.6.1`**, 2026-11-30, with the upload path) via a new Mac-side **"Pair with your PC"** flow, includes **native macOS borderless chrome pulled forward from M2 (`M1.M2`)** (generous top spacing below traffic lights, only macOS window controls), and lets the owner chat, attach files from the Mac to Windows PC bots, approve/deny, stop turns, watch & control bot browsers live (`remote.rs`), browse rooms & files (including PDFs via `libpdfium.dylib`), and receive native macOS notifications (`UNUserNotificationCenter`). No local daemon runs on the Mac (`daemon` is scoped to `[target.'cfg(windows)'.dev-dependencies]` in `client` and `desktop-host`; porting `daemon` to macOS stays in M3).
+2. **Milestone M2 — Mac Native Feel & Track K (`M2.M1`, `M2.M3`–`M2.M5`, `M2.S1`, `TK.0`–`TK.5`, `M2.N0`–`M2.N5`, plus independent Windows parity `T2.W1`):** Completes the native macOS experience — all working directly against the Windows PC's bots: macOS type scale (`mac-type-scale.json`), real macOS menus (`cx.set_menus` + `Agent` menu `Approve ⌘↩`/`Deny ⌘⌫`), separate `⌘,` Settings window + footer gear, Dock badge for waiting approvals (`NSApp.dockTile.badgeLabel`), menu-bar `NSStatusItem`, the **macOS-only Kiln (Glass) theme (Track K; ships in `0.7.x`, merged only after the `v0.7.0` tag — owner, 2026-11-30)** (`WindowBackgroundAppearance::Blurred` + macOS Reduce transparency / Increase contrast; Windows stays Aegis-only with no Mica backdrop and no theme switch), and the **Tjommie Notch** (macOS-only, silent, always-black camera notch / themed opaque pill on non-notch displays, badge-by-priority, §7 — v1 follows the active host so it shows the Windows PC's bots immediately).
+3. **Milestone M3 — Mac-Local Bots & Mac Auto-Updater (`M3.1`–`M3.9`):** Ports the Rust `daemon` crate to macOS (formerly `T1.3`, `T1.4a`, `T1.4b`), restores unconditional `daemon` dev-deps and full `cargo test --workspace` CI on `macos-latest`, unlocks `"This Mac"` local agents (Claude/Codex CLIs, worktrees, Android↔Mac LAN/relay pairing), adds the Mac local browser engine (Managed Chromium over CDP + in-panel screencast + pop-out, Decision 1d), native `WKWebView`/`AVPlayerView` media viewer, Metal-enabled local speech (`whisper-cli`), `SMAppService` login item, custom `latest-mac.yml` Mac auto-updater, and extends `release.yml`'s `macos` job to bundle `tjommie-daemon`, `whisper-cli`, and `.zip`/`latest-mac.yml` (§10).
+4. **Milestone M4 — Mac Worker Isolation (Formerly Phase 3, Decision 2b):** Ports OS-level worker isolation to macOS (hidden local users + privileged `launchd` helper + APFS ACLs + Seatbelt + cross-denial acceptance + managed-policy observer), unlocking macOS Login Vault and Project Review (which stay fail-closed with a plain in-app explanation until M4).
 
 ---
 
@@ -27,22 +26,26 @@ Because the owner's MacBook is their everyday device and the Windows PC already 
 
 | Area | Approved Direction |
 |---|---|
-| **First Mac Milestone & Order** | **First Mac milestone: the Mac app as the remote client for the Windows PC's bots; Mac-local bots later** *(owner, 2026-11-30).* Nothing is dropped; work is re-ordered into M1 (Mac remote client) → M2 (Mac native feel + Notch) → M3 (Mac-local bots + signed public release) → M4 (Mac worker isolation), with Track K (Kiln) running independently in parallel. |
-| **Remote Chat File Uploads (M1)** | **Required in M1** *(owner, 2026-11-30: "It needs to be like the mobile but it must allow to attach files in chat").* M1 adds chunked remote file uploads (`attachments.uploadBegin`/`.uploadWrite`/`.uploadCommit`/`.uploadCancel` + `ChatSend.attachmentIds`, with `RoomPost.attachmentIds` wire-ready) to the protocol, the Windows daemon (released in **`0.6.1`** or **`0.7.0`**, never `0.5.x`), and the Mac chat composer; M2 Notch Finder-drop onto a Windows PC bot reuses the exact same path. |
+| **First Mac Milestone & Order** | **First Mac milestone: the Mac app as the remote client for the Windows PC's bots; Mac-local bots later** *(owner, 2026-11-30).* Nothing is dropped; work runs M1 (Mac remote client + native borderless chrome, shipping in `0.7.0`) → M2 (Mac native feel + macOS-only Kiln + Notch) → M3 (Mac-local bots + Mac auto-updater) → M4 (Mac worker isolation). |
+| **Rust Toolchain** | **`1.98.1`** *(spike `S1` finding, done on `mac/m1`, 2026-11-30).* Pinned GPUI's macOS half requires Rust 1.98 (`tjommie-rs/rust-toolchain.toml` updated from `1.97.1` to `1.98.1`). |
+| **Remote Chat File Uploads (M1) & `v0.6.1`** | **Required in M1** *(owner, 2026-11-30).* **`0.6.1` released 2026-11-30** with the upload path only (PR #44, #45; tag `v0.6.1` on `1f106cb`). M1 Mac composer (`M1.U3`) and M2 Notch Finder-drop (`M2.N5`) build directly on it. |
+| **Decision 3 (Superseded) — No Apple Developer Program for Now** | **No Apple Developer Program for now** *(owner, 2026-11-30 — supersedes the earlier "enroll before public release" recommendation).* The Mac app ships **ad-hoc signed** as `Tjommie-<version>-arm64.dmg`; users click **Open Anyway** once, and macOS Keychain asks **"Always Allow"** after each update. Developer ID signing & notarisation can be added later without changing the app architecture. |
+| **First Public Mac Release (`0.7.0`)** | **Mac app ships in `0.7.0`** *(owner, 2026-11-30):* a production `"Tjommie"` `Tjommie-<version>-arm64.dmg` (ad-hoc signed) built by a `macos` job in `.github/workflows/release.yml` and attached to the GitHub release. **No Mac auto-update (`latest-mac.yml`) until M3** (see §10). |
+| **Keychain Prompt Policy** | **User interaction allowed; never on GPUI main thread** *(owner, 2026-11-30).* Every macOS Keychain call is refused on the GPUI main thread (must run on a background worker thread) while the UI displays `"Waiting for Keychain permission…"` so prompts never freeze the UI. |
+| **Native Mac Chrome Pulled into M1 & Standing UI Rule** | **`M2.M2` pulled into M1 (`M1.M2`)** *(owner, 2026-11-30, after first real-Mac launch).* Content sat too close to the top bar and Windows caption buttons appeared on macOS. **Standing UI rule for all Mac work:** generous top spacing below the traffic lights, and **only** the macOS window controls (never Windows caption buttons). |
+| **Themes (Aegis & Kiln) — macOS-Only** | **Aegis stays the default theme. Kiln — and every new theme for now — is macOS-only** *(owner, 2026-11-30).* **Windows keeps Aegis only: no Mica backdrop and no theme switch.** Kiln (`design/macos/glass/direction-2.html`, final tokens in `design/macos/glass/kiln-tokens.json`) ships in Settings → Appearance on **macOS only**. Directions 1 (Vellum) and 3 (Lens) are kept as a record only and are **not** to be built. |
 | **Decision 1 — Embedded Browser** | **Option (d)** (with Option (b) stepping stone; lands in **M3** for Mac-local bots, while **M1** uses `remote.rs` for the Windows PC's browsers): Managed Chromium (installed Chrome/Chromium or on-demand Chrome for Testing) driven over CDP via `tokio-tungstenite`, rendered in-panel via Tjommie's existing screencast + input stream (`remote.rs`), plus a "Pop out window" toggle. |
 | **Decision 2 — Worker Isolation** | **Option (a) for v1, Option (b) in M4:** Ship Mac-local bots (M3) unisolated with a plain in-app notice; keep **Login Vault** and **Project Review** fail-closed with honest macOS explanations until M4 ports OS-level worker isolation. |
-| **Decision 3 — Signing & Notarisation** | **Yes ($99/yr Apple Developer Program)** before public `.dmg` release (Developer ID Application + App Store Connect API notarisation; optional early pull-in during M2 to stop ad-hoc Keychain prompts). **M1** ships at $0 as an ad-hoc signed GitHub Actions artifact. |
 | **Decision 4 — Paseo Mac Host & Arch** | **Join the owner's MacBook as a Paseo host** once M1 compiles on `macos-latest`; **ship Apple Silicon (`aarch64-apple-darwin`) first** (`Tjommie-<version>-arm64.dmg`). |
 | **Media Viewer (`media.rs`)** | Lightweight native **`WKWebView` / `AVPlayerView`** (no Chromium required for chat audio/video previews; lands in M3). |
 | **Speech Runtime (`whisper.cpp`)** | Compile pinned `whisper-cli` for macOS arm64 with **Metal enabled** (`-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON`; lands in M3). |
-| **macOS Auto-Updater** | **Custom Rust updater** reading sibling `latest-mac.yml` (SHA-512 + Team ID / bundle ID check + atomic `.app` swap), matching Windows' security model without Sparkle (lands in M3). |
+| **macOS Auto-Updater** | **Custom Rust updater** reading sibling `latest-mac.yml` (SHA-512 + bundle ID check + atomic `.app` swap, plus Team ID check if Developer ID is adopted later), matching Windows' security model without Sparkle (lands in M3). |
 | **Tjommie Notch Concept** | **Dynamic-Island live overlay** hugging the MacBook camera notch, with a floating top-centre pill on non-notch/external displays (lands in M2; works immediately with the Windows PC's bots). |
 | **Tjommie Notch Concurrency** | **Badge by priority** (`Approval` > `Failed`/`RoutineFailed` > `Limit` > `Done`, e.g., approval peek with `+N` overflow badge). |
 | **Notch on Windows** | **Mac only** *(owner, 2026-11-30).* Windows gets no notch or floating pill; it keeps its system-tray icon and native Windows notifications. |
 | **Notch Sound** | **Silent** *(owner, 2026-11-30).* The notch never plays audio. Sound comes only from the native macOS notification (`UNUserNotificationCenter`), respecting per-app notification sound, Focus, and Do Not Disturb so an event is never heard twice. |
 | **Lowest macOS Version** | **macOS 15 (Sequoia)** *(macOS 15, owner, 2026-11-30).* Set `MACOSX_DEPLOYMENT_TARGET=15.0` across Rust and native (`whisper-cli`) builds and `LSMinimumSystemVersion = 15.0` in `Info.plist`. No macOS 14 fallbacks or macOS 14 CI runners are needed. |
-| **Themes (Aegis & Kiln)** | **Aegis stays the default theme.** **Kiln** (`design/macos/glass/direction-2.html`, final tokens in `design/macos/glass/kiln-tokens.json`) is the chosen **Glass** second theme in Settings → Appearance on **macOS and Windows 11**. Directions 1 (Vellum) and 3 (Lens) are kept as a record only and are **not** to be built. |
-| **Aegis on macOS Chrome & UX** | Native borderless chrome (`TitlebarOptions { appears_transparent, traffic_light_position }`) with traffic lights inside a **264 px** sidebar; real macOS menus via `cx.set_menus` including an **`Agent`** menu (`Approve ⌘↩`, `Deny ⌘⌫`); **separate Settings window** opened with `⌘,` and a footer gear beside `"This Mac"`; macOS sizing from `design/macos/aegis/mac-type-scale.json` without changing Windows values; **Dock badge** counting waiting approvals (`NSApp.dockTile.badgeLabel`); **notch always black**, **non-notch pill follows the active theme**; agents use Aegis colours and shapes (plus a small Windows parity task). |
+| **Aegis on macOS Chrome & UX** | Native borderless chrome (`TitlebarOptions { appears_transparent, traffic_light_position }`) with generous top spacing below the traffic lights inside a **264 px** sidebar and only macOS window controls (pulled into M1 as `M1.M2`); real macOS menus via `cx.set_menus` including an **`Agent`** menu (`Approve ⌘↩`, `Deny ⌘⌫`); **separate Settings window** opened with `⌘,` and a footer gear beside the host switcher; macOS sizing from `design/macos/aegis/mac-type-scale.json` without changing Windows values; **Dock badge** counting waiting approvals (`NSApp.dockTile.badgeLabel`); **notch always black**, **non-notch pill follows the active theme**; agents use Aegis colours and shapes (plus a small Windows parity task `T2.W1`). |
 
 ### Open Questions (Awaiting Owner)
 
@@ -52,8 +55,8 @@ None; all decisions made as of 2026-11-30.
 <summary>Archived Decision Trade-off Rationale (Decisions 1–4)</summary>
 
 - **Decision 1 (Browser) audit basis:** ~24 of 33 files (~10k+ lines) in `desktop-host/src/browser/` are pure portable CDP Rust (`tools/*`, `access`, `policy`, `profiles`, `lifecycle`, `stream`, `host`, `host_bridge`, `keyboard`, `keys`, `login`, `permissions`). Only `com.rs`, `cdp.rs` transport, `engine.rs`, `engine/{commands,events,input,vault}.rs`, `tools/files.rs`, and `tools/reply.rs` touch WebView2/Win32. `WKWebView` lacks CDP; CEF adds ~200 MB + 4 nested helper `.app` bundles + Chromium CVE maintenance; Option (d) maximizes reuse with ~0 MB `.dmg` overhead using `tokio-tungstenite` + existing `desktop/src/ui/browser/remote.rs` screencast rendering and Chrome 136+-compliant per-bot `--user-data-dir`.
-- **Decision 2 (Worker Isolation) audit basis:** Windows `daemon/src/win/*` (~6,600 lines) guarantees two dedicated OS principals, per-job ACLs, serialized `Preparation` with permanent poisoning (`BoundaryError::Termination`), suspended Job Object launch with stdin-only launch frame, out-of-band managed-policy observation, and verified two-round cross-denial acceptance receipts gating Login Vault and Project Review. macOS has no unprivileged `CreateProcessWithLogonW`, so full parity in Phase 3 requires hidden local users (`_tjommie_worker`, `_tjommie_review` via `dscl`) + privileged `SMAppService` `launchd` helper + APFS NFSv4 ACLs (`chmod +a`) + Seatbelt (`sandbox-exec`) + `proc_listpids` termination proof.
-- **Decision 3 (Signing & Notarisation) audit basis:** macOS Sequoia 15+ removed Control-click → Open for unsigned apps, and ad-hoc signing changes `cdhash` on every rebuild/update (breaking macOS Keychain ACL continuity, `SMAppService`, and `UNUserNotificationCenter`). CI requires 5 GitHub Actions secrets (`APPLE_CERT_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`) + `APPLE_TEAM_ID`.
+- **Decision 2 (Worker Isolation) audit basis:** Windows `daemon/src/win/*` (~6,600 lines) guarantees two dedicated OS principals, per-job ACLs, serialized `Preparation` with permanent poisoning (`BoundaryError::Termination`), suspended Job Object launch with stdin-only launch frame, out-of-band managed-policy observation, and verified two-round cross-denial acceptance receipts gating Login Vault and Project Review. macOS has no unprivileged `CreateProcessWithLogonW`, so full parity in M4 requires hidden local users (`_tjommie_worker`, `_tjommie_review` via `dscl`) + privileged `SMAppService` `launchd` helper + APFS NFSv4 ACLs (`chmod +a`) + Seatbelt (`sandbox-exec`) + `proc_listpids` termination proof.
+- **Decision 3 (Signing & Notarisation) audit basis (superseded for now on 2026-11-30):** macOS Sequoia 15+ removed Control-click → Open for unsigned apps, and ad-hoc signing changes `cdhash` on every rebuild/update (requiring *Open Anyway* once and Keychain *"Always Allow"* after updates). Owner chose **no Apple Developer Program for now**, accepting the ad-hoc `.dmg` flow for `0.7.0`; if enrolled later, CI requires 5 GitHub Actions secrets (`APPLE_CERT_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`) + `APPLE_TEAM_ID`.
 - **Decision 4 (Paseo MacBook & Arch) audit basis:** Headless `macos-latest` runners compile and run unit/integration tests but lack physical Metal displays, real Keychain/Notification/Menu-bar/Notch UI, and real CoreAudio capture. Shipping `aarch64-apple-darwin` first avoids doubling binary/PDFium/whisper size and avoids slow/deprecated Intel runners.
 
 </details>
@@ -62,12 +65,12 @@ None; all decisions made as of 2026-11-30.
 
 ## 3. Design References
 
-The following design wireframes and token files live under `design/macos/` (currently uncommitted in the working tree; to be committed alongside this plan):
+The following design wireframes and token files live under `design/macos/` (committed on `docs/macos-port-plan-and-design`):
 
 | Reference | Role | Build Scope |
 |---|---|---|
-| `design/macos/aegis/index.html` + `design/macos/aegis/mac-type-scale.json` (and `shots/*.png`) | **Aegis, native on macOS.** Defines borderless window chrome with traffic lights in a 264 px sidebar, `Tjommie` + `Agent` macOS menus (`Approve ⌘↩`, `Deny ⌘⌫`, `Always Allow ⌥⌘↩`), separate `⌘,` Settings window + footer gear beside `"This Mac"`, Dock badge, macOS type scale (`type.mac`), always-black camera notch, and themed non-notch floating pill (`05-notch-pill-{dark,light}.png`). | **Build (Default theme).** Aegis stays the default theme on both Windows and macOS. |
-| `design/macos/glass/direction-2.html` + `design/macos/glass/kiln-tokens.json` *(final)* | **Kiln — the chosen Glass theme.** Final token spec (`kiln-tokens.json`, generated by `design/macos/glass/build.mjs`) defines all Light/Dark `#RRGGBB`/`#RRGGBBAA` roles, 5 Kiln-only `glass` roles (`frameNeed`, `frameInactive`, `selection`, `edge`, `needGlow`), solid `reduceTransparency` overrides, per-window GPUI `backdrop` settings (**main:** macOS `Blurred` / Windows 11 `MicaAltBackdrop`; **settings:** macOS `Blurred` / Windows in-window; **notchPill:** macOS `Transparent` with opaque `color.*.surface.paper` at alpha 1 and no blur / Windows none; **reduceTransparency:** `Opaque` on both OSes), and **16 verified WCAG 2 AA contrast rows** worst-case over pure `#000000` and `#FFFFFF` backdrops (all 12 text rows `>= 4.5:1`, min `4.54:1` light / `4.62:1` dark in glass and `7.09:1` / `5.57:1` in solid; all 4 icon/marker rows `>= 3.0:1`, min `3.34:1` light / `4.34:1` dark in glass and `3.89:1` / `6.90:1` in solid). Keeps Aegis's 10 agent colours and 8 shapes. | **Build (Switchable second theme)** in Settings → Appearance on **macOS and Windows 11**. |
+| `design/macos/aegis/index.html` + `design/macos/aegis/mac-type-scale.json` (and `shots/*.png`) | **Aegis, native on macOS.** Defines borderless window chrome with traffic lights in a 264 px sidebar (standing rule: generous top spacing below traffic lights, macOS window controls only), `Tjommie` + `Agent` macOS menus (`Approve ⌘↩`, `Deny ⌘⌫`, `Always Allow ⌥⌘↩`), separate `⌘,` Settings window + footer gear, Dock badge, macOS type scale (`type.mac`), always-black camera notch, and themed non-notch floating pill (`05-notch-pill-{dark,light}.png`). | **Build (Default theme).** Aegis stays the default theme on macOS and the **only** theme on Windows. |
+| `design/macos/glass/direction-2.html` + `design/macos/glass/kiln-tokens.json` *(final)* | **Kiln — the chosen Glass theme (macOS-only).** Final token spec (`kiln-tokens.json`, generated by `design/macos/glass/build.mjs`) defines all Light/Dark `#RRGGBB`/`#RRGGBBAA` roles, 5 Kiln-only `glass` roles (`frameNeed`, `frameInactive`, `selection`, `edge`, `needGlow`), solid `reduceTransparency` overrides, macOS per-window GPUI `backdrop` settings (**main:** `Blurred`; **settings:** `Blurred`; **notchPill:** `Transparent` with opaque `color.*.surface.paper` at alpha 1 and no blur; **reduceTransparency:** `Opaque` — its `windows: "MicaAltBackdrop"` note is **not used**, as Windows stays Aegis-only), and **16 verified WCAG 2 AA contrast rows** worst-case over pure `#000000` and `#FFFFFF` backdrops (all 12 text rows `>= 4.5:1`, min `4.54:1` light / `4.62:1` dark in glass and `7.09:1` / `5.57:1` in solid; all 4 icon/marker rows `>= 3.0:1`, min `3.34:1` light / `4.34:1` dark in glass and `3.89:1` / `6.90:1` in solid). Keeps Aegis's 10 agent colours and 8 shapes. | **Build (Switchable second theme) in Settings → Appearance on macOS only.** Windows keeps Aegis only (no Mica backdrop, no theme switch). |
 | `design/macos/glass/direction-1.html` (**Vellum**) & `design/macos/glass/direction-3.html` (**Lens**) | Alternative Glass explorations (cool frosted-paper Vellum; darker technical Lens). | **Do not build.** Kept in `design/macos/glass/` strictly as a design record. |
 
 ---
@@ -196,9 +199,9 @@ Classification legend:
 ## 5. Milestone M1: Mac Remote Client (Full Detail — First Mac Deliverable)
 
 **M1 Goal:**
-1. The owner downloads an ad-hoc signed `Tjommie.app` (`.zip` / `.dmg`) artifact built on **GitHub Actions** (`macos-latest`, `MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`), opens it once via **System Settings → Privacy & Security → Open Anyway**, and pairs the MacBook with their Windows PC using a new Mac-side **"Pair with your PC"** UI.
-2. From the MacBook, the owner can chat with the Windows PC's bots, **attach files from the Mac to a Windows PC bot** (via Attach picker and drag-and-drop with progress/cancel, backed by a **`0.6.1`** or **`0.7.0`** Windows release), approve or deny tool requests, stop runaway turns, watch and take control of the Windows PC's bot browsers live (`desktop/src/ui/browser/remote.rs`), browse rooms and files (including PDF previews via `libpdfium.dylib`), and receive native macOS notifications (`UNUserNotificationCenter`).
-3. **No local daemon runs on the Mac in M1** (the only `daemon` change in M1 is `M1.U2` adding the upload endpoint to the **Windows** daemon; porting `daemon` to compile and run on macOS stays in Milestone M3).
+1. The owner installs the production ad-hoc signed `Tjommie-0.7.0-arm64.dmg` built by `.github/workflows/release.yml` on **GitHub Actions** (`macos-15`, `MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, bundle ID `dev.tjommie.app`), opens it once via **System Settings → Privacy & Security → Open Anyway**, and pairs the MacBook with their Windows PC (already updated to **`v0.6.1`** with the upload path) using a new Mac-side **"Pair with your PC"** UI.
+2. From the MacBook, the app renders with **native macOS borderless chrome (`M1.M2`, pulled into M1)** (generous top spacing below the traffic lights, only macOS window controls — zero Windows caption buttons), and the owner can chat with the Windows PC's bots, **attach files from the Mac to a Windows PC bot** (via Attach picker and drag-and-drop with progress/cancel, backed by **`v0.6.1`**), approve or deny tool requests, stop runaway turns, watch and take control of the Windows PC's bot browsers live (`desktop/src/ui/browser/remote.rs`), browse rooms and files (including PDF previews via `libpdfium.dylib`), and receive native macOS notifications (`UNUserNotificationCenter`).
+3. **No local daemon runs on the Mac in M1** (the upload path `M1.U1`+`M1.U2` already shipped for the Windows daemon in **`v0.6.1`** on 2026-11-30; porting `daemon` to compile and run on macOS stays in Milestone M3).
 4. A mandatory `rust-macos-client` CI job in `.github/workflows/ci.yml` compiles, clippies (`-D warnings`), and runs the scoped M1 macOS test suite on every PR so unguarded Windows code cannot regress `credman`, `desktop-host`, or `desktop`.
 
 ### Verified Real Pairing Path & What Needs New UI (Codebase Audit)
@@ -225,13 +228,13 @@ Classification legend:
    - Audit confirmed `desktop/Cargo.toml` has **zero** `daemon` dependency, while **both** `desktop-host/Cargo.toml` (`L70`) and `client/Cargo.toml` (`L21`) list `daemon = { path = "../daemon" }` in `[dev-dependencies]` (used by 7 `desktop-host/tests/` files and `client/tests/`). In Cargo, `cargo test -p desktop-host --lib` still compiles `[dev-dependencies]` unless target-gated.
    - **Chosen strategy for M1:** Move `daemon = { path = "../daemon" }` under `[target.'cfg(windows)'.dev-dependencies]` in `desktop-host/Cargo.toml` and `client/Cargo.toml`, and `#![cfg(windows)]`-gate the 7 `daemon`-backed integration tests (`e2e_restart`, `hosts`, `host_bridge`, `remote_dialer_race`, `remote_hosts_lan`, `vault_fill`, `vault_host`) and `client/tests/` until M3.
    - **Why this beats a minimal `daemon` compile in M1:** Making `daemon` compile on macOS requires porting/gating ~15 daemon source files (~20k+ lines including `win/*`) just to run loopback Noise tests that are already covered on `windows-latest` CI. Scoping the dev-dep keeps M1 laser-focused on the Mac client while still running **every macOS-relevant test** (`protocol`, `transport`, `client --lib`, `credman`, all `desktop-host --lib` unit tests including `remote_hosts`, `device_keys`, `owner_safety`, `pdf::range_reads_only`, `single_instance`, `links`, non-daemon integration tests, and all `desktop` GPUI view tests + `pins.rs` + `theme_keys.rs`). In **M3 (`M3.1`)**, `daemon` moves back to unconditional `[dev-dependencies]` and full `cargo test --workspace` runs on macOS.
-3. **What rides along cheaply in M1 vs follows in M2 ("Mac Native Feel"):**
-   - **Rides along cheaply in M1:** `UNUserNotificationCenter` (`shell/notify.rs` — directly satisfies M1's *"and get notifications"* goal inside the `.app` bundle), basic `Cmd` clipboard/edit/quit keymap (`keymap.rs`), `libpdfium.dylib` (`pdf.rs`, so PDF attachments from PC bots preview natively), `NSWindowSharingNone` (`vault/entry.rs`), `/usr/bin/open` (`links.rs`), Unix `single_instance.rs`, Mach-O `build_id.rs`/`crash.rs`, Unix socket `test_driver.rs`, and minimal ad-hoc signed `.app` packaging on GitHub Actions.
-   - **Follows right after in M2 ("Mac Native Feel"):** Native borderless Aegis chrome + 264 px sidebar traffic lights (`M2.M2`), macOS type scale (`M2.M1`), real macOS menus + `Agent` menu (`M2.M3`), separate `⌘,` Settings window (`M2.M4`), Dock badge (`M2.M5`), menu-bar `NSStatusItem` (`M2.S1`), Kiln Glass macOS backdrop (Track K macOS hookup), and the silent macOS-only **Tjommie Notch** (`M2.N0`–`M2.N5` — works immediately with the Windows PC's bots!).
-4. **M1 Early Packaging & Ad-Hoc Signing Caveat (GitHub Actions Only):**
-   - M1 ships a minimal **ad-hoc signed** (`codesign --force --deep --sign -`) `Tjommie.app` bundled into a `.zip`/`.dmg` **GitHub Actions artifact** (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, bundle ID `dev.tjommie.app`, no local daemon binary yet, no update feed). Never packaged locally (`AGENTS.md`).
-   - On macOS 15 (Sequoia), the owner opens each downloaded build via **System Settings → Privacy & Security → Open Anyway** once.
-   - **Ad-hoc Keychain prompt caveat (§9 Risk R5):** Because ad-hoc signing changes the app's `cdhash` on every rebuild, macOS Keychain will prompt for the login password to allow the updated `Tjommie.app` to read saved PC keys (`identity-<host_id>`) after each artifact update (choosing *"Always Allow"* silences prompts until the next build). Enrolling the Apple Developer Program ($99/yr, Decision 3) and signing with a stable Developer ID Team ID removes both the Gatekeeper and Keychain prompts permanently.
+3. **What lands in M1 vs follows in M2 ("Mac Native Feel"):**
+   - **Lands in M1:** **Native macOS borderless chrome & 264 px sidebar (`M1.M2`, pulled into M1 after the owner's first real-Mac launch — standing Mac UI rule: generous top spacing below the traffic lights and only macOS window controls)**, `UNUserNotificationCenter` (`shell/notify.rs`), basic `Cmd` clipboard/edit/quit keymap (`keymap.rs`), `libpdfium.dylib` (`pdf.rs`), `NSWindowSharingNone` (`vault/entry.rs`), `/usr/bin/open` (`links.rs`), Unix `single_instance.rs`, Mach-O `build_id.rs`/`crash.rs`, Unix socket `test_driver.rs`, and the **`0.7.0`** ad-hoc signed `Tjommie-<version>-arm64.dmg` built by `release.yml` on GitHub Actions.
+   - **Follows right after in M2 ("Mac Native Feel"):** macOS type scale (`M2.M1`), real macOS menus + `Agent` menu (`M2.M3`), separate `⌘,` Settings window (`M2.M4`), Dock badge (`M2.M5`), menu-bar `NSStatusItem` (`M2.S1`), the **macOS-only Kiln (Glass) theme** (Track K, `TK.0`–`TK.5`), and the silent macOS-only **Tjommie Notch** (`M2.N0`–`M2.N5` — works immediately with the Windows PC's bots!).
+4. **M1 Public Packaging (`0.7.0`) & Ad-Hoc Signing Policy (No Apple Developer Program for Now):**
+   - M1 ships publicly in **`0.7.0`** as a production **ad-hoc signed** (`codesign --force --deep --sign -`) `Tjommie.app` packaged into **`Tjommie-<version>-arm64.dmg`** by `.github/workflows/release.yml` (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, bundle ID `dev.tjommie.app`, no local daemon binary yet, **no Mac auto-update until M3**). Never packaged locally (`AGENTS.md`).
+   - On macOS 15 (Sequoia), users open each downloaded `.dmg` build via **System Settings → Privacy & Security → Open Anyway** once.
+   - **Ad-hoc Keychain prompt policy (§9 Risk R5):** Because ad-hoc signing changes the app's `cdhash` on every update, macOS Keychain prompts for the user's login password (*"Always Allow"*) to read saved PC keys (`identity-<host_id>`) after each update. User interaction is explicitly allowed, and every Keychain call runs off the GPUI main thread (see below). Enrolling the Apple Developer Program later removes both prompts without architectural changes.
 
 ### Key Design Decisions Inside M1 (Data Dirs, Keychain, & Regression Guard)
 
@@ -243,8 +246,9 @@ Classification legend:
 2. **macOS Keychain & `credman` Lock Design:**
    - **Library:** `security-framework` (`3.7.0` is **already in `tjommie-rs/Cargo.lock`** via `native-tls`, dual-licensed `MIT OR Apache-2.0` — already accepted in `installer/about.toml`).
    - **Consolidation:** Put the low-level generic-credential blob store (`read_blob`/`write_blob`/`delete_blob`, service = `"Tjommie"`, account = `target`, returning `Zeroizing<Vec<u8>>`) in `credman::keychain` so `desktop-host/src/device_keys.rs` (M1), `desktop-host/src/vault/credential.rs` (M1), and `daemon/src/win/cred.rs` (M3) share one macOS Keychain implementation.
+   - **Keychain prompt & threading policy (owner, 2026-11-30):** User interaction is **allowed** in production/interactive runs (so users can click *"Always Allow"* after ad-hoc updates), and **every Keychain call is refused on the GPUI main thread** (enforced at runtime so a blocking macOS Keychain dialog can never deadlock the AppKit/GPUI event loop). Callers dispatch Keychain I/O onto the background Tokio/blocking pool while the UI displays **`"Waiting for Keychain permission…"`**.
    - **`credman::locked`:** Implemented on Unix via an in-process `Mutex` + per-UID `flock` on `<temp_dir>/tjommie-credman-<uid>.lock` (`WAIT = 10s` timeout + graceful fallback to in-process lock).
-   - **CI Keychain caveat:** Mirror Windows' `TJOMMIE_CI_HOSTED=1` pattern using in-memory `CredentialStore` traits for unit tests and an ephemeral unlocked test keychain (or clean CI skip) for Keychain roundtrip tests, verified in Spike `S3`.
+   - **CI Keychain caveat:** Mirror Windows' `TJOMMIE_CI_HOSTED=1` pattern using in-memory `CredentialStore` traits for unit tests and an ephemeral unlocked test keychain (or clean CI skip with `kSecUseAuthenticationUIFail` in CI only) for Keychain roundtrip tests, verified in Spike `S3`.
 3. **Guarding against Windows-only regressions:**
    - `rust-macos-client` in `.github/workflows/ci.yml` runs `cargo clippy` (`-D warnings`) on `protocol`, `transport`, `client`, `credman`, `desktop-host`, and `desktop` on every PR.
    - `desktop/tests/pins.rs` asserts that `windows` and `webview2-com` NEVER appear outside `[target.'cfg(windows)'.dependencies]` / `[target.'cfg(windows)'.dev-dependencies]` in the M1 client crates (extended to `daemon` in M3).
@@ -253,9 +257,9 @@ Classification legend:
 
 #### Wave 0 — M1 Pre-Flight Spikes (Run First; See §9)
 
-- **`M1.0` — Run M1 Spikes (`S1` GPUI Metal CI, `S2` PDFium arm64 hash, `S3` Keychain CI)**
-  - **Files:** None committed yet (experimental branch or workflow dispatch spike; outputs recorded in `installer/tool-hashes.json` in `M1.5`).
-  - **Change:** Confirm `gpui-pre =0.3.12` + `gpui-kit` compile on `macos-latest` with Rust `1.97.1` and `MACOSX_DEPLOYMENT_TARGET=15.0` (and whether `xcodebuild -downloadComponent MetalToolchain` is needed); fetch `bblanchon/pdfium-binaries` `chromium/8125` `pdfium-mac-arm64.tgz` and record exact archive & `lib/libpdfium.dylib` SHA-256; test `security-framework` on `macos-latest` (`kSecUseAuthenticationUIFail` + ephemeral keychain).
+- **`M1.0` — Run M1 Spikes (`S1` GPUI Metal CI [Done on `mac/m1`], `S2` PDFium arm64 hash, `S3` Keychain CI)**
+  - **Files:** `tjommie-rs/rust-toolchain.toml` (bumped to **`1.98.1`** on `mac/m1`); PDFium hashes recorded in `installer/tool-hashes.json` in `M1.5`.
+  - **Change:** Confirm `gpui-pre =0.3.12` + `gpui-kit` compile on `macos-latest` with Rust **`1.98.1`** (Spike `S1` found pinned GPUI's macOS half requires Rust 1.98 — done on `mac/m1`) and `MACOSX_DEPLOYMENT_TARGET=15.0`; fetch `bblanchon/pdfium-binaries` `chromium/8125` `pdfium-mac-arm64.tgz` and record exact archive & `lib/libpdfium.dylib` SHA-256; verify `security-framework` behavior on headless `macos-latest` (`S3`).
   - **Acceptance:** Go/no-go evidence recorded; exact `pdfium-mac-arm64` SHA-256 values known before `M1.5`.
 
 ---
@@ -291,9 +295,9 @@ Classification legend:
   - **Change:**
     - Move Win32 mutex/SID code to `#[cfg(windows)] mod windows`.
     - Add `#[cfg(unix)] mod unix` implementing `Lock` via `Mutex<()>` + per-UID `flock` on `<temp_dir>/tjommie-credman-<uid>.lock` with polling timeout `WAIT` (10 s) and fallback-to-in-process-lock warning.
-    - Add `#[cfg(target_os = "macos")] pub mod keychain` (`get_generic_password` / `set_generic_password` / `delete_generic_password`, service `"Tjommie"`, account = `target`, returning `Zeroizing<Vec<u8>>`, mapping `errSecItemNotFound` `-25300` to `Ok(None)`), wrapped inside `locked()`.
-  - **Test:** Ported `credman` unit tests on Unix (lock contention, timeout fallback, `delete_gone` retry) + macOS Keychain roundtrip test (respecting `TJOMMIE_CI_HOSTED=1` / ephemeral keychain per `S3`).
-  - **Acceptance:** `cargo test -p credman --locked` passes on both `windows-latest` and `macos-latest`.
+    - Add `#[cfg(target_os = "macos")] pub mod keychain` (`get_generic_password` / `set_generic_password` / `delete_generic_password`, service `"Tjommie"`, account = `target`, returning `Zeroizing<Vec<u8>>`, mapping `errSecItemNotFound` `-25300` to `Ok(None)`), wrapped inside `locked()`, **allowing user interaction** in interactive runs and **refusing any call invoked on the GPUI/AppKit main thread** (`pthread_main_np() != 0`) so a Keychain dialog can never deadlock the UI.
+  - **Test:** Ported `credman` unit tests on Unix (lock contention, timeout fallback, `delete_gone` retry) + main-thread refusal test + macOS Keychain roundtrip test (respecting `TJOMMIE_CI_HOSTED=1` / ephemeral keychain per `S3`).
+  - **Acceptance:** `cargo test -p credman --locked` passes on both `windows-latest` and `macos-latest`; any accidental Keychain call on the main thread fails fast instead of hanging GPUI.
 
 - **`M1.3` — `desktop-host` client OS core + macOS Keychain (`device_keys`) + `UNUserNotificationCenter` notifications** *(evolved from `T1.5` + M1 notifications)*
   - **Files:**
@@ -313,7 +317,7 @@ Classification legend:
     - `tjommie-rs/crates/desktop-host/src/perf.rs`
   - **Change:**
     - `identity.rs`, `app_dirs.rs`, `owner_safety.rs`: macOS `~/Library/Application Support/<folder>` paths, bundle IDs `dev.tjommie.app` (`production`), `dev.tjommie.app.dev` (`dev`), `dev.tjommie.app.updatetest` (`updatetest`), `dev.tjommie.app.e2e` (`e2e`), non-`.exe` names, fail-closed `owner_safety` protecting `~/Library/Application Support/Tjommie`.
-    - `device_keys.rs` & `vault/credential.rs`: macOS Keychain backend (`MacOsKeychain` implementing `CredentialStore` via `credman::keychain`) storing `Tjommie/<ns24>/device/identity-<host_id>` (per-PC private key + pinned `host_key`) + POSIX `resolve()`.
+    - `device_keys.rs` & `vault/credential.rs`: macOS Keychain backend (`MacOsKeychain` implementing `CredentialStore` via `credman::keychain`) storing `Tjommie/<ns24>/device/identity-<host_id>` (per-PC private key + pinned `host_key`) + POSIX `resolve()`. All calls run off the GPUI main thread (with desktop connection/pairing UI displaying `"Waiting for Keychain permission…"` while waiting on Keychain I/O).
     - `vault/entry.rs`: `#[cfg(target_os = "macos")] exclude_from_capture_ns_window` setting `NSWindowSharingNone` via `objc2-app-kit`.
     - `links.rs`: `/usr/bin/open` (`open_external`, `open_folder`, `open_notes`) and `/usr/bin/open -R` (`show_in_folder`).
     - `shell/single_instance.rs`: `flock` + Unix domain socket listener for `Launch::First` / `Launch::Second` + `on_show`.
@@ -417,9 +421,25 @@ Classification legend:
     - `pwsh ./tools/check-guarded.ps1`.
   - **Acceptance:** Fresh Mac app never attempts to launch a local daemon, boots straight into **"Pair with your PC"**, pairs with a live Windows PC over LAN or relay using a code from the PC's *Settings → Devices*, saves the identity in macOS Keychain, and reconnects automatically on next launch.
 
+- **`M1.M2` *(pulled into M1 from `M2.M2` / formerly `T2.M2`)* — Native macOS Borderless Chrome & 264 px Sidebar with Traffic Lights** *(Depends on `M1.6`)*
+  - **Why pulled into M1 (owner, 2026-11-30):** On the owner's first real-Mac launch, content sat too close to the top bar and Windows caption buttons rendered on macOS.
+  - **Standing UI rule for all Mac work:** Maintain generous top spacing below the traffic lights, and render **only** the native macOS window controls (never Windows caption buttons).
+  - **Files:**
+    - `tjommie-rs/crates/desktop/src/app.rs`
+    - `tjommie-rs/crates/desktop/src/ui/shell/mod.rs`
+    - `tjommie-rs/crates/desktop/src/ui/shell/sidebar.rs`
+    - `tjommie-rs/crates/desktop/src/theme.rs` / `ui/style.rs`
+  - **Change:**
+    - In `app.rs` (`#[cfg(target_os = "macos")]`), set `WindowOptions.titlebar = Some(TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(16.0), px(18.0))) })` (matching `design/macos/aegis/index.html` sidebar inset; verify exact Retina traffic-light vertical centering on real Mac hardware).
+    - In `ui/shell/mod.rs`: omit Windows `caption_buttons(theme)` on macOS so only native macOS window controls appear, provide a clean top drag strip, and apply generous top spacing below the traffic lights across all Mac screens; keep Windows' 32 px titlebar and caption buttons untouched.
+    - In `ui/shell/sidebar.rs`: set sidebar width to **264 px** on macOS (keeping Windows at `theme.layout.sidebar` = 272 px) with generous top traffic-light clearance beside the sidebar collapse button (and footer gear slot wired in `M2.M4`).
+    - Keep every interactive handler wrapped in `guarded(` per `check-guarded.ps1`.
+  - **Test:** GPUI view test verifying macOS sidebar width = 264 px, generous top clearance below traffic lights, and absence of Windows caption buttons on macOS (while Windows tests still assert 272 px + caption buttons); `pwsh ./tools/check-guarded.ps1`.
+  - **Acceptance:** No Windows titlebar or caption buttons render on macOS; red/yellow/green traffic lights sit cleanly inside the 264 px sidebar with generous spacing above content; dragging the top strip moves the window; Windows layout is untouched.
+
 ---
 
-#### Wave 3b — Remote Chat File Uploads (`M1.U1`–`M1.U4`, Owner M1 Requirement; Runs in Parallel with Mac Client Port)
+#### Wave 3b — Remote Chat File Uploads (`M1.U1`–`M1.U4`, Owner M1 Requirement; `v0.6.1` Shipped 2026-11-30)
 
 **Codebase audit findings that shape the upload design:**
 - **Noise framing (`transport/src/channel.rs:L11-88`):** `MAX_NOISE_FRAME = 65_535` (`CHUNK_BYTES = 65_514`), and `Channel::send()` / `Channel::receive()` **already fragment and reassemble JSON-RPC messages up to `MAX_MESSAGE_BYTES = 16 MiB`** across multiple Noise frames. That is how `attachments.read` sends `ATTACHMENT_CHUNK_BYTES = 256 KiB` (~349 KiB base64 JSON, ~6 Noise frames) today. Mirroring `attachments.open`, `attachments.uploadBegin` returns the server-chosen `chunkBytes` (defaulting to `48 KiB` raw = `~64 KiB` base64 JSON so each upload RPC fits inside a single Noise frame without head-of-line blocking live browser frames, or up to `ATTACHMENT_CHUNK_BYTES = 256 KiB` over LAN — client obeys `chunkBytes` strictly).
@@ -482,10 +502,10 @@ Classification legend:
   - **Test:** Unit tests in `model/upload.rs` (chunking, sha256, progress, cancel calling `uploadCancel`, `UnknownMethod` latching) + GPUI `TestAppContext` view tests in `ui/chat/composer.rs` + `pwsh ./tools/check-guarded.ps1`.
   - **Acceptance:** On a paired PC's chat, the Mac composer picks and drops files, renders live upload progress & cancel, sends via `ChatSend.attachmentIds`, and falls back cleanly on `0.6.0` daemons.
 
-- **`M1.U4` — Windows Release Dependency (`0.6.1` or `0.7.0`) & Mac-to-PC End-to-End Upload Verification** *(Depends on `M1.U1`, `M1.U2`, `M1.U3`)*
-  - **Release dependency:** Because the Windows PC's daemon must serve `attachments.upload*` and `ChatSend.attachmentIds`, land `M1.U1` + `M1.U2` in the next Windows release — **`0.6.1`** (recommended minimal `0.6.x` release) or **`0.7.0`** (if bundled with minor features); **never `0.5.x`** (workspace is already `0.6.0`). Update `CHANGELOG.md` `## Unreleased` per `AGENTS.md`, bump versions, and ship via GitHub Actions `release.yml` to update the owner's Windows PC.
+- **`M1.U4` — Windows Release `0.6.1` *(Shipped 2026-11-30)* & Mac-to-PC End-to-End Upload Verification** *(Depends on `M1.U1`, `M1.U2`, `M1.U3`)*
+  - **Release status:** **Shipped in `v0.6.1` on 2026-11-30** (PR #44, #45; tag `v0.6.1` on `1f106cb`) with the upload path only (`M1.U1` + `M1.U2`), so the Windows PC's daemon already serves `attachments.upload*` and `ChatSend.attachmentIds`. Older `0.6.0` Windows PCs still work gracefully via `ErrorCode::UnknownMethod`.
   - **End-to-end check (part of `M1.9` MacBook sign-off):**
-    1. From the Mac app paired to the updated `0.6.1`+ Windows PC, attach a Markdown file, a PNG image, and a multi-MB PDF (testing both Attach picker and Finder drag-and-drop), verifying live progress and cancelling one upload mid-flight.
+    1. From the Mac app paired to the `v0.6.1`+ Windows PC, attach a Markdown file, a PNG image, and a multi-MB PDF (testing both Attach picker and Finder drag-and-drop), verifying live progress and cancelling one upload mid-flight.
     2. Confirm the Windows bot (running under Windows worker isolation) receives the prompt and reads the sanitized file from `<bot.home_folder>\inbox`.
     3. Confirm the sent file card previews cleanly back on the Mac via `attachments.open`/`.read` + `libpdfium.dylib`.
     4. Revoke the Mac device mid-upload on the Windows PC → confirm upload aborts with an honest error and zero `.upload.part` files remain in `shared-files\attachments`.
@@ -493,50 +513,51 @@ Classification legend:
 
 ---
 
-#### Wave 4 — M1 CI Gate, Ad-Hoc GitHub Actions `.app` Artifact, & Real-Mac Verification (Depends on Wave 3 & 3b)
+#### Wave 4 — M1 CI Gate, `0.7.0` Public Ad-Hoc `.dmg` Release Job, & Real-Mac Verification (Depends on Wave 3 & 3b)
 
-- **`M1.8` — Add `rust-macos-client` CI job (`ci.yml`) + Ad-Hoc `.app` Artifact Workflow (`rust-dev.yml`)**
+- **`M1.8` — Add `rust-macos-client` CI job (`ci.yml`) + Ad-Hoc `.dmg` Packaging (`rust-dev.yml` & `0.7.0` `release.yml`)**
   - **Files:**
     - `.github/workflows/ci.yml`
-    - `.github/workflows/rust-dev.yml` (add `dev-macos` job emitting ad-hoc signed `Tjommie-dev-arm64.zip` / `.dmg` artifact)
-    - `installer/macos/bundle-app.sh` (new — minimal `.app` assembler: `Contents/Info.plist` with `CFBundleIdentifier = dev.tjommie.app.dev` / `dev.tjommie.app`, `LSMinimumSystemVersion = 15.0`, `CFBundleShortVersionString` from `package.json`, `Contents/MacOS/Tjommie`, `Contents/Frameworks/libpdfium.dylib` + licenses, `Contents/Resources/AppIcon.icns`, ad-hoc `codesign --force --deep --sign -`)
+    - `.github/workflows/rust-dev.yml` (add `dev-macos` artifact job)
+    - `.github/workflows/release.yml` (add `macos` job producing production ad-hoc signed `Tjommie-<version>-arm64.dmg` + `Tjommie-<version>-macos-symbols.zip` for **`0.7.0`** — no `latest-mac.yml` / Mac auto-update until M3; see §10)
+    - `scripts/release-workflow.test.ts` & `scripts/release-assets.test.ts` (update in lockstep with `release.yml`)
+    - `installer/macos/bundle-app.sh` (new — `.app` + `.dmg` assembler: `Contents/Info.plist` with `CFBundleIdentifier = dev.tjommie.app` / `dev.tjommie.app.dev`, `LSMinimumSystemVersion = 15.0`, `CFBundleShortVersionString` from `package.json`, `Contents/MacOS/Tjommie`, `Contents/Frameworks/libpdfium.dylib` + licenses, `Contents/Resources/AppIcon.icns`, ad-hoc `codesign --force --deep --sign -`, `hdiutil create` compressed `UDZO` `.dmg` with `/Applications` symlink, `dsymutil` symbols zip)
     - `CHANGELOG.md` (add plain-English `## Unreleased` line for Mac remote client support per `AGENTS.md`)
   - **Change:**
     - Add `rust-macos-client` job in `ci.yml`:
-      - `runs-on: macos-latest`, `timeout-minutes: 90`, `working-directory: tjommie-rs`, `env: { MACOSX_DEPLOYMENT_TARGET: '15.0' }`.
-      - **Runner version policy:** GitHub Actions `macos-latest` already runs macOS 15 (Sequoia), covering our macOS 15 minimum with no macOS 14 job needed. If GitHub advances `macos-latest` to macOS 16 or newer during this work, pin `runs-on: macos-15` (or add a pinned `macos-15` job) while keeping `MACOSX_DEPLOYMENT_TARGET=15.0` so CI keeps testing the minimum supported OS.
-      - Steps: `actions/checkout` (pinned SHA, `persist-credentials: false`), `actions/setup-node` (Node 24), `npm ci`, `rustup toolchain install`, verify Metal toolchain (`xcrun --find metal` / download if needed per `S1`), `cargo fmt --all --check`, `cargo clippy -p protocol -p transport -p client -p credman -p desktop-host -p desktop --all-targets --locked -- -D warnings`, `pwsh ./tools/check-guarded.ps1 -SelfTest && pwsh ./tools/check-guarded.ps1`, `python3 -I tools/perf/frame-stats.py --self-test`, fetch pinned macOS `libpdfium.dylib` via `./tools/fetch-pdfium.sh` and export `TJOMMIE_PDFIUM_DLL`, `cargo test -p protocol -p transport -p credman -p desktop-host -p desktop --locked --no-fail-fast` + `cargo test -p client --lib --locked` (`TJOMMIE_CI_HOSTED: '1'`), verify no update feed in dev binary.
-    - Add `dev-macos` job in `rust-dev.yml` building `tjommie-desktop` (`--release`, `MACOSX_DEPLOYMENT_TARGET=15.0`), assembling ad-hoc signed `Tjommie.app` with `libpdfium.dylib` via `installer/macos/bundle-app.sh`, and uploading `Tjommie-macos-arm64.zip` (or `.dmg`) as a GitHub Actions workflow artifact (built on GitHub Actions only per `AGENTS.md`).
-    - Validate workflow YAML via `scripts/workflows.test.ts`.
-  - **Test:** PR run on GitHub Actions shows `rust` (`windows-latest`), `rust-macos-client` (`macos-latest`), and `npm test` all green; `rust-dev.yml` produces a downloadable `Tjommie-macos-arm64.zip` artifact.
-  - **Acceptance:** Unguarded Windows code in client crates fails `rust-macos-client` automatically; owner can download a runnable `Tjommie.app` straight from GitHub Actions.
+      - `runs-on: macos-15`, `timeout-minutes: 90`, `working-directory: tjommie-rs`, `env: { MACOSX_DEPLOYMENT_TARGET: '15.0' }`.
+      - **Runner version policy (as built):** `macos-latest` had already moved past macOS 15, so the gate and `release.yml`'s `macos` job are both pinned to `runs-on: macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`, so CI tests and builds on the minimum supported OS.
+      - Steps: `actions/checkout` (pinned SHA, `persist-credentials: false`), `actions/setup-node` (Node 24), `npm ci`, `rustup toolchain install` (`1.98.1`), verify Metal toolchain (`xcrun --find metal` / download if needed per `S1`), `cargo fmt --all --check`, `cargo clippy -p protocol -p transport -p client -p credman -p desktop-host -p desktop --all-targets --locked -- -D warnings`, `pwsh ./tools/check-guarded.ps1 -SelfTest && pwsh ./tools/check-guarded.ps1`, `python3 -I tools/perf/frame-stats.py --self-test`, fetch pinned macOS `libpdfium.dylib` via `./tools/fetch-pdfium.sh` and export `TJOMMIE_PDFIUM_DLL`, `cargo test -p protocol -p transport -p credman -p desktop-host -p desktop --locked --no-fail-fast` + `cargo test -p client --lib --locked` (`TJOMMIE_CI_HOSTED: '1'`), verify no update feed in dev binary.
+    - Add `dev-macos` job in `rust-dev.yml` and the production `macos` job in `release.yml` (built on GitHub Actions only per `AGENTS.md`), shipping ad-hoc signed `Tjommie-0.7.0-arm64.dmg` (no Mac auto-updater yet; see §10 Stage 2).
+    - Validate workflow YAML via `scripts/workflows.test.ts` and release invariants via `scripts/release-workflow.test.ts` & `scripts/release-assets.test.ts`.
+  - **Test:** PR run on GitHub Actions shows `rust` (`windows-latest`), `rust-macos-client` (`macos-latest`), and `npm test` all green; dry-run of `release.yml` verifies `Tjommie-<version>-arm64.dmg` assembly.
+  - **Acceptance:** Unguarded Windows code in client crates fails `rust-macos-client` automatically; `v0.7.0` publishes a runnable production `Tjommie-0.7.0-arm64.dmg` directly on the GitHub release.
 
 - **`M1.9` — Real-Mac Everyday-Driver Smoke Verification on Owner's MacBook** *(Join MacBook as Paseo host per Decision 4)*
   - **Files:** None (verification checklist; document Mac first-launch steps in `docs/DEVELOPMENT.md` if needed).
   - **Checks:**
-    1. Download `Tjommie.app` artifact from GitHub Actions, move to `/Applications`, open once via **System Settings → Privacy & Security → Open Anyway**, confirm GPUI Metal rendering, Archivo + JetBrains Mono fonts, Lucide icons, and single-instance focus-on-second-launch.
+    1. Download `Tjommie-<version>-arm64.dmg` from GitHub Actions (`dev-macos` or `0.7.0` release), drag `Tjommie.app` to `/Applications`, open once via **System Settings → Privacy & Security → Open Anyway**, confirm GPUI Metal rendering, Archivo + JetBrains Mono fonts, Lucide icons, **native borderless Mac chrome (`M1.M2`: generous top spacing below traffic lights, zero Windows caption buttons)**, and single-instance focus-on-second-launch.
     2. Confirm app launches straight into **"Pair with your PC"** (no local daemon started, no error banner).
-    3. On Windows PC: open *Settings → Devices → Pair a device* → copy pairing code. Paste on Mac → confirm Noise handshake succeeds over LAN (and test relay fallback), key is stored in macOS Keychain under `Tjommie/<ns24>/device/identity-<host_id>`, and restarting the Mac app auto-reconnects to the Windows PC.
-    4. Exercise everyday workflows against the Windows PC's bots (`0.6.1`+ Windows release installed per `M1.U4`): send chat messages, **attach files from the Mac (Attach picker & Finder drag-and-drop, verifying upload progress, cancel, bot inbox read, and PDF/image preview back on the Mac)**, approve & deny tool approvals, stop an active turn, switch rooms, browse files, and open a PDF attachment (verifying `libpdfium.dylib` renders pages cleanly).
+    3. On Windows PC (`v0.6.1`+): open *Settings → Devices → Pair a device* → copy pairing code. Paste on Mac → confirm UI displays `"Waiting for Keychain permission…"` off the main thread if Keychain prompts, Noise handshake succeeds over LAN (and test relay fallback), key is stored in macOS Keychain under `Tjommie/<ns24>/device/identity-<host_id>`, and restarting the Mac app auto-reconnects to the Windows PC.
+    4. Exercise everyday workflows against the Windows PC's bots (`v0.6.1`+ installed): send chat messages, **attach files from the Mac (Attach picker & Finder drag-and-drop, verifying upload progress, cancel, bot inbox read, and PDF/image preview back on the Mac)**, approve & deny tool approvals, stop an active turn, switch rooms, browse files, and open a PDF attachment (verifying `libpdfium.dylib` renders pages cleanly).
     5. Open the Browser panel for an active Windows bot → confirm `remote.rs` streams live frames and forwards clicks, scroll, and typing cleanly from macOS.
     6. Trigger a `done`/`failed`/approval event while the Mac window is unfocused → confirm native macOS `UNUserNotificationCenter` notification appears and clicking it brings Tjommie forward and navigates to that bot/room.
-    7. Note the expected ad-hoc Keychain prompt after replacing `Tjommie.app` with a newer GitHub Actions build (confirming "Always Allow" works until Developer ID signing lands).
+    7. Confirm ad-hoc Keychain *"Always Allow"* prompt after replacing `Tjommie.app` with a newer `.dmg` build never freezes the GPUI main thread and displays `"Waiting for Keychain permission…"` cleanly.
   - **Acceptance:** All 7 checks pass with zero crashes in `logs/desktop-crash.log`; the owner can drive the Windows PC's bots (including attaching files) from the MacBook daily.
 
-### Milestone M1 Parallelization Map (Plus Independent Track K)
+### Milestone M1 Parallelization Map
 
 ```text
-Independent / Can start immediately on Windows 11 (zero macOS blocker):
-  [Track K: Kiln Glass Theme]  TK.0 (S7) -> TK.1 (final kiln-tokens) -> TK.2 (backdrop) + TK.3 (Reduce Transp.) + TK.4 (WCAG AA) -> TK.5 (Settings UI)
-  [Windows Agent Parity]       T2.W1 (align Windows agents to Aegis bot colours & 8 shapes)
+Independent (Windows-only small parity task):
+  [Windows Agent Parity]       T2.W1 (align Windows agents to Aegis bot colours & 8 shapes — Aegis only)
 
-Milestone M1 — Mac Remote Client (First Mac Deliverable):
-  Upload Track (runs in parallel with Mac client Waves 0-3):
-    [M1.U1 protocol + manifest] -> [M1.U2 Windows daemon upload/quota/sweep] -> [M1.U4 Windows 0.6.1/0.7.0 release]
+Milestone M1 — Mac Remote Client (Ships publicly in 0.7.0):
+  Upload Track:
+    [M1.U1 protocol + manifest] -> [M1.U2 Windows daemon upload] -> [v0.6.1 SHIPPED 2026-11-30 (PR #44, #45, 1f106cb)]
                                 -> [M1.U3 Mac/remote composer attach/drop/progress/cancel] (after M1.6)
 
   Mac Client Port:
-  Wave 0:  [M1.0 Spikes: S1 GPUI Metal CI, S2 PDFium arm64 hash, S3 Keychain CI]
+  Wave 0:  [M1.0 Spikes: S1 Rust 1.98.1 (DONE on mac/m1), S2 PDFium arm64 hash, S3 Keychain CI]
                              |
   Wave 1:  [M1.1 Cargo.toml target-gating (credman/client/desktop-host/desktop) + spawn.rs + build.rs + pins.rs]
                              |
@@ -547,13 +568,13 @@ Milestone M1 — Mac Remote Client (First Mac Deliverable):
           Keychain OS+Notify stubs  macOS
            +--------+--------+--------+--------+
                              |
-           +-----------------+-----------------+-----------------+
-           |                                   |                 |
-  Wave 3: [M1.6 desktop GPUI/remote.rs/driver] [M1.7 Pair PC UI] [M1.U3 Remote composer upload]
+           +-----------------+-----------------+-----------------+-----------------+
+           |                                   |                 |                 |
+  Wave 3: [M1.6 desktop GPUI/remote.rs/driver] [M1.M2 Mac chrome] [M1.7 Pair PC UI] [M1.U3 Remote composer]
                              |
-  Wave 4:  [M1.8 ci.yml rust-macos-client + rust-dev.yml ad-hoc .app] ---> [M1.9 Owner MacBook smoke (+ M1.U4 E2E)]
+  Wave 4:  [M1.8 ci.yml rust-macos-client + 0.7.0 release.yml ad-hoc .dmg] ---> [M1.9 Owner MacBook smoke (+ M1.U4 E2E)]
 ```
-*(Note: `M1.2`, `M1.3`, `M1.4`, `M1.5`, and `M1.U1`→`M1.U2` touch disjoint files and run in parallel. Porting `daemon` to macOS itself remains in M3 — `M1.U2` targets the Windows PC's daemon for the `0.6.1`/`0.7.0` release.)*
+*(Note: `M1.2`, `M1.3`, `M1.4`, and `M1.5` touch disjoint files and run in parallel. `M1.U1`+`M1.U2` already shipped in Windows `v0.6.1`. Porting `daemon` to macOS itself remains in M3; Track K Kiln is macOS-only and executes in M2.)*
 
 ---
 
@@ -561,9 +582,9 @@ Milestone M1 — Mac Remote Client (First Mac Deliverable):
 
 Once M1 is in the owner's hands, **Milestone M2** turns the Mac remote client into a true native macOS app — every feature below works immediately against the Windows PC's bots (no local Mac daemon required yet):
 
-### M2a — Aegis on macOS Chrome, Menus, Separate Settings Window, Dock Badge, & Shell Polish (`M2.M1`–`M2.M5`, `M2.S1`, plus independent `T2.W1`)
+### M2a — Aegis on macOS Menus, Separate Settings Window, Type Scale, Dock Badge, & Shell Polish (`M2.M1`, `M2.M3`–`M2.M5`, `M2.S1`, plus independent `T2.W1`)
 
-Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-scale.json` (Aegis stays the default theme).
+Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-scale.json` (Aegis stays the default theme on macOS and the only theme on Windows; **standing Mac UI rule** from `M1.M2`: generous top spacing below the traffic lights and only macOS window controls).
 
 - **`M2.M1` *(formerly `T2.M1`)* — macOS Type Scale Overrides (`design/macos/aegis/mac-type-scale.json` → `aegis.json` `type.mac`)**
   - **Files:**
@@ -579,19 +600,7 @@ Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-sca
   - **Test:** `node scripts/aegis-theme.ts --check`, `cargo test -p desktop --test theme_keys --locked`, plus unit test asserting Windows `type.desktop` values are byte-identical to pre-change baselines while macOS reads `type.mac`.
   - **Acceptance:** macOS uses the exact `mac-type-scale.json` scale; Windows typography is unchanged; `aegis-theme.ts --check` and `theme_keys` pass on both OSes.
 
-- **`M2.M2` *(formerly `T2.M2`)* — Native macOS Borderless Chrome & 264 px Sidebar with Traffic Lights** *(Depends on `M1.6`)*
-  - **Files:**
-    - `tjommie-rs/crates/desktop/src/app.rs`
-    - `tjommie-rs/crates/desktop/src/ui/shell/mod.rs`
-    - `tjommie-rs/crates/desktop/src/ui/shell/sidebar.rs`
-    - `tjommie-rs/crates/desktop/src/theme.rs` / `ui/style.rs`
-  - **Change:**
-    - In `app.rs` (`#[cfg(target_os = "macos")]`), set `WindowOptions.titlebar = Some(TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(16.0), px(18.0))) })` (matching `design/macos/aegis/index.html` sidebar inset; verify exact pixel coordinate against Retina traffic-light vertical centering on real Mac hardware).
-    - In `ui/shell/mod.rs`: omit the 32 px top Windows titlebar strip and `caption_buttons(theme)` on macOS so main content runs flush to the top edge of the window with a subtle drag region; keep Windows' 32 px titlebar and caption buttons untouched.
-    - In `ui/shell/sidebar.rs`: set sidebar width to **264 px** on macOS (keeping Windows at `theme.layout.sidebar` = 272 px), reserve top traffic-light clearance beside the sidebar collapse button, and add the **Settings gear button** in the sidebar footer beside the host switcher button (alongside `"New agent"`).
-    - Keep every interactive handler wrapped in `guarded(` per `check-guarded.ps1`.
-  - **Test:** GPUI view test verifying macOS sidebar width = 264 px, footer gear button presence, and absence of Windows caption buttons on macOS (while Windows tests still assert 272 px + caption buttons); `pwsh ./tools/check-guarded.ps1`.
-  - **Acceptance:** No title bar renders on macOS; red/yellow/green traffic lights sit cleanly inside the 264 px sidebar; dragging the top strip moves the window; Windows layout is untouched.
+- **`M2.M2` — *Pulled into M1 as `M1.M2` (2026-11-30).* See §5 Wave 3 for Native macOS Borderless Chrome & 264 px Sidebar with Traffic Lights.**
 
 - **`M2.M3` *(formerly `T2.M3`)* — Real macOS Menus (`cx.set_menus`) + `Agent` Menu & Keymap Parity** *(Depends on `M1.6`)*
   - **Files:**
@@ -609,7 +618,7 @@ Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-sca
   - **Test:** Unit tests in `desktop/src/keymap.rs` and `desktop/src/menus.rs` verifying menu tree structure, `Approve` (`cmd-enter`) and `Deny` (`cmd-backspace`) action dispatch, and `OpenSettings` (`cmd-,`) dispatch; `check-guarded.ps1`.
   - **Acceptance:** Native macOS menu bar shows `Tjommie`, `Edit`, `Agent`, `View`, `Window`; `⌘↩` approves, `⌘⌫` denies, and `⌘,` opens the Settings window.
 
-- **`M2.M4` *(formerly `T2.M4`)* — Separate macOS Settings Window (`⌘,` + Sidebar Footer Gear)** *(Depends on `M2.M2`, `M2.M3`)*
+- **`M2.M4` *(formerly `T2.M4`)* — Separate macOS Settings Window (`⌘,` + Sidebar Footer Gear)** *(Depends on `M1.M2`, `M2.M3`)*
   - **Files:**
     - `tjommie-rs/crates/desktop/src/ui/settings/window.rs` (new)
     - `tjommie-rs/crates/desktop/src/ui/settings/mod.rs`
@@ -617,7 +626,7 @@ Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-sca
     - `tjommie-rs/crates/desktop/src/ui/shell/mod.rs`
     - `tjommie-rs/crates/desktop/src/services.rs`
   - **Change:**
-    - Implement a singleton secondary GPUI window for Settings on macOS (`open_or_focus_settings_window(cx)`): if already open, activate/focus it; otherwise open a compact native-titled Settings window hosting the existing `ui/settings/` tabs (General, Appearance, Accounts, Devices, Diagnostics, About) with live theme/backdrop updates (`WindowBackgroundAppearance::Blurred` when Kiln is active and Reduce Transparency is off).
+    - Implement a singleton secondary GPUI window for Settings on macOS (`open_or_focus_settings_window(cx)`): if already open, activate/focus it; otherwise open a compact native-titled Settings window hosting the existing `ui/settings/` tabs (General, Appearance, Accounts, Devices, Diagnostics, About) with generous top spacing below the traffic lights and live theme/backdrop updates (`WindowBackgroundAppearance::Blurred` when Kiln is active and Reduce Transparency is off).
     - Wire `OpenSettings` (`⌘,`), the `Tjommie → Settings…` menu item, and the sidebar footer gear button to `open_or_focus_settings_window`.
     - On macOS, remove `"Settings"` from the top sidebar navigation list (leaving the 4 core sections: Agents, Rooms, Projects, Routines per `design/macos/aegis/index.html`) and intercept `Route::Settings` / `Route::Account` transitions to open/focus the Settings window instead of replacing the main conversation pane. Keep Windows' in-window `Route::Settings` unchanged so Windows UI and e2e tests do not regress.
   - **Test:** GPUI `TestAppContext` test verifying opening Settings via action/gear creates one Settings window, a second trigger reuses/focuses it rather than spawning duplicates, and closing cleans up the tracked `WindowHandle`; Windows test confirms in-window Settings route still works.
@@ -638,7 +647,7 @@ Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-sca
   - **Files:**
     - `tjommie-rs/crates/desktop-host/src/shell/tray.rs`
     - `tjommie-rs/crates/desktop-host/src/shell/animation.rs`
-    - `tjommie-rs/crates/desktop-host/src/shell/transparency.rs` *(macOS arm for Track K `TK.3`)*
+    - `tjommie-rs/crates/desktop-host/src/shell/transparency.rs` *(macOS Reduce transparency / Increase contrast observer for Track K `TK.3`)*
     - `tjommie-rs/crates/desktop/src/services.rs`
   - **Change:**
     - Implement `NSStatusItem` (`NSStatusBar::systemStatusBar`) with template monochrome icon (adapts to light/dark menu bar automatically), Open / Hide / Quit menu items, and active-bot indicator.
@@ -655,39 +664,37 @@ Grounded in `design/macos/aegis/index.html` and `design/macos/aegis/mac-type-sca
   - **Change:**
     - Audit all agent list rows, chat headers, room chips, approval cards, and bot-creation colour/shape pickers in the Windows app against the Aegis spec (`design/macos/aegis/index.html`, `color.bot` 10-colour palette, and the 8 SVG bot shapes in `tjommie-rs/design/icons/bot/*`).
     - Fix any places where Windows uses fallback/accent colours, stale hex constants, or inconsistent avatar shapes so Windows agents match the macOS Aegis & Kiln wireframes identically.
-  - **Test:** GPUI view test asserting every `BotColor` and `BotShape` renders its exact Aegis token color and SVG asset across sidebar rows, chat header, and bot form, under both Aegis and Kiln themes.
-  - **Acceptance:** Windows and macOS display identical Aegis agent colours and shapes everywhere, in both Light and Dark modes and under both Aegis and Kiln themes.
-
-*(Note on Developer ID Signing in M2: Enrolling the Apple Developer Program ($99/yr, Decision 3) during M2 allows `dev-macos` artifacts to be Developer ID signed & notarised early, removing macOS Gatekeeper "Open Anyway" and post-update Keychain password prompts for the owner's daily driver even before M3's public release.)*
+  - **Test:** GPUI view test asserting every `BotColor` and `BotShape` renders its exact Aegis token color and SVG asset across sidebar rows, chat header, and bot form.
+  - **Acceptance:** Windows (Aegis) and macOS (Aegis & Kiln) display identical Aegis agent colours and shapes everywhere, in both Light and Dark modes.
 
 ---
 
-### Track K: Kiln (Glass) Theme — Cross-Platform (macOS & Windows 11)
+### Track K: Kiln (Glass) Theme — macOS-Only (Part of Milestone M2)
 
-**Can Track K land on Windows 11 first, before the Mac port? Yes.**
-Kiln's entire theme engine — alpha-capable theme roles, multi-theme loading (`Aegis` default + `Kiln`), `ThemeSkin` persistence in `device_settings.rs`, per-theme whole-window backdrop (`MicaAltBackdrop` on Windows 11; `Opaque` on Windows 10), Windows `"Transparency effects"` observation, alpha-composited WCAG AA contrast testing, and the Settings → Appearance theme switcher — is **100% independent of the macOS port** and can land and ship on **Windows 11 first** (ahead of or in parallel with M1). Once M1 compiles on macOS, macOS automatically inherits Kiln in M2 (`M2.S1`) by wiring just two small macOS arms: `WindowBackgroundAppearance::Blurred` (`TK.2`) and `NSWorkspace` Reduce transparency / Increase contrast (`TK.3`).
+**Scope decision (owner, 2026-11-30):** **Kiln — and every new theme for now — is macOS-only.** Windows keeps **Aegis only**: no Mica / `MicaAltBackdrop` backdrop, no Windows transparency listener, and no theme switch in Windows Settings → Appearance. Track K therefore lands in **Milestone M2** right alongside the other native macOS feel work (with `TK.1` and `TK.4` still compiling and running theme-schema/WCAG tests on both Windows and macOS CI so token invariants never drift).
 
 **How `aegis.json` and the theme loader handle alpha today (codebase audit):**
 - **Alpha parsing already works:** `scripts/aegis-theme.ts:L72` already accepts `#RRGGBB` or `#RRGGBBAA`, and `tjommie-rs/crates/desktop/src/theme.rs` already deserializes every colour into `gpui::Rgba` (which natively holds alpha; `aegis.json` already contains `#FFFFFF00`, `#191A1C0D`, `#191A1C61`).
 - **Three concrete gaps Track K closes:**
-  1. **Single-theme global (`ui/style.rs:L64-101`):** Today `ui/style.rs` loads only `aegis.json` into a single `Aegis(Theme)` global and only switches `Mode::{Dark, Light, System}`. It needs a `ThemeSkin` (`Aegis` default | `Kiln`) selector loading both `aegis.json` and `kiln.json`, plus a `reduced_transparency: bool` flag that substitutes `reduceTransparency` solid fills.
+  1. **Single-theme global (`ui/style.rs:L64-101`):** Today `ui/style.rs` loads only `aegis.json` into a single `Aegis(Theme)` global and only switches `Mode::{Dark, Light, System}`. On macOS, it needs a `ThemeSkin` (`Aegis` default | `Kiln`) selector loading both `aegis.json` and `kiln.json`, plus a `reduced_transparency: bool` flag that substitutes `reduceTransparency` solid fills (while Windows always resolves `ThemeSkin::Aegis`).
   2. **Strict schema parity (`theme.rs:L24` + `tests/theme_keys.rs:L37-55`):** `Theme` uses `#[serde(deny_unknown_fields)]`, and `every_theme_has_the_aegis_key_set` asserts every `.json` in `tjommie-rs/design/themes/` has the *exact same* leaf key set as `aegis.json`. The final `design/macos/glass/kiln-tokens.json` defines 5 Kiln-only `glass` roles (`frameNeed`, `frameInactive`, `selection`, `edge`, `needGlow`) plus solid `reduceTransparency` overrides for `surface.{background, paper, card, frame, panel, raised}` and `glass.{frameNeed, frameInactive}`. These must be added to the shared theme schema in both `aegis.json` and `kiln.json` via `scripts/aegis-theme.ts` (with opaque pass-through values in `aegis.json` so Aegis looks byte-identical).
-  3. **Opaque-only WCAG contrast test (`tests/theme_keys.rs:L77-111`):** Today `luminance(Rgba)` ignores the alpha channel. For Kiln's translucent glass fills over a whole-window backdrop, `theme_keys.rs` must alpha-composite translucent surfaces (sRGB blending) over worst-case light (`#FFFFFF`) and dark (`#000000`) backings and verify solid fallback fills directly against all 16 combinations in `kiln-tokens.json`'s `contrast.rows`.
+  3. **Opaque-only WCAG contrast test (`tests/theme_keys.rs:L77-111`):** Today `luminance(Rgba)` ignores the alpha channel. For Kiln's translucent glass fills over macOS's whole-window backdrop, `theme_keys.rs` must alpha-composite translucent surfaces (sRGB blending) over worst-case light (`#FFFFFF`) and dark (`#000000`) backings and verify solid fallback fills directly against all 16 combinations in `kiln-tokens.json`'s `contrast.rows`.
 
-**GPUI rendering constraint & final per-window backdrops (`design/macos/glass/kiln-tokens.json`):** Kiln ships with **today's GPUI (`gpui-pre =0.3.12`)** — every glass surface is a translucent RGBA fill painted over the single whole-window OS backdrop with **zero in-window backdrop blur** (`backdrop-filter`):
-- **Main window:** `WindowBackgroundAppearance::Blurred` on macOS; `WindowBackgroundAppearance::MicaAltBackdrop` on Windows 11 (`Opaque` on Windows 10 / unsupported).
-- **Settings window:** `WindowBackgroundAppearance::Blurred` on macOS (on Windows, Settings opens inside the main window).
-- **Non-notch floating pill (`notchPill`):** `WindowBackgroundAppearance::Transparent` on macOS — painted opaque with `color.*.surface.paper` at alpha 1, no blur (macOS only).
-- **Reduce transparency / Transparency effects off:** `WindowBackgroundAppearance::Opaque` on both macOS and Windows, using `reduceTransparency` solid fills.
+**GPUI rendering constraint & macOS per-window backdrops (`design/macos/glass/kiln-tokens.json`):** Kiln ships with **today's GPUI (`gpui-pre =0.3.12`)** — every glass surface is a translucent RGBA fill painted over the single whole-window macOS backdrop with **zero in-window backdrop blur** (`backdrop-filter`):
+- **Main window (macOS):** `WindowBackgroundAppearance::Blurred`.
+- **Settings window (macOS):** `WindowBackgroundAppearance::Blurred`.
+- **Non-notch floating pill (`notchPill`, macOS):** `WindowBackgroundAppearance::Transparent` — painted opaque with `color.*.surface.paper` at alpha 1, no blur.
+- **Reduce transparency / Increase contrast on (macOS):** `WindowBackgroundAppearance::Opaque`, using `reduceTransparency` solid fills.
+- **Windows:** Always **Aegis** + `WindowBackgroundAppearance::Opaque` (no Mica backdrop; no theme switch).
 
-#### Track K Bite-Sized Tasks
+#### Track K Bite-Sized Tasks (macOS-Only, Milestone M2)
 
-- **`TK.0` — Spike S7: Verify `gpui-pre =0.3.12` Whole-Window Backdrops (`MicaAltBackdrop` / `Blurred`) & Dynamic Switching**
-  - **Files:** Scratch spike / minimal check against `gpui-pre =0.3.12` on Windows 11 (and macOS once M1 compiles).
-  - **Change:** Confirm `gpui-pre =0.3.12` exposes `WindowBackgroundAppearance::{Opaque, Blurred, MicaAltBackdrop, Transparent}` and dynamic `window.set_background_appearance(...)` without bumping the pinned GPUI version, and verify that Windows 11 WebView2 child `HWND`s (`local.rs`) composite cleanly when the host GPUI window uses `MicaAltBackdrop` (and that Windows 10 gracefully falls back to `Opaque` without visual artifacts).
-  - **Acceptance:** Go/no-go note confirming exact GPUI API calls (`MicaAltBackdrop` on Windows 11, `Blurred` on macOS) and clean WebView2 compositing on Windows 11.
+- **`TK.0` — Spike S7: Verify `gpui-pre =0.3.12` macOS Whole-Window Backdrops (`Blurred` / `Transparent` / `Opaque`) & Dynamic Switching**
+  - **Files:** Scratch spike / minimal check against `gpui-pre =0.3.12` on macOS.
+  - **Change:** Confirm `gpui-pre =0.3.12` exposes `WindowBackgroundAppearance::{Opaque, Blurred, Transparent}` and dynamic `window.set_background_appearance(...)` on macOS without bumping the pinned GPUI version, and verify smooth Aegis ↔ Kiln switching on both the main window and secondary Settings window.
+  - **Acceptance:** Go/no-go note confirming exact GPUI API calls on macOS with zero visual artifacts.
 
-- **`TK.1` — Alpha-Capable Multi-Theme Schema, Final `kiln-tokens.json` Ingestion, & `ThemeSkin` Setting** *(Ready to start immediately — `design/macos/glass/kiln-tokens.json` is final)*
+- **`TK.1` — Alpha-Capable Multi-Theme Schema, Final `kiln-tokens.json` Ingestion, & `ThemeSkin` Setting** *(Ready to start — `design/macos/glass/kiln-tokens.json` is final)*
   - **Files:**
     - `design/macos/glass/kiln-tokens.json` *(final colour, backdrop, and contrast spec)*
     - `scripts/aegis-theme.ts`
@@ -699,40 +706,40 @@ Kiln's entire theme engine — alpha-capable theme roles, multi-theme loading (`
   - **Change:**
     - Extend `scripts/aegis-theme.ts` to validate and emit both `tjommie-rs/design/themes/aegis.json` and `tjommie-rs/design/themes/kiln.json` from the final `design/macos/glass/kiln-tokens.json`, keeping `#RRGGBB` and `#RRGGBBAA` alpha hex validation strict and keeping `node scripts/aegis-theme.ts --check` green.
     - Add the shared schema fields from `kiln-tokens.json` (`glass.{frameNeed, frameInactive, selection, edge, needGlow}` and `reduceTransparency` solid overrides for `surface.{background, paper, card, frame, panel, raised}` + `glass.{frameNeed, frameInactive}`) to `theme.rs` + both theme JSONs (opaque pass-through values in `aegis.json` so Aegis is visually untouched).
-    - Add `theme_skin: ThemeSkin` (`Aegis` default | `Kiln`, serde default `Aegis`) to `DeviceSettings` in `desktop-host/src/device_settings.rs` without breaking existing `desktop-ui.json` files.
-    - Update `desktop/src/theme.rs` and `ui/style.rs` to embed both `AEGIS` and `KILN` palettes, expose `active_palette(skin, mode, reduced_transparency)` (returning Kiln's `reduceTransparency` solid fills when `reduced_transparency` is true), and keep Aegis as the default on fresh installs.
-  - **Test:** `node scripts/aegis-theme.ts --check`, `cargo test -p desktop-host device_settings --locked`, `cargo test -p desktop theme --locked` verifying alpha deserialization (`#RRGGBBAA` → `Rgba.a < 1.0`), `ThemeSkin::Aegis` default, and solid-fill substitution when `reduced_transparency == true`.
-  - **Acceptance:** Both Aegis and Kiln parse cleanly with `#[serde(deny_unknown_fields)]`, existing `desktop-ui.json` files upgrade seamlessly to `Aegis`, and all Aegis colours remain unchanged.
+    - Add `theme_skin: ThemeSkin` (`Aegis` default | `Kiln`, serde default `Aegis`) to `DeviceSettings` in `desktop-host/src/device_settings.rs` without breaking existing `desktop-ui.json` files (ignored on Windows, which always uses `Aegis`).
+    - Update `desktop/src/theme.rs` and `ui/style.rs` to embed both `AEGIS` and `KILN` palettes, expose `active_palette(skin, mode, reduced_transparency)` (always returning `AEGIS` on Windows; on macOS returning Kiln's `reduceTransparency` solid fills when `reduced_transparency` is true), and keep Aegis as the default on fresh installs.
+  - **Test:** `node scripts/aegis-theme.ts --check`, `cargo test -p desktop-host --lib device_settings --locked`, `cargo test -p desktop --lib theme --locked` verifying alpha deserialization (`#RRGGBBAA` → `Rgba.a < 1.0`), `ThemeSkin::Aegis` default, Windows always resolving `Aegis`, and solid-fill substitution when `reduced_transparency == true`.
+  - **Acceptance:** Both Aegis and Kiln parse cleanly with `#[serde(deny_unknown_fields)]`, existing `desktop-ui.json` files upgrade seamlessly to `Aegis`, and all Windows/Aegis colours remain unchanged.
 
-- **`TK.2` — Per-Theme Whole-Window Backdrop (`Blurred` on macOS, `MicaAltBackdrop` on Windows 11, `Opaque` Fallback)** *(Depends on `TK.0`, `TK.1`)*
+- **`TK.2` — macOS Per-Theme Whole-Window Backdrop (`Blurred`, `Transparent` Pill, `Opaque` Fallback)** *(Depends on `TK.0`, `TK.1`)*
   - **Files:**
-    - `tjommie-rs/crates/desktop/src/ui/style.rs` (pure helper `window_background_for(window_role, skin, reduced_transparency, supports_backdrop) -> WindowBackgroundAppearance`)
+    - `tjommie-rs/crates/desktop/src/ui/style.rs` (pure helper `window_background_for(window_role, skin, reduced_transparency) -> WindowBackgroundAppearance`)
     - `tjommie-rs/crates/desktop/src/app.rs`
     - `tjommie-rs/crates/desktop/src/services.rs`
-    - `tjommie-rs/crates/desktop/src/ui/settings/window.rs` *(when `M2.M4` lands on macOS)*
+    - `tjommie-rs/crates/desktop/src/ui/settings/window.rs` *(when `M2.M4` lands)*
   - **Change:**
-    - Implement pure backdrop resolution matching `design/macos/glass/kiln-tokens.json`'s `backdrop` table:
-      - `ThemeSkin::Aegis` → `WindowBackgroundAppearance::Opaque` (everywhere).
-      - `ThemeSkin::Kiln` + `reduced_transparency == true` → `WindowBackgroundAppearance::Opaque` (solid Kiln fills).
-      - `ThemeSkin::Kiln` + `reduced_transparency == false`:
-        - **Main window:** macOS → `WindowBackgroundAppearance::Blurred`; Windows 11 (OS build >= 22000) → `WindowBackgroundAppearance::MicaAltBackdrop`; Windows 10 (build < 22000) or unsupported → `WindowBackgroundAppearance::Opaque` (solid Kiln fills).
-        - **macOS Settings window:** `WindowBackgroundAppearance::Blurred`.
-        - **macOS non-notch pill (`notchPill`):** `WindowBackgroundAppearance::Transparent` (painted opaque with `color.*.surface.paper` at alpha 1, no blur).
-    - Apply on initial `WindowOptions.window_background` and propagate dynamically via `window.set_background_appearance(...)` across all open GPUI windows whenever theme or transparency preference changes.
-  - **Test:** Unit tests for `window_background_for` across all `(window_role, skin, OS/build, reduced_transparency)` combinations; live visual check on Windows 11 (`MicaAltBackdrop`) and Windows 10 / unsupported (`Opaque`); live visual check on macOS (`Blurred`) in M2 once M1 lands.
-  - **Acceptance:** Switching Aegis ↔ Kiln updates the window backdrop live without restarting, never uses in-window blur, and falls back cleanly to `Opaque` + solid Kiln fills on Windows 10.
+    - Implement pure backdrop resolution:
+      - **Windows (all windows):** Always `WindowBackgroundAppearance::Opaque` (Aegis only, no Mica).
+      - **macOS `ThemeSkin::Aegis` or `reduced_transparency == true`:** `WindowBackgroundAppearance::Opaque` (solid fills).
+      - **macOS `ThemeSkin::Kiln` + `reduced_transparency == false`:**
+        - **Main window:** `WindowBackgroundAppearance::Blurred`.
+        - **Settings window:** `WindowBackgroundAppearance::Blurred`.
+        - **Non-notch pill (`notchPill`):** `WindowBackgroundAppearance::Transparent` (painted opaque with `color.*.surface.paper` at alpha 1, no blur).
+    - Apply on initial `WindowOptions.window_background` and propagate dynamically via `window.set_background_appearance(...)` across all open macOS GPUI windows whenever theme or transparency preference changes.
+  - **Test:** Unit tests for `window_background_for` across all `(window_role, skin, reduced_transparency)` combinations; live visual check on macOS (`Blurred` ↔ `Opaque`).
+  - **Acceptance:** Switching Aegis ↔ Kiln on macOS updates the window backdrop live without restarting and never uses in-window blur; Windows stays `Opaque` Aegis.
 
-- **`TK.3` — OS Transparency-Reduction Listeners (`Reduce transparency` / `Increase contrast` on macOS, `Transparency effects` on Windows)** *(Depends on `TK.1`; can run in parallel with `TK.2` and `TK.4`)*
+- **`TK.3` — macOS Transparency-Reduction Listener (`Reduce transparency` / `Increase contrast`)** *(Depends on `TK.1`; can run in parallel with `TK.2` and `TK.4`)*
   - **Files:**
-    - `tjommie-rs/crates/desktop-host/src/shell/transparency.rs` (new)
+    - `tjommie-rs/crates/desktop-host/src/shell/transparency.rs` (new; `#[cfg(target_os = "macos")]` implementation + no-op stub on non-macOS)
     - `tjommie-rs/crates/desktop-host/src/shell/mod.rs`
     - `tjommie-rs/crates/desktop/src/services.rs`
   - **Change:**
-    - **Windows:** Read `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency` (`DWORD == 0` ⇒ reduced transparency) and watch live updates via the existing hidden window's `WM_SETTINGCHANGE` message pump (mirroring `shell/animation.rs`!).
     - **macOS:** Read `NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency() || accessibilityDisplayShouldIncreaseContrast()` via `objc2-app-kit 0.3.2` and observe `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` (matching `kiln-tokens.json`'s `reduceTransparency` contract).
-    - Feed live state into `ui/style.rs` so toggling OS `"Reduce transparency"` / `"Increase contrast"` (macOS) or `"Transparency effects"` (Windows) immediately swaps Kiln between translucent glass + OS backdrop and solid `reduceTransparency` fills + `Opaque` backdrop.
-  - **Test:** Unit tests covering registry value parsing (`0` / `1` / missing defaults to transparency enabled), fallback behavior, and live state propagation into `ui/style.rs`; manual toggle check in Windows Settings → Personalization → Colors → Transparency effects and macOS System Settings → Accessibility → Display → Reduce transparency / Increase contrast.
-  - **Acceptance:** Toggling the OS transparency setting updates all open Tjommie windows live with zero restart and zero leftover translucent artifacts.
+    - **Windows:** No-op stub (Windows stays Aegis-only; no registry or `WM_SETTINGCHANGE` transparency listener needed).
+    - Feed live state into `ui/style.rs` so toggling macOS *"Reduce transparency"* or *"Increase contrast"* immediately swaps Kiln between translucent glass + `Blurred` backdrop and solid `reduceTransparency` fills + `Opaque` backdrop.
+  - **Test:** Unit tests for state propagation into `ui/style.rs`; manual toggle check in macOS System Settings → Accessibility → Display → Reduce transparency / Increase contrast.
+  - **Acceptance:** Toggling macOS transparency/contrast settings updates all open Tjommie windows live with zero restart and zero leftover translucent artifacts.
 
 - **`TK.4` — Alpha-Composited WCAG AA Contrast Verification (`desktop/tests/theme_keys.rs`)** *(Depends on `TK.1`; can run in parallel with `TK.2` and `TK.3`)*
   - **Files:**
@@ -743,16 +750,16 @@ Kiln's entire theme engine — alpha-capable theme roles, multi-theme loading (`
   - **Test:** `cargo test -p desktop --test theme_keys --locked` (runs automatically in CI on both Windows and macOS).
   - **Acceptance:** Automated CI test locks in all 16 WCAG AA contrast checks from `kiln-tokens.json` in Light/Dark and glass/solid modes; any future token edit that regresses contrast fails CI.
 
-- **`TK.5` — Theme Switcher in Settings → Appearance + Live Preview** *(Depends on `TK.1`, `TK.2`, `TK.3`, `TK.4`)*
+- **`TK.5` — macOS-Only Theme Switcher in Settings → Appearance + Live Preview** *(Depends on `TK.1`, `TK.2`, `TK.3`, `TK.4`)*
   - **Files:**
     - `tjommie-rs/crates/desktop/src/ui/settings/appearance.rs`
     - `tjommie-rs/crates/desktop/src/services.rs`
-    - `CHANGELOG.md` (add plain-English `## Unreleased` line for Kiln theme per `AGENTS.md`)
+    - `CHANGELOG.md` (add plain-English `## Unreleased` line for Kiln theme on macOS per `AGENTS.md`)
   - **Change:**
-    - Add a **Theme** selector (`Aegis` *(Default)* / `Kiln (Glass)`) above or beside the existing Light / Dark / System mode selector in `desktop/src/ui/settings/appearance.rs`, using `guarded(` handlers.
-    - Persist selection via `device_settings.rs`, refresh `ui/style.rs` global + call `window.set_background_appearance(...)` across open windows immediately, and show a concise note if OS transparency is currently disabled (or on Windows 10 where Kiln renders with solid opaque fills).
-  - **Test:** GPUI `TestAppContext` view test in `desktop` verifying default selection is `Aegis`, clicking `Kiln` persists `ThemeSkin::Kiln` and updates resolved palette/backdrop, and clicking `Aegis` restores `Opaque`; `pwsh ./tools/check-guarded.ps1`.
-  - **Acceptance:** Users on Windows 11 and macOS can switch smoothly between Aegis and Kiln in Settings → Appearance; choice persists across restarts; Aegis remains default.
+    - Under `#[cfg(target_os = "macos")]` only, add a **Theme** selector (`Aegis` *(Default)* / `Kiln (Glass)`) above or beside the existing Light / Dark / System mode selector in `desktop/src/ui/settings/appearance.rs`, using `guarded(` handlers. **Windows renders no theme switch** and stays Aegis-only.
+    - Persist selection via `device_settings.rs`, refresh `ui/style.rs` global + call `window.set_background_appearance(...)` across open macOS windows immediately, and show a concise note if macOS Reduce transparency / Increase contrast is currently active.
+  - **Test:** GPUI `TestAppContext` view test verifying macOS default is `Aegis`, switching to `Kiln` persists `ThemeSkin::Kiln` and updates resolved palette/backdrop, switching back restores `Opaque`, and Windows renders no theme switcher; `pwsh ./tools/check-guarded.ps1`.
+  - **Acceptance:** macOS users can switch smoothly between Aegis and Kiln in Settings → Appearance; choice persists across restarts; Aegis remains default on macOS and sole theme on Windows.
 
 ---
 
@@ -942,30 +949,29 @@ Every v1 feature below binds strictly to events and RPCs the Rust daemon and des
   - **Test:** View test for `ExternalPaths` drop uploading to a remote Windows PC bot (progress, cancel, `UnknownMethod` fallback) and attaching to a local bot; accessibility semantics test; `clock` idle frame-count test asserting 0 frames drawn at rest.
   - **Acceptance:** Finder drop uploads and attaches cleanly to a Windows PC bot on a real Mac in M2 (and attaches locally in M3); VoiceOver reads every notch state and button; idle GPU usage measures 0 frames/sec at rest; notch plays no sound on event peeks or drops; `CHANGELOG.md` `## Unreleased` updated with a plain-English line for the Tjommie Notch.
 
-#### Full Master Parallelization Map (Track K + Milestones M1 → M2 → M3 → M4)
+#### Full Master Parallelization Map (Milestones M1 → M2 → M3 → M4)
 
 ```text
-Independent (Can start immediately on Windows 11 — parallel with M1):
-  [Track K: Kiln Glass Theme]  TK.0 (S7) -> TK.1 (final kiln-tokens) -> TK.2 (backdrop) + TK.3 (Reduce Transp.) + TK.4 (WCAG AA) -> TK.5 (Settings UI)
-  [Windows Agent Parity]       T2.W1 (align Windows agents to Aegis bot colours & 8 shapes)
+Independent (Windows-only Aegis parity):
+  [Windows Agent Parity]       T2.W1 (align Windows agents to Aegis bot colours & 8 shapes — Aegis only)
 
-Milestone M1 — Mac Remote Client (First Mac Deliverable):
-  [M1.U1 protocol + manifest] -> [M1.U2 Windows daemon upload] -> [M1.U4 Windows 0.6.1/0.7.0 release]
-  M1.0 (Spikes S1-S3) -> M1.1 (client Cargo gating) -> [M1.2 credman | M1.3 d-host OS+Notify | M1.4 d-host stubs | M1.5 pdfium]
-      -> [M1.6 desktop GPUI/remote.rs/driver | M1.7 remote-only + "Pair PC" UI | M1.U3 remote composer upload] -> M1.8 (CI + ad-hoc .app) -> M1.9 (MacBook smoke)
+Milestone M1 — Mac Remote Client (Ships publicly in 0.7.0 as ad-hoc .dmg):
+  [M1.U1 + M1.U2] -> [v0.6.1 SHIPPED 2026-11-30 (PR #44, #45, 1f106cb)]
+  M1.0 (S1 1.98.1 DONE, S2, S3) -> M1.1 (client Cargo gating) -> [M1.2 credman | M1.3 d-host OS+Notify | M1.4 d-host stubs | M1.5 pdfium]
+      -> [M1.6 desktop GPUI/remote.rs/driver | M1.M2 Mac chrome | M1.7 Pair PC UI | M1.U3 remote composer] -> M1.8 (CI + 0.7.0 release.yml .dmg) -> M1.9 (MacBook smoke)
           |
           v
-Milestone M2 — Mac Native Feel (All works immediately with Windows PC's bots!):
-  +---> [Lane M2-A: Aegis Mac Chrome]  M2.M1 (mac-type-scale) + M2.M2 (borderless/264px) + M2.M3 (menus/Agent) + M2.M5 (Dock badge) -> M2.M4 (⌘, Settings)
-  +---> [Lane M2-B: Shell & Kiln Mac]  M2.S1 (NSStatusItem tray + live Reduce Motion/Transparency + Kiln Blurred backdrop)
+Milestone M2 — Mac Native Feel & macOS-Only Kiln (All works immediately with Windows PC's bots!):
+  +---> [Lane M2-A: Aegis Mac Chrome]  M2.M1 (mac-type-scale) + M2.M3 (menus/Agent) + M2.M5 (Dock badge) -> M2.M4 (⌘, Settings)
+  +---> [Lane M2-B: Shell & Kiln Mac]  M2.S1 (NSStatusItem + live Reduce Motion/Transparency) + Track K macOS-only (TK.0 S7 -> TK.1 -> TK.2+TK.3+TK.4 -> TK.5)
   +---> [Lane M2-C: Tjommie Notch]     M2.N0 (S6) + M2.N1 (Design) + M2.N2 (Model/Settings) -> M2.N3 (AppKit) -> M2.N4 (Silent GPUI UI) -> M2.N5 (Remote Drop/A11y/Idle)
           |
           v
-Milestone M3 — Mac-Local Bots & Public Signed Release:
+Milestone M3 — Mac-Local Bots & Mac Auto-Updater:
   +---> [Lane M3-A: Daemon on macOS]   M3.1 (daemon Cargo + restore dev-deps) -> [M3.2 daemon core | M3.3a cli/cred | M3.3b win/gate] -> M3.4 ("This Mac" + full CI)
   +---> [Lane M3-B: Local Browser]     M3.5 (S4 Spike -> CdpTransport -> Chromium launcher -> Screencast + Pop-out)
   +---> [Lane M3-C: Media & Speech]    M3.6 (WKWebView/AVPlayerView media.rs) + M3.7 (whisper-cli Metal + CoreAudio perms)
-  +---> [Lane M3-D: Login/Updater/Rel] M3.8 (SMAppService login item + latest-mac.yml updater) + M3.9 (S5 cargo-about + signed/notarised .dmg in release.yml)
+  +---> [Lane M3-D: Login/Updater/Rel] M3.8 (SMAppService login item + latest-mac.yml updater) + M3.9 (S5 cargo-about + bundle daemon/whisper/zip/latest-mac.yml in release.yml)
           |
           v
 Milestone M4 — Mac Worker Isolation:
@@ -1085,11 +1091,11 @@ All local-daemon, local-browser, media, speech, login-item, updater, public-rele
 
 - **`M3.8` — macOS Login Item (`SMAppService`) & Custom Auto-Updater (`latest-mac.yml`):**
   - **Login item (`desktop-host/src/shell/login_item.rs`):** `SMAppService::mainAppService()` (via `objc2-service-management`, natively supported on macOS 15+), honoring `Identity::login_item` (`true` only in production).
-  - **Auto-updater (`desktop-host/src/updater/`):** Production macOS builds point `PRODUCTION_FEED` at `https://github.com/tsnyders/tjommie/releases/latest/download/latest-mac.yml`; extend `updater/feed.rs` to accept `.zip` (for atomic in-place `.app` swap without mounting a DMG) or `.dmg`; verify SHA-512, `Info.plist` `CFBundleIdentifier == identity.app_id` (`dev.tjommie.app`), and `codesign --verify` Team ID match; launch detached helper waiting for PID exit, swapping `/Applications/Tjommie.app`, and running `open -a /Applications/Tjommie.app --args --updated`.
+  - **Auto-updater (`desktop-host/src/updater/`):** Production macOS builds point `PRODUCTION_FEED` at `https://github.com/tsnyders/tjommie/releases/latest/download/latest-mac.yml`; extend `updater/feed.rs` to accept `.zip` (for atomic in-place `.app` swap without mounting a DMG) or `.dmg`; verify SHA-512, `Info.plist` `CFBundleIdentifier == identity.app_id` (`dev.tjommie.app`), and (when Developer ID signing is enabled later) `codesign --verify` Team ID match; launch detached helper waiting for PID exit, swapping `/Applications/Tjommie.app`, and running `open -a /Applications/Tjommie.app --args --updated`.
 
-- **`M3.9` — Full `.app`/`.dmg` Packaging, Developer ID Signing & Notarisation, & `release.yml` Integration (See §10):**
-  - Extend `installer/macos/` to bundle `tjommie-daemon`, `whisper-cli` + licenses, `libpdfium.dylib` + licenses, `third-party-notices.txt` (after Spike `S5` `cargo-about` license audit), `LSMinimumSystemVersion = 15.0`, and `dSYM` symbol archive (`Tjommie-<version>-macos-symbols.zip`).
-  - Sign inside-out with Developer ID Application (`codesign --force --options runtime --timestamp`), notarise (`xcrun notarytool submit --wait`), staple (`xcrun stapler staple`), resolve PDFium Hardened Runtime signature validation (§9 Risk R2), and land the `macos` job + guard tests in `.github/workflows/release.yml`.
+- **`M3.9` — Full Mac-Local `.app`/`.dmg` + Auto-Updater Payload in `release.yml` (See §10 Stage 3):**
+  - Extend the existing `0.7.0` `installer/macos/` + `release.yml` `macos` job to bundle `tjommie-daemon`, `whisper-cli` + licenses, `third-party-notices.txt` (after Spike `S5` `cargo-about` license audit), plus `Tjommie-<version>-arm64.zip` and `latest-mac.yml` for Mac auto-update (`M3.8`).
+  - Remains ad-hoc signed until/unless the Apple Developer Program is enrolled later (at which point inside-out Developer ID `codesign --force --options runtime --timestamp`, `notarytool`, `stapler`, and Hardened Runtime PDFium validation §9 Risk R2 slot directly into this job).
 
 ---
 
@@ -1109,35 +1115,34 @@ All local-daemon, local-browser, media, speech, login-item, updater, public-rele
 
 ## 9. Risks, Unknowns, and Spikes Worth Running First
 
-Spikes are ordered by which milestone they unblock: **M1 runs `S1`, `S2`, `S3` first**; **Track K runs `S7`**; **M2 runs `S6`**; **M3 runs `S4`, `S5`**.
+Spikes are ordered by which milestone they unblock: **M1 runs `S1` (done), `S2`, `S3` first**; **M2 runs `S6` and `S7` (macOS-only)**; **M3 runs `S4`, `S5`**.
 
 | ID | Milestone | Risk / Unknown | Impact | Spike / Mitigation |
 |---|---|---|---|---|
-| **S1** | **M1** | **Does `gpui-pre =0.3.12` + `gpui-kit` (`39ab849a`) compile on GitHub Actions `macos-latest` with Rust `1.97.1` and `MACOSX_DEPLOYMENT_TARGET=15.0`?** GPUI compiles `.metal` shaders via `xcrun metal` (some Xcode 16+ images need `xcodebuild -downloadComponent MetalToolchain`). | **High** (blocks M1 CI) | Run 1-job workflow spike on `macos-latest` checking `xcrun --find metal`, `xcodebuild -version`, and `cargo check -p desktop --locked` (after minimal dependency gating). |
+| **S1** | **M1 *(Done on `mac/m1`)*** | **Does `gpui-pre =0.3.12` + `gpui-kit` (`39ab849a`) compile on GitHub Actions `macos-latest` with `MACOSX_DEPLOYMENT_TARGET=15.0`?** **Finding:** GPUI's macOS half requires **Rust `1.98.1`** (bumped from `1.97.1` on `mac/m1`). | **Resolved** | `tjommie-rs/rust-toolchain.toml` updated to `1.98.1` on `mac/m1`. |
 | **S2** | **M1** | **`bblanchon/pdfium-binaries` `chromium/8125` macOS assets & `pdfium-render 0.9.5` binding compatibility.** Exact SHA-256 digests for `pdfium-mac-arm64.tgz` → `lib/libpdfium.dylib` and runtime binding on arm64 must be verified directly. | **Medium** (blocks `M1.5`) | Download `pdfium-mac-arm64.tgz` on `macos-latest`, record archive + `lib/libpdfium.dylib` SHA-256, and run `desktop-host`'s `pdf::range_reads_only` test. |
-| **S3** | **M1** | **macOS Keychain behavior on headless GitHub Actions `macos-latest` runners.** Unsigned test binaries or locked CI login keychains can hang waiting for GUI authorization prompts (`errSecInteractionNotAllowed` / `-25308`). | **Medium** (flaky/hanging CI) | Spike a minimal `security-framework` read/write/delete test on `macos-latest` with `kSecUseAuthenticationUIFail` and test ephemeral keychain creation (`security create-keychain`). |
-| **S7** | **Track K** | **GPUI Whole-Window Backdrop Spike (`TK.0`).** Verify `gpui-pre =0.3.12` exposes `WindowBackgroundAppearance::{Blurred, MicaAltBackdrop, Transparent, Opaque}` and dynamic `window.set_background_appearance(...)` without bumping GPUI, and confirm Windows 11 WebView2 child `HWND`s composite cleanly over `MicaAltBackdrop`. | **High** (blocks Kiln `TK.2`) | Run immediately on Windows 11 before coding `TK.2` (and verify `Blurred` on macOS in M2). |
+| **S3** | **M1** | **macOS Keychain behavior on headless GitHub Actions `macos-latest` runners & main-thread UI prompts.** Headless CI keychains can hang waiting for GUI prompts (`errSecInteractionNotAllowed` / `-25308`), and interactive Keychain dialogs on the GPUI main thread would freeze the UI. | **Medium** (CI & UX) | In CI, use `kSecUseAuthenticationUIFail` + ephemeral keychain (`security create-keychain`). In the app, allow user interaction, **refuse every Keychain call on the GPUI main thread**, and show `"Waiting for Keychain permission…"`. |
+| **S7** | **M2 (Track K)** | **GPUI macOS Whole-Window Backdrop Spike (`TK.0`).** Verify `gpui-pre =0.3.12` exposes `WindowBackgroundAppearance::{Blurred, Transparent, Opaque}` and dynamic `window.set_background_appearance(...)` cleanly on macOS without bumping GPUI. *(Windows stays Aegis-only — no Mica spike needed.)* | **High** (blocks macOS Kiln `TK.2`) | Run on the owner's MacBook before coding `TK.2`. |
 | **S6** | **M2** | **GPUI Notch Window Spike (`M2.N0`, §7.5).** Verify whether `gpui-pre 0.3.12` `WindowKind::PopUp` uses `NSPanel` or `NSWindow`, and prove `NSMainMenuWindowLevel + 3`, `FullScreenAuxiliary`, `NSWindowSharingNone`, click-through outside the shape, Finder drag-drop wake, and Quick Reply key focus without activating the main window. | **High** (blocks Notch build) | Run on the owner's MacBook right after M1 lands (before `M2.N3`–`M2.N5`). |
 | **S4** | **M3** | **Browser backend spike (Decision 1d).** Measure frame rate, latency, and focus/keyboard handling of Chrome-for-Testing CDP screencast inside GPUI vs pop-out window. | **High** (M3 browser scope) | 2-day spike before `M3.5`: spawn Chrome with `--remote-debugging-port=0 --user-data-dir=<tmp>`, connect `tokio-tungstenite`, run `Accessibility.getFullAXTree` + `Page.startScreencast` into a GPUI panel. |
-| **S5** | **M3** | **`installer/about.toml` license audit of macOS-only transitive crates & `cargo-about` 0.9.3 on macOS.** `cargo-about` fails public release builds if any macOS transitive crate carries an unlisted license, and `aarch64-apple-darwin` prebuilt availability must be verified. | **Medium** (M3 release gate) | Run `cargo-about generate --config installer/about.toml` targeting `aarch64-apple-darwin` before `M3.9` and review any newly surfaced licenses early. |
+| **S5** | **M3** | **`installer/about.toml` license audit of macOS-only transitive crates & `cargo-about` 0.9.3 on macOS.** `cargo-about` fails public release builds if any macOS transitive crate carries an unlisted license, and `aarch64-apple-darwin` prebuilt availability must be verified. | **Medium** (0.7.0 / M3 release gate) | Run `cargo-about generate --config installer/about.toml` targeting `aarch64-apple-darwin` before `0.7.0` / `M3.9` and review any newly surfaced licenses early. |
 | **R1** | **M1→M2** | **Keyboard shortcuts (`Cmd` vs `Ctrl`) & macOS `Agent` menu parity (`desktop/src/keymap.rs`).** Today `keymap.rs` hardcodes `ctrl-enter` (`Approve`), `ctrl-b` (`TogglePanel`), and has no `Deny`, `AlwaysAllow`, or `OpenSettings` actions; the approved macOS `Agent` menu requires `Approve ⌘↩`, `Deny ⌘⌫`, `Always Allow ⌥⌘↩`, `Settings ⌘,`, and `Show Browser ⇧⌘B` (vs Windows `Ctrl+B`). | **Medium** (UX / parity) | Land basic `Cmd` edit/quit keys in `M1.6`, and wire full platform-gated macOS menu actions in `M2.M3` without breaking Windows `ctrl-*` bindings. |
-| **R2** | **M3** | **Hardened Runtime `codesign` mutates `libpdfium.dylib` bytes.** Hashing raw file bytes against upstream `PDFIUM_SHA256` breaks once `codesign` embeds `LC_CODE_SIGNATURE` in signed releases. | **High** (signed-release crash on PDF open!) | Design the Mach-O pre-signature hash or Team-ID `SecStaticCodeCheckValidity` check during `M3.9` (or earlier if signing in M2); keep raw SHA-256 verification for ad-hoc/CI runs and pre-sign supply-chain verification in `release.yml`. |
-| **R3** | **M1+** | **Disk/runner time on `macos-latest`.** Cold GPUI builds on macOS take ~15–25 min and consume several GB (`Cargo.toml` already uses `debug = "line-tables-only"` for workspace crates and `debug = false` for deps). Consider pinned `Swatinem/rust-cache` if CI times grow. | **Low–Medium** | Measure cold build time in Spike `S1`. |
-| **R4** | **Track K / M2** | **Theme pipeline lockstep (`scripts/aegis-theme.ts --check` in CI + `tests/theme_keys.rs` + `#[serde(deny_unknown_fields)]`).** Direct hand-edits to `tjommie-rs/design/themes/aegis.json` fail `node scripts/aegis-theme.ts --check`, and `tests/theme_keys.rs` enforces identical leaf keys across all theme JSONs while `theme.rs` rejects unknown fields. | **Medium** (CI breakage) | Route both `mac-type-scale.json` (`M2.M1`) and `kiln-tokens.json` (`TK.1`) through `scripts/aegis-theme.ts` and update `theme.rs` + `theme_keys.rs` in the same PR. |
-| **R5** | **M1–M2** | **Ad-hoc signing Gatekeeper & Keychain prompts across artifact updates.** Every ad-hoc signed GitHub Actions build gets a new `cdhash`, so macOS 15 requires **System Settings → Privacy & Security → Open Anyway** once per build and macOS Keychain prompts for login password to allow reading saved PC keys (`identity-<host_id>`) after each update. | **Medium** (daily-driver friction) | Expected and documented for M1 artifacts; eliminated permanently as soon as Developer ID signing & notarisation (Decision 3, $99/yr Apple Developer Program) is enabled in M2 or M3. |
+| **R2** | **M1 (`0.7.0`) / M3** | **`codesign` mutates `libpdfium.dylib` bytes.** Hashing raw file bytes against upstream `PDFIUM_SHA256` breaks if `codesign --deep` re-signs `libpdfium.dylib` in-place (both for ad-hoc signing in `0.7.0` and Developer ID Hardened Runtime later). | **High** (crash on first PDF open!) | In `0.7.0` ad-hoc packaging, verify `PDFIUM_SHA256` before bundling and avoid re-signing `libpdfium.dylib` (sign `Tjommie.app` without mutating `libpdfium.dylib`, or hash pre-signature Mach-O segments). When Developer ID Hardened Runtime is enabled later, validate `libpdfium.dylib` via Team-ID `SecStaticCodeCheckValidity` or pre-signature Mach-O segment hashing. |
+| **R3** | **M1+** | **Disk/runner time on `macos-latest`.** Cold GPUI builds on macOS take ~15–25 min and consume several GB (`Cargo.toml` already uses `debug = "line-tables-only"` for workspace crates and `debug = false` for deps). Consider pinned `Swatinem/rust-cache` if CI times grow. | **Low–Medium** | Track cold build time in `rust-macos-client` CI. |
+| **R4** | **M2 (Track K)** | **Theme pipeline lockstep (`scripts/aegis-theme.ts --check` in CI + `tests/theme_keys.rs` + `#[serde(deny_unknown_fields)]`).** Direct hand-edits to `tjommie-rs/design/themes/aegis.json` fail `node scripts/aegis-theme.ts --check`, and `tests/theme_keys.rs` enforces identical leaf keys across all theme JSONs while `theme.rs` rejects unknown fields. | **Medium** (CI breakage) | Route both `mac-type-scale.json` (`M2.M1`) and `kiln-tokens.json` (`TK.1`) through `scripts/aegis-theme.ts` and update `theme.rs` + `theme_keys.rs` in the same PR. |
+| **R5** | **0.7.0+** | **Ad-hoc signing Gatekeeper & Keychain prompts across updates.** With no Apple Developer Program for now (owner, 2026-11-30), every ad-hoc signed `.dmg` gets a new `cdhash`: users click **System Settings → Privacy & Security → Open Anyway** once per version, and macOS Keychain prompts *"Always Allow"* after each update. | **Medium** (accepted UX trade-off) | Document clearly in release notes; keep Keychain off the GPUI main thread with `"Waiting for Keychain permission…"` so prompts never hang. Eliminated automatically if/when Developer ID signing is added later. |
 
 ---
 
 ## 10. Release & Artifact Integration Plan
 
-### Stage 1 (Milestone M1 & M2): Windows `0.6.1`/`0.7.0` Upload Release + Mac Ad-Hoc GitHub Actions Artifact
+### Stage 1 (`v0.6.1`, Shipped 2026-11-30): Windows Daemon Upload Path
 
-- **Windows PC release prerequisite (`M1.U4`):** Because the Windows PC's daemon must serve `attachments.upload*` and `ChatSend.attachmentIds`, ship a Windows release in **`0.6.1`** (recommended minimal `0.6.x` release) or **`0.7.0`** (never `0.5.x`) via existing `.github/workflows/release.yml` once `M1.U1` + `M1.U2` land. Older `0.6.0` Windows PCs still work with the Mac app via `ErrorCode::UnknownMethod` fallback (chat/browser/approvals work; remote file attach prompts to update the PC).
-- **Mac artifact built on GitHub Actions only (`AGENTS.md`):** Never packaged locally. The `dev-macos` job in `.github/workflows/rust-dev.yml` compiles `tjommie-desktop` (`--release`, `MACOSX_DEPLOYMENT_TARGET=15.0`), assembles `Tjommie.app` via `installer/macos/bundle-app.sh` (`CFBundleIdentifier = dev.tjommie.app.dev`, `LSMinimumSystemVersion = 15.0`, `Contents/Frameworks/libpdfium.dylib`, no update feed, no local daemon binary yet), applies ad-hoc `codesign --force --deep --sign -`, and uploads `Tjommie-macos-arm64.zip` (or `.dmg`) as a workflow artifact.
-- **No changes to `.github/workflows/release.yml` or `scripts/release-workflow.test.ts` during M1–M2**, keeping public Windows/Android releases completely untouched while the owner daily-drives the Mac remote client.
-- *(Optional early upgrade in M2: if the Apple Developer Program account is enrolled before M3, `dev-macos` can sign/notarise with Developer ID to eliminate Keychain/Gatekeeper prompts on updates, following the dry-run security discipline below.)*
+- **Done:** Tag `v0.6.1` on commit `1f106cb` (PR #44, #45) shipped the attachment upload protocol and Windows daemon endpoint (`M1.U1` + `M1.U2`) only, so the owner's Windows PC is already ready for Mac remote file attachments.
 
-### Stage 2 (Milestone M3 Public Release): How macOS Assets Join the Existing `v*` Tag Release
+### Stage 2 (`0.7.0`, Next Public Release — Ad-Hoc Signed Mac Remote Client `.dmg`)
+
+Per owner decision (2026-11-30), the **Mac app ships publicly in `0.7.0`** as a production `"Tjommie"` ad-hoc signed **`Tjommie-<version>-arm64.dmg`** built by a new `macos` job in `.github/workflows/release.yml` and attached to the GitHub release (**no Apple Developer Program for now**, and **no Mac auto-update / `latest-mac.yml` until M3**).
 
 Today `.github/workflows/release.yml` builds on `v*` tags (and dry-runs on `release-dryrun-*` / `workflow_dispatch`) and publishes **4 assets**:
 1. `Tjommie-Setup-<version>.exe` (Windows NSIS installer)
@@ -1145,43 +1150,48 @@ Today `.github/workflows/release.yml` builds on `v*` tags (and dry-runs on `rele
 3. `Tjommie-Android-<version>.apk` (Android companion)
 4. `Tjommie-<version>-symbols.zip` (Windows PDBs)
 
-When Milestone M3 ships public macOS releases, the same `v<version>` tag publishes **4 additional macOS assets** (8 total, or 7 if `.zip` is omitted and updater uses `.dmg`):
-5. `Tjommie-<version>-arm64.dmg` — primary user download (drag-to-Applications disk image, signed & notarised per Decision 3)
-6. `Tjommie-<version>-arm64.zip` — updater payload (ditto-compressed `.app` bundle for atomic in-place auto-update without DMG mounting; optional if updater mounts `.dmg`)
-7. `latest-mac.yml` — macOS updater feed in the same strict `electron-builder` YAML format (`version`, `files`, `path`, `sha512`, `size`, `releaseDate`) pointing only to the macOS update archive, completely isolated from Windows' `latest.yml`
-8. `Tjommie-<version>-macos-symbols.zip` — `dSYM` bundles for `tjommie-desktop` and `tjommie-daemon` (never inside `.app` or `.dmg`)
+In **`0.7.0` (M1 public release)**, the same `v<version>` tag adds **2 macOS assets** (6 total):
+5. `Tjommie-<version>-arm64.dmg` — production `"Tjommie"` (`dev.tjommie.app`), ad-hoc signed drag-to-Applications disk image (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, bundling `Contents/Frameworks/libpdfium.dylib`; users open once via *System Settings → Privacy & Security → Open Anyway* and click *"Always Allow"* on Keychain after updates)
+6. `Tjommie-<version>-macos-symbols.zip` — `dSYM` bundle for `tjommie-desktop` (never inside `.app` or `.dmg`)
 
-*(If Intel macOS is added later under Decision 4, either ship universal `Tjommie-<version>-universal.dmg` or add `-x64.dmg` + multi-arch entries.)*
+*(Note: `rust-dev.yml`'s `dev-macos` job can still emit dev-identity `Tjommie.app` artifacts between releases for fast testing on `mac/m1`.)*
+
+### Stage 3 (Milestone M3 — Mac-Local Bots & Mac Auto-Updater)
+
+When Milestone M3 lands Mac-local bots and the custom Rust Mac auto-updater (`M3.8`–`M3.9`), the `macos` job in `.github/workflows/release.yml` expands to bundle `tjommie-daemon` and Metal `whisper-cli` inside `Tjommie.app`, pack `tjommie-daemon` `dSYM`s into `Tjommie-<version>-macos-symbols.zip`, and publish **2 additional macOS updater assets** (8 total):
+7. `Tjommie-<version>-arm64.zip` — updater payload (ditto-compressed `.app` bundle for atomic in-place auto-update without DMG mounting)
+8. `latest-mac.yml` — macOS updater feed in the same strict `electron-builder` YAML format (`version`, `files`, `path`, `sha512`, `size`, `releaseDate`) pointing only to the macOS update archive, completely isolated from Windows' `latest.yml`
+
+*(If Intel macOS is added later under Decision 4, either ship universal `Tjommie-<version>-universal.dmg` or add `-x64.dmg` + multi-arch entries. If the Apple Developer Program is enrolled later, swap ad-hoc signing in `release.yml` to Developer ID `codesign --force --options runtime --timestamp` + `xcrun notarytool submit --wait` + `xcrun stapler staple`, following Android's dry-run discipline so unreleased signed binaries are never uploaded on a public repo.)*
 
 ### Exact Changes Required Across Release Tooling & Guard Tests
 
-1. **`.github/workflows/release.yml`:**
+1. **`.github/workflows/release.yml` (`0.7.0` Stage 2, expanded in M3 Stage 3):**
    - Add a `macos` job (`needs: verify`, `runs-on: macos-latest`, `timeout-minutes: 120`, `env: { DRY_RUN, VERSION, MACOSX_DEPLOYMENT_TARGET: '15.0' }`), positioned between `windows` and `android` (or after `android`, before `release`). Note: `macos-latest` already runs macOS 15 today; if GitHub advances `macos-latest` to macOS 16+ during this work, pin `runs-on: macos-15` (or add a pinned `macos-15` test job) so minimum-OS coverage stays intact alongside `MACOSX_DEPLOYMENT_TARGET=15.0`.
-   - Steps mirror `windows`:
-     - Verify `installer/macos/` files exist; `npm ci`; `npm run typecheck`; build pinned macOS speech runtime (`build-speech-runtime-macos.sh`, targeting `MACOSX_DEPLOYMENT_TARGET=15.0`); `rustup toolchain install`; `cargo build --release --locked -p daemon -p desktop` (`TJOMMIE_IDENTITY: production`, `MACOSX_DEPLOYMENT_TARGET: '15.0'`); verify production binaries have `latest-mac.yml` update feed, no `tjommie-ui-` test driver, no `provider-fixtures` marker; run `node scripts/check-release-version.ts`; fetch pinned macOS `libpdfium.dylib` + check SHA-256 against `installer/tool-hashes.json`; generate `third-party-notices.txt` via `cargo-about` + `scripts/make-third-party-notices.ts`; assemble `Tjommie.app` (setting `LSMinimumSystemVersion` = `15.0` in `Contents/Info.plist`); pack `dSYM`s into `Tjommie-<version>-macos-symbols.zip`; sign & notarise `.app`/`.dmg`/`.zip` (on real releases, or if signed in dry runs, follow Android's dry-run discipline below!); write `latest-mac.yml`; write `macos-release-manifest.json`; always remove temporary keychain / decoded `.p12` & `.p8` key files in `if: always()`.
-   - **Dry-run security discipline (public repo!):**
-     - If Decision 3 is **Signed & Notarised**, follow the exact Android precedent (`release.yml:L276-280,364-398`): a dry run builds, signs, notarises, and verifies the `.dmg`/`.zip`, writes `macos-release-manifest.json` (hashes, sizes, verified Team ID, notarisation status, `dryRun: true`, `published: false`), and uploads **only** `release-dryrun-macos-manifest` (never a release-signed binary of unreleased code on a public repo).
-     - On a real `v*` tag (`dry_run == 'false'`), upload `macos-assets` containing `Tjommie-<version>-arm64.dmg`, `Tjommie-<version>-arm64.zip`, `latest-mac.yml`, and `Tjommie-<version>-macos-symbols.zip`.
+   - **`0.7.0` Stage 2 steps (no Apple Developer secrets, no `latest-mac.yml`, no daemon/whisper yet):**
+     - Verify `installer/macos/` files exist; `npm ci`; `npm run typecheck`; `rustup toolchain install` (`1.98.1`); `cargo build --release --locked -p desktop` (`TJOMMIE_IDENTITY: production`, `MACOSX_DEPLOYMENT_TARGET: '15.0'`); verify production binary has no `tjommie-ui-` test driver, no `provider-fixtures` marker, and no Mac update feed yet; run `node scripts/check-release-version.ts`; fetch pinned macOS `libpdfium.dylib` + check SHA-256 against `installer/tool-hashes.json`; generate `third-party-notices.txt` via `cargo-about` + `scripts/make-third-party-notices.ts`; assemble `Tjommie.app` (`CFBundleIdentifier = dev.tjommie.app`, `LSMinimumSystemVersion = 15.0`, preserving `libpdfium.dylib` hash per §9 Risk R2); ad-hoc sign (`codesign --force --sign -`); create compressed `Tjommie-<version>-arm64.dmg` via `hdiutil create`; pack `tjommie-desktop` `dSYM` into `Tjommie-<version>-macos-symbols.zip`; write `macos-release-manifest.json`.
+     - On a dry run (`dry_run == 'true'`), upload `release-dryrun-macos-manifest`; on a real `v*` tag (`dry_run == 'false'`), upload `macos-assets` containing `Tjommie-<version>-arm64.dmg` and `Tjommie-<version>-macos-symbols.zip`.
+   - **M3 Stage 3 additions:** Build pinned macOS speech runtime (`build-speech-runtime-macos.sh`, `MACOSX_DEPLOYMENT_TARGET=15.0`), build `-p daemon -p desktop`, bundle `tjommie-daemon` + `whisper-cli`, verify `latest-mac.yml` update feed, produce `Tjommie-<version>-arm64.zip` + `latest-mac.yml`, and (if Developer ID signing is enrolled later) import `.p12`/`.p8` into an ephemeral keychain, sign inside-out, notarise/staple, and clean up keys in `if: always()`.
    - **`release` job:**
      - `needs: [verify, windows, macos, android]`
      - Download `macos-assets` into `release-assets/`
-     - Pass the new macOS assets to `gh release create "$tag" ...`
+     - Pass the macOS assets (`Tjommie-<version>-arm64.dmg`, `Tjommie-<version>-macos-symbols.zip` in `0.7.0`; plus `.zip` & `latest-mac.yml` in M3) to `gh release create "$tag" ...`
 
-2. **`scripts/make-latest-yml.ts`:**
+2. **`scripts/make-latest-yml.ts` (M3 Stage 3 only — not needed for `0.7.0`):**
    - Add `--platform macos` (or a sibling `scripts/make-latest-mac-yml.ts`) accepting `Tjommie-<version>-arm64.zip` / `.dmg` and emitting `latest-mac.yml` while keeping Windows `latest.yml` byte-identical to `scripts/fixtures/latest-v0.5.1.yml`.
 
-3. **Release manifest (`installer/write-release-manifest.ps1` / `installer/macos/write-release-manifest.mjs`):**
-   - Emit `macos-release-manifest.json` with the same `schema: 1` contract (`dryRun`, `published: false`, `version`, `commit`, `runner`, `build: { identity, profile, locked, rustc, xcode }`, `dmg`, `zip`, `latestMacYml`, `binaries: { desktop, daemon }`, `signing: { teamId, notarised }`, `checks`).
+3. **Release manifest (`installer/macos/write-release-manifest.mjs`):**
+   - Emit `macos-release-manifest.json` with the same `schema: 1` contract (`dryRun`, `published: false`, `version`, `commit`, `runner`, `build: { identity, profile, locked, rustc, xcode }`, `dmg`, `binaries: { desktop }` [plus `daemon`, `zip`, `latestMacYml` in M3], `signing: { mode: "ad-hoc" }`, `checks`).
 
-4. **Repository guard tests (must update in the same PR as `release.yml`):**
+4. **Repository guard tests (must update in the same PR as `release.yml` in `0.7.0`, then extend in M3):**
    - `scripts/release-workflow.test.ts`:
      - L269: `jobNames` → `["verify", "windows", "macos", "android", "release"]`
      - L285: `needsOf(release).sort()` → `["android", "macos", "verify", "windows"]`
-     - L415–418: expected `gh release create` asset list & count
+     - L415–418: expected `gh release create` asset list & count (`0.7.0`: 6 assets including `.dmg` + macOS symbols; M3: 8 assets adding `.zip` + `latest-mac.yml`)
      - L425: expected `download-artifact` names → include `"macos-assets"`
-     - L449–471: add explicit `macosSecrets` allowlist (`APPLE_CERT_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`) for the `macos` job, proving no write token or unlisted secret ever leaks outside `release`
+     - L449–471: `macos` job uses **no secrets** in `0.7.0` (ad-hoc signed); if Developer ID signing is added later, add explicit `macosSecrets` allowlist (`APPLE_CERT_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_API_KEY_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`).
    - `scripts/release-assets.test.ts`:
-     - L134–141: update published asset list; add test verifying Windows `latest.yml` never lists `.dmg`/`.zip` and macOS `latest-mac.yml` never lists `.exe`/`.apk`/symbols.
+     - L134–141: update published asset list; assert Windows `latest.yml` never lists `.dmg`/`.zip`/macOS symbols (and in M3, assert `latest-mac.yml` never lists `.exe`/`.apk`/symbols).
    - `scripts/tool-hashes.test.ts` & `scripts/third-party-notices.test.ts`:
      - Cover `pdfium-mac-arm64` in `installer/tool-hashes.json` and `aarch64-apple-darwin` in `installer/about.toml`.
    - `tools/bump-version.ps1`:
