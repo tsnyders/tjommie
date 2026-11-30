@@ -52,6 +52,8 @@ windows = { version = "0.62.2", features = [
 gpui = { workspace = true, features = ["test-support"] }
 # The keyboard e2e lists the credentials of its own temp root's namespaces (never all of them), under the shared lock.
 credman = { path = "../credman" }
+# tests/pins.rs reads the client crates' Cargo.toml files.
+toml = "1.2.1"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62.2", features = ["Win32_Security_Credentials"] }
