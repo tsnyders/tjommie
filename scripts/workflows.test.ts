@@ -186,7 +186,9 @@ describe("the GitHub workflows", () => {
       // The disk image is made from the signed app, beside the link users drag it onto.
       expect(at('ditto "$app" "$staging/$product.app"')).toBeGreaterThan(sign);
       at('ln -s /Applications "$staging/Applications"');
-      expect(at('hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"')).toBeGreaterThan(sign);
+      // hdiutil is flaky on GitHub's Mac runners: it is retried, a bounded number of times, and then fails the bundle.
+      expect(at('until hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"; do')).toBeGreaterThan(sign);
+      at('[ "$tries" -lt 3 ] || fail "hdiutil create failed $tries times."');
       expect(script).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>15\.0<\/string>/);
     });
 

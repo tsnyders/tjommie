@@ -153,5 +153,11 @@ rm -rf -- "$staging"
 mkdir -p -- "$staging"
 ditto "$app" "$staging/$product.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"
+# hdiutil now and then fails with "Resource busy" on GitHub's Mac runners (actions/runner-images#7522): three tries.
+tries=0
+until hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || fail "hdiutil create failed $tries times."
+    sleep 5
+done
 printf '%s\n' "$dmg"
