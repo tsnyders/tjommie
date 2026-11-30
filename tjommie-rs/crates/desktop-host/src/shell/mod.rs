@@ -4,6 +4,7 @@
 //! the registry's trait and test double exist there).
 
 pub mod animation;
+pub mod glass;
 pub mod login_item;
 pub mod notify;
 pub mod registry;

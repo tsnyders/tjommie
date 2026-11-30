@@ -258,15 +258,73 @@ pub struct GivenBackdrop(pub WindowBackgroundAppearance);
 
 impl Global for GivenBackdrop {}
 
+/// Whether the Liquid Glass a window was given last is on (the Liquid Glass spike), as [`GivenBackdrop`] for the backdrop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivenGlass(pub bool);
+
+impl Global for GivenGlass {}
+
+/// A test's answer to whether this Mac has Liquid Glass (CI's macOS 15 has not): unset, the Mac is asked.
+#[derive(Clone, Copy, Debug)]
+pub struct LiquidGlass(pub bool);
+
+impl Global for LiquidGlass {}
+
+/// Kiln's glass as this Mac draws it (the Liquid Glass spike, level A). Where the Mac has Liquid Glass (macOS 26 and
+/// later) the window is transparent and AppKit's glass lies behind the app's view (`shell::glass`), so GPUI adds no blur of
+/// its own; where it hasn't, GPUI's behind-window blur as before. An opaque window (Aegis, Kiln's solid fills under Reduce
+/// transparency or Increase contrast) never gets glass. Returns what GPUI is given, and whether the glass is on.
+pub fn glass_plan(
+    backdrop: WindowBackgroundAppearance,
+    liquid_glass: bool,
+) -> (WindowBackgroundAppearance, bool) {
+    match backdrop {
+        WindowBackgroundAppearance::Blurred if liquid_glass => {
+            (WindowBackgroundAppearance::Transparent, true)
+        }
+        other => (other, false),
+    }
+}
+
+/// Whether to draw Liquid Glass: this Mac has it, unless a test says otherwise.
+fn liquid_glass(cx: &App) -> bool {
+    cx.try_global::<LiquidGlass>()
+        .map_or_else(desktop_host::shell::glass::available, |glass| glass.0)
+}
+
+/// Puts AppKit's Liquid Glass behind `window`'s view, or takes it away. Only where this Mac really has it, so a test's
+/// window (no native window behind it) and macOS 15 to 25 are never touched.
+#[cfg(target_os = "macos")]
+fn put_glass(window: &Window, on: bool) {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    if !desktop_host::shell::glass::available() {
+        return;
+    }
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
+        // SAFETY: GPUI's own NSView of this live window, on the main thread, where every backdrop is given.
+        unsafe { desktop_host::shell::glass::set(appkit.ns_view, on) }
+    }
+}
+
+/// Windows has no Kiln, so no glass.
+#[cfg(not(target_os = "macos"))]
+fn put_glass(_window: &Window, _on: bool) {}
+
 /// Gives `window` the backdrop the theme shown needs (TK.2): the main window as the services start, the Logins window as
-/// it opens, every window when the theme or the transparency changes. Windows' windows keep theirs (no Kiln there).
+/// it opens, every window when the theme or the transparency changes. Windows' windows keep theirs (no Kiln there). On a
+/// Mac with Liquid Glass, Kiln's backdrop is that glass (`glass_plan`).
 pub fn give_backdrop(window: &mut Window, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let backdrop = window_background(cx);
+    let (backdrop, glass) = glass_plan(window_background(cx), liquid_glass(cx));
     window.set_background_appearance(backdrop);
+    put_glass(window, glass);
     cx.set_global(GivenBackdrop(backdrop));
+    cx.set_global(GivenGlass(glass));
 }
 
 /// Gives every open window its backdrop once the current update ends: a window can't be changed while it handles the
@@ -371,8 +429,9 @@ mod tests {
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
-        Appearance, GivenBackdrop, LessTransparency, backdrop_for, palette, set_less_transparency,
-        show_appearance, shown, shown_skin, window_background,
+        Appearance, GivenBackdrop, GivenGlass, LessTransparency, LiquidGlass, backdrop_for,
+        glass_plan, palette, set_less_transparency, show_appearance, shown, shown_skin,
+        window_background,
     };
     use crate::theme::Theme;
 
@@ -464,6 +523,91 @@ mod tests {
         assert_eq!(
             backdrop_for(ThemeSkin::Aegis, true),
             WindowBackgroundAppearance::Opaque
+        );
+    }
+
+    /// The Liquid Glass spike: Kiln's blurred glass becomes Liquid Glass in a transparent window where the Mac has it, and
+    /// stays GPUI's blur where it hasn't (macOS 15 to 25); an opaque window (Aegis, Kiln's solid fills) never gets glass.
+    #[test]
+    fn kiln_glass_is_liquid_glass_only_where_the_mac_has_it() {
+        use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
+        assert_eq!(glass_plan(Blurred, true), (Transparent, true));
+        assert_eq!(
+            glass_plan(Blurred, false),
+            (Blurred, false),
+            "macOS 15 to 25 keep the blur"
+        );
+        assert_eq!(
+            glass_plan(Opaque, true),
+            (Opaque, false),
+            "Aegis and Kiln's solid fills: no glass"
+        );
+        assert_eq!(glass_plan(Opaque, false), (Opaque, false));
+    }
+
+    /// The Liquid Glass spike: on a Mac that has Liquid Glass, Kiln's windows take it in place of the blur, and lose it as
+    /// Aegis shows or macOS asks for less transparency; on one that hasn't (CI's macOS 15), they keep the blur. Windows
+    /// gives no backdrop at all.
+    #[gpui::test]
+    fn kilns_windows_take_liquid_glass_and_give_it_back(cx: &mut TestAppContext) {
+        let given = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                (
+                    cx.try_global::<GivenBackdrop>().map(|given| given.0),
+                    cx.try_global::<GivenGlass>().map(|given| given.0),
+                )
+            })
+        };
+        let show = |skin: ThemeSkin, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                show_appearance(
+                    Appearance {
+                        mode: Mode::Light,
+                        skin,
+                        ..Appearance::default()
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        };
+        start(false, cx);
+        cx.add_empty_window();
+        if !cfg!(target_os = "macos") {
+            show(ThemeSkin::Kiln, cx);
+            assert_eq!(given(cx), (None, None), "Windows: no backdrop, no glass");
+            return;
+        }
+        use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
+        cx.update(|cx| cx.set_global(LiquidGlass(true)));
+        show(ThemeSkin::Kiln, cx);
+        assert_eq!(
+            given(cx),
+            (Some(Transparent), Some(true)),
+            "Kiln: Liquid Glass"
+        );
+        cx.update(|cx| set_less_transparency(true, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            given(cx),
+            (Some(Opaque), Some(false)),
+            "solid fills: no glass"
+        );
+        cx.update(|cx| set_less_transparency(false, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            given(cx),
+            (Some(Transparent), Some(true)),
+            "back to the glass"
+        );
+        show(ThemeSkin::Aegis, cx);
+        assert_eq!(given(cx), (Some(Opaque), Some(false)), "Aegis: no glass");
+        cx.update(|cx| cx.set_global(LiquidGlass(false)));
+        show(ThemeSkin::Kiln, cx);
+        assert_eq!(
+            given(cx),
+            (Some(Blurred), Some(false)),
+            "no Liquid Glass: the blur"
         );
     }
 

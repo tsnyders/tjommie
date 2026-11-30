@@ -102,8 +102,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "block2",
   "NSBundle",
   "NSError",
+  # Kiln's Liquid Glass spike: the glass view's frame (`NSRect`), and the macOS version its test checks against.
+  "NSGeometry",
   "NSNotification",
   "NSOperation",
+  "NSProcessInfo",
   "NSString",
 ] }
 # M1.3: notifications, their permission, and the click that comes back.
