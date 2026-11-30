@@ -171,17 +171,18 @@ pub(super) fn compact(
         true,
         pair_pc::remote_only(cx),
     );
+    let chrome = super::Chrome::of(cx);
     let theme = theme(cx);
     div()
         .semantic("sidebar.compact", Role::Navigation)
         .aria_label("Tjommie")
-        .w(r(theme.space.s56))
+        .w(chrome.rail(theme))
         .h_full()
         .flex_none()
         .flex()
         .flex_col()
         .items_center()
-        .pt(r(theme.size.titlebar_height + theme.space.s8))
+        .pt(chrome.rail_top(theme))
         .pb(r(theme.space.s16))
         .child(
             arrows(div(), &list)
@@ -265,16 +266,17 @@ pub(super) fn sidebar(
         .read(cx)
         .clone();
     let recents_scroll = scroll_handle("sidebar.recents", window, cx);
+    let chrome = super::Chrome::of(cx);
     let theme = theme(cx);
     let colors = palette(cx);
     let wordmark = &theme.typography.desktop.wordmark;
     div()
-        .w(r(theme.size.sidebar))
+        .w(r(chrome.sidebar(theme)))
         .h_full()
         .flex_none()
         .flex()
         .flex_col()
-        .pt(r(theme.space.s24))
+        .pt(chrome.sidebar_top(theme))
         .px(r(theme.space.s16))
         .pb(r(theme.space.s16))
         .child(

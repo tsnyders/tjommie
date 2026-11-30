@@ -11,9 +11,10 @@ mod sidebar;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, WindowControlArea, div, px, svg,
+    AbsoluteLength, AnyElement, AnyView, App, Context, DefiniteLength, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea, div,
+    point, px, svg,
 };
 
 use self::data::ShellData;
@@ -37,18 +38,123 @@ pub fn narrow(window: &Window) -> bool {
     f32::from(window.viewport_size().width) / zoom.max(0.1) < NARROW
 }
 
+/// The window's frame around the sidebar and the panes, by platform (macOS plan M2.M2, from the owner's first launch on
+/// a Mac). Windows draws its own caption bar: a 32 px strip above the panes with Minimize, Maximize and Close at its
+/// right, the panes 12 px in with the theme's panel corners, and a 272 px sidebar. A Mac has no title bar and no caption
+/// buttons: macOS draws the traffic lights, and they sit in the 264 px sidebar on the panes' toolbar line
+/// ([`TRAFFIC_LIGHTS`]); the panes are 6 px in from the window's edge with 10 px corners, concentric with its 16 px
+/// corner; the wordmark starts below the lights (design/macos/aegis, frame 1). The lights don't follow the zoom, so
+/// what clears them is in points, not rems. A window takes its build's platform's; a test sets either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chrome {
+    Windows,
+    Mac,
+}
+
+impl Global for Chrome {}
+
+impl Default for Chrome {
+    /// This build's platform's.
+    fn default() -> Self {
+        if cfg!(target_os = "macos") {
+            Chrome::Mac
+        } else {
+            Chrome::Windows
+        }
+    }
+}
+
+/// Where a Mac window's close button goes (GPUI's `traffic_light_position`: the top-left corner of the button's frame).
+/// The design draws the 12 pt lights at x 20, y 26, centred on y 32, the panes' toolbar line; AppKit's buttons are 16 pt
+/// tall frames around them, so the frame starts at y 24. The three end near x 74, inside the sidebar and the rail.
+pub const TRAFFIC_LIGHTS: Point<Pixels> = point(px(20.), px(24.));
+
+impl Chrome {
+    /// The window's (a test's choice), or this build's platform's.
+    pub fn of(cx: &App) -> Chrome {
+        cx.try_global::<Chrome>().copied().unwrap_or_default()
+    }
+
+    /// Where macOS puts the traffic lights; `None` where the app draws its own caption buttons.
+    pub fn traffic_lights(self) -> Option<Point<Pixels>> {
+        (self == Chrome::Mac).then_some(TRAFFIC_LIGHTS)
+    }
+
+    /// Whether the app draws the caption bar: its drag strip and Minimize, Maximize and Close.
+    fn caption_bar(self) -> bool {
+        self == Chrome::Windows
+    }
+
+    /// The panes' top edge: under the caption bar, or 6 pt from the top on a Mac, beside the traffic lights.
+    fn top(self, theme: &Theme) -> DefiniteLength {
+        match self {
+            Chrome::Windows => r(theme.size.titlebar_height).into(),
+            Chrome::Mac => px(6.).into(),
+        }
+    }
+
+    /// Between the panes, and between them and the window's right and bottom edges.
+    fn inset(self, theme: &Theme) -> DefiniteLength {
+        match self {
+            Chrome::Windows => r(theme.space.s12).into(),
+            Chrome::Mac => px(6.).into(),
+        }
+    }
+
+    fn radius(self, theme: &Theme) -> AbsoluteLength {
+        match self {
+            Chrome::Windows => r(theme.radius.panel).into(),
+            Chrome::Mac => px(10.).into(),
+        }
+    }
+
+    /// The sidebar's width, in design px (rems at the zoom).
+    fn sidebar(self, theme: &Theme) -> f32 {
+        match self {
+            Chrome::Windows => theme.size.sidebar,
+            Chrome::Mac => 264.,
+        }
+    }
+
+    /// Above the wordmark: on a Mac, room for the traffic lights' row and a gap under it.
+    fn sidebar_top(self, theme: &Theme) -> DefiniteLength {
+        match self {
+            Chrome::Windows => r(theme.space.s24).into(),
+            Chrome::Mac => px(64.).into(),
+        }
+    }
+
+    /// The compact rail's width: on a Mac wide enough for the traffic lights, with 6 pt to spare.
+    fn rail(self, theme: &Theme) -> DefiniteLength {
+        match self {
+            Chrome::Windows => r(theme.space.s56).into(),
+            Chrome::Mac => px(80.).into(),
+        }
+    }
+
+    /// Above the rail's first link: under the caption bar, or under the traffic lights on a Mac.
+    fn rail_top(self, theme: &Theme) -> DefiniteLength {
+        match self {
+            Chrome::Windows => r(theme.size.titlebar_height + theme.space.s8).into(),
+            Chrome::Mac => px(52.).into(),
+        }
+    }
+}
+
 /// The content area's width beside the sidebar (the compact one in a narrow window), in design px: what the main column
 /// and a side panel beside it share.
 pub fn room(window: &Window, cx: &App) -> f32 {
     let theme = crate::ui::style::theme(cx);
+    let chrome = Chrome::of(cx);
     let zoom = f32::from(window.rem_size()) / 16.;
     let viewport = f32::from(window.viewport_size().width) / zoom.max(0.1);
-    let beside = if narrow(window) {
-        theme.space.s56
-    } else {
-        theme.size.sidebar
+    let (beside, inset) = match (narrow(window), chrome) {
+        (true, Chrome::Windows) => (theme.space.s56, theme.space.s12),
+        (true, Chrome::Mac) => (80. / zoom.max(0.1), 6. / zoom.max(0.1)),
+        (false, Chrome::Windows) => (theme.size.sidebar, theme.space.s12),
+        (false, Chrome::Mac) => (chrome.sidebar(theme), 6. / zoom.max(0.1)),
     };
-    viewport - beside - theme.space.s12
+    viewport - beside - inset
 }
 
 /// Whether the chat's side panels (the browser panel, an exchange) go over the main column as sheets instead of beside
@@ -200,6 +306,7 @@ impl Render for Shell {
         // its browser is expanded to fill the content area.
         let side_over = overlaid(window, cx);
         let panel_over = crate::ui::browser::panel::BrowserPanel::over_chat(window, cx);
+        let chrome = Chrome::of(cx);
         let theme = cx.global::<Theme>();
         let colors = &theme.color.light;
         div()
@@ -234,13 +341,13 @@ impl Render for Shell {
                     .min_w_0()
                     .h_full()
                     .flex()
-                    .gap(r(theme.space.s12))
-                    .pt(r(theme.size.titlebar_height))
-                    .pr(r(theme.space.s12))
-                    .pb(r(theme.space.s12))
+                    .gap(chrome.inset(theme))
+                    .pt(chrome.top(theme))
+                    .pr(chrome.inset(theme))
+                    .pb(chrome.inset(theme))
                     .child(
                         div()
-                            .id("main")
+                            .semantic("main", Role::Main)
                             .flex_1()
                             .min_w_0()
                             .relative()
@@ -248,7 +355,7 @@ impl Render for Shell {
                             .flex_col()
                             .overflow_hidden()
                             .bg(hsla(colors.surface.panel))
-                            .rounded(r(theme.radius.panel))
+                            .rounded(chrome.radius(theme))
                             .border_t_1()
                             .border_color(hsla(colors.overlay.highlight))
                             .shadow(shadows(&theme.shadow.light.glass))
@@ -260,28 +367,33 @@ impl Render for Shell {
                     .relative()
                     .children(
                         crate::ui::chat::exchange::side(cx)
-                            .map(|side| sheet(side, side_over, theme)),
+                            .map(|side| sheet(side, side_over, chrome, theme)),
                     )
                     .when_some(self.panel.clone(), |column, panel| {
-                        column.child(sheet(panel, panel_over, theme))
+                        column.child(sheet(panel, panel_over, chrome, theme))
                     }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right(px(3.0 * theme.size.caption_button_width))
-                    .h(px(theme.size.titlebar_height))
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(caption_buttons(theme))
+            // On a Mac, macOS draws the traffic lights and drags the window by its (transparent) title bar.
+            .when(chrome.caption_bar(), |shell| {
+                shell
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right(px(3.0 * theme.size.caption_button_width))
+                            .h(px(theme.size.titlebar_height))
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(caption_buttons(theme))
+            })
             .child(toasts)
             .children(notice.map(|notice| {
                 // Under the chat header's line, at the main column's right.
                 div()
                     .absolute()
-                    .top(r(theme.size.titlebar_height + theme.space.s56))
+                    .top(chrome.top(theme))
+                    .pt(r(theme.space.s56))
                     .right(r(theme.space.s28))
                     .child(notice)
             }))
@@ -292,14 +404,14 @@ impl Render for Shell {
 
 /// A side panel beside the main column, or `over` it as a sheet, its right edge at the column's: the panel keeps its own
 /// width within the content area, takes the pointer and keeps the keyboard (each panel's own trap, `SheetFocus`).
-fn sheet(panel: AnyView, over: bool, theme: &Theme) -> AnyElement {
+fn sheet(panel: AnyView, over: bool, chrome: Chrome, theme: &Theme) -> AnyElement {
     if over {
         div()
             .absolute()
-            .top(r(theme.size.titlebar_height))
-            .bottom(r(theme.space.s12))
+            .top(chrome.top(theme))
+            .bottom(chrome.inset(theme))
             .left_0()
-            .right(r(theme.space.s12))
+            .right(chrome.inset(theme))
             .flex()
             .justify_end()
             .child(panel)
@@ -545,6 +657,90 @@ mod tests {
             !next_frame(cx),
             "in place at once, with no frames in between"
         );
+    }
+
+    /// The shell's frame as `chrome` draws it, in a window of `width` x 900: the caption buttons there are, where the
+    /// main pane starts (its left edge is the sidebar's right), where the wordmark starts, and the rail's width.
+    fn frame(
+        cx: &mut gpui::TestAppContext,
+        chrome: Chrome,
+        width: f32,
+    ) -> (Vec<String>, (f32, f32), Option<f32>, Option<f32>) {
+        cx.update(|cx| cx.set_global(chrome));
+        let cx = shell_window(cx, ShellData::default());
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let captions = ["caption.minimize", "caption.maximize", "caption.close"]
+            .into_iter()
+            .filter(|id| crate::ui::testing::node(id).is_some())
+            .map(str::to_owned)
+            .collect();
+        let main = crate::ui::testing::node("main")
+            .expect("the main pane")
+            .bounds;
+        (
+            captions,
+            (main.x, main.y),
+            crate::ui::testing::node("sidebar.wordmark").map(|node| node.bounds.y),
+            crate::ui::testing::node("sidebar.compact").map(|node| node.bounds.width),
+        )
+    }
+
+    /// macOS plan M2.M2 (the owner's first launch on a Mac): no Windows caption buttons; the panes 6 pt from the top
+    /// beside a 264 px sidebar; the wordmark below the traffic lights' row; a rail wide enough for the lights.
+    #[gpui::test]
+    fn a_mac_window_has_no_caption_buttons_and_clears_the_traffic_lights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (captions, main, wordmark, rail) = frame(cx, Chrome::Mac, 1440.);
+        assert!(
+            captions.is_empty(),
+            "macOS draws the window's controls: {captions:?}"
+        );
+        assert_eq!(
+            main,
+            (264., 6.),
+            "the panes start beside the 264 px sidebar, 6 pt down"
+        );
+        let lights_bottom = f32::from(TRAFFIC_LIGHTS.y) + 16.;
+        let wordmark = wordmark.expect("the wordmark");
+        assert!(
+            wordmark >= lights_bottom + 16.,
+            "the wordmark clears the lights: {wordmark}"
+        );
+        assert_eq!(rail, None, "a wide window has the full sidebar");
+        assert_eq!(Chrome::Mac.traffic_lights(), Some(TRAFFIC_LIGHTS));
+    }
+
+    #[gpui::test]
+    fn a_narrow_mac_window_keeps_the_traffic_lights_in_its_rail(cx: &mut gpui::TestAppContext) {
+        let (captions, main, _, rail) = frame(cx, Chrome::Mac, 500.);
+        assert!(captions.is_empty());
+        // The three lights end near x 74: 14 pt buttons 20 pt apart from x 20.
+        let lights_end = f32::from(TRAFFIC_LIGHTS.x) + 54.;
+        let rail = rail.expect("the rail");
+        assert!(rail >= lights_end + 6., "the rail holds the lights: {rail}");
+        assert_eq!(main.0, rail, "the panes start where the rail ends");
+    }
+
+    /// Windows keeps its own caption bar: Minimize, Maximize and Close, the panes under the 32 px strip, the 272 px sidebar.
+    #[gpui::test]
+    fn a_windows_window_keeps_its_caption_bar(cx: &mut gpui::TestAppContext) {
+        let (captions, main, wordmark, _) = frame(cx, Chrome::Windows, 1440.);
+        assert_eq!(
+            captions,
+            ["caption.minimize", "caption.maximize", "caption.close"]
+        );
+        assert_eq!(main, (272., 32.));
+        assert_eq!(wordmark, Some(24.));
+        assert_eq!(Chrome::Windows.traffic_lights(), None);
+    }
+
+    /// The build's own platform: the Mac runner draws the Mac's frame, Windows its own.
+    #[test]
+    fn a_window_takes_its_builds_platforms_chrome() {
+        let mac = Chrome::default() == Chrome::Mac;
+        assert_eq!(mac, cfg!(target_os = "macos"));
     }
 
     #[gpui::test]

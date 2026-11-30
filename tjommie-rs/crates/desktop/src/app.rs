@@ -130,11 +130,13 @@ fn window_options(identity: &Identity, cx: &App) -> WindowOptions {
             cx,
         ))),
         window_min_size: Some(size(px(360.), px(600.))),
-        // The caption buttons are the app's own (ui::shell), over the window's control areas.
+        // No title bar is drawn. On Windows the caption buttons are the app's own (ui::shell), over the window's control
+        // areas; on a Mac macOS draws the traffic lights, in the sidebar where `Chrome` puts them (M2.M2). The title stays:
+        // it is hidden, but names the window in the Window menu, Mission Control and VoiceOver.
         titlebar: Some(TitlebarOptions {
             title: Some(identity.product.into()),
             appears_transparent: true,
-            traffic_light_position: None,
+            traffic_light_position: crate::ui::shell::Chrome::default().traffic_lights(),
         }),
         // An e2e run never takes the owner's keyboard; the root holds the app's own focus either way.
         focus: identity.name != "e2e" && !starts_in_the_tray(),
