@@ -91,7 +91,11 @@ describe("the identity table", () => {
   it("agrees with Core's identity table on app id, product and exe", () => {
     const rust = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "identity.rs"), "utf8");
     const blocks = new Map([...rust.matchAll(/pub const (\w+): Identity = Identity \{([\s\S]*?)\n\};/g)].map((match) => [match[1] ?? "", match[2] ?? ""] as const));
-    const field = (block: string, name: string): string => new RegExp(`\\b${name}: "([^"]+)"`).exec(block)?.[1] ?? "";
+    // A field the Mac names differently is `per_os("<Windows>", "<macOS>")` (macOS plan M1.3): the installer is Windows', so its value.
+    const field = (block: string, name: string): string => {
+      const found = new RegExp(`\\b${name}: (?:per_os\\(\\s*"([^"]+)"|"([^"]+)")`).exec(block);
+      return found?.[1] ?? found?.[2] ?? "";
+    };
     for (const [name, constant] of [["production", "PRODUCTION"], ["dev", "DEV"], ["updatetest", "UPDATE_TEST"]] as const) {
       const block = blocks.get(constant) ?? "";
       const row = table.identities[name] as Row;

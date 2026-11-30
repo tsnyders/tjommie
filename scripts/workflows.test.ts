@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -52,6 +52,69 @@ describe("the GitHub workflows", () => {
         expect(["run", "uses"].filter((key) => step[key] !== undefined), `${name}: ${id} step ${index} needs run or uses`).toHaveLength(1);
       });
     }
+  });
+
+  // The Mac app (macOS plan M1.8). ci.yml's rust-macos-client is a pull-request job of its own, never allowed to fail; rust-dev.yml's
+  // dev-macos builds the ad-hoc signed app with installer/macos/bundle-app.sh and uploads only its zip.
+  describe("the Mac app", () => {
+    type Step = { uses?: string; run?: string; with?: Record<string, unknown>; if?: string };
+    type Job = { "runs-on": string; "continue-on-error"?: unknown; env?: Record<string, string>; steps: Step[] };
+    type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; jobs: Record<string, Job> };
+    const workflow = (name: string): Workflow => parse(join(folder, name)).json as Workflow;
+    const pinned = (job: Job): void => {
+      for (const step of job.steps) {
+        if (step.uses) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}( |$)/);
+        if (step.uses?.startsWith("actions/checkout@")) expect(step.with?.["persist-credentials"]).toBe(false);
+      }
+    };
+
+    it("checks the client crates on macOS 15 for every pull request, and may not fail", () => {
+      const ci = workflow("ci.yml");
+      expect(Object.keys(ci.on)).toEqual(expect.arrayContaining(["pull_request", "push"]));
+      expect(ci.permissions).toEqual({ contents: "read" });
+      const job = ci.jobs["rust-macos-client"];
+      expect(job["runs-on"]).toBe("macos-15");
+      expect(job["continue-on-error"]).toBeUndefined();
+      expect(job.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
+      // Staged until Wave 3: what builds and passes today, and nothing less.
+      for (const crate of ["protocol", "transport", "client", "credman", "desktop-host"]) expect(job.env?.CLIPPY).toContain(`-p ${crate}`);
+      for (const crate of ["protocol", "transport", "credman"]) expect(job.env?.TEST).toContain(`-p ${crate}`);
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      for (const command of ["cargo fmt --all --check", "cargo clippy --locked $CLIPPY --all-targets -- -D warnings", "cargo test --locked --no-fail-fast $TEST", "cargo test -p client --lib --locked", "./tools/fetch-pdfium.sh"]) {
+        expect(runs).toContain(command);
+      }
+      pinned(job);
+    });
+
+    it("builds the dev app on a Mac, signed ad hoc, and uploads its zip", () => {
+      const dev = workflow("rust-dev.yml");
+      expect(Object.keys(dev.on)).toEqual(expect.arrayContaining(["push", "workflow_dispatch"]));
+      expect(dev.permissions).toEqual({ contents: "read" });
+      const job = dev.jobs["dev-macos"];
+      expect(job["runs-on"]).toMatch(/^macos-/);
+      expect(job.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      expect(runs).toContain("cargo build --release --locked -p desktop");
+      expect(runs).toContain("./tools/fetch-pdfium.sh");
+      expect(runs).toMatch(/bundle-app\.sh --identity dev /);
+      const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
+      expect(upload?.with).toMatchObject({ name: "Tjommie-macos-arm64", "if-no-files-found": "error" });
+      expect(String(upload?.with?.path)).toMatch(/Tjommie-macos-arm64\.zip$/);
+      pinned(job);
+    });
+
+    // The bundle's names are the app's own: identity.rs's macOS bundle id, product and executable for each identity it bundles.
+    it("names each bundle as crates/desktop-host/src/identity.rs names that identity on macOS", () => {
+      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
+      const identity = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "identity.rs"), "utf8");
+      for (const [kind, constant] of [["dev", "DEV"], ["production", "PRODUCTION"]]) {
+        const block = new RegExp(`pub const ${constant}: Identity = Identity \\{([\\s\\S]*?)\\n\\};`).exec(identity)?.[1] ?? "";
+        const mac = (field: string): string | undefined => new RegExp(`${field}: per_os\\("[^"]*", "([^"]*)"\\)`).exec(block)?.[1];
+        const product = /product: "([^"]*)"/.exec(block)?.[1];
+        const line = new RegExp(`^\\s*${kind}\\) product='([^']*)' executable='([^']*)' identifier='([^']*)' ;;$`, "m").exec(script);
+        expect(line?.slice(1), kind).toEqual([product, mac("exe"), mac("app_id")]);
+      }
+    });
   });
 
   // The check has teeth: the very line GitHub rejected is refused by the parser, and its quoted form is not.

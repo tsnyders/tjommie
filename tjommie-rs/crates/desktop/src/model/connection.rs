@@ -3141,6 +3141,7 @@ mod tests {
                     bot_id: "b1".to_owned(),
                     text: "Ship it".to_owned(),
                     files: Vec::new(),
+                    attachment_ids: Vec::new(),
                 })
                 .await
                 .map_or("rejected", |_| "sent")
