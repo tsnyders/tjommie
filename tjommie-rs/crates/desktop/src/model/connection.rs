@@ -44,7 +44,10 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
 use protocol::relay::PushData;
 use protocol::remote::DeviceRegisterPush;
-use protocol::wire::{ChatHistory, Empty, Id, RoomHistory, RoutinesList, method};
+use protocol::wire::{
+    ChatHistory, Empty, Id, Notify as Notice, PendingNotification, RoomHistory, RoutinesList,
+    method,
+};
 use protocol::{ClientMethod, Event};
 use tokio::sync::{Notify, Semaphore, broadcast, oneshot, watch};
 
@@ -60,6 +63,14 @@ use super::store::{AppStore, SubscriptionId};
 
 /// Messages per history page.
 pub const PAGE: u32 = 50;
+
+/// A notice for this device to show (macOS plan M1.9): a live `notify` from the PC, or, on each new link, the routine
+/// failures the PC still holds because nothing acknowledged them (`notifications.pending`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Noticed {
+    Live(Notice),
+    Pending(Vec<PendingNotification>),
+}
 /// Failed tries before "Starting Tjommie" says why it can't connect.
 pub const STARTING_TRIES: u32 = 3;
 /// Calls in flight at once; the PC's host for phones closes a connection with 32.
@@ -435,6 +446,8 @@ struct Inner<L> {
     sleeps: BTreeMap<u64, Sleeper>,
     /// The visibility listeners of the downloads that wait for the file host.
     reacquiring: HashMap<u64, Arc<Notify>>,
+    /// Told each notice for this device to show (`subscribe_notices`).
+    notices: Vec<Box<dyn FnMut(Noticed) + Send>>,
 }
 
 impl<L> Inner<L> {
@@ -457,6 +470,7 @@ impl<L> Inner<L> {
             arriving: HashMap::new(),
             sleeps: BTreeMap::new(),
             reacquiring: HashMap::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -480,6 +494,13 @@ impl<L> Inner<L> {
         match self.latest.as_ref().map(|latest| &latest.target) {
             Some(Target::Remote(id)) => Some(id),
             _ => None,
+        }
+    }
+
+    /// Tells the notice listeners (`subscribe_notices`) of `noticed`.
+    fn tell_notices(&mut self, noticed: &Noticed) {
+        for listener in &mut self.notices {
+            listener(noticed.clone());
         }
     }
 
@@ -739,6 +760,17 @@ impl<E: Environment> AppConnection<E> {
         listener: impl FnMut(&Event) + Send + 'static,
     ) -> SubscriptionId {
         self.lock().store.subscribe_events(listener)
+    }
+
+    /// `subscribe_notices(listener)`: on a device whose only Tjommie is a saved PC (`Environment::remote_only`, a Mac
+    /// until M3), told each notice its PC sends for it to show: the routine failures the PC still holds, on each new link;
+    /// each `notify` that came while the lists loaded; then each live one (M1.9). A desktop with its own daemon is told
+    /// nothing: that daemon's own connection shows its notices (`hosts::start`), and they would show twice. Like a
+    /// subscriber, it must not call back into the connection.
+    pub fn subscribe_notices(&self, listener: impl FnMut(Noticed) + Send + 'static) {
+        if self.env.remote_only() {
+            self.lock().notices.push(Box::new(listener));
+        }
     }
 
     // Calls.
@@ -1604,6 +1636,8 @@ impl<E: Environment> AppConnection<E> {
                 raw: raw.clone(),
             });
             s.failures = 0;
+            // What the PC still holds, for this device to show (and the notices that came while the lists loaded, below).
+            let pending = snapshot.notifications.clone().unwrap_or_default();
             s.store.update(|state| {
                 let mut changed = connected(state, snapshot);
                 for event in &early {
@@ -1611,6 +1645,14 @@ impl<E: Environment> AppConnection<E> {
                 }
                 changed
             });
+            if !pending.is_empty() {
+                s.tell_notices(&Noticed::Pending(pending));
+            }
+            for event in &early {
+                if let Event::Notify(notice) = event {
+                    s.tell_notices(&Noticed::Live(notice.clone()));
+                }
+            }
             self.spawn_setup_status(daemon.clone(), id);
             self.catch_up_all(&mut s, id);
             if let Target::Remote(host) = &target {
@@ -1709,6 +1751,9 @@ impl<E: Environment> AppConnection<E> {
         }
         s.store.apply_all(events);
         for event in events {
+            if let Event::Notify(notice) = event {
+                s.tell_notices(&Noticed::Live(notice.clone()));
+            }
             if let Some((conversation, message)) = message_event(event)
                 && let Some(arrival) = s.arriving.get_mut(&conversation)
             {
@@ -2234,6 +2279,8 @@ mod tests {
         messages: HashMap<String, Vec<Message>>,
         failing: HashMap<&'static str, RpcError>,
         reach: Reach,
+        /// What `notifications.pending` answers.
+        pending: Vec<PendingNotification>,
     }
 
     #[derive(Default)]
@@ -2368,11 +2415,8 @@ mod tests {
             Ok(match name {
                 "bots.list" => json!(state.bots),
                 "settings.get" => json!({ "chainLimit": 5, "relayUrl": null }),
-                "routines.list"
-                | "rooms.list"
-                | "accounts.list"
-                | "notifications.pending"
-                | "setup.status" => json!([]),
+                "notifications.pending" => json!(state.pending),
+                "routines.list" | "rooms.list" | "accounts.list" | "setup.status" => json!([]),
                 "remote.ping" | "device.registerPush" => json!({}),
                 "exchanges.get" => json!({
                     "messages": [message("e1", "x1")], "hasMore": true,
@@ -4145,6 +4189,86 @@ mod tests {
         assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
         assert_eq!(w.env.local_connects(), 0);
         assert_eq!(w.pc().opens(), 1, "the PC's link was never dropped");
+    }
+
+    fn done(title: &str) -> Notice {
+        Notice::Done {
+            bot_id: BOT.into(),
+            title: title.into(),
+            body: "Finished".into(),
+            room_id: None,
+        }
+    }
+
+    fn failure() -> PendingNotification {
+        PendingNotification::RoutineFailed {
+            bot_id: BOT.into(),
+            routine_id: "r1".into(),
+            run_id: "run-1".into(),
+            title: "Nightly check failed".into(),
+            body: "It stopped at step 2.".into(),
+        }
+    }
+
+    /// What `subscribe_notices` told `w`'s listener, in order.
+    fn told_notices(w: &World) -> Arc<Mutex<Vec<Noticed>>> {
+        let told: Arc<Mutex<Vec<Noticed>>> = Arc::default();
+        let noted = Arc::clone(&told);
+        w.conn
+            .subscribe_notices(move |notice| locked(&noted).push(notice));
+        told
+    }
+
+    /// macOS plan M1.9: a Mac shows its PC's notices. The routine failures the PC still holds come with the new link, then
+    /// each live `notify` as it comes.
+    #[tokio::test]
+    async fn a_remote_only_device_is_told_its_pcs_notices() {
+        let w = phone();
+        locked(&w.pc().state).pending = vec![failure()];
+        let told = told_notices(&w);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(*locked(&told), [Noticed::Pending(vec![failure()])]);
+        w.pc().emit(Event::Notify(done("Forge finished")));
+        w.settle().await;
+        assert_eq!(
+            *locked(&told),
+            [
+                Noticed::Pending(vec![failure()]),
+                Noticed::Live(done("Forge finished"))
+            ]
+        );
+    }
+
+    /// M1.9: a notice that comes while the new link's lists load is told too, after the pending ones.
+    #[tokio::test]
+    async fn a_notice_that_comes_while_the_lists_load_is_told_too() {
+        let w = phone();
+        let told = told_notices(&w);
+        w.pc().hold("notifications.pending");
+        w.conn.start_connection();
+        w.settle().await;
+        w.pc().emit(Event::Notify(done("Scout finished")));
+        w.settle().await;
+        assert!(locked(&told).is_empty(), "nothing before the lists");
+        w.pc().release("notifications.pending");
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(*locked(&told), [Noticed::Live(done("Scout finished"))]);
+    }
+
+    /// M1.9: a desktop with its own daemon is told none: that daemon's own connection shows them (`hosts::start`), and on
+    /// Windows each would show twice.
+    #[tokio::test]
+    async fn a_desktop_is_told_no_notices_by_its_connection() {
+        let w = desktop();
+        locked(&w.pc().state).pending = vec![failure()];
+        let told = told_notices(&w);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        w.pc().emit(Event::Notify(done("Forge finished")));
+        w.settle().await;
+        assert!(locked(&told).is_empty(), "{:?}", locked(&told));
     }
 
     #[tokio::test]

@@ -28,6 +28,7 @@ use desktop_host::identity::{Identity, Kind};
 use desktop_host::remote_hosts::{
     DialError, HostError, HostStore, Hosts, NetworkDialer, new_private_key,
 };
+use desktop_host::shell::notify::Acknowledge;
 use desktop_host::updater::DaemonStop;
 use desktop_host::vault::host::HostToken;
 use futures::FutureExt as _;
@@ -39,7 +40,7 @@ use tokio::sync::watch;
 use crate::guard::{guarded, guarded_async};
 use crate::hosts::HostControl;
 use crate::model::connection::{
-    AppConnection, DesktopConnection, Environment, Failure, FilesScope, SavedPc,
+    AppConnection, DesktopConnection, Environment, Failure, FilesScope, Noticed, SavedPc,
 };
 use crate::model::state::{self, AppState};
 use crate::ui::shell::data::{self, Command, Recent, RecentKind, SavedHost, ShellData};
@@ -694,6 +695,7 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     let live = AppConnection::new(DesktopEnv(Arc::clone(&shared)));
     let _ = shared.connection.set(Arc::downgrade(&live));
     feed(&live, &shared, cx);
+    show_notices(&live, &shared, cx);
     pairing(&live, remote_only, cx);
     {
         let _context = runtime.enter();
@@ -966,6 +968,73 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     .detach();
 }
 
+/// On a device whose only Tjommie is a saved PC, the PC's notices come on the live link: they go to the notification
+/// service, acknowledged on that link (macOS plan M1.9). The connection tells them only on such a device
+/// (`AppConnection::subscribe_notices`): a desktop's own daemon hands its notices on itself (`hosts::start`).
+fn show_notices(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
+    let (noticed, notices) = futures::channel::mpsc::unbounded::<Noticed>();
+    // unguarded: the connection's own listener, not a GPUI handler; it only sends the notice (inside the connection's lock)
+    live.subscribe_notices(move |notice| {
+        let _ = noticed.unbounded_send(notice);
+    });
+    hand_on_notices(
+        notices,
+        acknowledge_on(live, shared.runtime.clone()),
+        deliver_notice,
+        cx,
+    );
+}
+
+/// Hands each notice, in order, to `show` with the acknowledgement for it (`deliver_notice` in the app).
+fn hand_on_notices(
+    mut notices: futures::channel::mpsc::UnboundedReceiver<Noticed>,
+    acknowledge: Acknowledge,
+    show: impl Fn(Noticed, Acknowledge, &mut App) + 'static,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        guarded_async("show the PC's notices", async move {
+            while let Some(notice) = notices.next().await {
+                let acknowledge = acknowledge.clone();
+                cx.update(|cx| guarded("show a notice", || show(notice, acknowledge, cx)));
+            }
+        })
+        .await;
+    })
+    .detach();
+}
+
+/// The notification service's: a live notice is shown (or skipped while the window is in front), the pending ones
+/// replayed; a routine failure shown is acknowledged through `acknowledge`, so the PC won't show it again.
+fn deliver_notice(notice: Noticed, acknowledge: Acknowledge, cx: &mut App) {
+    match notice {
+        Noticed::Live(notice) => crate::services::notify_with(notice, acknowledge, cx),
+        Noticed::Pending(pending) => crate::services::replay_with(pending, acknowledge, cx),
+    }
+}
+
+/// `notifications.ack` for a routine failure, on the live connection, from the runtime.
+fn acknowledge_on(live: &Arc<Live>, runtime: tokio::runtime::Handle) -> Acknowledge {
+    let live = Arc::clone(live);
+    Arc::new(move |run_id| {
+        let (live, runtime) = (Arc::clone(&live), runtime.clone());
+        async move {
+            // unguarded: a tokio task, off the UI thread, where a panic ends only that task
+            let sent = runtime.spawn(async move {
+                live.request::<protocol::wire::method::NotificationsAck>(
+                    protocol::wire::NotificationsAck { run_id },
+                )
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+            });
+            sent.await
+                .unwrap_or_else(|_| Err("The acknowledgement did not finish.".to_owned()))
+        }
+        .boxed()
+    })
+}
+
 /// How the shell pairs this device with a PC and forgets one (`ui::shell::pair_pc`): through [`Live::pair_remote`] and
 /// `forget_remote`, off the UI thread; the shell's dialogs wait for the answer.
 fn pairing(live: &Arc<Live>, remote_only: bool, cx: &mut App) {
@@ -1119,6 +1188,61 @@ mod tests {
 
     fn root_exe() -> PathBuf {
         std::env::temp_dir().join("tjommie-no-such-daemon.exe")
+    }
+
+    /// macOS plan M1.9: each notice the connection tells a Mac is handed on, in order, with the live link's
+    /// acknowledgement (the app hands them to the notification service, `deliver_notice`).
+    #[gpui::test]
+    fn the_pcs_notices_are_handed_on_with_the_links_acknowledgement(cx: &mut gpui::TestAppContext) {
+        let acked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let noted = Arc::clone(&acked);
+        let acknowledge: Acknowledge = Arc::new(move |run_id| {
+            locked(&noted).push(run_id);
+            futures::future::ready(Ok(())).boxed()
+        });
+        let handed: std::rc::Rc<std::cell::RefCell<Vec<Noticed>>> = Default::default();
+        let seen = std::rc::Rc::clone(&handed);
+        let (noticed, notices) = futures::channel::mpsc::unbounded();
+        cx.update(|cx| {
+            hand_on_notices(
+                notices,
+                acknowledge,
+                move |notice, acknowledge, _| {
+                    // A shown routine failure is acknowledged through what it was handed (as the service does).
+                    if let Noticed::Pending(pending) = &notice {
+                        for protocol::wire::PendingNotification::RoutineFailed { run_id, .. } in
+                            pending
+                        {
+                            let _ = futures::executor::block_on(acknowledge(run_id.clone()));
+                        }
+                    }
+                    seen.borrow_mut().push(notice);
+                },
+                cx,
+            )
+        });
+        let done = Noticed::Live(protocol::wire::Notify::Done {
+            bot_id: "bot".into(),
+            title: "Forge finished".into(),
+            body: "The build is green.".into(),
+            room_id: None,
+        });
+        let failed = Noticed::Pending(vec![protocol::wire::PendingNotification::RoutineFailed {
+            bot_id: "bot".into(),
+            routine_id: "r1".into(),
+            run_id: "run-1".into(),
+            title: "Nightly check failed".into(),
+            body: "It stopped at step 2.".into(),
+        }]);
+        noticed.unbounded_send(done.clone()).unwrap();
+        noticed.unbounded_send(failed.clone()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(handed.borrow().as_slice(), [done, failed]);
+        assert_eq!(
+            locked(&acked).as_slice(),
+            ["run-1"],
+            "the link's acknowledgement"
+        );
     }
 
     /// A saved PC, invented.

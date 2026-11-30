@@ -1005,19 +1005,33 @@ pub fn tell_of_a_restart_in_the_tray(cx: &mut App) {
 
 /// A live `notify` event from the daemon.
 pub fn notify(notice: Notify, cx: &mut App) {
+    if let Some(acknowledge) = services(cx).map(|services| services.acknowledge()) {
+        notify_with(notice, acknowledge, cx);
+    }
+}
+
+/// `notify`, acknowledged through `acknowledge`: a saved PC's notice on a device whose only connection is the live one
+/// (a Mac, macOS plan M1.9), where the services have no daemon client of their own.
+pub fn notify_with(notice: Notify, acknowledge: Acknowledge, cx: &mut App) {
     if let Some(services) = services(cx) {
-        let acknowledge = services.acknowledge();
         services.deliver(notice, acknowledge, cx);
     }
 }
 
 /// `notifications.pending`, fetched after subscribing: what the daemon still holds because nothing acknowledged it.
 pub fn replay(pending: Vec<PendingNotification>, cx: &mut App) {
+    if let Some(acknowledge) = services(cx).map(|services| services.acknowledge()) {
+        replay_with(pending, acknowledge, cx);
+    }
+}
+
+/// `replay`, acknowledged through `acknowledge` (as `notify_with`).
+pub fn replay_with(pending: Vec<PendingNotification>, acknowledge: Acknowledge, cx: &mut App) {
     let Some(services) = services(cx) else {
         return;
     };
     services.look_at_window(cx);
-    let (notifications, acknowledge) = (services.notifications.clone(), services.acknowledge());
+    let notifications = services.notifications.clone();
     cx.spawn(async move |_| {
         guarded_async("show the pending notices", async move {
             if let Err(error) = notifications.replay(pending, &acknowledge).await {
