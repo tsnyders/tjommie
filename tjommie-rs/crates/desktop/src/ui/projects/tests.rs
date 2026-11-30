@@ -424,8 +424,9 @@ fn a_narrow_window_has_compact_navigation_and_projects_fits(cx: &mut TestAppCont
     assert!(node("sidebar.wordmark").is_none() && node("sidebar.view_all").is_none());
     // M7 review m1: switching PCs stays at hand, at the rail's foot.
     let host = node("sidebar.host").expect("the host button at the rail's foot");
+    let rail = node("sidebar.compact").expect("the rail").bounds;
     assert!(
-        host.bounds.x + host.bounds.width <= 56. && host.bounds.width <= 48.,
+        host.bounds.x + host.bounds.width <= rail.x + rail.width && host.bounds.width <= 48.,
         "a face in the rail: {:?}",
         host.bounds
     );

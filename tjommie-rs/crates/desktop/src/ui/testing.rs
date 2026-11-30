@@ -290,6 +290,32 @@ pub fn room(id: &str, name: &str, bot_ids: &[&str]) -> Room {
     }
 }
 
+/// The window's drag areas (`drags_the_window`), and every control that lies in one: none may (a press there would
+/// move the window instead of pressing it).
+pub fn drag_areas(
+    cx: &mut VisualTestContext,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    let areas: Vec<_> = names
+        .iter()
+        .filter_map(|name| cx.debug_bounds(name))
+        .collect();
+    let inside = crate::test_driver::nodes()
+        .into_iter()
+        .filter(|node| node.interactive)
+        .filter(|node| {
+            let b = &node.bounds;
+            areas.iter().any(|area| {
+                let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+                let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+                b.x < x + w && x < b.x + b.width && b.y < y + h && y < b.y + b.height
+            })
+        })
+        .map(|node| node.id)
+        .collect();
+    (areas, inside)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

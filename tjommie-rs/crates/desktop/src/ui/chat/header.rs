@@ -108,6 +108,8 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     );
     let shown_problem = problem.read(cx).0.clone();
     let local = store::state(cx).host.is_none();
+    // The name's column moves the window on a Mac: the toolbar's empty middle (M2.M2 review I1); the buttons stay apart.
+    let chrome = crate::ui::shell::Chrome::of(cx);
     let theme = theme(cx);
     let colors = palette(cx);
     let id = bot.id.clone();
@@ -277,7 +279,7 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
                 .child(flight::end_capture(landing.clone())),
         )
         .child(
-            div()
+            crate::ui::shell::drags_the_window(div(), chrome, &format!("chat.{id}.drag"))
                 .flex_1()
                 .min_w_0()
                 .flex()
