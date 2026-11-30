@@ -604,7 +604,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::io;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, mpsc};
 
     use futures_util::SinkExt;
     use protocol::remote::{LanEndpoint, PairingCode, PrefaceMode, encode_pairing_code};
@@ -997,6 +997,83 @@ mod tests {
             encode_identity(ID, &host_key(), &[1; 31]),
             Err(HostError::IdentityMismatch)
         );
+    }
+
+    /// A key store whose reads wait, as the Keychain does while its dialog is open: each read says it started
+    /// (`started`), then waits for the test to `release` it.
+    struct Waits {
+        records: Creds,
+        started: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl CredentialStore for Waits {
+        fn read(&self, target: &str) -> io::Result<Option<String>> {
+            let _ = self.started.lock().unwrap().send(());
+            let _ = self.release.lock().unwrap().recv();
+            self.records.read(target)
+        }
+        fn write(&self, target: &str, value: &str) -> io::Result<()> {
+            self.records.write(target, value)
+        }
+        fn delete(&self, target: &str) -> io::Result<()> {
+            self.records.delete(target)
+        }
+    }
+
+    /// M1 follow-up F1: a key store call that waits (the Keychain's dialog) holds none of the runtime's async workers.
+    /// On a runtime with a single worker, other work goes on while `Hosts::open` waits on the store, and the open
+    /// finishes once the store answers.
+    #[test]
+    fn a_key_store_that_waits_leaves_the_runtime_free_for_other_work() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (started, read_started) = mpsc::channel();
+        let (release, waiting) = mpsc::channel();
+        let keys = DeviceKeys::with_store(
+            Path::new("C:/isolated/tjommie-hosts"),
+            Waits {
+                records: Creds::default(),
+                started: Mutex::new(started),
+                release: Mutex::new(waiting),
+            },
+        )
+        .unwrap();
+        let envelope = encode_identity(ID, &host_key(), &[9; 32]).unwrap();
+        keys.seal(&identity_name(ID, false), &envelope).unwrap(); // writes don't wait
+        let world = Arc::new((Store::default(), keys, Fake::default()));
+        world.0.set_hosts(vec![host()]);
+        world.2.accept.lock().unwrap().insert(9);
+
+        let opening = Arc::clone(&world);
+        let opened = runtime.spawn(async move {
+            let (store, keys, dialer) = &*opening;
+            Hosts {
+                store,
+                keys,
+                dialer,
+            }
+            .open(ID)
+            .await
+        });
+        read_started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the open reads the PC's key");
+        // The read is waiting. Other work on the runtime still runs.
+        let (done, other_ran) = mpsc::channel();
+        runtime.spawn(async move {
+            tokio::task::yield_now().await;
+            let _ = done.send(());
+        });
+        assert!(
+            other_ran.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "other async work ran while the key store waited"
+        );
+        release.send(()).unwrap();
+        assert_eq!(runtime.block_on(opened).unwrap(), Ok(()));
     }
 
     #[tokio::test]
