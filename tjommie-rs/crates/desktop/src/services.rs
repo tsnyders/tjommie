@@ -1547,10 +1547,18 @@ mod tests {
         }
     }
 
-    /// Track K review I2: the main window takes the theme's backdrop as the services start, before its first frame: the
-    /// blur under Kiln's glass on a Mac; on Windows nothing is given and the window keeps its own.
+    /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
+    /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
+    /// the window is in front and shown once it isn't. And (Track K review I2) the window takes the theme's backdrop as
+    /// they start, before its first frame: the blur under Kiln's glass on a Mac; on Windows nothing is given. One test
+    /// for both, since two runs of the real services start in one test process race each other's threads.
     #[gpui::test]
-    fn the_window_takes_the_themes_backdrop_as_the_services_start(cx: &mut gpui::TestAppContext) {
+    fn the_services_start_without_the_local_hosts_and_follow_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // The services start threads of their own, which wake the app's tasks, sometimes after the test has ended (it
+        // then aborted under load): not a deterministic test.
+        cx.executor().allow_parking();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1565,6 +1573,10 @@ mod tests {
             });
             cx.set_global(crate::ui::style::LessTransparency(false));
         });
+        assert!(
+            cx.update(|cx| !cx.has_global::<AppHosts>()),
+            "no local hosts here"
+        );
         let window = cx.add_window(|_, _| Blank);
         window
             .update(cx, |_, window, cx| start(&E2E, window, cx))
@@ -1578,32 +1590,6 @@ mod tests {
             given, blur,
             "a Mac's window, before its first frame; Windows' as it is"
         );
-    }
-
-    /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
-    /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
-    /// the window is in front and shown once it isn't.
-    #[gpui::test]
-    fn the_services_start_without_the_local_hosts_and_follow_the_window(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let root = desktop_host::owner_safety::test_root().unwrap();
-        cx.update(|cx| {
-            cx.set_global(Tokio(runtime.handle().clone()));
-            cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
-        });
-        assert!(
-            cx.update(|cx| !cx.has_global::<AppHosts>()),
-            "no local hosts here"
-        );
-        let window = cx.add_window(|_, _| Blank);
-        window
-            .update(cx, |_, window, cx| start(&E2E, window, cx))
-            .unwrap();
         let services = cx
             .update(|cx| cx.try_global::<Services>().cloned())
             .expect("the services start without the local hosts");

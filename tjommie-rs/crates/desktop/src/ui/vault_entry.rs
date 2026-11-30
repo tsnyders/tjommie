@@ -544,6 +544,9 @@ impl Render for EntryView {
             entity.update(cx, |view, cx| view.submit(window, cx))
         };
         let asks = self.fields.is_some() || matches!(self.ask, Ask::Confirm(_));
+        // The frame under the paper, as the main window's panels sit on it: Kiln's paper is glass, and straight over the
+        // blur its text would fall under AA (Track K review M1). Aegis's paper is solid, so Windows looks the same.
+        div().size_full().bg(hsla(colors.surface.frame)).child(
         div()
             .semantic("logins.window", Role::Dialog)
             .aria_label(words.title)
@@ -630,6 +633,7 @@ impl Render for EntryView {
                     .text_color(hsla(colors.text.tertiary))
                     .child("Secrets stay on this host. The website receiving a login can read or expose it. Tjommie keeps browser automation and captures paused until the private interaction is finished."),
             )
+        )
     }
 }
 

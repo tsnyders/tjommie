@@ -2,11 +2,11 @@
   "color": {
     "light": {
       "surface": {
-        "background": "#EDE2CDB8",
+        "background": "#EDE2CDC7",
         "paper": "#FCF9F3CC",
         "card": "#FFFFFFF5",
         "raisedClear": "#FFFFFF00",
-        "frame": "#EDE2CDB8",
+        "frame": "#EDE2CDC7",
         "panel": "#FCF9F3CC",
         "raised": "#FFFFFFF5",
         "sunk": "#5A462814"
@@ -29,7 +29,7 @@
         "marker": "#AC711F"
       },
       "text": {
-        "tertiary": "#40392F",
+        "tertiary": "#443D34",
         "primary": "#1F1B15",
         "secondary": "#40392F"
       },
@@ -78,11 +78,11 @@
     },
     "dark": {
       "surface": {
-        "background": "#1C160EB8",
+        "background": "#1C160EC7",
         "paper": "#2A241BBD",
         "card": "#3A3227F5",
         "raisedClear": "#3A322700",
-        "frame": "#1C160EB8",
+        "frame": "#1C160EC7",
         "panel": "#2A241BBD",
         "raised": "#3A3227F5",
         "sunk": "#00000038"
@@ -105,7 +105,7 @@
         "marker": "#DDA351"
       },
       "text": {
-        "tertiary": "#D5CEC2",
+        "tertiary": "#CFC7BA",
         "primary": "#F2EDE4",
         "secondary": "#DAD2C5"
       },

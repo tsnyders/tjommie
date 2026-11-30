@@ -205,6 +205,8 @@ fn role(palette: &Palette, path: &str) -> Option<gpui::Rgba> {
         "surface.sunk" => palette.surface.sunk,
         "surface.panel" => palette.surface.panel,
         "state.sunkHover" => palette.state.sunk_hover,
+        "state.hover" => palette.state.hover,
+        "state.panelHover" => palette.state.panel_hover,
         "danger.text" => palette.danger.text,
         "glass.selection" => palette.glass.selection,
         "glass.frameNeed" => palette.glass.frame_need,
@@ -249,10 +251,12 @@ fn worst(palette: &Palette, text: &str, layers: &[&str]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Where the app draws text the review found short of AA in Kiln (Track K review I1): the danger text on the panel (the
-/// connection screen's, the composer's and the file previews' errors), on an agent card, on the Danger pill at rest and
-/// on hover; and the sidebar's quiet text straight on the frame (Recents, a PC's "via" line, the row marks).
-const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 5] = [
+/// Where the app draws text (and icons) on the theme's fills, bottom first (Track K reviews I1 and N1): the danger text
+/// on the panel (the connection screen's, the composer's and the file previews' errors), on an agent card and on the
+/// Danger pill; the sidebar straight on the frame, hovered (and the PC switcher while its menu is open) and selected;
+/// rows, buttons, menu items and cards on the panel, hovered; the composer's chip; and the Logins window, its paper on
+/// the frame. Text needs 4.5:1, icons and the Recents rows' marks 3:1.
+const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 23] = [
     (
         "Errors on the panel",
         "danger.text",
@@ -278,16 +282,143 @@ const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 5] = [
         4.5,
     ),
     (
-        "The sidebar's Recents label, via line and row marks",
+        "The sidebar's Recents label and a PC's via line",
         "text.tertiary",
         &["surface.frame"],
+        4.5,
+    ),
+    (
+        "The via line, its PC hovered or its menu open",
+        "text.tertiary",
+        &["surface.frame", "state.hover"],
+        4.5,
+    ),
+    (
+        "View all, hovered",
+        "text.secondary",
+        &["surface.frame", "state.hover"],
+        4.5,
+    ),
+    (
+        "A sidebar row or the PC's name, hovered",
+        "text.primary",
+        &["surface.frame", "state.hover"],
+        4.5,
+    ),
+    (
+        "The selected sidebar row, the PC's initial",
+        "text.primary",
+        &["surface.frame", "surface.raised"],
+        4.5,
+    ),
+    (
+        "A sidebar row's icon, hovered",
+        "icon.base",
+        &["surface.frame", "state.hover"],
+        3.,
+    ),
+    (
+        "A sidebar row's icon, selected",
+        "icon.base",
+        &["surface.frame", "surface.raised"],
+        3.,
+    ),
+    (
+        "A Recents row's mark, hovered",
+        "text.tertiary",
+        &["surface.frame", "state.hover"],
+        3.,
+    ),
+    (
+        "A Recents row's mark, selected",
+        "text.tertiary",
+        &["surface.frame", "surface.raised"],
+        3.,
+    ),
+    (
+        "A row or button on the panel, hovered",
+        "text.primary",
+        &["surface.frame", "surface.panel", "state.hover"],
+        4.5,
+    ),
+    (
+        "Its label, hovered",
+        "text.secondary",
+        &["surface.frame", "surface.panel", "state.hover"],
+        4.5,
+    ),
+    (
+        "Its note, hovered",
+        "text.tertiary",
+        &["surface.frame", "surface.panel", "state.hover"],
+        4.5,
+    ),
+    (
+        "A menu item or an agent card, hovered",
+        "text.primary",
+        &[
+            "surface.frame",
+            "surface.panel",
+            "surface.raised",
+            "state.hover",
+        ],
+        4.5,
+    ),
+    (
+        "Its label, hovered",
+        "text.secondary",
+        &[
+            "surface.frame",
+            "surface.panel",
+            "surface.raised",
+            "state.hover",
+        ],
+        4.5,
+    ),
+    (
+        "Its note or shortcut, hovered",
+        "text.tertiary",
+        &[
+            "surface.frame",
+            "surface.panel",
+            "surface.raised",
+            "state.hover",
+        ],
+        4.5,
+    ),
+    (
+        "The composer's chip, hovered or open",
+        "text.primary",
+        &[
+            "surface.frame",
+            "surface.panel",
+            "surface.raised",
+            "state.panelHover",
+        ],
+        4.5,
+    ),
+    (
+        "The Logins window's alerts",
+        "danger.text",
+        &["surface.frame", "surface.paper"],
+        4.5,
+    ),
+    (
+        "The Logins window's description",
+        "text.secondary",
+        &["surface.frame", "surface.paper"],
+        4.5,
+    ),
+    (
+        "The Logins window's footnote",
+        "text.tertiary",
+        &["surface.frame", "surface.paper"],
         4.5,
     ),
 ];
 
 /// Track K review I1: in every theme, light and dark, on glass and on the solid fills, the text the app draws clears AA
-/// over any wallpaper. (The Logins window paints its paper straight over the window and opens only on Windows until the
-/// macOS plan's M3; `danger_text_clears_4_5_to_1_where_it_sits` covers it.)
+/// over any wallpaper.
 #[test]
 fn every_theme_clears_aa_where_the_app_draws_text() {
     for (name, theme) in [
