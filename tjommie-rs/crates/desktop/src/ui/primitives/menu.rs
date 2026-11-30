@@ -146,12 +146,19 @@ impl Menu {
         self
     }
 
-    /// Quiet text under the rows, read as a paragraph (`menu.note`).
+    /// Quiet text under the rows, read as a paragraph. Its id is the menu's and its place among the menu's notes
+    /// (`<menu>.note.0`, `.note.1`…), so two notes, or two menus' notes, never share one (M1.7 re-review N1).
     pub fn note(self, text: impl Into<SharedString>) -> Self {
-        self.note_with_id("menu.note", text)
+        let place = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Note(..)))
+            .count();
+        let id = format!("{}.note.{place}", self.id);
+        self.note_with_id(id, text)
     }
 
-    /// A note with its own semantic id, for a menu that has more than one or a test that looks for it.
+    /// A note with an id of its own choosing, for a test or a screen that looks for it.
     pub fn note_with_id(
         mut self,
         id: impl Into<SharedString>,
@@ -444,6 +451,30 @@ mod tests {
             crate::ui::testing::node("test.avatar").unwrap(),
         );
         assert!(picture.bounds.x < row.bounds.x + 40., "at the row's start");
+    }
+
+    /// M1.7 re-review N1: a menu with two notes (the browser's logins menu) gives each an id of its own.
+    #[gpui::test]
+    fn each_note_has_an_id_of_its_own(cx: &mut gpui::TestAppContext) {
+        let cx = test_window(cx, |_, _| {
+            Menu::new("test.menu", |_, _, _| {
+                div().id("test.trigger").size(px(40.)).into_any_element()
+            })
+            .note("First")
+            .item(MenuItem::new("test.one", "One", |_, _| {}))
+            .note("Second")
+            .into_any_element()
+        });
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+        crate::ui::testing::draw(cx);
+        assert_eq!(crate::ui::testing::text("test.menu.note.0"), "First");
+        assert_eq!(crate::ui::testing::text("test.menu.note.1"), "Second");
+        let ids: Vec<_> = crate::test_driver::nodes()
+            .into_iter()
+            .map(|node| node.id)
+            .collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "no two nodes share an id: {ids:?}");
     }
 
     #[gpui::test]
