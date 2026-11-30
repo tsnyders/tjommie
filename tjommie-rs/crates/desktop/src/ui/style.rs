@@ -313,11 +313,12 @@ pub fn liquid_glass(cx: &App) -> bool {
 /// window (no native window behind it) and macOS 15 to 25 are never touched.
 #[cfg(target_os = "macos")]
 fn put_glass(window: &Window, on: bool) {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     if !desktop_host::shell::glass::available() {
         return;
     }
-    let Ok(handle) = window.window_handle() else {
+    // The trait's, not `Window::window_handle` (GPUI's own handle, which wins a method call).
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
