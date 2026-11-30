@@ -40,7 +40,10 @@ export const mutations: Mutation[] = [
   { label: "npx octokit appears in the windows job", from: installNsis, to: stepBeforeNsis("npx octokit rest") },
   // Permissions and credentials.
   { label: "the windows job gets contents: write", from: "    timeout-minutes: 120" + nl, to: "    timeout-minutes: 120" + nl + "    permissions:" + nl + "      contents: write" + nl },
-  { label: "a personal access token is given to the windows job", from: "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}", to: "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}" + nl + "      GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
+  { label: "a personal access token is given to the windows job", from: "    timeout-minutes: 120" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}", to: "    timeout-minutes: 120" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}" + nl + "      GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
+  { label: "a personal access token is given to the macos job", from: "    timeout-minutes: 90" + nl + "    defaults:" + nl + "      run:" + nl + "        shell: bash" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}", to: "    timeout-minutes: 90" + nl + "    defaults:" + nl + "      run:" + nl + "        shell: bash" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}" + nl + "      GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
+  { label: "a dry run uploads the Mac app under the release's name", from: "          name: release-dryrun-macos", to: "          name: macos-assets" },
+  { label: "the publish job leaves the Mac disk image out", from: '            "release-assets/Tjommie-$version-arm64.dmg" \\' + nl, to: "" },
   { label: "an Android secret is used in the verify job", from: '        run: node scripts/release-mode.ts >> "$GITHUB_OUTPUT"', to: "        env:" + nl + "          T: ${{ secrets.ANDROID_KEY_PASSWORD }}" + nl + '        run: node scripts/release-mode.ts >> "$GITHUB_OUTPUT"' },
   { label: "a checkout keeps its credentials", from: "          persist-credentials: false" + nl + "      # The installer script", to: "          persist-credentials: true" + nl + "      # The installer script" },
   { label: "an action is no longer pinned to a commit", from: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2" + nl + "        if: ${{ needs.verify.outputs.dry_run == 'true' }}" + nl + "        with:" + nl + "          name: release-dryrun-windows", to: "actions/upload-artifact@v7 # v7.0.2" + nl + "        if: ${{ needs.verify.outputs.dry_run == 'true' }}" + nl + "        with:" + nl + "          name: release-dryrun-windows" },
@@ -77,7 +80,8 @@ export const mutations: Mutation[] = [
   { label: "the manifest stops carrying the NSIS hashes", from: ' -ToolHashes "$root\\dist-desktop\\tool-hashes-nsis.json"', to: "" },
   { label: "the dry-run artifact stops carrying the NSIS hashes", from: "            dist-desktop/tool-hashes-nsis.json" + nl, to: "" },
   { label: "the kept NSIS hashes are uploaded on a release too", from: "if: ${{ always() && needs.verify.outputs.dry_run == 'true' }}", to: "if: ${{ always() }}" },
-  { label: "the production identity is dropped from the cargo build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build" },
+  { label: "the production identity is dropped from the cargo build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p daemon", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p daemon" },
+  { label: "the production identity is dropped from the Mac build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p desktop", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p desktop" },
   { label: "npm run package comes back", from: installNsis, to: "      - run: npm run package" + nl + installNsis },
   // The provider-fixtures review's F2: the daemon is built under the production identity, and its finished file is checked.
   {
