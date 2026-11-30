@@ -50,6 +50,7 @@ use crate::accounts_store::get_account;
 use crate::approvals::{
     NewApproval, allow_rules, create_approval, expire_pending_approvals, resolve_approval,
 };
+use crate::attachments::Attachments;
 use crate::bots::{
     BotStatus, StoredBot, bot_prompt, bot_state_of, get_stored_bot, list_stored_bots,
     set_limited_until, text,
@@ -70,7 +71,7 @@ use crate::queue::{
     NewWork, WorkItem, WorkSource, WorkStatus, enqueue, get_work_item, last_item_for_message,
     new_chain, next_queued, next_steerable, recover_after_restart, set_status,
 };
-use crate::server::{Handlers, RpcError};
+use crate::server::{Handlers, Principal, RequestContext, RpcError};
 use crate::setup::Setup;
 use crate::usage::{CostSource, UsageInput, record_usage};
 
@@ -302,6 +303,13 @@ impl RunnerDeps {
     }
 }
 
+/// Committed uploads a `chat.send` claims, with the caller they must belong to.
+pub struct Uploads<'a> {
+    pub store: &'a Attachments,
+    pub ids: &'a [String],
+    pub context: Option<&'a RequestContext>,
+}
+
 /// New work to queue, or work already queued with its exchange that only needs waking (`NewWork | WorkItem`).
 pub enum Delivery {
     New(NewWork),
@@ -339,23 +347,72 @@ pub fn copy_into_inbox_at(home_folder: &Path, file: &Path, now_ms: i64) -> io::R
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut name = original.clone();
-    if inbox.join(&name).exists() {
-        let mut collision = 0;
-        loop {
-            name = if collision == 0 {
-                format!("{now_ms}-{original}")
-            } else {
-                format!("{now_ms}-{collision}-{original}")
-            };
-            collision += 1;
-            if !inbox.join(&name).exists() {
-                break;
-            }
+    let (name, placeholder) = create_in_inbox(&inbox, &original, now_ms)?;
+    drop(placeholder);
+    // `fs::copy` replaces only the empty file just made for it, and keeps the source's attributes and streams.
+    if let Err(error) = fs::copy(file, inbox.join(&name)) {
+        let _ = fs::remove_file(inbox.join(&name));
+        return Err(error);
+    }
+    Ok(name)
+}
+
+/// Creates the first free inbox name for `original`, new, so a copy racing this one can neither take the same name nor
+/// overwrite it.
+fn create_in_inbox(inbox: &Path, original: &str, now_ms: i64) -> io::Result<(String, fs::File)> {
+    for attempt in 0..1000 {
+        let name = inbox_name(original, now_ms, attempt);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(inbox.join(&name))
+        {
+            Ok(file) => return Ok((name, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
-    fs::copy(file, inbox.join(&name))?;
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "The bot's inbox has no free name for this file.",
+    ))
+}
+
+/// The inbox name for `original`'s `attempt`th try: itself, then `<now>-<original>`, then `<now>-<n>-<original>`.
+fn inbox_name(original: &str, now_ms: i64, attempt: u32) -> String {
+    match attempt {
+        0 => original.to_owned(),
+        1 => format!("{now_ms}-{original}"),
+        n => format!("{now_ms}-{}-{original}", n - 1),
+    }
+}
+
+/// Copies an uploaded file into the bot's inbox as `name`, which [`crate::attachments::upload_name`] checked, never
+/// over an existing file. A junction in place of the inbox is refused.
+pub fn copy_upload_into_inbox(home_folder: &Path, file: &Path, name: &str) -> io::Result<String> {
+    let inbox = home_folder.join("inbox");
+    fs::create_dir_all(&inbox)?;
+    if fs::symlink_metadata(&inbox)?.file_type().is_symlink() {
+        return Err(io::Error::other("The bot's inbox is a link."));
+    }
+    let mut source = fs::File::open(file)?;
+    let (name, mut output) =
+        create_in_inbox(&inbox, name, jiff::Timestamp::now().as_millisecond())?;
+    if let Err(error) = io::copy(&mut source, &mut output).and_then(|_| output.sync_all()) {
+        drop(output);
+        let _ = fs::remove_file(inbox.join(&name));
+        return Err(error);
+    }
     Ok(name)
+}
+
+/// Marks a file as downloaded from the internet, as a browser does (`Zone.Identifier`, zone 3), so Windows warns
+/// before running it.
+#[cfg(windows)]
+pub fn mark_from_internet(path: &Path) -> io::Result<()> {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
 fn retry_data(item: &WorkItem) -> Option<ErrorData> {
@@ -613,7 +670,18 @@ impl Runner {
     }
 
     pub fn submit(&self, bot_id: &str, text: &str, files: &[String]) -> Result<Message, RpcError> {
-        self.with(|core| core.submit(bot_id, text, files))
+        self.with(|core| core.submit(bot_id, text, files, None))
+    }
+
+    /// [`Runner::submit`] that also claims committed uploads: they go into the bot's inbox and the message links them.
+    pub fn submit_with_uploads(
+        &self,
+        bot_id: &str,
+        text: &str,
+        files: &[String],
+        uploads: Uploads<'_>,
+    ) -> Result<Message, RpcError> {
+        self.with(|core| core.submit(bot_id, text, files, Some(uploads)))
     }
 
     pub fn deliver(&self, work: impl Into<Delivery>) -> Result<WorkItem, RpcError> {
@@ -1189,6 +1257,7 @@ impl Core<'_> {
         bot_id: &str,
         text: &str,
         files: &[String],
+        uploads: Option<Uploads<'_>>,
     ) -> Result<Message, RpcError> {
         let bot = get_stored_bot(self.db, bot_id)?;
         for file in files {
@@ -1199,10 +1268,38 @@ impl Core<'_> {
                 ));
             }
         }
-        let attached = files
+        let home = Path::new(&bot.home_folder);
+        let claim = uploads
+            .as_ref()
+            .map(|uploads| {
+                uploads
+                    .store
+                    .claim_uploads_in(self.db, uploads.ids, uploads.context)
+            })
+            .transpose()?;
+        let mut attached = files
             .iter()
-            .map(|file| copy_into_inbox(Path::new(&bot.home_folder), Path::new(file)))
+            .map(|file| copy_into_inbox(home, Path::new(file)))
             .collect::<io::Result<Vec<_>>>()?;
+        let local = attached.len();
+        // ponytail: uploads are copied under the runner's lock, as local files are; up to 200 MB stalls other calls
+        // for about a second. Copy before taking the lock if that shows.
+        for file in claim.iter().flat_map(|claim| &claim.files) {
+            match copy_upload_into_inbox(home, &file.path, &file.name) {
+                Ok(name) => {
+                    // Best effort: the file is already checked, so a missing mark doesn't stop the message.
+                    #[cfg(windows)]
+                    if let Err(error) = mark_from_internet(&home.join("inbox").join(&name)) {
+                        self.log("Marking an uploaded file as downloaded", &error.to_string());
+                    }
+                    attached.push(name);
+                }
+                Err(failure) => {
+                    crate::team::remove_inbox_copies(&bot.home_folder, &attached[local..]);
+                    return Err(failure.into());
+                }
+            }
+        }
         let data = (!attached.is_empty()).then(|| {
             object(&UserMessageData {
                 files: attached.clone(),
@@ -1216,7 +1313,31 @@ impl Core<'_> {
             data,
             status: MessageStatus::Queued,
         };
-        let message = add_message(self.db, &message)?;
+        // The message and its links to the uploads commit together.
+        let stored = (|| -> Result<Message, RpcError> {
+            let transaction = self.db.unchecked_transaction()?;
+            let message = add_message(&transaction, &message)?;
+            if let (Some(uploads), Some(claim)) = (&uploads, &claim) {
+                for (offset, file) in claim.files.iter().enumerate() {
+                    let index = (local + offset) as u64;
+                    uploads
+                        .store
+                        .link_in(&transaction, &message.id, index, &file.id)?;
+                }
+            }
+            transaction.commit()?;
+            Ok(message)
+        })();
+        let message = match stored {
+            Ok(message) => message,
+            Err(failure) => {
+                crate::team::remove_inbox_copies(&bot.home_folder, &attached[local..]);
+                return Err(failure);
+            }
+        };
+        if let Some(claim) = claim {
+            claim.finish();
+        }
         self.emit_message(message.clone(), true);
         let prompt = if attached.is_empty() {
             text.to_owned()
@@ -3367,6 +3488,7 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
         runner.clone(),
     );
     let approvals = context.clone();
+    let m6 = context.late.m6.clone();
     handlers
         .on::<method::ChatHistory, _>(move |params, _| {
             let page = history.with_db(|db| {
@@ -3380,8 +3502,36 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             });
             async move { page }
         })
-        .on::<method::ChatSend, _>(move |params, _| {
-            let message = send.submit(&params.bot_id, &params.text, &params.files);
+        .on::<method::ChatSend, _>(move |params, context| {
+            let from_device = context
+                .as_ref()
+                .is_some_and(|context| matches!(context.principal, Principal::Device { .. }));
+            // `files` names files on this PC. A paired device has none to name: it uploads them (`attachmentIds`).
+            let message = if from_device && !params.files.is_empty() {
+                Err(RpcError::new(
+                    ErrorCode::Forbidden,
+                    "A paired device sends files by uploading them, not by naming files on this PC.",
+                ))
+            } else if params.attachment_ids.is_empty() {
+                send.submit(&params.bot_id, &params.text, &params.files)
+            } else {
+                match m6.get() {
+                    Some(m6) => send.submit_with_uploads(
+                        &params.bot_id,
+                        &params.text,
+                        &params.files,
+                        Uploads {
+                            store: &m6.attachments,
+                            ids: &params.attachment_ids,
+                            context: context.as_ref(),
+                        },
+                    ),
+                    None => Err(RpcError::new(
+                        ErrorCode::Unavailable,
+                        "This PC can't receive uploaded files yet.",
+                    )),
+                }
+            };
             async move { message }
         })
         .on::<method::ChatStop, _>(move |params, _| {

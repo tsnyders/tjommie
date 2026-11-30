@@ -55,7 +55,8 @@ pub struct M6 {
     runtime: tokio::runtime::Handle,
 }
 
-/// Registers M6's methods and routes, backfills legacy attachments and removes unused shared files. Call it inside the
+/// Registers M6's methods and routes, backfills legacy attachments, removes unused shared files and starts the minute
+/// sweep of abandoned uploads. Call it inside the
 /// runtime, after `sweep_deleted_bot_folders` and before `activate_with`.
 pub fn install(handlers: &mut Handlers, routes: &mut Routes, deps: M6Deps) -> Result<M6, RpcError> {
     let attachments = Arc::new(Attachments::new(
@@ -67,6 +68,7 @@ pub fn install(handlers: &mut Handlers, routes: &mut Routes, deps: M6Deps) -> Re
     if attachments.cleanup().is_err() {
         eprintln!("Unused shared files could not be removed. Cleanup will retry after restart.");
     }
+    attachments.sweep_periodically();
     let token = deps.desktop_host_token;
     let native_broker = token
         .as_ref()
