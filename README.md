@@ -15,6 +15,19 @@ Download `Tjommie-Setup-<version>.exe` and run it. Tjommie needs Windows 11. It 
 Windows SmartScreen may warn about an unknown publisher, because the installer isn't signed yet: choose **More info**, then **Run anyway**.
 Your agents, chats and settings are kept in `%LOCALAPPDATA%\Tjommie`. Uninstalling leaves them there.
 
+#### On a Mac
+
+Tjommie on a Mac is a remote for Tjommie on your Windows PC. Your agents run on the PC; they don't run on the Mac yet. You need a Mac with Apple silicon and macOS 15 or later, and a PC with Tjommie installed.
+
+1. Download the Mac disk image (the `.dmg` file).
+2. Open it and drag Tjommie onto **Applications**.
+3. Open Tjommie from Applications. macOS blocks it the first time, because the app isn't signed with an Apple Developer ID yet.
+4. Open **System Settings**, then **Privacy & Security**, scroll down, and choose **Open Anyway** next to the message about Tjommie. Then confirm that you want to open it.
+5. On the PC, open Settings, then Devices, then **Pair a device**. Paste the code into **Pair with your PC** on the Mac. The PC has to be awake.
+
+If macOS asks whether Tjommie may find devices on your local network, allow it, so it can reach your PC.
+Tjommie on a Mac doesn't update itself yet: download the new disk image and replace the app. After each update, repeat step 4, and choose **Always Allow** when macOS asks to let Tjommie use your keychain.
+
 ### 2. Sign in
 
 Tjommie runs your agents with Claude Code and Codex, so install at least one of them first: Claude Code from [claude.com/claude-code](https://claude.com/claude-code), or Codex with `npm install -g @openai/codex`.

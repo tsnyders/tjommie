@@ -53,4 +53,15 @@ unzipped="$scratch/unzipped/Tjommie RS.app"
 [ -x "$unzipped/Contents/MacOS/TjommieRS" ] || fail 'The unzipped executable is not executable.'
 codesign --verify --deep --strict "$unzipped"
 "$unzipped/Contents/MacOS/TjommieRS"
-echo 'The bundle is whole and signed, its zip keeps both, and its executable runs.'
+
+# The disk image holds the same signed app beside a link to Applications.
+mounted="$scratch/mount"
+mkdir -p -- "$mounted"
+hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mounted" "$scratch/out/Tjommie-macos-arm64.dmg" >/dev/null
+trap 'hdiutil detach "$mounted" >/dev/null 2>&1 || true' EXIT
+ls "$mounted"
+[ "$(readlink "$mounted/Applications")" = /Applications ] || fail 'The disk image has no link to Applications.'
+[ -x "$mounted/Tjommie RS.app/Contents/MacOS/TjommieRS" ] || fail 'The disk image has no executable app.'
+codesign --verify --deep --strict "$mounted/Tjommie RS.app"
+cmp "$scratch/pdfium/libpdfium.dylib" "$mounted/Tjommie RS.app/Contents/Frameworks/libpdfium.dylib"
+echo 'The bundle is whole and signed, its zip and disk image keep it so, and its executable runs.'

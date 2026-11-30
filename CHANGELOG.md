@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tjommie now runs on a Mac with Apple silicon and macOS 15 or later, as a remote for Tjommie on your Windows PC: pair it with your PC, then chat with the PC's agents, send them files, approve or deny what they ask, stop a turn, watch or take over their browsers, and open PDFs. For now it is a test build, downloaded from GitHub Actions and opened once with Open Anyway in System Settings, and after each new build macOS asks once to let it use the keys it saved.
+- Tjommie now runs on a Mac with Apple silicon and macOS 15 or later, as a remote for Tjommie on your Windows PC: pair it with your PC, then chat with the PC's agents, send them files, approve or deny what they ask, stop a turn, watch or take over their browsers, and open PDFs. For now it is a test build: a disk image downloaded from GitHub Actions, from which you drag Tjommie into Applications. It isn't signed with an Apple Developer ID yet, so open it once with Open Anyway under Privacy & Security in System Settings, and after each new build macOS asks once to let it use the keys it saved.
 - On a Mac, Tjommie's notifications come through Notification Center, and a click opens the chat or room they are about. Whether they make a sound is up to Tjommie's notification settings in System Settings.
 - On a Mac, Tjommie starts with Pair with your PC: paste the pairing code from your Windows PC (Settings → Devices → Pair a device), and Tjommie pairs and connects. The PC switcher at the foot of the sidebar lists your PCs, forgets one, and pairs another.
 - Connect to another computer… and Pair again now open a form for the other PC's pairing code, and Tjommie pairs and connects to it at once.
