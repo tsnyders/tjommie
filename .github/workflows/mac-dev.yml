@@ -1,0 +1,398 @@
+name: Mac dev
+
+# The macOS port's feedback loop (plan docs/superpowers/plans/2026-11-29-macos-port.md, M1 ruling R2). Builds are on
+# GitHub's macOS runners only: nothing here packages or publishes. M1.8 moves the client-crates job into ci.yml as a
+# mandatory check; the spikes job holds M1.0's pre-flight checks (S1 GPUI, S2 pdfium, S3 Keychain).
+on:
+  push:
+    branches: ['mac/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Mac app's floor (LSMinimumSystemVersion 15.0): rustc's link step and every cc build read it.
+  MACOSX_DEPLOYMENT_TARGET: '15.0'
+
+jobs:
+  client-crates:
+    name: M1 client crates
+    runs-on: macos-latest
+    timeout-minutes: 120
+    # Red until M1 gates the Windows-only code (credman, desktop-host, desktop and the daemon dev-dependency of client
+    # and desktop-host). M1.8 drops this when the job moves into ci.yml.
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    env:
+      CRATES: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # Each step runs even when one before it failed, so one push shows every red step.
+      - run: cargo fmt --check $CRATES
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked --keep-going $CRATES --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo build --locked --keep-going $CRATES
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast $CRATES
+        env:
+          # As on Windows CI: the Keychain roundtrip tests run on real Macs (M1.0 S3 decides the Mac CI handling).
+          TJOMMIE_CI_HOSTED: '1'
+
+  spikes:
+    name: M1.0 spikes
+    runs-on: macos-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner facts
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          system_profiler SPDisplaysDataType
+      - run: rustup toolchain install
+        working-directory: tjommie-rs
+
+      # S1: do the pinned gpui-pre and gpui-kit build here, and is the Metal toolchain download needed? The desktop crate
+      # can't build on a Mac until M1 gates its Windows code, so a scratch crate outside the workspace takes the same
+      # pins, the workspace's Cargo.lock (cargo keeps its versions) and the pinned toolchain.
+      - name: S1 is the Metal compiler installed
+        continue-on-error: true
+        run: xcrun --sdk macosx metal --version
+      - name: S1 write the scratch crate
+        run: |
+          s="$RUNNER_TEMP/gpui-spike"
+          mkdir -p "$s/src"
+          cp tjommie-rs/Cargo.lock tjommie-rs/rust-toolchain.toml "$s/"
+          cat > "$s/Cargo.toml" <<'EOF'
+          [package]
+          name = "gpui-spike"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          gpui = { package = "gpui-pre", version = "=0.3.12" }
+          gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "39ab849a93b5f15507b969164d49891db8d5b470" }
+
+          [dev-dependencies]
+          gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+
+          [profile.dev]
+          debug = "line-tables-only"
+
+          [profile.dev.package."*"]
+          debug = false
+
+          [workspace]
+          EOF
+          cat > "$s/src/main.rs" <<'EOF'
+          //! M1.0 S1: a GPUI window drawn by gpui-kit's Root, which quits itself after a few seconds of frames.
+          use std::sync::atomic::{AtomicBool, Ordering};
+          use std::time::Duration;
+
+          use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+
+          static DREW: AtomicBool = AtomicBool::new(false);
+
+          struct Hello;
+
+          impl Render for Hello {
+              fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                  if !DREW.swap(true, Ordering::SeqCst) {
+                      println!("S1: the first frame rendered");
+                  }
+                  div().size_full().child("Tjommie M1.0 spike")
+              }
+          }
+
+          fn main() {
+              gpui_kit::application().run(|cx: &mut App| {
+                  gpui_kit::init(cx);
+                  match gpui_kit::open_window(gpui::WindowOptions::default(), cx, |_, cx| cx.new(|_| Hello)) {
+                      Ok(_) => println!("S1: the window opened"),
+                      Err(error) => {
+                          eprintln!("S1: the window did not open: {error:#}");
+                          std::process::exit(2);
+                      }
+                  }
+                  cx.spawn(async move |cx| {
+                      cx.background_executor().timer(Duration::from_secs(3)).await;
+                      println!("S1: rendered = {}; quitting", DREW.load(Ordering::SeqCst));
+                      cx.update(|cx| cx.quit());
+                  })
+                  .detach();
+              });
+          }
+
+          #[cfg(test)]
+          mod tests {
+              use gpui::AppContext as _;
+
+              #[gpui::test]
+              fn a_gpui_kit_root_draws(cx: &mut gpui::TestAppContext) {
+                  cx.update(|cx| gpui_kit::init(cx));
+                  let (_, cx) = cx.add_window_view(|window, cx| {
+                      let view = cx.new(|_| super::Hello);
+                      gpui_kit::component::Root::new(view, window, cx)
+                  });
+                  cx.update(|window, cx| window.draw(cx).clear(cx));
+                  assert!(super::DREW.load(std::sync::atomic::Ordering::SeqCst));
+              }
+          }
+          EOF
+      - name: S1 build gpui-pre and gpui-kit (nothing downloaded)
+        id: s1-build
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP/gpui-spike"
+          cargo build
+          grep -A2 -E '^name = "(gpui-pre|gpui-pre-apple|gpui-kit)"$' Cargo.lock
+      - name: S1 download the Metal toolchain (only when the build failed)
+        if: steps.s1-build.outcome == 'failure'
+        run: xcodebuild -downloadComponent MetalToolchain
+      - name: S1 build again after the download
+        if: steps.s1-build.outcome == 'failure'
+        run: |
+          cd "$RUNNER_TEMP/gpui-spike"
+          cargo build
+      - name: S1 open a window (Metal compiles GPUI's shaders at run time)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          cd "$RUNNER_TEMP/gpui-spike"
+          ./target/debug/gpui-spike
+      - name: S1 a GPUI view test (TestAppContext, test-support)
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP/gpui-spike"
+          cargo test
+
+      # S2: the pinned pdfium for Apple silicon (the release T4.4 pins for Windows). Both hashes were taken on the build
+      # PC first; this checks them here and that the dylib loads.
+      - name: S2 pdfium-mac-arm64 hashes and load
+        run: |
+          d="$RUNNER_TEMP/pdfium"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/pdfium-mac-arm64.tgz" \
+            'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-arm64.tgz'
+          echo "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d  $d/pdfium-mac-arm64.tgz" | shasum -a 256 -c
+          tar -xzf "$d/pdfium-mac-arm64.tgz" -C "$d" lib/libpdfium.dylib
+          lib="$d/lib/libpdfium.dylib"
+          echo "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a  $lib" | shasum -a 256 -c
+          file "$lib"
+          otool -L "$lib"
+          vtool -show-build "$lib"
+          codesign -dv --verbose=2 "$lib" 2>&1 || echo 'S2: the dylib carries no signature'
+          python3 -I -c 'import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); lib.FPDF_InitLibrary(); lib.FPDF_DestroyLibrary(); print("S2: dlopen and FPDF_InitLibrary ok")' "$lib"
+
+      # S3: security-framework's generic passwords (the R1 shape: service "Tjommie", account = target) with
+      # kSecUseAuthenticationUIFail, on the runner's login keychain and on an ephemeral one. spike1 is the same code
+      # rebuilt with another salt, so another cdhash: what an ad-hoc signed app sees after each new build (risk R5).
+      - name: S3 build the Keychain probe
+        run: |
+          s="$RUNNER_TEMP/keychain-spike"
+          mkdir -p "$s/src" "$RUNNER_TEMP/bin"
+          cp tjommie-rs/Cargo.lock tjommie-rs/rust-toolchain.toml "$s/"
+          cat > "$s/Cargo.toml" <<'EOF'
+          [package]
+          name = "keychain-spike"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+
+          [target.'cfg(target_os = "macos")'.dependencies]
+          core-foundation = "=0.10.1"
+          security-framework = "=3.7.0"
+          security-framework-sys = "=2.17.0"
+
+          [workspace]
+          EOF
+          cat > "$s/src/main.rs" <<'EOF'
+          //! M1.0 S3: `keychain-spike <roundtrip|write|read|delete> <account>`. Prints each call's result and OSStatus;
+          //! only `roundtrip` exits non-zero, when the write/read/delete cycle fails.
+          #[cfg(target_os = "macos")]
+          mod probe {
+              use std::time::Instant;
+
+              use core_foundation::base::TCFType;
+              use core_foundation::string::{CFString, CFStringRef};
+              use security_framework::passwords::{self, PasswordOptions};
+              use security_framework_sys::item::kSecUseAuthenticationUI;
+
+              unsafe extern "C" {
+                  static kSecUseAuthenticationUIFail: CFStringRef;
+              }
+
+              const SERVICE: &str = "Tjommie";
+              const SALT: &str = match option_env!("SPIKE_SALT") {
+                  Some(salt) => salt,
+                  None => "0",
+              };
+
+              fn options(account: &str, no_ui: bool) -> PasswordOptions {
+                  let mut options = PasswordOptions::new_generic_password(SERVICE, account);
+                  if no_ui {
+                      // SAFETY: both are constant CFStrings exported by Security.framework.
+                      let (key, value) = unsafe {
+                          (
+                              CFString::wrap_under_get_rule(kSecUseAuthenticationUI),
+                              CFString::wrap_under_get_rule(kSecUseAuthenticationUIFail),
+                          )
+                      };
+                      #[allow(deprecated)]
+                      options.query.push((key, value.into_CFType()));
+                  }
+                  options
+              }
+
+              fn report<T>(what: &str, started: Instant, result: security_framework::base::Result<T>) -> Option<T> {
+                  let ms = started.elapsed().as_millis();
+                  match result {
+                      Ok(value) => {
+                          println!("S3 {what}: ok ({ms} ms)");
+                          Some(value)
+                      }
+                      Err(error) => {
+                          println!("S3 {what}: OSStatus {} \"{error}\" ({ms} ms)", error.code());
+                          None
+                      }
+                  }
+              }
+
+              fn write(account: &str, bytes: &[u8]) -> bool {
+                  let t = Instant::now();
+                  if report("write (UI fail)", t, passwords::set_generic_password_options(bytes, options(account, true))).is_some() {
+                      return true;
+                  }
+                  let t = Instant::now();
+                  report("write (plain)", t, passwords::set_generic_password_options(bytes, options(account, false))).is_some()
+              }
+
+              fn read(account: &str) -> Option<Vec<u8>> {
+                  let t = Instant::now();
+                  report("read (UI fail)", t, passwords::generic_password(options(account, true)))
+              }
+
+              fn delete(account: &str) -> bool {
+                  let t = Instant::now();
+                  report("delete (UI fail)", t, passwords::delete_generic_password_options(options(account, true))).is_some()
+              }
+
+              pub fn main() -> std::process::ExitCode {
+                  let args: Vec<String> = std::env::args().collect();
+                  let mode = args.get(1).map_or("roundtrip", String::as_str);
+                  let account = args.get(2).map_or("Tjommie/spike/roundtrip", String::as_str);
+                  println!("S3 salt {SALT}, {mode} {account}");
+                  // Binary-safe, as the sealed identity envelopes are.
+                  let bytes: &[u8] = b"{\"v\":1,\"spike\":true}\x00\xff";
+                  match mode {
+                      "write" => {
+                          write(account, bytes);
+                      }
+                      "read" => {
+                          if let Some(got) = read(account) {
+                              println!("S3 read matches: {}", got == bytes);
+                          }
+                      }
+                      "delete" => {
+                          delete(account);
+                      }
+                      _ => {
+                          let wrote = write(account, bytes);
+                          let overwrote = write(account, b"overwritten");
+                          let matches = read(account).is_some_and(|got| got == b"overwritten");
+                          println!("S3 read after overwrite matches: {matches}");
+                          let deleted = delete(account);
+                          println!("S3 expect OSStatus -25300 (errSecItemNotFound) for the next two:");
+                          let gone = read(account).is_none();
+                          delete(account);
+                          if !(wrote && overwrote && matches && deleted && gone) {
+                              return std::process::ExitCode::FAILURE;
+                          }
+                      }
+                  }
+                  std::process::ExitCode::SUCCESS
+              }
+          }
+
+          #[cfg(target_os = "macos")]
+          fn main() -> std::process::ExitCode {
+              probe::main()
+          }
+
+          #[cfg(not(target_os = "macos"))]
+          fn main() {}
+          EOF
+          cd "$s"
+          cargo build
+          cp target/debug/keychain-spike "$RUNNER_TEMP/bin/spike0"
+          SPIKE_SALT=1 cargo build
+          cp target/debug/keychain-spike "$RUNNER_TEMP/bin/spike1"
+          for b in spike0 spike1; do codesign -dv --verbose=2 "$RUNNER_TEMP/bin/$b" 2>&1 | grep -E '^(CDHash|Signature)='; done
+      - name: S3a the runner's login keychain
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          b="$RUNNER_TEMP/bin"
+          security list-keychains -d user
+          security default-keychain -d user
+          security show-keychain-info login.keychain-db 2>&1 || true
+          "$b/spike0" roundtrip Tjommie/spike/login
+          "$b/spike0" write Tjommie/spike/login-acl
+          echo 'S3a the rebuilt binary (another cdhash) reads the item:'
+          "$b/spike1" read Tjommie/spike/login-acl
+          "$b/spike0" delete Tjommie/spike/login-acl
+      - name: S3b an ephemeral keychain, unlocked, then locked
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          b="$RUNNER_TEMP/bin"
+          kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
+          pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"
+          # No -t and no -l: it never locks by itself.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          others=$(security list-keychains -d user | tr -d '"')
+          # shellcheck disable=SC2086 # one path per word
+          security list-keychains -d user -s "$kc" $others
+          security default-keychain -d user -s "$kc"
+          security list-keychains -d user
+          "$b/spike0" roundtrip Tjommie/spike/ephemeral
+          "$b/spike0" write Tjommie/spike/ephemeral-acl
+          echo 'S3b the item is in the ephemeral keychain:'
+          security find-generic-password -s Tjommie -a Tjommie/spike/ephemeral-acl "$kc"
+          echo 'S3b the rebuilt binary (another cdhash) reads the item:'
+          "$b/spike1" read Tjommie/spike/ephemeral-acl
+          security lock-keychain "$kc"
+          echo 'S3b a read from the locked keychain (expect -25308 errSecInteractionNotAllowed, at once):'
+          "$b/spike0" read Tjommie/spike/ephemeral-acl
+          security unlock-keychain -p "$pw" "$kc"
+          "$b/spike0" delete Tjommie/spike/ephemeral-acl
+      - name: S3 restore the login keychain
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
+          security list-keychains -d user
