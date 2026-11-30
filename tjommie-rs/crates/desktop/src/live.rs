@@ -972,30 +972,39 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
 /// service, acknowledged on that link (macOS plan M1.9). The connection tells them only on such a device
 /// (`AppConnection::subscribe_notices`): a desktop's own daemon hands its notices on itself (`hosts::start`).
 fn show_notices(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
-    let (noticed, notices) = futures::channel::mpsc::unbounded::<Noticed>();
+    let (noticed, notices) = futures::channel::mpsc::unbounded::<(u64, Noticed)>();
     // unguarded: the connection's own listener, not a GPUI handler; it only sends the notice (inside the connection's lock)
-    live.subscribe_notices(move |notice| {
-        let _ = noticed.unbounded_send(notice);
+    live.subscribe_notices(move |link, notice| {
+        let _ = noticed.unbounded_send((link, notice));
     });
+    let (current, acknowledging) = (Arc::clone(live), Arc::clone(live));
+    let runtime = shared.runtime.clone();
     hand_on_notices(
         notices,
-        acknowledge_on(live, shared.runtime.clone()),
+        move || current.link_id(),
+        move |link| acknowledge_on(&acknowledging, runtime.clone(), link),
         deliver_notice,
         cx,
     );
 }
 
-/// Hands each notice, in order, to `show` with the acknowledgement for it (`deliver_notice` in the app).
+/// Hands each notice, in order, to `show` with the acknowledgement for the link it came on (`deliver_notice` in the
+/// app). A notice from a link this device has since left (another PC switched to) is skipped: it isn't this window's
+/// PC's, and a pending failure from it stays pending there, to show from that PC next time (M1.9 review I1).
 fn hand_on_notices(
-    mut notices: futures::channel::mpsc::UnboundedReceiver<Noticed>,
-    acknowledge: Acknowledge,
+    mut notices: futures::channel::mpsc::UnboundedReceiver<(u64, Noticed)>,
+    current: impl Fn() -> Option<u64> + 'static,
+    acknowledge: impl Fn(u64) -> Acknowledge + 'static,
     show: impl Fn(Noticed, Acknowledge, &mut App) + 'static,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
         guarded_async("show the PC's notices", async move {
-            while let Some(notice) = notices.next().await {
-                let acknowledge = acknowledge.clone();
+            while let Some((link, notice)) = notices.next().await {
+                if current() != Some(link) {
+                    continue;
+                }
+                let acknowledge = acknowledge(link);
                 cx.update(|cx| guarded("show a notice", || show(notice, acknowledge, cx)));
             }
         })
@@ -1013,15 +1022,18 @@ fn deliver_notice(notice: Noticed, acknowledge: Acknowledge, cx: &mut App) {
     }
 }
 
-/// `notifications.ack` for a routine failure, on the live connection, from the runtime.
-fn acknowledge_on(live: &Arc<Live>, runtime: tokio::runtime::Handle) -> Acknowledge {
+/// `notifications.ack` for a routine failure, on link `link` (the one its notice came on) and no other
+/// (`AppConnection::request_on`), from the runtime. If the device has left that link the acknowledgement fails, and the
+/// failure stays pending on the PC that sent it.
+fn acknowledge_on(live: &Arc<Live>, runtime: tokio::runtime::Handle, link: u64) -> Acknowledge {
     let live = Arc::clone(live);
     Arc::new(move |run_id| {
         let (live, runtime) = (Arc::clone(&live), runtime.clone());
         async move {
             // unguarded: a tokio task, off the UI thread, where a panic ends only that task
             let sent = runtime.spawn(async move {
-                live.request::<protocol::wire::method::NotificationsAck>(
+                live.request_on::<protocol::wire::method::NotificationsAck>(
+                    link,
                     protocol::wire::NotificationsAck { run_id },
                 )
                 .await
@@ -1190,33 +1202,31 @@ mod tests {
         std::env::temp_dir().join("tjommie-no-such-daemon.exe")
     }
 
-    /// macOS plan M1.9: each notice the connection tells a Mac is handed on, in order, with the live link's
-    /// acknowledgement (the app hands them to the notification service, `deliver_notice`).
+    /// macOS plan M1.9 (and its review I1): each notice is handed on in order with the acknowledgement for the link it
+    /// came on; one from a link the device has since left is skipped. (That acknowledgement goes on its own link only:
+    /// `model::connection`'s `an_acknowledgement_goes_only_on_the_link_its_notice_came_on`.)
     #[gpui::test]
-    fn the_pcs_notices_are_handed_on_with_the_links_acknowledgement(cx: &mut gpui::TestAppContext) {
-        let acked: Arc<Mutex<Vec<String>>> = Arc::default();
-        let noted = Arc::clone(&acked);
-        let acknowledge: Acknowledge = Arc::new(move |run_id| {
-            locked(&noted).push(run_id);
-            futures::future::ready(Ok(())).boxed()
-        });
-        let handed: std::rc::Rc<std::cell::RefCell<Vec<Noticed>>> = Default::default();
-        let seen = std::rc::Rc::clone(&handed);
+    fn the_pcs_notices_are_handed_on_with_their_own_links_acknowledgement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let asked: std::rc::Rc<std::cell::RefCell<Vec<u64>>> = Default::default();
+        let handed: std::rc::Rc<std::cell::RefCell<Vec<(Noticed, String)>>> = Default::default();
+        let (noting, seen) = (std::rc::Rc::clone(&asked), std::rc::Rc::clone(&handed));
         let (noticed, notices) = futures::channel::mpsc::unbounded();
         cx.update(|cx| {
             hand_on_notices(
                 notices,
-                acknowledge,
+                || Some(7),
+                move |link| {
+                    noting.borrow_mut().push(link);
+                    // Says which link it acknowledges on, for the test to read back.
+                    Arc::new(move |_| futures::future::ready(Err(format!("link {link}"))).boxed())
+                },
                 move |notice, acknowledge, _| {
-                    // A shown routine failure is acknowledged through what it was handed (as the service does).
-                    if let Noticed::Pending(pending) = &notice {
-                        for protocol::wire::PendingNotification::RoutineFailed { run_id, .. } in
-                            pending
-                        {
-                            let _ = futures::executor::block_on(acknowledge(run_id.clone()));
-                        }
-                    }
-                    seen.borrow_mut().push(notice);
+                    let says = futures::executor::block_on(acknowledge(String::new()))
+                        .err()
+                        .unwrap_or_default();
+                    seen.borrow_mut().push((notice, says));
                 },
                 cx,
             )
@@ -1234,14 +1244,18 @@ mod tests {
             title: "Nightly check failed".into(),
             body: "It stopped at step 2.".into(),
         }]);
-        noticed.unbounded_send(done.clone()).unwrap();
-        noticed.unbounded_send(failed.clone()).unwrap();
+        noticed.unbounded_send((7, done.clone())).unwrap();
+        noticed.unbounded_send((6, done.clone())).unwrap(); // from a link left behind
+        noticed.unbounded_send((7, failed.clone())).unwrap();
         cx.run_until_parked();
-        assert_eq!(handed.borrow().as_slice(), [done, failed]);
         assert_eq!(
-            locked(&acked).as_slice(),
-            ["run-1"],
-            "the link's acknowledgement"
+            handed.borrow().as_slice(),
+            [(done, "link 7".to_owned()), (failed, "link 7".to_owned())]
+        );
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [7, 7],
+            "the stale link's notice was skipped"
         );
     }
 

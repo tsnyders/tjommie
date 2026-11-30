@@ -446,8 +446,8 @@ struct Inner<L> {
     sleeps: BTreeMap<u64, Sleeper>,
     /// The visibility listeners of the downloads that wait for the file host.
     reacquiring: HashMap<u64, Arc<Notify>>,
-    /// Told each notice for this device to show (`subscribe_notices`).
-    notices: Vec<Box<dyn FnMut(Noticed) + Send>>,
+    /// Told each notice for this device to show, with the link it came on (`subscribe_notices`).
+    notices: Vec<Box<dyn FnMut(u64, Noticed) + Send>>,
 }
 
 impl<L> Inner<L> {
@@ -497,10 +497,10 @@ impl<L> Inner<L> {
         }
     }
 
-    /// Tells the notice listeners (`subscribe_notices`) of `noticed`.
-    fn tell_notices(&mut self, noticed: &Noticed) {
+    /// Tells the notice listeners (`subscribe_notices`) of `noticed`, which came on link `link`.
+    fn tell_notices(&mut self, link: u64, noticed: &Noticed) {
         for listener in &mut self.notices {
-            listener(noticed.clone());
+            listener(link, noticed.clone());
         }
     }
 
@@ -763,11 +763,11 @@ impl<E: Environment> AppConnection<E> {
     }
 
     /// `subscribe_notices(listener)`: on a device whose only Tjommie is a saved PC (`Environment::remote_only`, a Mac
-    /// until M3), told each notice its PC sends for it to show: the routine failures the PC still holds, on each new link;
-    /// each `notify` that came while the lists loaded; then each live one (M1.9). A desktop with its own daemon is told
-    /// nothing: that daemon's own connection shows its notices (`hosts::start`), and they would show twice. Like a
-    /// subscriber, it must not call back into the connection.
-    pub fn subscribe_notices(&self, listener: impl FnMut(Noticed) + Send + 'static) {
+    /// until M3), told each notice its PC sends for it to show, with the link it came on (`link_id`): the routine
+    /// failures the PC still holds, on each new link; each `notify` that came while the lists loaded; then each live one
+    /// (M1.9). A desktop with its own daemon is told nothing: that daemon's own connection shows its notices
+    /// (`hosts::start`), and they would show twice. Like a subscriber, it must not call back into the connection.
+    pub fn subscribe_notices(&self, listener: impl FnMut(u64, Noticed) + Send + 'static) {
         if self.env.remote_only() {
             self.lock().notices.push(Box::new(listener));
         }
@@ -788,6 +788,24 @@ impl<E: Environment> AppConnection<E> {
             .as_ref()
             .map(|ready| ready.daemon.clone())
             .ok_or(RequestError::NotConnected)
+    }
+
+    /// Calls the daemon on link `link` (`link_id`) only, or fails with `NotConnected` once this device has moved to
+    /// another: what a notice that came on that link answers (its acknowledgement) goes to the PC that sent it, never to
+    /// one switched to since (M1.9 review I1). The daemon is bound to its own link, so a call once made stays on it.
+    pub async fn request_on<M: ClientMethod>(
+        &self,
+        link: u64,
+        params: M::Params,
+    ) -> Result<M::Result, RequestError> {
+        let daemon = {
+            let s = self.lock();
+            match &s.client {
+                Some(ready) if ready.id == link => ready.daemon.clone(),
+                _ => return Err(RequestError::NotConnected),
+            }
+        };
+        daemon.call::<M>(params).await.map_err(RequestError::Rpc)
     }
 
     /// Calls the daemon, or fails when Tjommie isn't connected.
@@ -1646,11 +1664,11 @@ impl<E: Environment> AppConnection<E> {
                 changed
             });
             if !pending.is_empty() {
-                s.tell_notices(&Noticed::Pending(pending));
+                s.tell_notices(id, &Noticed::Pending(pending));
             }
             for event in &early {
                 if let Event::Notify(notice) = event {
-                    s.tell_notices(&Noticed::Live(notice.clone()));
+                    s.tell_notices(id, &Noticed::Live(notice.clone()));
                 }
             }
             self.spawn_setup_status(daemon.clone(), id);
@@ -1752,7 +1770,7 @@ impl<E: Environment> AppConnection<E> {
         s.store.apply_all(events);
         for event in events {
             if let Event::Notify(notice) = event {
-                s.tell_notices(&Noticed::Live(notice.clone()));
+                s.tell_notices(link, &Noticed::Live(notice.clone()));
             }
             if let Some((conversation, message)) = message_event(event)
                 && let Some(arrival) = s.arriving.get_mut(&conversation)
@@ -2417,7 +2435,7 @@ mod tests {
                 "settings.get" => json!({ "chainLimit": 5, "relayUrl": null }),
                 "notifications.pending" => json!(state.pending),
                 "routines.list" | "rooms.list" | "accounts.list" | "setup.status" => json!([]),
-                "remote.ping" | "device.registerPush" => json!({}),
+                "remote.ping" | "device.registerPush" | "notifications.ack" => json!({}),
                 "exchanges.get" => json!({
                     "messages": [message("e1", "x1")], "hasMore": true,
                     "exchange": {
@@ -4210,13 +4228,23 @@ mod tests {
         }
     }
 
-    /// What `subscribe_notices` told `w`'s listener, in order.
+    /// What `subscribe_notices` told `w`'s listener, in order (the links each came on: `told_links`).
     fn told_notices(w: &World) -> Arc<Mutex<Vec<Noticed>>> {
+        told_with_links(w).0
+    }
+
+    /// What a test's listener noted, in order.
+    type Noted<T> = Arc<Mutex<Vec<T>>>;
+
+    fn told_with_links(w: &World) -> (Noted<Noticed>, Noted<u64>) {
         let told: Arc<Mutex<Vec<Noticed>>> = Arc::default();
-        let noted = Arc::clone(&told);
-        w.conn
-            .subscribe_notices(move |notice| locked(&noted).push(notice));
-        told
+        let links: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let (noted, linked) = (Arc::clone(&told), Arc::clone(&links));
+        w.conn.subscribe_notices(move |link, notice| {
+            locked(&linked).push(link);
+            locked(&noted).push(notice);
+        });
+        (told, links)
     }
 
     /// macOS plan M1.9: a Mac shows its PC's notices. The routine failures the PC still holds come with the new link, then
@@ -4255,6 +4283,54 @@ mod tests {
         w.settle().await;
         assert_eq!(w.status(), Connection::Ready);
         assert_eq!(*locked(&told), [Noticed::Live(done("Scout finished"))]);
+    }
+
+    /// M1.9 review I1 and I2: a notice is told with the link it came on, and its acknowledgement goes on that link only:
+    /// once the device has switched to another PC, the old link's acknowledgement is refused rather than sent to the new
+    /// PC, so the failure stays pending on the PC that sent it (it shows again from there, once).
+    #[tokio::test]
+    async fn an_acknowledgement_goes_only_on_the_link_its_notice_came_on() {
+        const WORK: &str = "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e";
+        let w = World::remote_only_with(vec![
+            SavedPc {
+                id: HOST.to_owned(),
+                name: "Home PC".to_owned(),
+            },
+            SavedPc {
+                id: WORK.to_owned(),
+                name: "Work PC".to_owned(),
+            },
+        ]);
+        locked(&w.pc().state).pending = vec![failure()];
+        let (_, links) = told_with_links(&w);
+        w.start().await;
+        let home = w.conn.link_id().expect("on the home PC");
+        assert_eq!(*locked(&links), [home], "told with its link");
+        let ack = |run_id: &str| protocol::wire::NotificationsAck {
+            run_id: run_id.to_owned(),
+        };
+        w.conn
+            .request_on::<method::NotificationsAck>(home, ack("run-1"))
+            .await
+            .expect("acknowledged on its own link");
+        assert_eq!(w.pc().count("notifications.ack"), 1);
+
+        w.conn.connect_remote(Some(WORK));
+        w.settle().await;
+        assert_eq!(w.conn.state().host.as_deref(), Some(WORK));
+        let work = w.conn.link_id().expect("on the work PC");
+        assert_ne!(work, home);
+        assert!(matches!(
+            w.conn
+                .request_on::<method::NotificationsAck>(home, ack("run-1"))
+                .await,
+            Err(RequestError::NotConnected)
+        ));
+        assert_eq!(
+            w.pc().count("notifications.ack"),
+            1,
+            "nothing sent to the PC switched to"
+        );
     }
 
     /// M1.9: a desktop with its own daemon is told none: that daemon's own connection shows them (`hosts::start`), and on
