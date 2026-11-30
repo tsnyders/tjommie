@@ -54,11 +54,12 @@ describe("the GitHub workflows", () => {
     }
   });
 
-  // The Mac app (macOS plan M1.8). ci.yml's rust-macos-client is a pull-request job of its own, never allowed to fail; rust-dev.yml's
-  // dev-macos builds the ad-hoc signed app with installer/macos/bundle-app.sh and uploads only its zip.
+  // The Mac app (macOS plan M1.8). ci.yml's rust-macos-client is a pull-request job of its own that nothing may switch off or let
+  // fail; it also runs the bundler on a stand-in app. rust-dev.yml's dev-macos builds the ad-hoc signed app with
+  // installer/macos/bundle-app.sh and uploads only its zip.
   describe("the Mac app", () => {
-    type Step = { uses?: string; run?: string; with?: Record<string, unknown>; if?: string };
-    type Job = { "runs-on": string; "continue-on-error"?: unknown; env?: Record<string, string>; steps: Step[] };
+    type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; "continue-on-error"?: unknown };
+    type Job = Record<string, unknown> & { "runs-on": string; env?: Record<string, string>; steps: Step[] };
     type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; jobs: Record<string, Job> };
     const workflow = (name: string): Workflow => parse(join(folder, name)).json as Workflow;
     const pinned = (job: Job): void => {
@@ -67,23 +68,59 @@ describe("the GitHub workflows", () => {
         if (step.uses?.startsWith("actions/checkout@")) expect(step.with?.["persist-credentials"]).toBe(false);
       }
     };
+    // Everything that lets a job report success without having run, or fail without failing the check.
+    const alwaysRuns = (job: Job, mayHaveIf: Record<string, string> = {}): void => {
+      for (const key of ["if", "continue-on-error", "strategy", "needs", "permissions"]) expect(job, `job-level ${key}`).not.toHaveProperty(key);
+      for (const step of job.steps) {
+        const label = step.name ?? step.run ?? step.uses ?? "";
+        expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
+        if (step.if !== undefined) expect(step.if, `${label}: if`).toBe(mayHaveIf[step.name ?? ""]);
+      }
+    };
+    // The crates of a `-p a -p b` list: nothing but `-p <crate>` pairs.
+    const crates = (flags: string | undefined): string[] => {
+      const words = (flags ?? "").split(/\s+/).filter(Boolean);
+      expect(words.filter((_, index) => index % 2 === 0).every((word) => word === "-p"), flags).toBe(true);
+      expect(words.length % 2, flags).toBe(0);
+      return words.filter((_, index) => index % 2 === 1);
+    };
 
-    it("checks the client crates on macOS 15 for every pull request, and may not fail", () => {
+    // The gate is staged until Wave 3 (M1.6, M1.7) merges. The final M1 integration flips it in one commit: ci.yml's CLIPPY and TEST
+    // name all six client crates, DESKTOP is 'true', and STAGED here is false. Until all four agree this test fails, both ways.
+    const STAGED = true;
+    const ALL = ["protocol", "transport", "client", "credman", "desktop-host", "desktop"];
+    const stage = STAGED
+      ? { clippy: ["protocol", "transport", "client", "credman", "desktop-host"], test: ["protocol", "transport", "client", "credman"], desktop: "false" }
+      : { clippy: ALL, test: ALL, desktop: "true" };
+
+    it("checks the client crates on macOS 15 for every pull request, and nothing can switch it off", () => {
       const ci = workflow("ci.yml");
-      expect(Object.keys(ci.on)).toEqual(expect.arrayContaining(["pull_request", "push"]));
+      expect(ci.on).toHaveProperty("pull_request", null);
+      expect(ci.on).toHaveProperty("push");
       expect(ci.permissions).toEqual({ contents: "read" });
       const job = ci.jobs["rust-macos-client"];
       expect(job["runs-on"]).toBe("macos-15");
-      expect(job["continue-on-error"]).toBeUndefined();
       expect(job.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
-      // Staged until Wave 3: what builds and passes today, and nothing less.
-      for (const crate of ["protocol", "transport", "client", "credman", "desktop-host"]) expect(job.env?.CLIPPY).toContain(`-p ${crate}`);
-      for (const crate of ["protocol", "transport", "credman"]) expect(job.env?.TEST).toContain(`-p ${crate}`);
-      const runs = job.steps.map((step) => step.run ?? "").join("\n");
-      for (const command of ["cargo fmt --all --check", "cargo clippy --locked $CLIPPY --all-targets -- -D warnings", "cargo test --locked --no-fail-fast $TEST", "cargo test -p client --lib --locked", "./tools/fetch-pdfium.sh"]) {
-        expect(runs).toContain(command);
+      alwaysRuns(job, { "The dev desktop build has no update feed": "env.DESKTOP == 'true'", "Restore the login keychain": "always()" });
+      for (const run of [
+        "cargo fmt --all --check",
+        "cargo clippy --locked $CLIPPY --all-targets -- -D warnings",
+        "cargo test --locked --no-fail-fast $TEST",
+        'installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"',
+      ]) {
+        expect(job.steps.filter((step) => step.run === run), run).toHaveLength(1);
+      }
+      for (const name of ["An ephemeral keychain for the Keychain tests", "Fetch the pinned libpdfium.dylib", "The dev desktop build has no update feed"]) {
+        expect(job.steps.filter((step) => step.name === name), name).toHaveLength(1);
       }
       pinned(job);
+    });
+
+    it(`is ${STAGED ? "staged until Wave 3 merges" : "the whole M1 client"}, exactly`, () => {
+      const env = workflow("ci.yml").jobs["rust-macos-client"].env;
+      expect(crates(env?.CLIPPY)).toEqual(stage.clippy);
+      expect(crates(env?.TEST)).toEqual(stage.test);
+      expect(env?.DESKTOP).toBe(stage.desktop);
     });
 
     it("builds the dev app on a Mac, signed ad hoc, and uploads its zip", () => {
@@ -93,26 +130,55 @@ describe("the GitHub workflows", () => {
       const job = dev.jobs["dev-macos"];
       expect(job["runs-on"]).toMatch(/^macos-/);
       expect(job.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
+      alwaysRuns(job);
       const runs = job.steps.map((step) => step.run ?? "").join("\n");
       expect(runs).toContain("cargo build --release --locked -p desktop");
+      // The release build is checked as the Windows dev build is: no test driver, no update feed.
+      for (const needle of ["tjommie-ui-", "tjommie-test-path-answer", "tsnyders/tjommie/releases/latest/download"]) expect(runs).toContain(needle);
       expect(runs).toContain("./tools/fetch-pdfium.sh");
       expect(runs).toMatch(/bundle-app\.sh --identity dev /);
       const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
-      expect(upload?.with).toMatchObject({ name: "Tjommie-macos-arm64", "if-no-files-found": "error" });
-      expect(String(upload?.with?.path)).toMatch(/Tjommie-macos-arm64\.zip$/);
+      expect(upload?.with).toEqual({
+        name: "Tjommie-macos-arm64",
+        path: "${{ runner.temp }}/app/Tjommie-macos-arm64.zip",
+        "if-no-files-found": "error",
+        "retention-days": 14,
+      });
       pinned(job);
     });
 
-    it("proves the bundler on every mac/** push with a stand-in app, and may not fail", () => {
-      const mac = workflow("mac-dev.yml");
-      const job = mac.jobs["bundle-smoke"];
+    it("proves the bundler on every mac/** push too, with the same script", () => {
+      const job = workflow("mac-dev.yml").jobs["bundle-smoke"];
       expect(job["runs-on"]).toMatch(/^macos-/);
-      expect(job["continue-on-error"]).toBeUndefined();
-      const runs = job.steps.map((step) => step.run ?? "").join("\n");
-      for (const command of ["installer/macos/bundle-app.sh --identity dev", "tools/fetch-pdfium.sh", "codesign --verify --deep --strict", "ditto -x -k", "cmp "]) {
-        expect(runs).toContain(command);
-      }
+      alwaysRuns(job);
+      expect(job.steps.filter((step) => step.run === 'installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"')).toHaveLength(1);
       pinned(job);
+    });
+
+    // The bundler's guards, read from its text, since only a Mac runs it: a pull request that weakens one fails here on any OS.
+    it("keeps the bundler's guards: pipefail, the pinned dylib before and after signing, the outer bundle signed alone, ditto's zip", () => {
+      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
+      const lines = script.split("\n").map((line) => line.trim());
+      const at = (line: string): number => {
+        const index = lines.indexOf(line);
+        expect(index, line).toBeGreaterThan(-1);
+        return index;
+      };
+      at("set -euo pipefail");
+      // The pin is fetch-pdfium.sh's, which tool-hashes.test.ts holds to pdf.rs and tool-hashes.json.
+      at('pins="$here/../../tjommie-rs/tools/fetch-pdfium.sh"');
+      expect(script).toContain("s/^DYLIB_SHA256=");
+      const before = at(`[ "$(sha256 "$pdfium")" = "$pinned" ] || fail "'$pdfium' is not the pinned libpdfium.dylib ($pinned)."`);
+      const copy = at('cp -- "$pdfium" "$contents/Frameworks/libpdfium.dylib"');
+      expect(before).toBeLessThan(copy);
+      // Only the outer bundle is signed: --deep would re-sign the dylib and break its pin.
+      expect(lines.filter((line) => /^codesign\b.*--sign\b/.test(line))).toEqual(['codesign --force --sign - "$app"']);
+      expect(lines.some((line) => /^codesign\b.*--deep\b.*--sign\b|^codesign\b.*--sign\b.*--deep\b/.test(line))).toBe(false);
+      const sign = at('codesign --force --sign - "$app"');
+      expect(at('codesign --verify --deep --strict --verbose=2 "$app"')).toBeGreaterThan(sign);
+      expect(at('[ "$(sha256 "$contents/Frameworks/libpdfium.dylib")" = "$pinned" ] ||')).toBeGreaterThan(sign);
+      expect(at('ditto -c -k --keepParent "$app" "$zip"')).toBeGreaterThan(sign);
+      expect(script).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>15\.0<\/string>/);
     });
 
     // The bundle's names are the app's own: identity.rs's macOS bundle id, product and executable for each identity it bundles.

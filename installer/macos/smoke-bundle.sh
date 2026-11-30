@@ -1,0 +1,56 @@
+#!/bin/sh
+# Proves the Mac app's bundler end to end without the real app (macOS plan M1.8): a stand-in binary, the pinned
+# libpdfium.dylib (tools/fetch-pdfium.sh), and installer/macos/bundle-app.sh with the real sips, iconutil, codesign and
+# ditto; then the bundle and its zip are checked. About a minute, no Rust build: ci.yml's rust-macos-client runs it on
+# every pull request, mac-dev.yml on every mac/** push. On a Mac only.
+#
+#   installer/macos/smoke-bundle.sh <an empty scratch folder>
+
+set -euo pipefail
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+scratch=${1:?a scratch folder}
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo=$(CDPATH='' cd -- "$here/../.." && pwd)
+mkdir -p -- "$scratch"
+
+printf 'int main(void) { return 0; }\n' >"$scratch/stub.c"
+cc -o "$scratch/tjommie-desktop" "$scratch/stub.c"
+"$repo/tjommie-rs/tools/fetch-pdfium.sh" "$scratch/pdfium/libpdfium.dylib" "$scratch/pdfium/licenses" >/dev/null
+version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/package.json")
+"$here/bundle-app.sh" --identity dev --version "$version" --binary "$scratch/tjommie-desktop" \
+    --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
+    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out"
+
+app="$scratch/out/Tjommie RS.app"
+plist() {
+    /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"
+}
+for pair in CFBundleIdentifier=dev.tjommie.app.dev CFBundleExecutable=TjommieRS 'CFBundleName=Tjommie RS' \
+    "CFBundleShortVersionString=$version" LSMinimumSystemVersion=15.0 CFBundleIconFile=AppIcon; do
+    key=${pair%%=*}
+    [ "$(plist "$key")" = "${pair#*=}" ] || fail "Info.plist $key is '$(plist "$key")', not '${pair#*=}'."
+done
+[ -x "$app/Contents/MacOS/TjommieRS" ] || fail 'The executable is not executable.'
+file "$app/Contents/Resources/AppIcon.icns"
+iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$scratch/check.iconset"
+ls "$scratch/check.iconset"
+# The app loads only the pinned dylib: what fetch-pdfium.sh checked is what the bundle holds, byte for byte.
+cmp "$scratch/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/libpdfium.dylib"
+[ -f "$app/Contents/Resources/pdfium-licenses/LICENSE" ] || fail "pdfium's LICENSE is missing."
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Format|CDHash|Signature|CodeDirectory)'
+# Ad hoc, so Gatekeeper refuses it until the owner chooses Open Anyway: shown, not required.
+spctl --assess --type execute -vv "$app" 2>&1 || true
+
+# The zip keeps the executable bit and the signature.
+ditto -x -k "$scratch/out/Tjommie-macos-arm64.zip" "$scratch/unzipped"
+unzipped="$scratch/unzipped/Tjommie RS.app"
+[ -x "$unzipped/Contents/MacOS/TjommieRS" ] || fail 'The unzipped executable is not executable.'
+codesign --verify --deep --strict "$unzipped"
+"$unzipped/Contents/MacOS/TjommieRS"
+echo 'The bundle is whole and signed, its zip keeps both, and its executable runs.'

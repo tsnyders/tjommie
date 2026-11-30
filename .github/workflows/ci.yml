@@ -144,9 +144,11 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
       # Staged (M1.8) until Wave 3 (M1.6, M1.7) merges: the crates that build and pass on the Mac today. The final M1
-      # integration adds `-p desktop` to CLIPPY and `-p desktop-host -p desktop` to TEST, and sets DESKTOP to 'true'.
+      # integration flips it in one commit, which scripts/workflows.test.ts (STAGED) holds it to: CLIPPY and TEST become
+      # `-p protocol -p transport -p client -p credman -p desktop-host -p desktop`, DESKTOP becomes 'true', and the
+      # test's STAGED becomes false.
       CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host
-      TEST: -p protocol -p transport -p credman
+      TEST: -p protocol -p transport -p client -p credman
       DESKTOP: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,10 +184,11 @@ jobs:
         env:
           # As in the rust job: the PDF tests fail without the pinned library rather than skip.
           TJOMMIE_CI_HOSTED: '1'
-      # The client's own tests drive the daemon, which builds only on Windows until the plan's M3.
-      - run: cargo test -p client --lib --locked
-        env:
-          TJOMMIE_CI_HOSTED: '1'
+      # The Mac app's bundler (installer/macos/bundle-app.sh) with a stand-in binary: about a minute, no Rust build, so a
+      # pull request that changes the bundler proves it here. rust-dev.yml's dev-macos bundles the real app the same way.
+      - name: Bundle a stand-in app and check it
+        working-directory: .
+        run: installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"
       # Spec §3.10: only the production build carries the update feed, as the rust job checks on Windows.
       - name: The dev desktop build has no update feed
         if: env.DESKTOP == 'true'

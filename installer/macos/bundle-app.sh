@@ -9,18 +9,30 @@
 # the executable's mode). The bundle:
 #   Contents/Info.plist                     the identity's bundle id, product and executable; the version; macOS 15.0
 #   Contents/MacOS/<executable>             the binary
-#   Contents/Frameworks/libpdfium.dylib     the pinned pdfium (tools/fetch-pdfium.sh fetched and checked it), unchanged
+#   Contents/Frameworks/libpdfium.dylib     the pinned pdfium, checked here against the pin before and after signing
 #   Contents/Resources/AppIcon.icns         made here with sips and iconutil from the PNG
 #   Contents/Resources/pdfium-licenses/     pdfium's licence texts (Frameworks may hold code only, or codesign fails)
-# The names per identity are crates/desktop-host/src/identity.rs's macOS ones; scripts/workflows.test.ts compares them.
-# Plain POSIX sh.
+# The names per identity are crates/desktop-host/src/identity.rs's macOS ones; scripts/workflows.test.ts compares them,
+# and pins this script's guards. The dylib's pin is tjommie-rs/tools/fetch-pdfium.sh's DYLIB_SHA256, which
+# scripts/tool-hashes.test.ts holds to pdf.rs and installer/tool-hashes.json. POSIX sh (pipefail is POSIX since 2024).
 
-set -eu
+set -euo pipefail
 
 fail() {
     printf '%s\n' "$*" >&2
     exit 1
 }
+
+# The SHA-256 of a file, as lowercase hex.
+sha256() {
+    hash=$(shasum -a 256 <"$1")
+    printf '%s\n' "${hash%% *}"
+}
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+pins="$here/../../tjommie-rs/tools/fetch-pdfium.sh"
+pinned=$(sed -n "s/^DYLIB_SHA256='\([0-9a-f]\{64\}\)'\$/\1/p" "$pins")
+[ -n "$pinned" ] || fail "No DYLIB_SHA256 in $pins."
 
 identity='' version='' binary='' pdfium='' licenses='' icon='' out=''
 while [ "$#" -gt 0 ]; do
@@ -51,13 +63,19 @@ for file in "$binary" "$pdfium" "$icon"; do
     [ -f "$file" ] || fail "Missing: '$file'."
 done
 [ -f "$licenses/LICENSE" ] || fail "Missing: '$licenses/LICENSE' (fetch-pdfium.sh's licences folder)."
+# The app loads only the pinned build, so a bundle with any other would ship with PDF previews broken: refused here.
+[ "$(sha256 "$pdfium")" = "$pinned" ] || fail "'$pdfium' is not the pinned libpdfium.dylib ($pinned)."
 [ -n "$out" ] || fail "--out is required."
 size=$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ { print $2 }')
 [ "${size:-0}" -ge 256 ] || fail "The icon is ${size:-?} px wide; it needs 256 or more."
 
 app="$out/$product.app"
 contents="$app/Contents"
-rm -rf -- "$app"
+zip="$out/Tjommie-macos-arm64.zip"
+iconset="$out/AppIcon.iconset"
+# Nothing of an earlier run survives a failed one, and the icon's scratch never outlives this one.
+rm -rf -- "$app" "$zip"
+trap 'rm -rf -- "$iconset"' EXIT
 mkdir -p -- "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/pdfium-licenses"
 
 cp -- "$binary" "$contents/MacOS/$executable"
@@ -67,7 +85,6 @@ cp -- "$pdfium" "$contents/Frameworks/libpdfium.dylib"
 cp -- "$licenses"/* "$contents/Resources/pdfium-licenses/"
 
 # The icon, at each size the source has pixels for: the 256 px sources stop at 256, and macOS scales above that.
-iconset="$out/AppIcon.iconset"
 rm -rf -- "$iconset"
 mkdir -p -- "$iconset"
 for pair in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:icon_128x128 \
@@ -78,7 +95,7 @@ for pair in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:ic
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
 rm -rf -- "$iconset"
-printf 'AppIcon.icns from %s, SHA-256 %s\n' "$icon" "$(shasum -a 256 <"$icon" | cut -d ' ' -f 1)"
+printf 'AppIcon.icns from %s, SHA-256 %s\n' "$icon" "$(sha256 "$icon")"
 
 cat >"$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -122,11 +139,9 @@ plutil -lint "$contents/Info.plist"
 # bundle's seal records; the check below is deep.
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-cmp -s "$pdfium" "$contents/Frameworks/libpdfium.dylib" ||
+[ "$(sha256 "$contents/Frameworks/libpdfium.dylib")" = "$pinned" ] ||
     fail "Signing changed libpdfium.dylib, so the app's pin would refuse it."
 codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)[ =]'
 
-zip="$out/Tjommie-macos-arm64.zip"
-rm -f -- "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 printf '%s\n' "$zip"

@@ -90,9 +90,9 @@ jobs:
           security default-keychain -d user -s login.keychain-db
           security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
 
-  # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8): a stand-in binary,
-  # the pinned libpdfium.dylib, and installer/macos/bundle-app.sh end to end with the real sips, iconutil, codesign and
-  # ditto. rust-dev.yml's dev-macos does the same with the real app.
+  # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8):
+  # installer/macos/smoke-bundle.sh bundles a stand-in binary with the real tools and checks the result. rust-dev.yml's
+  # dev-macos bundles the real app the same way.
   bundle-smoke:
     name: The Mac app bundler
     runs-on: macos-latest
@@ -104,44 +104,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Bundle a stand-in app
-        run: |
-          s="$RUNNER_TEMP/smoke"
-          mkdir -p "$s"
-          printf 'int main(void) { return 0; }\n' > "$s/stub.c"
-          cc -o "$s/tjommie-desktop" "$s/stub.c"
-          tjommie-rs/tools/fetch-pdfium.sh "$s/pdfium/libpdfium.dylib" "$s/pdfium/licenses"
-          installer/macos/bundle-app.sh --identity dev --version 0.6.0 --binary "$s/tjommie-desktop" \
-            --pdfium "$s/pdfium/libpdfium.dylib" --pdfium-licenses "$s/pdfium/licenses" \
-            --icon packages/desktop/assets/icon-256.png --out "$s/out"
-      - name: Check the bundle and its zip
-        run: |
-          s="$RUNNER_TEMP/smoke"
-          app="$s/out/Tjommie RS.app"
-          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
-          for pair in CFBundleIdentifier=dev.tjommie.app.dev CFBundleExecutable=TjommieRS 'CFBundleName=Tjommie RS' \
-            CFBundleShortVersionString=0.6.0 LSMinimumSystemVersion=15.0 CFBundleIconFile=AppIcon; do
-            key=${pair%%=*}
-            if [ "$(plist "$key")" != "${pair#*=}" ]; then
-              echo "::error::Info.plist $key is '$(plist "$key")', not '${pair#*=}'."
-              exit 1
-            fi
-          done
-          test -x "$app/Contents/MacOS/TjommieRS"
-          file "$app/Contents/Resources/AppIcon.icns"
-          iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$s/check.iconset"
-          ls "$s/check.iconset"
-          # The app loads only the pinned dylib, byte for byte: signing must not have touched it.
-          cmp "$s/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/libpdfium.dylib"
-          ls "$app/Contents/Resources/pdfium-licenses"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Format|CDHash|Signature|CodeDirectory)'
-          # Ad hoc, so Gatekeeper refuses it until the owner chooses Open Anyway; shown, not required.
-          spctl --assess --type execute -vv "$app" 2>&1 || true
-          # The zip keeps the executable bit and the signature.
-          ditto -x -k "$s/out/Tjommie-macos-arm64.zip" "$s/unzipped"
-          unzipped="$s/unzipped/Tjommie RS.app"
-          test -x "$unzipped/Contents/MacOS/TjommieRS"
-          codesign --verify --deep --strict "$unzipped"
-          "$unzipped/Contents/MacOS/TjommieRS"
-          echo 'The bundle is whole and signed, its zip keeps both, and its executable runs.'
+      # The same script ci.yml's rust-macos-client runs on every pull request.
+      - name: Bundle a stand-in app and check it
+        run: installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"
