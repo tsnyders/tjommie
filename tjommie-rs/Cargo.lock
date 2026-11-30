@@ -1523,6 +1523,7 @@ dependencies = [
  "log",
  "security-framework",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
