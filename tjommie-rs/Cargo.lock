@@ -1519,7 +1519,9 @@ dependencies = [
 name = "credman"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "log",
+ "security-framework",
  "windows 0.62.2",
 ]
 
@@ -1799,7 +1801,12 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "jiff",
+ "libc",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "pdfium-render",
  "protocol",
  "rcgen",

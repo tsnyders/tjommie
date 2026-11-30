@@ -37,6 +37,22 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util", "process"] }
 url = "2.5.8"
 uuid = { version = "1.26.0", features = ["v4"] }
+# Secrets of the login vault are wiped from memory after they are written or filled.
+zeroize = { version = "1.8", features = ["serde"] }
+
+[dev-dependencies]
+client = { path = "../client" }
+protocol = { path = "../protocol" }
+# The TLS fixture servers' certificate, generated per test run.
+rcgen.workspace = true
+# A TLS fixture server that asks for a client certificate (F2).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pemfile = "2"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["sync", "rt", "rt-multi-thread", "time", "macros", "net", "io-util", "test-util"] }
+tokio-tungstenite = "0.29"
+
+[target.'cfg(windows)'.dependencies]
 webview2-com.workspace = true
 windows = { version = "0.62.2", features = [
   "Data_Xml_Dom",
@@ -61,22 +77,22 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-# Secrets of the login vault are wiped from memory after they are written or filled.
-zeroize = { version = "1.8", features = ["serde"] }
 
-[dev-dependencies]
-client = { path = "../client" }
-# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback).
+# Unix system calls: the single-instance lock, statvfs (macOS plan M1.3, M1.4).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# AppKit, Foundation and UserNotifications for the Mac's shell (M1.3); each task adds the classes it uses as features.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback). The daemon builds
+# only on Windows until the macOS plan's M3.1, which makes this unconditional again.
 daemon = { path = "../daemon" }
-protocol = { path = "../protocol" }
-# The TLS fixture servers' certificate, generated per test run.
-rcgen.workspace = true
-# A TLS fixture server that asks for a client certificate (F2).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rustls-pemfile = "2"
-tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["sync", "rt", "rt-multi-thread", "time", "macros", "net", "io-util", "test-util"] }
-tokio-tungstenite = "0.29"
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
 windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading"] }
