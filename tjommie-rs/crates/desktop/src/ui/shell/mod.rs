@@ -5,6 +5,7 @@
 
 pub mod connection;
 pub mod data;
+pub mod pair_pc;
 pub mod route;
 mod sidebar;
 
@@ -175,7 +176,13 @@ impl Render for Shell {
         } else {
             sidebar::sidebar(&route, &data, window, cx)
         };
-        let shown = match connection::words(&data.connection, data.host.as_deref(), &data.saved) {
+        let remote_only = pair_pc::remote_only(cx);
+        let shown = match connection::words(
+            &data.connection,
+            data.host.as_deref(),
+            &data.saved,
+            remote_only,
+        ) {
             Some(words) => connection::screen(&data, words, window, cx),
             None => screen(&route, window, cx),
         };

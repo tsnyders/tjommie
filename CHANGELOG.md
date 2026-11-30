@@ -3,6 +3,8 @@
 ## Unreleased
 
 - On a Mac, Tjommie's notifications come through Notification Center, and a click opens the chat or room they are about. Whether they make a sound is up to Tjommie's notification settings in System Settings.
+- On a Mac, Tjommie starts with Pair with your PC: paste the pairing code from your Windows PC (Settings → Devices → Pair a device), and Tjommie pairs and connects. The PC switcher at the foot of the sidebar lists your PCs, forgets one, and pairs another.
+- Connect to another computer… and Pair again now open a form for the other PC's pairing code, and Tjommie pairs and connects to it at once.
 
 ## 0.6.0 — 2026-11-26
 

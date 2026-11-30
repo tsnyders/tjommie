@@ -47,6 +47,10 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The Mac's host name: the device name pairing offers (macOS plan M1.7).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # View tests: GPUI's TestAppContext.
 gpui = { workspace = true, features = ["test-support"] }
