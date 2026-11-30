@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use desktop_host::diagnostics::{REPORT_FILE_NAME, ReportSaver, SaveOutcome};
+use desktop_host::diagnostics::{PLATFORM, REPORT_FILE_NAME, ReportSaver, SaveOutcome};
 use gpui::{
     AnyElement, App, ClipboardItem, Entity, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -127,7 +127,7 @@ pub(super) fn connection_value(connection: &Connection) -> Value {
 pub(super) fn report(info: &SystemInfo, cx: &App) -> String {
     let state = store::state(cx);
     diagnostic_report(&ReportInput {
-        device: json!({ "appVersion": APP_VERSION, "platform": "windows" }),
+        device: json!({ "appVersion": APP_VERSION, "platform": PLATFORM }),
         host: info
             .host
             .as_ref()
@@ -136,7 +136,7 @@ pub(super) fn report(info: &SystemInfo, cx: &App) -> String {
         speech: crate::speech::status_value(cx),
         connection: connection_value(&state.connection),
         paired: state.host.is_some(),
-        platform: "windows",
+        platform: PLATFORM,
         // No file session in this app yet (Settings, Files).
         attachments: false,
     })
@@ -195,7 +195,8 @@ fn save(exports: &Entity<Exports>, report: String, cx: &mut App) {
         cx.notify();
     });
     let exports = exports.downgrade();
-    let directory = std::env::var_os("USERPROFILE")
+    // The person's Documents folder: under %USERPROFILE% on Windows, under HOME on a Mac (review M1.6 I2).
+    let directory = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_default()
         .join("Documents");
@@ -479,7 +480,7 @@ mod tests {
     use protocol::wire::method;
     use serde_json::{Value, json};
 
-    use super::APP_VERSION;
+    use super::{APP_VERSION, PLATFORM};
     use crate::model::state::AppState;
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::data::{SavedHost, ShellData};
@@ -535,6 +536,16 @@ mod tests {
         assert!(!text("settings.diagnostics.preview.body").contains("Private host name"));
         let report = report();
         assert_eq!(report["device"]["appVersion"], APP_VERSION);
+        // Review M1.6 I2: the device is this OS (`macos` on a Mac), never a fixed "windows".
+        assert_eq!(report["device"]["platform"], PLATFORM);
+        assert_eq!(
+            PLATFORM,
+            if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "windows"
+            }
+        );
         assert_eq!(report["host"]["appVersion"], "0.3.2");
         assert_eq!(report["host"]["selection"], "paired");
         assert_eq!(text("settings.diagnostics.storage"), "ok");
