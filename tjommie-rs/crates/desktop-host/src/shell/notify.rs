@@ -751,16 +751,21 @@ mod mac {
         /// stays pending and isn't acknowledged.
         #[test]
         fn outside_an_app_bundle_a_notice_is_off_and_nothing_crashes() {
-            assert!(!in_app_bundle());
-            let (clicks, received) = std::sync::mpsc::channel();
-            let notifications = MacNotifications::new(clicks);
-            let shown = notifications.show(&Toast {
-                title: "Tjommie test".into(),
-                body: "Never shown".into(),
-                route: Some("/chat/?bot=test".into()),
-            });
-            assert!(matches!(shown, Err(ToastError::Disabled(_))), "{shown:?}");
-            assert!(received.try_recv().is_err());
+            // Off the main thread even under `--test-threads=1`, where `show` refuses before it looks at the bundle.
+            std::thread::spawn(|| {
+                assert!(!in_app_bundle());
+                let (clicks, received) = std::sync::mpsc::channel();
+                let notifications = MacNotifications::new(clicks);
+                let shown = notifications.show(&Toast {
+                    title: "Tjommie test".into(),
+                    body: "Never shown".into(),
+                    route: Some("/chat/?bot=test".into()),
+                });
+                assert!(matches!(shown, Err(ToastError::Disabled(_))), "{shown:?}");
+                assert!(received.try_recv().is_err());
+            })
+            .join()
+            .unwrap();
         }
 
         /// Review M1.3 I4: only a click on the notification itself routes; a dismissal or another action doesn't.

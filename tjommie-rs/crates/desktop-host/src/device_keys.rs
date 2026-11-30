@@ -104,7 +104,8 @@ pub(crate) fn tracked<T>(call: impl FnOnce() -> io::Result<T>) -> io::Result<T> 
 /// What a refused call says.
 const MAIN_THREAD: &str = "Keychain calls must not run on the main thread.";
 
-/// `tracked`, told whether this is the main thread (a test can't run on it).
+/// `tracked`, told whether this is the main thread, so a test can say either (libtest uses the main thread only under
+/// `--test-threads=1`).
 fn tracked_on<T>(main_thread: bool, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     if main_thread {
         log::error!("{MAIN_THREAD} The call was refused; run it in the background.");
@@ -482,14 +483,19 @@ mod tests {
         if cfg!(windows) && std::env::var("TJOMMIE_CI_HOSTED").as_deref() == Ok("1") {
             return;
         }
-        let root = crate::owner_safety::test_root().unwrap();
-        let keys = DeviceKeys::new(root.path()).unwrap();
+        // Off the main thread even under `--test-threads=1`, where libtest runs a test on it and macOS's guard refuses.
+        std::thread::spawn(|| {
+            let root = crate::owner_safety::test_root().unwrap();
+            let keys = DeviceKeys::new(root.path()).unwrap();
 
-        keys.seal(NAME, &[1, 2, 3]).unwrap();
-        let read = keys.read(NAME);
-        keys.delete(NAME).unwrap();
-        assert_eq!(read.unwrap().unwrap().as_slice(), [1, 2, 3]);
-        assert_eq!(keys.read(NAME).unwrap(), None);
+            keys.seal(NAME, &[1, 2, 3]).unwrap();
+            let read = keys.read(NAME);
+            keys.delete(NAME).unwrap();
+            assert_eq!(read.unwrap().unwrap().as_slice(), [1, 2, 3]);
+            assert_eq!(keys.read(NAME).unwrap(), None);
+        })
+        .join()
+        .unwrap();
     }
 
     #[cfg(windows)]
