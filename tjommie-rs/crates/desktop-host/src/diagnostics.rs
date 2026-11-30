@@ -5,20 +5,35 @@
 //!
 //! The report is a fixed set of fields with no logs, paths or names (`protocol::diagnostics`). The crash log is a
 //! separate, plain-text report the person chooses to save from the "closed unexpectedly" notice.
+//!
+//! On macOS (plan M1.3) the platform is `macos` (the report's allowlist), the crash report says `macos (arm64)`, the GPU
+//! is the chip's name, memory is the process's resident size and physical footprint (`proc_pid_rusage`), and there is
+//! no WebView2. A crash log's POSIX paths are redacted as its Windows paths are.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use protocol::diagnostics::{ReportDevice, parse_diagnostic_report};
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+#[cfg(windows)]
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::identity::{Identity, Kind};
+#[cfg(windows)]
 use crate::shell::registry::{Hive, Registry};
+
+/// The report's `device.platform`, one of the values its allowlist takes.
+const PLATFORM: &str = if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "windows"
+};
 
 /// The file name the save dialog starts with.
 pub const REPORT_FILE_NAME: &str = "tjommie-diagnostics.json";
@@ -63,9 +78,11 @@ pub fn diagnostic_version_ok(version: &str) -> bool {
     core.len() == 3 && core.iter().all(|part| digits(part)) && tag_ok
 }
 
+#[cfg(windows)]
 const WEBVIEW2_CLIENT: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 
 /// The Evergreen WebView2 runtime's version, from where its installer records it (machine-wide first, then per user).
+#[cfg(windows)]
 pub fn webview2_runtime(registry: &dyn Registry) -> Option<String> {
     let machine = format!(r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}");
     let user = format!(r"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}");
@@ -79,6 +96,48 @@ pub fn webview2_runtime(registry: &dyn Registry) -> Option<String> {
         })
 }
 
+/// macOS: the chip's name, which on Apple silicon is the GPU's too (Metal calls an M1's GPU "Apple M1").
+// ponytail: sysctl, not Metal; an Intel Mac would report its CPU here. Ask Metal if Intel Macs are ever supported.
+#[cfg(target_os = "macos")]
+fn gpu_adapter() -> Option<String> {
+    let name = c"machdep.cpu.brand_string";
+    let mut size = 0usize;
+    // SAFETY: asks only for the value's size.
+    let sized = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if sized != 0 || size == 0 {
+        return None;
+    }
+    let mut value = vec![0u8; size];
+    // SAFETY: `value` holds `size` bytes, the most the call writes, and it says how many it wrote.
+    let read = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    value.truncate(size);
+    let name = String::from_utf8_lossy(&value)
+        .trim_end_matches('\0')
+        .trim()
+        .to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(windows)]
 fn gpu_adapter() -> Option<String> {
     // SAFETY: plain DXGI calls; the factory and adapter are released when they go out of scope.
     unsafe {
@@ -95,6 +154,30 @@ fn gpu_adapter() -> Option<String> {
     }
 }
 
+/// macOS: the resident size, and the physical footprint (what Activity Monitor calls Memory) as the private bytes.
+#[cfg(target_os = "macos")]
+fn memory() -> Option<MemoryInfo> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: the buffer is a zeroed `rusage_info_v2`, the flavour asked for; the call fills it for this process.
+    let done = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V2,
+            usage.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    };
+    if done != 0 {
+        return None;
+    }
+    // SAFETY: zeroed is a valid `rusage_info_v2` (plain integers), and the call succeeded.
+    let usage = unsafe { usage.assume_init() };
+    Some(MemoryInfo {
+        working_set_bytes: usage.ri_resident_size,
+        private_bytes: usage.ri_phys_footprint,
+    })
+}
+
+#[cfg(windows)]
 fn memory() -> Option<MemoryInfo> {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -125,16 +208,36 @@ fn identity_name(kind: Kind) -> &'static str {
 }
 
 /// App version, identity, GPU adapter, WebView2 runtime version and a memory snapshot.
+#[cfg(windows)]
 pub fn app_info(identity: &Identity, app_version: &str, registry: &dyn Registry) -> AppInfo {
+    info(identity, app_version, webview2_runtime(registry))
+}
+
+/// App version, identity, GPU and a memory snapshot. A Mac has no WebView2.
+#[cfg(not(windows))]
+pub fn app_info(identity: &Identity, app_version: &str) -> AppInfo {
+    info(identity, app_version, None)
+}
+
+fn info(identity: &Identity, app_version: &str, webview2_runtime: Option<String>) -> AppInfo {
     AppInfo {
         app_version: app_version.into(),
         app_id: identity.app_id.into(),
         product: identity.product.into(),
         identity: identity_name(identity.kind),
-        platform: "windows",
+        platform: PLATFORM,
         gpu_adapter: gpu_adapter(),
-        webview2_runtime: webview2_runtime(registry),
+        webview2_runtime,
         memory: memory(),
+    }
+}
+
+/// The crash report's platform line: on macOS with the chip's architecture, `macos (arm64)`.
+fn platform_label(platform: &str) -> String {
+    match (platform, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos (arm64)".into(),
+        ("macos", arch) => format!("macos ({arch})"),
+        (platform, _) => platform.into(),
     }
 }
 
@@ -156,8 +259,8 @@ fn is_separator(c: char) -> bool {
     c == '\\' || c == '/'
 }
 
-/// Where a path that begins at `at` begins: a drive and a separator (`C:\`, `c:/`), or a UNC share (`\\server`), not in
-/// the middle of a word.
+/// Where a path that begins at `at` begins: a drive and a separator (`C:\`, `c:/`), a UNC share (`\\server`), or a POSIX
+/// root and a name (`/Users`), not in the middle of a word (`3/4`, `and/or`).
 fn path_starts(chars: &[char], at: usize) -> bool {
     let after = |offset: usize| chars.get(at + offset).copied();
     let standalone = at == 0
@@ -171,7 +274,9 @@ fn path_starts(chars: &[char], at: usize) -> bool {
             && after(2).is_some_and(is_separator)
             || first == Some('\\')
                 && after(1) == Some('\\')
-                && after(2).is_some_and(|c| !is_separator(c)))
+                && after(2).is_some_and(|c| !is_separator(c))
+            || first == Some('/')
+                && after(1).is_some_and(|c| !is_separator(c) && !c.is_whitespace()))
 }
 
 /// Where a path that began earlier ends: a quote, an angle bracket, a pipe, a line end, or a colon and a space (`path: error`).
@@ -201,7 +306,11 @@ fn redact_one_path(path: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect();
     let keep = parts.len().saturating_sub(2);
-    let mut out = format!("...\\{}", parts.get(keep..).unwrap_or_default().join("\\"));
+    let separator = if body.starts_with('/') { "/" } else { "\\" };
+    let mut out = format!(
+        "...{separator}{}",
+        parts.get(keep..).unwrap_or_default().join(separator)
+    );
     for number in numbers.iter().rev() {
         out.push(':');
         out.push_str(number);
@@ -209,7 +318,7 @@ fn redact_one_path(path: &str) -> String {
     out
 }
 
-/// Replaces every absolute Windows path in `text` with its last two parts. A crash log's backtrace names the files of the
+/// Replaces every absolute Windows or POSIX path in `text` with its last two parts. A crash log's backtrace names the files of the
 /// machine that built the app, and its panic messages can name a folder of the person's; neither belongs in a report that
 /// leaves the PC.
 pub fn redact_paths(text: &str) -> String {
@@ -236,14 +345,19 @@ pub fn redact_paths(text: &str) -> String {
 /// The plain-text crash report: the app's facts, then the end of `desktop-crash.log`.
 pub fn crash_report_text(info: &AppInfo, root: &Path) -> String {
     let mut text = format!(
-        "Tjommie crash report\nVersion: {}\nBuild: {} ({})\nPlatform: {}\nGPU: {}\nWebView2 runtime: {}\n",
+        "Tjommie crash report\nVersion: {}\nBuild: {} ({})\nPlatform: {}\nGPU: {}\n",
         info.app_version,
         info.product,
         info.identity,
-        info.platform,
+        platform_label(info.platform),
         info.gpu_adapter.as_deref().unwrap_or("unknown"),
-        info.webview2_runtime.as_deref().unwrap_or("not installed"),
     );
+    if info.platform == "windows" {
+        text.push_str(&format!(
+            "WebView2 runtime: {}\n",
+            info.webview2_runtime.as_deref().unwrap_or("not installed")
+        ));
+    }
     if let Some(memory) = &info.memory {
         text.push_str(&format!(
             "Memory: {} MB working set, {} MB private\n",
@@ -407,7 +521,19 @@ fn remove(staging: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::shell::registry::Fake;
+
+    /// This app's facts, with an empty registry on Windows.
+    #[cfg(windows)]
+    fn this_app(version: &str) -> AppInfo {
+        app_info(&crate::identity::CURRENT, version, &Fake::default())
+    }
+
+    #[cfg(not(windows))]
+    fn this_app(version: &str) -> AppInfo {
+        app_info(&crate::identity::CURRENT, version)
+    }
 
     fn report() -> String {
         serde_json::to_string_pretty(&serde_json::json!({
@@ -438,14 +564,9 @@ mod tests {
     // `diagnostics.test.ts` "returns real app metadata"
     #[test]
     fn app_info_has_real_metadata() {
-        let registry = Fake::default();
-        let info = app_info(
-            &crate::identity::CURRENT,
-            env!("CARGO_PKG_VERSION"),
-            &registry,
-        );
+        let info = this_app(env!("CARGO_PKG_VERSION"));
         assert_eq!(info.app_version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(info.platform, "windows");
+        assert_eq!(info.platform, PLATFORM);
         assert_eq!(info.app_id, crate::identity::CURRENT.app_id);
         let memory = info.memory.clone().expect("a running process has memory");
         assert!(memory.working_set_bytes > 1_000_000 && memory.private_bytes > 0);
@@ -461,7 +582,7 @@ mod tests {
         let device = info.device().unwrap();
         assert_eq!(
             (device.platform.as_str(), device.file_bridge.as_str()),
-            ("windows", "present")
+            (PLATFORM, "present")
         );
         assert_eq!(
             device.app_version.as_deref(),
@@ -502,6 +623,26 @@ mod tests {
         }
     }
 
+    /// macOS: the chip is named, and the crash report says which Mac it ran on and leaves WebView2 out.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_names_its_chip_and_architecture() {
+        let info = this_app("0.6.0");
+        assert!(
+            info.gpu_adapter
+                .as_deref()
+                .is_some_and(|name| !name.is_empty()),
+            "{info:?}"
+        );
+        let root = tempfile::tempdir().unwrap();
+        let text = crash_report_text(&info, root.path());
+        let expected = format!("\nPlatform: {}\n", platform_label("macos"));
+        assert!(text.contains(&expected), "{text}");
+        assert!(text.contains("Platform: macos ("), "{text}");
+        assert!(!text.contains("WebView2"), "{text}");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn finds_the_webview2_runtime_version_where_its_installer_records_it() {
         let machine =
@@ -734,6 +875,47 @@ mod tests {
         );
     }
 
+    // A Mac's crash log: POSIX paths of the build machine and of the person, and slashes that are not paths.
+    #[test]
+    fn a_crash_report_keeps_no_posix_folder_names() {
+        let log = [
+            "   at /Users/alice/Documents/widgets/tjommie-rs/crates/desktop/src/app.rs:42:7",
+            "   at /rustc/0123abcd/library/std/src/panicking.rs:1",
+            "thread 'main' panicked: could not open /Users/alice/My Files/logs/x.log: Permission denied (os error 13)",
+            "path '/private/var/folders/ab/cd/T/y.sock' and \"/Volumes/team/project/sub/z.rs\"",
+            "ratio 3/4, and/or, a / b",
+            "",
+        ]
+        .join("\n");
+        let redacted = redact_paths(&log);
+        for leaked in [
+            "alice",
+            "Users",
+            "widgets",
+            "Documents",
+            "My Files",
+            "folders",
+            "team",
+            "project",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "{leaked:?} left in:\n{redacted}"
+            );
+        }
+        for kept in [
+            ".../src/app.rs:42:7",
+            ".../src/panicking.rs:1",
+            ".../logs/x.log: Permission denied (os error 13)",
+            ".../T/y.sock",
+            ".../sub/z.rs",
+            "ratio 3/4, and/or, a / b",
+        ] {
+            assert!(redacted.contains(kept), "{kept:?} lost from:\n{redacted}");
+        }
+        assert_eq!(redacted.lines().count(), log.lines().count());
+    }
+
     #[test]
     fn the_crash_report_text_is_redacted_where_it_is_built() {
         let root = tempfile::tempdir().unwrap();
@@ -744,7 +926,7 @@ mod tests {
             "2026-11-14 panic\n   at C:\\Users\\alice\\work\\tjommie\\crates\\desktop\\src\\main.rs:9:1\n",
         )
         .unwrap();
-        let info = app_info(&crate::identity::CURRENT, "0.6.0", &Fake::default());
+        let info = this_app("0.6.0");
         let text = crash_report_text(&info, root.path());
         assert!(
             text.contains(r"src\main.rs:9:1") && !text.contains("alice") && !text.contains("C:\\")
@@ -756,7 +938,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let logs = root.path().join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        let info = app_info(&crate::identity::CURRENT, "0.6.0", &Fake::default());
+        let info = this_app("0.6.0");
         // No log: the report says so.
         assert!(crash_report_text(&info, root.path()).contains("(no crash log)"));
         // A short log is all there. A long one is cut to its end, starting at a whole line.

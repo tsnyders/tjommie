@@ -2,23 +2,24 @@
 //! (`packages/desktop/src/credential-transport.ts` and `vault-storage.ts`): generic credentials, local-machine
 //! persistence, user name `Tjommie`, UTF-8 blobs of 1 to 2560 bytes. Targets are `Tjommie/<ns24>/login/<reference>`,
 //! where `<ns24>` is derived from the data root, so a test root gets a namespace of its own.
+//!
+//! On macOS (plan M1.3) the same targets and JSON live in the login Keychain, through `credman::keychain` (service
+//! `Tjommie`, account = the target), and the namespace comes from the POSIX root (`device_keys`' rule). Every call blocks
+//! and can wait on a macOS dialog, so none runs on the main thread (`device_keys::credential_wait`).
 
+#[cfg(not(windows))]
+use crate::device_keys::resolve;
+use crate::device_keys::tracked;
 use crate::vault::storage::{VaultError, VaultSecret, secret_json, validate_vault_secret};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::path::{Component, Path};
-use std::{io, ptr, slice};
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
-use windows::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
-    CredWriteW,
-};
-use windows::core::{HSTRING, PWSTR};
-use zeroize::{Zeroize, Zeroizing};
+use std::io;
+use std::path::Path;
+use zeroize::Zeroizing;
 
-/// The largest blob Credential Manager accepts here, which the TypeScript transport enforces too.
+/// The largest blob Credential Manager accepts here, which the TypeScript transport enforces too (and the Keychain
+/// store, so a secret is valid on either).
 pub const MAX_BLOB: usize = 2560;
-const USER_NAME: &str = "Tjommie";
 
 /// `credentialNamespace(dataRoot)`: the first 24 hex characters of the sha256 of the resolved, lowercased root.
 pub fn namespace(data_root: &Path) -> io::Result<String> {
@@ -42,12 +43,32 @@ pub fn login_target(namespace: &str, reference: &str) -> Option<String> {
 }
 
 /// Reads a generic credential's blob. A missing target is `None`. The copy is wiped on drop.
+#[cfg(windows)]
 pub fn read_blob(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    credman::locked(|| read_unlocked(target))
+    tracked(|| credman::locked(|| read_unlocked(target)))
+}
+
+/// Reads a Keychain item's bytes. A missing target is `None`. The copy is wiped on drop.
+#[cfg(target_os = "macos")]
+pub fn read_blob(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let blob = tracked(|| credman::keychain::read_blob(target)).map_err(io::Error::other)?;
+    match blob {
+        Some(blob) if blob.len() > MAX_BLOB => Err(io::ErrorKind::InvalidData.into()),
+        blob => Ok(blob),
+    }
 }
 
 /// `read_blob`, for a caller that already holds [`credman::locked`].
+#[cfg(windows)]
 fn read_unlocked(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    use std::{ptr, slice};
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Security::Credentials::{
+        CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
+    };
+    use windows::core::HSTRING;
+    use zeroize::Zeroize as _;
+
     let mut pointer: *mut CREDENTIALW = ptr::null_mut();
     // SAFETY: on success CredReadW allocates one credential. Its blob is copied out and wiped in place, then the
     // allocation is freed exactly once with CredFree. The size is checked before the blob's memory is viewed, and an
@@ -82,13 +103,34 @@ fn read_unlocked(target: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     }
 }
 
-/// Writes a generic, local-machine credential under user name `Tjommie`, as the TypeScript transport does.
+/// Writes a Keychain item, replacing what was there. The caller wipes `blob`.
+#[cfg(target_os = "macos")]
 pub fn write_blob(target: &str, blob: &[u8]) -> io::Result<()> {
     if blob.is_empty() || blob.len() > MAX_BLOB {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    tracked(|| credman::keychain::write_blob(target, blob)).map_err(io::Error::other)
+}
+
+/// Deletes a Keychain item. A missing target is not an error.
+#[cfg(target_os = "macos")]
+pub fn delete_blob(target: &str) -> io::Result<()> {
+    tracked(|| credman::keychain::delete_blob(target)).map_err(io::Error::other)
+}
+
+/// Writes a generic, local-machine credential under user name `Tjommie`, as the TypeScript transport does.
+#[cfg(windows)]
+pub fn write_blob(target: &str, blob: &[u8]) -> io::Result<()> {
+    use windows::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    if blob.is_empty() || blob.len() > MAX_BLOB {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let target = HSTRING::from(target);
-    let user = HSTRING::from(USER_NAME);
+    let user = HSTRING::from("Tjommie");
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: PWSTR(target.as_ptr().cast_mut()),
@@ -101,20 +143,28 @@ pub fn write_blob(target: &str, blob: &[u8]) -> io::Result<()> {
     };
     // SAFETY: every pointer in `credential` (and the HSTRINGs they point into) outlives the call, and CredWriteW
     // only reads through them.
-    credman::locked(|| unsafe { CredWriteW(&credential, 0) }).map_err(io::Error::from)
+    tracked(|| credman::locked(|| unsafe { CredWriteW(&credential, 0) })).map_err(io::Error::from)
 }
 
 /// Deletes a generic credential. A missing target is not an error. One Windows keeps all the same is.
+#[cfg(windows)]
 pub fn delete_blob(target: &str) -> io::Result<()> {
-    credman::locked(|| {
-        credman::delete_gone(
-            || delete_unlocked(target),
-            || read_unlocked(target).map(|found| found.is_some()),
-        )
+    tracked(|| {
+        credman::locked(|| {
+            credman::delete_gone(
+                || delete_unlocked(target),
+                || read_unlocked(target).map(|found| found.is_some()),
+            )
+        })
     })
 }
 
+#[cfg(windows)]
 fn delete_unlocked(target: &str) -> io::Result<()> {
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+    use windows::core::HSTRING;
+
     let target = HSTRING::from(target);
     // SAFETY: CredDeleteW reads the null-terminated target, which the HSTRING keeps alive for the call.
     match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
@@ -177,7 +227,10 @@ impl LoginCredentials {
 /// after a bare drive or share. `GetFullPathNameW` drops a trailing dot or space from the last name, which Node keeps,
 /// so such a root is refused: it would get another namespace than the TypeScript one. Copied from the daemon's
 /// `win/cred.rs`, which the daemon's namespace already relies on.
+#[cfg(windows)]
 fn resolve(root: &Path) -> io::Result<String> {
+    use std::path::Component;
+
     if let Some(Component::Normal(name)) = root.components().next_back()
         && name.to_str().is_some_and(|name| name.ends_with(['.', ' ']))
     {
@@ -206,6 +259,24 @@ fn resolve(root: &Path) -> io::Result<String> {
 mod tests {
     use super::*;
 
+    /// macOS: `path.posix.resolve`, lowercased (the device keys' rule).
+    #[cfg(not(windows))]
+    #[test]
+    fn a_posix_namespace_resolves_as_node_does() {
+        // sha256("/synthetic-vault"), first 24 hex.
+        let plain = namespace(Path::new("/synthetic-vault")).expect("a namespace");
+        assert_eq!(plain, "fb032ef2904ff9cf27815358");
+        assert_eq!(
+            namespace(Path::new("/SYNTHETIC-vault/")).expect("a namespace"),
+            plain
+        );
+        assert_eq!(
+            namespace(Path::new("/tmp/../synthetic-vault")).expect("a namespace"),
+            plain
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn namespace_is_the_one_the_typescript_vault_derives() {
         // node: createHash("sha256").update(resolve("C:\\synthetic-vault").toLowerCase()).digest("hex").slice(0, 24)
@@ -215,6 +286,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn namespace_resolves_the_root_as_node_does() {
         // path.resolve("C:/SYNTHETIC-vault/") is "C:\SYNTHETIC-vault", and the lowercased digest ignores the case.
@@ -225,6 +297,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_root_ending_in_a_dot_or_a_space_is_refused() {
         assert!(namespace(Path::new("C:\\synthetic-vault.")).is_err());

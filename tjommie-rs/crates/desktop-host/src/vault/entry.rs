@@ -15,6 +15,7 @@ use super::storage::{VaultSecret, validate_vault_secret};
 
 /// Keeps a window out of screen capture, as Electron's `setContentProtection` kept the Logins window: Windows shows it
 /// black in screenshots and recordings. `hwnd` is the window's handle. Windows' error if it didn't take it.
+#[cfg(windows)]
 pub fn exclude_from_capture(hwnd: isize) -> windows::core::Result<()> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,6 +23,27 @@ pub fn exclude_from_capture(hwnd: isize) -> windows::core::Result<()> {
     };
     // SAFETY: a plain Win32 call on a window handle; a stale handle only makes it fail.
     unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), WDA_EXCLUDEFROMCAPTURE) }
+}
+
+/// macOS: keeps the window out of screenshots, screen recordings and screen sharing (`NSWindowSharingNone`). `ns_view` is
+/// the window's content view, as GPUI's `RawWindowHandle::AppKit` gives it. Says why it couldn't.
+///
+/// # Safety
+/// `ns_view` must point to a live `NSView`.
+#[cfg(target_os = "macos")]
+pub unsafe fn exclude_from_capture_ns_window(
+    ns_view: std::ptr::NonNull<std::ffi::c_void>,
+) -> Result<(), String> {
+    use objc2_app_kit::{NSView, NSWindowSharingType};
+    // AppKit's windows belong to the main thread; GPUI calls this from its window code there.
+    if objc2::MainThreadMarker::new().is_none() {
+        return Err("not on the main thread".into());
+    }
+    // SAFETY: the caller hands a live NSView, and this is the main thread, where AppKit lets it be used.
+    let view = unsafe { ns_view.cast::<NSView>().as_ref() };
+    let window = view.window().ok_or("the view is in no window")?;
+    window.setSharingType(NSWindowSharingType::None);
+    Ok(())
 }
 
 /// The window closes itself, and the answer is a cancel, after this long without an answer (`vault-entry.ts`).

@@ -10,6 +10,9 @@
 //! - **speech:** production keeps Electron's `<user data>\speech`, so there is no second model download and a rollback to R1
 //!   still finds it; every other identity uses `<data root>\speech`.
 //! - **update downloads:** `%TEMP%`.
+//!
+//! On macOS (plan M1.3) there was never an Electron app to roll back to, so production follows the rule of the other
+//! identities: `<data root>/electron` and `<data root>/speech`, all under `~/Library/Application Support/Tjommie`.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +24,7 @@ use crate::owner_safety::{Refused, assert_root_allowed};
 pub struct DirsEnv<'a> {
     /// `TJOMMIE_USER_DATA`.
     pub user_data: Option<&'a Path>,
-    /// `%APPDATA%`.
+    /// `%APPDATA%`. Not read on macOS.
     pub roaming: Option<&'a Path>,
 }
 
@@ -42,7 +45,8 @@ impl AppDirs {
         env: &DirsEnv<'_>,
     ) -> Result<AppDirs, Refused> {
         let own_user_data = env.user_data.filter(|path| !path.as_os_str().is_empty());
-        let production = identity.kind == Kind::Production;
+        // Only Windows production has Electron's folders to keep using.
+        let production = identity.kind == Kind::Production && cfg!(windows);
         let user_data = match (own_user_data, production) {
             (Some(path), _) => path.to_path_buf(),
             (None, true) => env
@@ -83,6 +87,7 @@ mod tests {
         path.starts_with(base)
     }
 
+    #[cfg(windows)]
     #[test]
     fn production_uses_electrons_folders_so_a_rollback_finds_them() {
         let roaming = tempfile::tempdir().unwrap();
@@ -105,6 +110,17 @@ mod tests {
         assert_eq!(dirs.speech, own.path().join("speech"));
         // Without %APPDATA% production can't find Electron's folder and says so.
         assert!(AppDirs::resolve(&PRODUCTION, data.path(), &DirsEnv::default()).is_err());
+    }
+
+    /// macOS: production has no Electron profile, so everything stays under its own data root, and %APPDATA% is never needed.
+    #[cfg(not(windows))]
+    #[test]
+    fn mac_production_keeps_every_path_under_its_own_root() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(&PRODUCTION, data.path(), &DirsEnv::default()).unwrap();
+        assert_eq!(dirs.user_data, data.path().join("electron"));
+        assert_eq!(dirs.speech, data.path().join("speech"));
+        assert_eq!(dirs.download_root, std::env::temp_dir());
     }
 
     // The test the review asked for: no M6 path of a non-production build can be the owner's folder.
@@ -139,6 +155,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_non_production_build_is_refused_the_owners_folders_however_they_are_reached() {
         let (Some(local), Some(roaming)) = (
@@ -186,6 +203,43 @@ mod tests {
             roaming: Some(&roaming),
         };
         assert!(AppDirs::resolve(&PRODUCTION, &local.join("Tjommie"), &env).is_ok());
+    }
+
+    /// macOS: `~/Library/Application Support/Tjommie`, however it is spelled, is refused to every build but production.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_non_production_build_is_refused_the_owners_folder() {
+        let support = crate::identity::app_data().expect("a Mac user has a HOME");
+        let scratch = tempfile::tempdir().unwrap();
+        let spellings = [
+            support.join("Tjommie"),
+            support.join("Tjommie").join("logs"),
+            support.join("Tjommie-rs").join("..").join("Tjommie"),
+            support.join("TJOMMIE"),
+        ];
+        for identity in [DEV, E2E, UPDATE_TEST] {
+            for owner in &spellings {
+                assert!(
+                    AppDirs::resolve(&identity, owner, &DirsEnv::default()).is_err(),
+                    "{} accepted {} as its data root",
+                    identity.name,
+                    owner.display()
+                );
+                let env = DirsEnv {
+                    user_data: Some(owner),
+                    roaming: None,
+                };
+                assert!(
+                    AppDirs::resolve(&identity, scratch.path(), &env).is_err(),
+                    "{} accepted {} as its user data",
+                    identity.name,
+                    owner.display()
+                );
+            }
+        }
+        assert!(
+            AppDirs::resolve(&PRODUCTION, &support.join("Tjommie"), &DirsEnv::default()).is_ok()
+        );
     }
 
     #[test]
