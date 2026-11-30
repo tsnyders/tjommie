@@ -1,8 +1,8 @@
 //! PDF pages (Phase 3 plan T4.4), drawn by pdfium through `pdfium-render`.
 //!
-//! `pdfium.dll` is a pinned build from bblanchon/pdfium-binaries ([`PDFIUM_RELEASE`]). [`load_library`] hashes the file
-//! and refuses anything but [`PDFIUM_SHA256`] before Windows loads it; once loaded, pdfium stays loaded for the life of
-//! the process. A PDF is read from a [`RangeSource`] (the app's goes to `attachments.read`) through
+//! `pdfium.dll` (Windows) or `libpdfium.dylib` (the Mac) is a pinned build from bblanchon/pdfium-binaries
+//! ([`PDFIUM_RELEASE`]). [`load_library`] hashes the file and refuses anything but [`PDFIUM_SHA256`] before the system
+//! loads it; once loaded, pdfium stays loaded for the life of the process. A PDF is read from a [`RangeSource`] (the app's goes to `attachments.read`) through
 //! `FPDF_LoadCustomDocument`, in whole [`CHUNK`]s and only where pdfium asks: opening it and drawing a page read its
 //! header, its cross-reference table and that page's objects, so a 200 MiB PDF is never read whole. A damaged file is
 //! the exception: pdfium rebuilds a broken cross-reference table by scanning all of it.
@@ -27,7 +27,19 @@ pub const PDFIUM_RELEASE: &str = "chromium/8125";
 
 /// The SHA-256 of `bin/pdfium.dll` in that release's `pdfium-win-x64.tgz`, as hex. No other file is loaded.
 /// `tools/fetch-pdfium.ps1` pins the same value.
+#[cfg(not(target_os = "macos"))]
 pub const PDFIUM_SHA256: &str = "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994";
+
+/// The SHA-256 of `lib/libpdfium.dylib` in that release's `pdfium-mac-arm64.tgz` (Apple silicon), as hex. No other file
+/// is loaded. `tools/fetch-pdfium.sh` pins the same value (macOS plan M1.0 spike S2).
+#[cfg(target_os = "macos")]
+pub const PDFIUM_SHA256: &str = "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a";
+
+/// The library's file name, as messages give it.
+#[cfg(not(target_os = "macos"))]
+const LIBRARY_NAME: &str = "pdfium.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY_NAME: &str = "libpdfium.dylib";
 
 /// 256 KiB: the most one `attachments.read` returns. A [`RangeSource`] is asked only for whole chunks, each starting
 /// at a multiple of `CHUNK`; a document's last chunk is shorter when its length isn't a multiple.
@@ -138,11 +150,12 @@ static LOADED_FROM: OnceLock<PathBuf> = OnceLock::new();
 static LOADING: Mutex<()> = Mutex::new(());
 
 /// Loads pdfium from `dll` if the file's SHA-256 is `expected_sha256` (the app passes [`PDFIUM_SHA256`]), in either
-/// case. The file is hashed first, and a mismatch is refused before Windows loads anything; it is held open with writes
-/// and deletes denied from the hash until Windows has loaded it, so the file loaded is the file hashed (M4 review L4).
+/// case. The file is hashed first, and a mismatch is refused before the system loads anything; it is held open from the
+/// hash until it is loaded (on Windows with writes and deletes denied, so the file loaded is the file hashed: M4 review
+/// L4).
 /// Once pdfium is loaded, the same file again gets the library already loaded, unhashed; another file is checked.
 pub fn load_library(dll: &Path, expected_sha256: &str) -> Result<PdfLibrary, PdfError> {
-    // Absolute, so Windows loads the file that was hashed rather than searching its DLL path for the name.
+    // Absolute, so the system loads the file that was hashed rather than searching its library path for the name.
     let dll = std::path::absolute(dll).map_err(|_| PdfError::LibraryMissing)?;
     if let (Some(pdfium), Some(from)) = (LIBRARY.get(), LOADED_FROM.get())
         && *from == dll
@@ -166,6 +179,7 @@ pub fn load_library(dll: &Path, expected_sha256: &str) -> Result<PdfLibrary, Pdf
 
 /// The DLL opened to be read, shared for reading only: nothing writes, renames or deletes it while it's held. A link is
 /// refused, as the speech runtime's files are.
+#[cfg(windows)]
 fn held_open(path: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
@@ -177,6 +191,23 @@ fn held_open(path: &Path) -> io::Result<std::fs::File> {
         .read(true)
         .share_mode(SHARE_READ)
         .open(path)
+}
+
+/// The library opened to be read, a link refused (also one swapped in after the look: `O_NOFOLLOW`), with a shared
+/// `flock` held until it is loaded. Unix has no share modes: the lock is advisory, so it keeps out only a writer that
+/// asks for it.
+#[cfg(unix)]
+fn held_open(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::other("libpdfium.dylib is a link"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.try_lock_shared().map_err(io::Error::other)?;
+    Ok(file)
 }
 
 /// The SHA-256 of what `file` holds, as lowercase hex.
@@ -310,11 +341,11 @@ impl PdfDocument {
 /// What went wrong, in words fit to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdfError {
-    /// `pdfium.dll` isn't there or can't be read.
+    /// The library (`pdfium.dll`, `libpdfium.dylib`) isn't there or can't be read.
     LibraryMissing,
-    /// `pdfium.dll` isn't the pinned build, so it wasn't loaded.
+    /// The library isn't the pinned build, so it wasn't loaded.
     LibraryNotPinned,
-    /// Windows couldn't load `pdfium.dll`, or it lacks a function the bindings look up.
+    /// The system couldn't load the library, or it lacks a function the bindings look up.
     LibraryLoad,
     /// The file is damaged or isn't a PDF.
     Open,
@@ -331,9 +362,13 @@ pub enum PdfError {
 impl fmt::Display for PdfError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::LibraryMissing => "pdfium.dll is missing or can't be read.",
-            Self::LibraryNotPinned => "pdfium.dll doesn't match the pinned build.",
-            Self::LibraryLoad => "pdfium.dll couldn't be loaded.",
+            Self::LibraryMissing => {
+                return write!(formatter, "{LIBRARY_NAME} is missing or can't be read.");
+            }
+            Self::LibraryNotPinned => {
+                return write!(formatter, "{LIBRARY_NAME} doesn't match the pinned build.");
+            }
+            Self::LibraryLoad => return write!(formatter, "{LIBRARY_NAME} couldn't be loaded."),
             Self::Open => "This PDF couldn't be opened.",
             Self::Locked => "This PDF is protected by a password.",
             Self::Read => "Part of this PDF couldn't be read. Try again.",
@@ -487,6 +522,16 @@ mod tests {
         let Some(_loaded) = real_pdfium() else { return };
         let dll = std::env::var_os("TJOMMIE_PDFIUM_DLL").unwrap();
         assert!(load_library(Path::new(&dll), &"0".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn the_messages_name_this_platforms_library() {
+        let missing = PdfError::LibraryMissing.to_string();
+        if cfg!(target_os = "macos") {
+            assert_eq!(missing, "libpdfium.dylib is missing or can't be read.");
+        } else {
+            assert_eq!(missing, "pdfium.dll is missing or can't be read.");
+        }
     }
 
     #[test]

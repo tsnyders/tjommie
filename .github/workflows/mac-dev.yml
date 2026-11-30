@@ -63,6 +63,13 @@ jobs:
           done < <(security list-keychains -d user)
           security list-keychains -d user -s "$kc" "${others[@]}"
           security default-keychain -d user -s "$kc"
+      # The pinned libpdfium.dylib for the PDF tests (desktop-host's pdf::), checked by tools/fetch-pdfium.sh as the app
+      # checks it (macOS plan M1.5). Under TJOMMIE_CI_HOSTED the tests fail without it rather than skip.
+      - name: Fetch the pinned libpdfium.dylib
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          lib=$(./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib")
+          echo "TJOMMIE_PDFIUM_DLL=$lib" >> "$GITHUB_ENV"
       # One crate at a time, so each crate that compiles runs its tests while another still doesn't.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
@@ -74,8 +81,8 @@ jobs:
           done
           exit "$failed"
         env:
-          # As on Windows CI. The pdf tests then need TJOMMIE_PDFIUM_DLL, which M1.5 sets here. The Keychain tests don't
-          # skip on it: they have the keychain above, and fail rather than hang when a call waits on a dialog.
+          # As on Windows CI. The pdf tests then need TJOMMIE_PDFIUM_DLL, which the fetch step above sets. The Keychain
+          # tests don't skip on it: they have the keychain above, and fail rather than hang when a call waits on a dialog.
           TJOMMIE_CI_HOSTED: '1'
       - name: Restore the login keychain
         if: always()

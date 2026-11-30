@@ -55,17 +55,31 @@ impl RangeSource for Transfer {
     }
 }
 
-/// pdfium.dll: the installed app's `resources\pdfium.dll`; else `TJOMMIE_PDFIUM_DLL`; else, for a run from source, the
-/// one `tools\fetch-pdfium.ps1` fetched (`tjommie-rs\resources\pdfium\`, two folders up from `target\debug`). Only the
-/// pinned build loads, wherever it is found.
-fn pdfium_dll() -> Option<PathBuf> {
+/// pdfium's file name on this platform.
+#[cfg(not(target_os = "macos"))]
+const LIBRARY: &str = "pdfium.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libpdfium.dylib";
+
+/// pdfium: the installed app's copy (Windows' `resources\pdfium.dll`; on the Mac the `.app`'s
+/// `Contents/Frameworks/libpdfium.dylib`); else `TJOMMIE_PDFIUM_LIB` or `TJOMMIE_PDFIUM_DLL`; else, for a run from source,
+/// the one `tools/fetch-pdfium.ps1` or `.sh` fetched (`tjommie-rs/resources/pdfium/`, two folders up from
+/// `target/debug`). Only the pinned build loads, wherever it is found.
+fn pdfium_library() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let folder = exe.parent()?;
-    let bundled = folder.join("resources").join("pdfium.dll");
+    #[cfg(not(target_os = "macos"))]
+    let bundled = folder.join("resources").join(LIBRARY);
+    // `Contents/MacOS/<the app>` → `Contents/Frameworks/`.
+    #[cfg(target_os = "macos")]
+    let bundled = folder.parent()?.join("Frameworks").join(LIBRARY);
     if bundled.is_file() {
         return Some(bundled);
     }
-    if let Some(named) = std::env::var_os("TJOMMIE_PDFIUM_DLL").filter(|named| !named.is_empty()) {
+    let named = ["TJOMMIE_PDFIUM_LIB", "TJOMMIE_PDFIUM_DLL"]
+        .into_iter()
+        .find_map(|name| std::env::var_os(name).filter(|named| !named.is_empty()));
+    if let Some(named) = named {
         return Some(named.into());
     }
     Some(
@@ -74,13 +88,13 @@ fn pdfium_dll() -> Option<PathBuf> {
             .parent()?
             .join("resources")
             .join("pdfium")
-            .join("pdfium.dll"),
+            .join(LIBRARY),
     )
 }
 
 /// Opens the PDF with the pinned pdfium (loaded once per process).
 fn open_document(source: Transfer) -> Result<PdfDocument, PdfError> {
-    let dll = pdfium_dll().ok_or(PdfError::LibraryMissing)?;
+    let dll = pdfium_library().ok_or(PdfError::LibraryMissing)?;
     load_library(&dll, PDFIUM_SHA256)?.open(source)
 }
 

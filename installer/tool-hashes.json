@@ -97,6 +97,13 @@
     "sha256": "4b0dec92555d69437bef0df37be630181ab3e83a6823ca264ede355a4f2ef994",
     "note": "sha256 is bin/pdfium.dll from the archive. tjommie-rs/tools/fetch-pdfium.ps1 downloads the archive, checks archiveSha256, then the DLL, and copies the DLL and pdfium's licence texts out; the app (PDFIUM_SHA256 in crates/desktop-host/src/pdf.rs) refuses any other DLL. Change version, archiveSha256 and sha256 here together with fetch-pdfium.ps1 and pdf.rs. The release workflow runs installer/check-tool-hashes.ps1 -Tool pdfium -Path <the DLL> on what it fetched, then passes the DLL and licences to installer/assemble-payload.ps1 -Pdfium and -PdfiumLicenses."
   },
+  "pdfium-mac-arm64": {
+    "version": "chromium/8125",
+    "source": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-arm64.tgz",
+    "archiveSha256": "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
+    "sha256": "a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a",
+    "note": "The Mac app's pdfium, for Apple silicon (macOS plan M1.0 spike S2; GitHub publishes the same archive digest). sha256 is lib/libpdfium.dylib from the archive. tjommie-rs/tools/fetch-pdfium.sh checks archiveSha256, then the dylib's hash inside the archive, before it extracts anything, and copies the dylib and pdfium's licence texts out; the app (the macOS PDFIUM_SHA256 in crates/desktop-host/src/pdf.rs) refuses any other dylib. version stays pdfium's (one pdfium API for both platforms). Change version, archiveSha256 and sha256 here together with fetch-pdfium.sh and pdf.rs."
+  },
   "cargo-about": {
     "version": "0.9.3",
     "source": "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-pc-windows-msvc.tar.gz",
