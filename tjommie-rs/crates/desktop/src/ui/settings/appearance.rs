@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
+use desktop_host::device_settings::{Density, KilnGlass, TextSize, Theme as Mode, ThemeSkin};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Div, Global, IntoElement, ParentElement as _, Role,
@@ -17,8 +17,8 @@ use crate::theme::Palette;
 use crate::ui::fields::{Look, RadioGroup, problem};
 use crate::ui::primitives::settings_row::SettingsRow;
 use crate::ui::style::{
-    Appearance, TypeExt as _, appearance, hsla, less_transparency, palette, preview, r,
-    show_appearance, theme,
+    Appearance, TypeExt as _, appearance, hsla, kiln_glass, less_transparency, liquid_glass,
+    palette, preview, r, show_appearance, theme,
 };
 
 const MODES: [(Mode, &str, &str); 3] = [
@@ -51,6 +51,15 @@ const SKINS: [(ThemeSkin, &str, &str, &str); 2] = [
     ),
 ];
 
+/// Kiln's glass (the Liquid Glass choice): the frosted blur, or Apple's Liquid Glass (macOS 26 and later).
+const GLASS: [(KilnGlass, &str, &str); 2] = [
+    (KilnGlass::Frosted, "frosted", "Frosted"),
+    (KilnGlass::Liquid, "liquid", "Liquid glass"),
+];
+
+/// Why a Mac can't show Liquid glass.
+pub(crate) const NEEDS_MACOS_26: &str = "Liquid glass needs macOS 26 or later.";
+
 /// Whether the last choice couldn't be written to this device (M5 review Minor 19).
 #[derive(Default)]
 struct Unsaved(bool);
@@ -66,6 +75,7 @@ fn choose(next: Appearance, cx: &mut App) {
             file.try_update(|stored| {
                 stored.theme = next.mode;
                 stored.theme_skin = next.skin;
+                stored.kiln_glass = next.glass;
                 stored.text_size = next.text;
                 stored.density = next.density;
             })
@@ -203,8 +213,54 @@ fn skin_card(
         .into_any_element()
 }
 
-/// The theme cards (TK.5), with a note on what Kiln does, or why it shows solid colours now.
+/// Kiln's Glass row (the Liquid Glass choice): Frosted or Liquid glass, Liquid the default where the Mac has it. A Mac
+/// before macOS 26 shows Liquid glass unavailable, and says why.
+fn glass_choice(cx: &mut App) -> AnyElement {
+    let available = liquid_glass(cx);
+    let group = GLASS
+        .iter()
+        .fold(
+            RadioGroup::new("settings.appearance.glass", "Glass", kiln_glass(cx))
+                .look(Look::Segmented),
+            |group, (glass, key, text)| group.choice(*glass, *key, *text),
+        )
+        .on_choose(|glass, _, cx| {
+            choose(
+                Appearance {
+                    glass: Some(glass),
+                    ..appearance(cx)
+                },
+                cx,
+            )
+        });
+    let group = if available {
+        group
+    } else {
+        group.unavailable(KilnGlass::Liquid)
+    };
+    let row = SettingsRow::new("Glass").control(group);
+    let theme = theme(cx);
+    let colors = palette(cx);
+    div()
+        .flex()
+        .flex_col()
+        .child(row)
+        .when(!available, |glass| {
+            glass.child(
+                div()
+                    .semantic("settings.appearance.glass.note", Role::Label)
+                    .aria_label(NEEDS_MACOS_26)
+                    .type_style(&theme.typography.desktop.small)
+                    .text_color(hsla(colors.text.secondary))
+                    .child(NEEDS_MACOS_26),
+            )
+        })
+        .into_any_element()
+}
+
+/// The theme cards (TK.5), with a note on what Kiln does, or why it shows solid colours now; with Kiln chosen, its Glass.
 fn skins(now: Appearance, cx: &mut App) -> AnyElement {
+    let glass = (now.skin == ThemeSkin::Kiln).then(|| glass_choice(cx));
     let pictures = SKINS.map(|(skin, ..)| preview(skin, cx));
     let note = if now.skin == ThemeSkin::Kiln && less_transparency(cx) {
         "Reduce transparency or Increase contrast is on in System Settings, so Kiln shows solid colours."
@@ -259,6 +315,7 @@ fn skins(now: Appearance, cx: &mut App) -> AnyElement {
                 ),
         )
         .child(cards)
+        .children(glass)
         .into_any_element()
 }
 
@@ -335,7 +392,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
+    use desktop_host::device_settings::{Density, KilnGlass, TextSize, Theme as Mode, ThemeSkin};
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use crate::theme::Theme;
@@ -430,6 +487,96 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(saved(), ThemeSkin::Aegis);
         assert_eq!(given(cx), Some(WindowBackgroundAppearance::Opaque));
+    }
+
+    /// The Liquid Glass choice: with Kiln chosen, a Glass row offers Frosted and Liquid glass. Liquid glass is the
+    /// default where the Mac has it; where it hasn't (CI's macOS 15), it is shown unavailable and the row says why. A
+    /// choice is saved on this device and adds or takes away the window's glass; Reduce transparency still wins. Aegis
+    /// has no Glass row, nor has Windows.
+    #[gpui::test]
+    fn kilns_glass_is_frosted_or_liquid_and_liquid_needs_macos_26(cx: &mut TestAppContext) {
+        use crate::ui::style::{GivenBackdrop, GivenGlass, LiquidGlass, set_less_transparency};
+        use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Appearance),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.update(|_, cx| {
+            cx.set_global(crate::ui::style::LessTransparency(false));
+            cx.set_global(LiquidGlass(false));
+            cx.set_global(crate::live::DeviceFile(std::sync::Arc::new(
+                crate::live::LocalSettings::load(root.path()),
+            )));
+        });
+        crate::ui::testing::draw(cx);
+        assert!(
+            node("settings.appearance.glass").is_none(),
+            "Aegis: no Glass row"
+        );
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let saved = || desktop_host::device_settings::load_or_import(root.path()).kiln_glass;
+        let given = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                (
+                    cx.try_global::<GivenBackdrop>().map(|given| given.0),
+                    cx.try_global::<GivenGlass>().map(|given| given.0),
+                )
+            })
+        };
+        // A Mac before macOS 26: Frosted, and Liquid glass shown but unavailable, with why.
+        click(cx, "settings.appearance.skin.kiln");
+        crate::ui::testing::draw(cx);
+        assert!(node("settings.appearance.glass.frosted").unwrap().toggled);
+        let liquid = node("settings.appearance.glass.liquid").unwrap();
+        assert!(
+            !liquid.enabled && !liquid.toggled,
+            "Liquid glass unavailable"
+        );
+        assert_eq!(
+            text("settings.appearance.glass.note"),
+            super::NEEDS_MACOS_26
+        );
+        click(cx, "settings.appearance.glass.liquid");
+        assert_eq!(
+            given(cx),
+            (Some(Blurred), Some(false)),
+            "a click doesn't take it"
+        );
+        assert_eq!(saved(), None);
+        // A macOS 26 Mac: Liquid glass by default, and no note.
+        cx.update(|_, cx| {
+            cx.set_global(LiquidGlass(true));
+            crate::ui::style::show_appearance(appearance(cx), cx);
+        });
+        crate::ui::testing::draw(cx);
+        let liquid = node("settings.appearance.glass.liquid").unwrap();
+        assert!(liquid.enabled && liquid.toggled, "Liquid glass by default");
+        assert!(node("settings.appearance.glass.note").is_none());
+        assert_eq!(given(cx), (Some(Transparent), Some(true)));
+        // Frosted takes the glass away and is saved; Liquid glass brings it back.
+        click(cx, "settings.appearance.glass.frosted");
+        assert_eq!(given(cx), (Some(Blurred), Some(false)));
+        assert_eq!(saved(), Some(KilnGlass::Frosted));
+        click(cx, "settings.appearance.glass.liquid");
+        assert_eq!(given(cx), (Some(Transparent), Some(true)));
+        assert_eq!(saved(), Some(KilnGlass::Liquid));
+        // Reduce transparency still wins: solid fills, no glass.
+        cx.update(|_, cx| set_less_transparency(true, cx));
+        assert_eq!(given(cx), (Some(Opaque), Some(false)));
+        cx.update(|_, cx| set_less_transparency(false, cx));
+        assert_eq!(given(cx), (Some(Transparent), Some(true)));
+        // Aegis: no glass and no Glass row; the choice stays saved for Kiln.
+        click(cx, "settings.appearance.skin.aegis");
+        crate::ui::testing::draw(cx);
+        assert!(node("settings.appearance.glass").is_none());
+        assert_eq!(given(cx), (Some(Opaque), Some(false)));
+        assert_eq!(saved(), Some(KilnGlass::Liquid));
     }
 
     #[gpui::test]

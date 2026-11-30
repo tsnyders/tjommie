@@ -58,6 +58,24 @@ fn skin_or_aegis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Th
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// Kiln's glass on a Mac (plan Track K, the Liquid Glass choice): Frosted, the blur of the desktop behind the window; or
+/// Liquid, Apple's Liquid Glass, which needs macOS 26 or later. Unset means this Mac's default: Liquid where it has Liquid
+/// Glass, Frosted where it hasn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KilnGlass {
+    Frosted,
+    Liquid,
+}
+
+/// A glass this build knows, or unset (this Mac's default) for anything else, as `skin_or_aegis` does for the theme.
+fn glass_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<KilnGlass>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
@@ -204,6 +222,13 @@ pub struct DeviceSettings {
     /// build's) reads as Aegis, so the rest of the file still reads after a downgrade (Track K review I3).
     #[serde(skip_serializing_if = "is_aegis", deserialize_with = "skin_or_aegis")]
     pub theme_skin: ThemeSkin,
+    /// Kiln's glass, chosen on this Mac; unset until chosen, and then this Mac's default. A value this build doesn't know
+    /// reads as unset.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "glass_or_default"
+    )]
+    pub kiln_glass: Option<KilnGlass>,
     pub text_size: TextSize,
     pub density: Density,
     /// App zoom as a percentage, 25 to 500.
@@ -221,6 +246,7 @@ impl Default for DeviceSettings {
             version: VERSION,
             theme: Theme::default(),
             theme_skin: ThemeSkin::default(),
+            kiln_glass: None,
             text_size: TextSize::default(),
             density: Density::default(),
             zoom_percent: 100,

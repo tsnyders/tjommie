@@ -450,6 +450,42 @@ fn a_theme_this_build_does_not_know_reads_as_aegis_and_the_rest_still_reads() {
     );
 }
 
+/// Kiln's glass choice: unset until a Mac chooses one (and then not written, so a file stays as it was), Frosted or
+/// Liquid written and read back, and a glass this build doesn't know read as unset (this Mac's default) with the rest of
+/// the file intact.
+#[test]
+fn kilns_glass_is_unset_until_chosen_and_an_unknown_one_reads_as_unset() {
+    use desktop_host::device_settings::KilnGlass;
+    let root = root();
+    let file = settings_file(root.path());
+    write(file.clone(), r#"{"version":1,"theme":"light"}"#);
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.kiln_glass, None);
+    save(root.path(), &settings).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved.get("kilnGlass").is_none(), "{saved}");
+    for (glass, written) in [
+        (KilnGlass::Frosted, "frosted"),
+        (KilnGlass::Liquid, "liquid"),
+    ] {
+        let chosen = DeviceSettings {
+            kiln_glass: Some(glass),
+            ..settings.clone()
+        };
+        save(root.path(), &chosen).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved["kilnGlass"], json!(written));
+        assert_eq!(load_or_import(root.path()), chosen);
+    }
+    for glass in [json!("prismatic"), json!(3)] {
+        let file = json!({ "version": 1, "theme": "light", "kilnGlass": glass, "hosts": [host(1, json!({}))] });
+        write(settings_file(root.path()), &file.to_string());
+        let settings = load_or_import(root.path());
+        assert_eq!(settings.kiln_glass, None, "{glass}");
+        assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    }
+}
+
 #[test]
 fn a_settings_file_with_more_fields_than_this_build_knows_still_reads() {
     // A newer build wrote a field this one has never heard of; going back to this build must not lose the paired PCs.

@@ -203,6 +203,8 @@ struct Choice<V> {
     key: SharedString,
     label: SharedString,
     draw: Option<Draw>,
+    /// Shown, but not taken: said as unavailable, never pressed, passed over by the arrows.
+    unavailable: bool,
 }
 
 /// One choice of several (a radio group): the segmented control, or the colour and shape swatches.
@@ -246,6 +248,7 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             key: key.into(),
             label: label.into(),
             draw: None,
+            unavailable: false,
         });
         self
     }
@@ -263,7 +266,19 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             key: key.into(),
             label: label.into(),
             draw: Some(Box::new(draw)),
+            unavailable: false,
         });
+        self
+    }
+
+    /// Shows the choice of `value` but won't take it (a Mac that can't show it, say): it says it is unavailable, can't be
+    /// pressed, and the arrows pass over it.
+    pub fn unavailable(mut self, value: V) -> Self {
+        for choice in &mut self.choices {
+            if choice.value == value {
+                choice.unavailable = true;
+            }
+        }
         self
     }
 
@@ -285,6 +300,11 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         let theme = theme(cx);
         let colors = palette(cx);
         let values: Vec<V> = self.choices.iter().map(|choice| choice.value).collect();
+        let takes: Vec<bool> = self
+            .choices
+            .iter()
+            .map(|choice| !choice.unavailable)
+            .collect();
         let chosen = values.iter().position(|value| *value == self.value);
         let segmented = self.look == Look::Segmented;
         // A drawn choice's corners, and its focus ring's: a card's, or round.
@@ -310,13 +330,20 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         let moves = |by: isize| {
             let handles = handles.clone();
             let values = values.clone();
+            let takes = takes.clone();
             let on_change = self.on_change.clone();
             move |window: &mut Window, cx: &mut App| {
                 let Some(at) = handles.iter().position(|handle| handle.is_focused(window)) else {
                     return;
                 };
                 let count = handles.len() as isize;
-                let to = (at as isize + by).rem_euclid(count) as usize;
+                // The next choice it can take, passing over the unavailable ones.
+                let Some(to) = (1..count)
+                    .map(|step| (at as isize + by * step).rem_euclid(count) as usize)
+                    .find(|to| takes.get(*to).copied().unwrap_or(false))
+                else {
+                    return;
+                };
                 if let (Some(handle), Some(value)) = (handles.get(to), values.get(to)) {
                     handle.focus(window, cx);
                     if let Some(on_change) = &on_change {
@@ -345,16 +372,19 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .unwrap_or_else(|| cx.focus_handle())
                 .tab_stop(stop);
             let ring = focus_visible(&handle, window);
+            let unavailable = choice.unavailable;
             let option = div()
                 .semantic(id, Role::RadioButton)
                 .aria_label(choice.label.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .semantic_disabled(unavailable)
                 .track_focus(&handle)
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .when(unavailable, |option| option.opacity(0.5))
+                .when(!unavailable, |option| option.cursor_pointer())
                 .map(|option| match &choice.draw {
                     Some(draw) => option.rounded(r(corner)).child(draw(on, cx)),
                     None => option
@@ -372,7 +402,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                         } else {
                             colors.text.secondary
                         }))
-                        .when(!on, |option| {
+                        .when(!on && !unavailable, |option| {
                             option.hover(|style| style.bg(hsla(colors.state.hover)))
                         })
                         .child(choice.label.clone()),
@@ -381,7 +411,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
             let value = choice.value;
             let on_change = self.on_change.clone();
             let press: Option<crate::ui::primitives::button::Handler> =
-                on_change.map(|on_change| {
+                on_change.filter(|_| !unavailable).map(|on_change| {
                     Rc::new(move |window: &mut Window, cx: &mut App| on_change(value, window, cx))
                         as crate::ui::primitives::button::Handler
                 });
@@ -636,6 +666,37 @@ mod tests {
         cx.simulate_keystrokes("up");
         draw(cx);
         assert_eq!(picked.get(), Size::Huge);
+    }
+
+    /// The Liquid Glass choice: an unavailable choice is shown and said as unavailable, a click doesn't take it, and the
+    /// arrows pass over it.
+    #[gpui::test]
+    fn an_unavailable_choice_is_shown_but_never_taken(cx: &mut gpui::TestAppContext) {
+        let picked = Rc::new(Cell::new(Size::Small));
+        let shown = picked.clone();
+        let cx = keyboard_window(cx, move |_, _| {
+            let set = shown.clone();
+            RadioGroup::new("test.size", "Size", shown.get())
+                .choice(Size::Small, "small", "Small")
+                .choice(Size::Large, "large", "Large")
+                .choice(Size::Huge, "huge", "Huge")
+                .unavailable(Size::Large)
+                .on_choose(move |value, _, _| set.set(value))
+                .into_any_element()
+        });
+        draw(cx);
+        assert!(
+            !node("test.size.large").unwrap().enabled,
+            "said as unavailable"
+        );
+        assert!(node("test.size.huge").unwrap().enabled);
+        crate::ui::testing::click(cx, "test.size.large");
+        assert_eq!(picked.get(), Size::Small, "a click doesn't take it");
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        cx.simulate_keystrokes("right");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Huge, "the arrow passes over it");
     }
 
     #[gpui::test]

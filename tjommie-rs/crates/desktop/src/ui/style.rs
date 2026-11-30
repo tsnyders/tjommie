@@ -1,7 +1,7 @@
 //! The Aegis design tokens as GPUI styles: theme access, design px as rems (so they follow the app zoom), shadows,
 //! type styles and the focus ring. Shadows stay in px and don't zoom (accepted, as in the spike).
 
-use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
+use desktop_host::device_settings::{Density, KilnGlass, TextSize, Theme as Mode, ThemeSkin};
 use gpui::{
     App, BoxShadow, Div, FocusHandle, FontWeight, Global, Hsla, ParentElement as _, Rems, Rgba,
     Styled, Window, WindowAppearance, WindowBackgroundAppearance, div, point, px, rems,
@@ -29,6 +29,8 @@ pub fn palette(cx: &App) -> &Palette {
 pub struct Appearance {
     pub mode: Mode,
     pub skin: ThemeSkin,
+    /// Kiln's glass as chosen (Frosted or Liquid glass); unset is this Mac's default ([`effective_glass`]).
+    pub glass: Option<KilnGlass>,
     pub text: TextSize,
     pub density: Density,
 }
@@ -286,8 +288,23 @@ pub fn glass_plan(
     }
 }
 
-/// Whether to draw Liquid Glass: this Mac has it, unless a test says otherwise.
-fn liquid_glass(cx: &App) -> bool {
+/// Kiln's glass as a Mac shows it: Frosted when chosen, or where the Mac has no Liquid Glass (a Liquid choice made on
+/// another Mac included); Liquid glass otherwise, so it is the default where the Mac has it.
+pub fn effective_glass(chosen: Option<KilnGlass>, liquid_glass: bool) -> KilnGlass {
+    match chosen {
+        Some(KilnGlass::Frosted) => KilnGlass::Frosted,
+        _ if liquid_glass => KilnGlass::Liquid,
+        _ => KilnGlass::Frosted,
+    }
+}
+
+/// Kiln's glass shown now ([`effective_glass`] of this device's choice and this Mac).
+pub fn kiln_glass(cx: &App) -> KilnGlass {
+    effective_glass(appearance(cx).glass, liquid_glass(cx))
+}
+
+/// Whether this Mac has Liquid Glass (macOS 26 and later), unless a test says otherwise.
+pub fn liquid_glass(cx: &App) -> bool {
     cx.try_global::<LiquidGlass>()
         .map_or_else(desktop_host::shell::glass::available, |glass| glass.0)
 }
@@ -320,7 +337,8 @@ pub fn give_backdrop(window: &mut Window, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let (backdrop, glass) = glass_plan(window_background(cx), liquid_glass(cx));
+    let liquid = kiln_glass(cx) == KilnGlass::Liquid;
+    let (backdrop, glass) = glass_plan(window_background(cx), liquid);
     window.set_background_appearance(backdrop);
     put_glass(window, glass);
     cx.set_global(GivenBackdrop(backdrop));
@@ -425,13 +443,13 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+    use desktop_host::device_settings::{KilnGlass, Theme as Mode, ThemeSkin};
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
         Appearance, GivenBackdrop, GivenGlass, LessTransparency, LiquidGlass, backdrop_for,
-        glass_plan, palette, set_less_transparency, show_appearance, shown, shown_skin,
-        window_background,
+        effective_glass, glass_plan, palette, set_less_transparency, show_appearance, shown,
+        shown_skin, window_background,
     };
     use crate::theme::Theme;
 
@@ -545,6 +563,27 @@ mod tests {
         assert_eq!(glass_plan(Opaque, false), (Opaque, false));
     }
 
+    /// The Liquid Glass choice: Liquid glass by default where the Mac has it, Frosted where it hasn't (a Liquid choice
+    /// brought from another Mac included), and Frosted whenever it is chosen.
+    #[test]
+    fn kilns_glass_is_liquid_by_default_where_the_mac_has_it() {
+        assert_eq!(effective_glass(None, true), KilnGlass::Liquid);
+        assert_eq!(effective_glass(None, false), KilnGlass::Frosted);
+        assert_eq!(
+            effective_glass(Some(KilnGlass::Frosted), true),
+            KilnGlass::Frosted
+        );
+        assert_eq!(
+            effective_glass(Some(KilnGlass::Liquid), true),
+            KilnGlass::Liquid
+        );
+        assert_eq!(
+            effective_glass(Some(KilnGlass::Liquid), false),
+            KilnGlass::Frosted,
+            "a Mac before macOS 26 can't show it"
+        );
+    }
+
     /// The Liquid Glass spike: on a Mac that has Liquid Glass, Kiln's windows take it in place of the blur, and lose it as
     /// Aegis shows or macOS asks for less transparency; on one that hasn't (CI's macOS 15), they keep the blur. Windows
     /// gives no backdrop at all.
@@ -558,12 +597,13 @@ mod tests {
                 )
             })
         };
-        let show = |skin: ThemeSkin, cx: &mut TestAppContext| {
+        let show_with = |skin: ThemeSkin, glass: Option<KilnGlass>, cx: &mut TestAppContext| {
             cx.update(|cx| {
                 show_appearance(
                     Appearance {
                         mode: Mode::Light,
                         skin,
+                        glass,
                         ..Appearance::default()
                     },
                     cx,
@@ -571,6 +611,7 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        let show = |skin: ThemeSkin, cx: &mut TestAppContext| show_with(skin, None, cx);
         start(false, cx);
         cx.add_empty_window();
         if !cfg!(target_os = "macos") {
@@ -599,6 +640,18 @@ mod tests {
             given(cx),
             (Some(Transparent), Some(true)),
             "back to the glass"
+        );
+        show_with(ThemeSkin::Kiln, Some(KilnGlass::Frosted), cx);
+        assert_eq!(
+            given(cx),
+            (Some(Blurred), Some(false)),
+            "Frosted chosen: the blur"
+        );
+        show_with(ThemeSkin::Kiln, Some(KilnGlass::Liquid), cx);
+        assert_eq!(
+            given(cx),
+            (Some(Transparent), Some(true)),
+            "Liquid glass chosen again"
         );
         show(ThemeSkin::Aegis, cx);
         assert_eq!(given(cx), (Some(Opaque), Some(false)), "Aegis: no glass");
