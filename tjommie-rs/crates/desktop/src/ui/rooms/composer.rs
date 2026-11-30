@@ -241,6 +241,7 @@ impl RoomComposer {
             RoomPost {
                 room_id: self.room_id.clone(),
                 text: text.clone(),
+                attachment_ids: Vec::new(),
             },
         );
         cx.spawn_in(window, async move |this, cx| {

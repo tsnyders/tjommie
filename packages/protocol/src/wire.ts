@@ -3,7 +3,7 @@ import { browserEvents, browserMethods } from "./browser.ts";
 import { googleEvents, googleMethods } from "./google.ts";
 import { accountEvents, accountMethods } from "./accounts.ts";
 import { remoteEvents, remoteMethods } from "./remote.ts";
-import { attachmentMethods } from "./attachments.ts";
+import { AttachmentIds, attachmentMethods } from "./attachments.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
 import { vaultMethods } from "./vault.ts";
@@ -69,14 +69,14 @@ export const methods = {
   "bots.notes": { params: Id, result: z.object({ text: z.string() }) },
   "chat.history": { params: z.object({ botId: z.string(), ...Page }), result: MessagePage },
   "chat.send": {
-    params: z.object({ botId: z.string(), text: z.string().trim().min(1).max(100_000), files: z.array(z.string()).max(20).default([]) }),
+    params: z.object({ botId: z.string(), text: z.string().trim().min(1).max(100_000), files: z.array(z.string()).max(20).default([]), attachmentIds: AttachmentIds.optional() }),
     result: Message,
   },
   "chat.stop": { params: z.object({ botId: z.string() }), result: Empty },
   "chat.retry": { params: z.object({ messageId: z.string(), botId: z.string().optional() }), result: Message },
   "approvals.respond": { params: z.object({ approvalId: z.string(), decision: ApprovalDecision }), result: Approval },
   "room.history": { params: z.object({ ...Page, roomId: z.string().default(TEAM_ROOM_ID) }), result: MessagePage },
-  "room.post": { params: z.object({ roomId: z.string().default(TEAM_ROOM_ID), text: z.string().trim().min(1).max(100_000) }), result: Message },
+  "room.post": { params: z.object({ roomId: z.string().default(TEAM_ROOM_ID), text: z.string().trim().min(1).max(100_000), attachmentIds: AttachmentIds.optional() }), result: Message },
   "rooms.list": { params: Empty, result: z.array(Room) },
   "rooms.create": { params: RoomInput, result: Room },
   "rooms.update": { params: z.object({ id: z.string(), patch: RoomPatch }), result: Room },

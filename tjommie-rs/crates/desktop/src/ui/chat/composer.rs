@@ -402,6 +402,7 @@ impl Composer {
                 bot_id: self.bot_id.to_string(),
                 text,
                 files: sent.iter().map(|file| file.path.clone()).collect(),
+                attachment_ids: Vec::new(),
             },
         );
         let sent_ids: Vec<u64> = sent.iter().map(|file| file.id).collect();
