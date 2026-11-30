@@ -85,9 +85,9 @@ describe("the GitHub workflows", () => {
       return words.filter((_, index) => index % 2 === 1);
     };
 
-    // The gate is staged until Wave 3 (M1.6, M1.7) merges. The final M1 integration flips it in one commit: ci.yml's CLIPPY and TEST
-    // name all six client crates, DESKTOP is 'true', and STAGED here is false. Until all four agree this test fails, both ways.
-    const STAGED = true;
+    // The gate was staged until Wave 3 (M1.6, M1.7) merged; the final M1 integration flipped it in one commit: ci.yml's CLIPPY and TEST
+    // name all six client crates, DESKTOP is 'true', and STAGED here is false. If any of those drift apart, this test fails.
+    const STAGED = false;
     const ALL = ["protocol", "transport", "client", "credman", "desktop-host", "desktop"];
     const stage = STAGED
       ? { clippy: ["protocol", "transport", "client", "credman", "desktop-host"], test: ["protocol", "transport", "client", "credman"], desktop: "false" }
@@ -113,6 +113,11 @@ describe("the GitHub workflows", () => {
       for (const name of ["An ephemeral keychain for the Keychain tests", "Fetch the pinned libpdfium.dylib", "The dev desktop build has no update feed"]) {
         expect(job.steps.filter((step) => step.name === name), name).toHaveLength(1);
       }
+      // A grep of a missing binary finds no feed either, so the binary's presence is checked first.
+      const noFeed = job.steps.find((step) => step.name === "The dev desktop build has no update feed")?.run ?? "";
+      const present = noFeed.indexOf("test -f target/debug/tjommie-desktop");
+      expect(present).toBeGreaterThan(-1);
+      expect(present).toBeLessThan(noFeed.indexOf("grep -qaF"));
       pinned(job);
     });
 

@@ -143,13 +143,11 @@ jobs:
         working-directory: tjommie-rs
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
-      # Staged (M1.8) until Wave 3 (M1.6, M1.7) merges: the crates that build and pass on the Mac today. The final M1
-      # integration flips it in one commit, which scripts/workflows.test.ts (STAGED) holds it to: CLIPPY and TEST become
-      # `-p protocol -p transport -p client -p credman -p desktop-host -p desktop`, DESKTOP becomes 'true', and the
-      # test's STAGED becomes false.
-      CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host
-      TEST: -p protocol -p transport -p client -p credman
-      DESKTOP: 'false'
+      # The whole M1 Mac client: every client crate, and the desktop app's no-feed check (M1.8's staging, flipped at the
+      # final M1 integration; scripts/workflows.test.ts holds the job to exactly this set).
+      CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      TEST: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      DESKTOP: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,6 +192,8 @@ jobs:
         if: env.DESKTOP == 'true'
         run: |
           cargo build --locked -p desktop
+          # The binary must be there: a grep of a missing file finds nothing too.
+          test -f target/debug/tjommie-desktop
           if grep -qaF 'tsnyders/tjommie/releases/latest/download' target/debug/tjommie-desktop; then
             echo '::error::The dev desktop build contains the update feed.'
             exit 1
