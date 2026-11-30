@@ -95,6 +95,7 @@ jobs:
       # S3: security-framework's generic passwords (the R1 shape: service "Tjommie", account = target) with
       # kSecUseAuthenticationUIFail, on the runner's login keychain and on an ephemeral one. spike1 is the same code
       # rebuilt with another salt, so another cdhash: what an ad-hoc signed app sees after each new build (risk R5).
+      # Run 46328839853: spike1's read of spike0's item hung despite UI fail, so each call now has its own time limit.
       - name: S3 build the Keychain probe
         continue-on-error: true
         run: |
@@ -117,12 +118,14 @@ jobs:
           EOF
           cat > "$s/src/main.rs" <<'EOF'
           //! M1.0 S3: `keychain-spike <roundtrip|write|read|delete> <account>`. Prints each call's result and OSStatus;
-          //! only `roundtrip` exits non-zero, when the write/read/delete cycle fails.
+          //! only `roundtrip` exits non-zero, when the write/read/delete cycle fails. With SPIKE_NO_INTERACTION set it
+          //! first turns the process's Keychain user interaction off (SecKeychainSetUserInteractionAllowed(false)).
           #[cfg(target_os = "macos")]
           mod probe {
               use std::time::Instant;
 
               use core_foundation::base::TCFType;
+              use security_framework::os::macos::keychain::SecKeychain;
               use core_foundation::string::{CFString, CFStringRef};
               use security_framework::passwords::{self, PasswordOptions};
               use security_framework_sys::item::kSecUseAuthenticationUI;
@@ -190,6 +193,9 @@ jobs:
                   let args: Vec<String> = std::env::args().collect();
                   let mode = args.get(1).map_or("roundtrip", String::as_str);
                   let account = args.get(2).map_or("Tjommie/spike/roundtrip", String::as_str);
+                  let _quiet = std::env::var_os("SPIKE_NO_INTERACTION").and_then(|_| {
+                      report("user interaction off", Instant::now(), SecKeychain::disable_user_interaction())
+                  });
                   println!("S3 salt {SALT}, {mode} {account}");
                   // Binary-safe, as the sealed identity envelopes are.
                   let bytes: &[u8] = b"{\"v\":1,\"spike\":true}\x00\xff";
@@ -236,25 +242,41 @@ jobs:
           cp target/debug/keychain-spike "$RUNNER_TEMP/bin/spike0"
           SPIKE_SALT=1 cargo build
           cp target/debug/keychain-spike "$RUNNER_TEMP/bin/spike1"
-          for b in spike0 spike1; do codesign -dv --verbose=2 "$RUNNER_TEMP/bin/$b" 2>&1 | grep -E '^(CDHash|Signature)='; done
+          for b in spike0 spike1; do codesign -dvvv "$RUNNER_TEMP/bin/$b" 2>&1 | grep -E '^(CDHash|Signature)='; done
+          # Runs one probe call for at most 20 s and goes on: exit 142 (SIGALRM) means it was still waiting.
+          cat > "$RUNNER_TEMP/bin/limited" <<'EOF'
+          #!/bin/bash
+          perl -e 'alarm 20; exec @ARGV or die "exec: $!"' "$@" || echo "S3 exit $? (142: still waiting after 20 s, killed)"
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/limited"
       - name: S3a the runner's login keychain
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: |
           b="$RUNNER_TEMP/bin"
+          a=Tjommie/spike/login-acl
           security list-keychains -d user
           security default-keychain -d user
           security show-keychain-info login.keychain-db 2>&1 || true
-          "$b/spike0" roundtrip Tjommie/spike/login
-          "$b/spike0" write Tjommie/spike/login-acl
-          echo 'S3a the rebuilt binary (another cdhash) reads the item:'
-          "$b/spike1" read Tjommie/spike/login-acl
-          "$b/spike0" delete Tjommie/spike/login-acl
+          "$b/limited" "$b/spike0" roundtrip Tjommie/spike/login
+          "$b/limited" "$b/spike0" write "$a"
+          echo 'S3a spike1 (another cdhash) reads the item, UI fail only:'
+          "$b/limited" "$b/spike1" read "$a"
+          echo 'S3a spike1 reads it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" read "$a"
+          echo 'S3a spike1 overwrites it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" write "$a"
+          echo 'S3a spike0 (its creator) reads it:'
+          "$b/limited" "$b/spike0" read "$a"
+          echo 'S3a spike1 deletes it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" delete "$a"
+          "$b/limited" "$b/spike0" delete "$a"
       - name: S3b an ephemeral keychain, unlocked, then locked
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: |
           b="$RUNNER_TEMP/bin"
+          a=Tjommie/spike/ephemeral-acl
           kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
           pw="$(uuidgen)"
           security create-keychain -p "$pw" "$kc"
@@ -266,17 +288,27 @@ jobs:
           security list-keychains -d user -s "$kc" $others
           security default-keychain -d user -s "$kc"
           security list-keychains -d user
-          "$b/spike0" roundtrip Tjommie/spike/ephemeral
-          "$b/spike0" write Tjommie/spike/ephemeral-acl
+          "$b/limited" "$b/spike0" roundtrip Tjommie/spike/ephemeral
+          "$b/limited" "$b/spike0" write "$a"
           echo 'S3b the item is in the ephemeral keychain:'
-          security find-generic-password -s Tjommie -a Tjommie/spike/ephemeral-acl "$kc"
-          echo 'S3b the rebuilt binary (another cdhash) reads the item:'
-          "$b/spike1" read Tjommie/spike/ephemeral-acl
+          security find-generic-password -s Tjommie -a "$a" "$kc"
           security lock-keychain "$kc"
-          echo 'S3b a read from the locked keychain (expect -25308 errSecInteractionNotAllowed, at once):'
-          "$b/spike0" read Tjommie/spike/ephemeral-acl
+          echo 'S3b spike0 reads from the locked keychain, UI fail only:'
+          "$b/limited" "$b/spike0" read "$a"
+          echo 'S3b spike0 reads from the locked keychain with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike0" read "$a"
           security unlock-keychain -p "$pw" "$kc"
-          "$b/spike0" delete Tjommie/spike/ephemeral-acl
+          echo 'S3b spike1 (another cdhash) reads the item, UI fail only:'
+          "$b/limited" "$b/spike1" read "$a"
+          echo 'S3b spike1 reads it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" read "$a"
+          echo 'S3b spike1 overwrites it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" write "$a"
+          echo 'S3b spike0 (its creator) reads it:'
+          "$b/limited" "$b/spike0" read "$a"
+          echo 'S3b spike1 deletes it with user interaction off:'
+          "$b/limited" env SPIKE_NO_INTERACTION=1 "$b/spike1" delete "$a"
+          "$b/limited" "$b/spike0" delete "$a"
       - name: S3 restore the login keychain
         if: always()
         run: |
