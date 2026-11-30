@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.1 — 2026-11-30
+
 - Your PC can now receive files sent to an agent's chat from your paired devices, up to 8 files and 200 MB per message. Each file lands in the agent's inbox folder without replacing a file already there, and Windows treats it as downloaded from the internet, so it warns before running it. Files that are never sent are removed after half an hour. Paired devices can attach files only by uploading them, never by naming a file on the PC.
 - A paired PC's chat can now take attached files: pick them with Attach or drop them on the message box, and each one uploads to that PC with its progress shown, and a way to cancel or retry it. A PC that still runs 0.6.0 or earlier says to update it first.
 
