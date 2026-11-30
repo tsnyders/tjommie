@@ -125,7 +125,6 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
         kind: RecentKind::Room { unread: false },
     });
     ShellData {
-        connection,
         host: state.host.clone().map(SharedString::from),
         saved: saved
             .iter()
@@ -135,6 +134,11 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
             })
             .collect(),
         recents: bots.chain(rooms).collect(),
+        // Why forgetting the PC that removed this device failed is that screen's; it doesn't outlive it.
+        problem: (connection == data::Connection::Removed)
+            .then(|| base.problem.clone())
+            .flatten(),
+        connection,
         ..base.clone()
     }
 }
@@ -143,6 +147,9 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
 pub struct LocalSettings {
     root: PathBuf,
     settings: Mutex<DeviceSettings>,
+    /// Told after every change. The saved PCs aren't in the connection's state, so a change to them alone (pairing, or
+    /// forgetting a PC the window isn't on) must wake the shell's feed itself (M1.7 review I1).
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl LocalSettings {
@@ -150,7 +157,13 @@ impl LocalSettings {
         LocalSettings {
             root: root.to_owned(),
             settings: Mutex::new(device_settings::load_or_import(root)),
+            changed: OnceLock::new(),
         }
+    }
+
+    /// Who hears of each change from now on (the first to ask; the app has one, the shell's feed).
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(listener));
     }
 
     pub fn read(&self) -> DeviceSettings {
@@ -166,9 +179,16 @@ impl LocalSettings {
 
     /// `update`, saying whether the file was written: the change is kept for this run either way.
     pub fn try_update(&self, change: impl FnOnce(&mut DeviceSettings)) -> std::io::Result<()> {
-        let mut settings = locked(&self.settings);
-        change(&mut settings);
-        device_settings::save(&self.root, &settings)
+        let saved = {
+            let mut settings = locked(&self.settings);
+            change(&mut settings);
+            device_settings::save(&self.root, &settings)
+        };
+        // The change is kept for this run whether or not the file was written: it is told either way.
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+        saved
     }
 }
 
@@ -854,6 +874,12 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     let (changed, mut changes) = futures::channel::mpsc::unbounded::<()>();
     let (frames, mut streamed) =
         futures::channel::mpsc::unbounded::<protocol::browser::BrowserStreamFrame>();
+    // The saved PCs live in the settings, not in the connection's state: a change to them wakes the feed too.
+    let saved_changed = changed.clone();
+    // unguarded: the settings' own listener, not a GPUI handler; it only sends a signal, from whichever thread saved
+    shared.settings.on_change(move || {
+        let _ = saved_changed.unbounded_send(());
+    });
     // unguarded: the connection's own listener, not a GPUI handler; it only sends a signal (inside the connection's lock)
     live.subscribe(move |_| {
         let _ = changed.unbounded_send(());
@@ -940,15 +966,20 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     .detach();
 }
 
-/// How the shell pairs this device with a PC (`ui::shell::pair_pc`): through [`Live::pair_remote`], on the runtime.
+/// How the shell pairs this device with a PC and forgets one (`ui::shell::pair_pc`): through [`Live::pair_remote`] and
+/// `forget_remote`, off the UI thread; the shell's dialogs wait for the answer.
 fn pairing(live: &Arc<Live>, remote_only: bool, cx: &mut App) {
-    let live = Arc::clone(live);
+    let (pairs, forgets) = (Arc::clone(live), Arc::clone(live));
     cx.set_global(crate::ui::shell::pair_pc::Pairing {
         remote_only,
         device_name: crate::ui::shell::pair_pc::default_device_name().into(),
         pair: Some(std::rc::Rc::new(move |code, name| {
-            let paired = live.pair_remote(code, name);
+            let paired = pairs.pair_remote(code, name);
             Box::pin(async move { paired.await.map(|_| ()).map_err(|error| error.to_string()) })
+        })),
+        forget: Some(std::rc::Rc::new(move |id| {
+            let live = Arc::clone(&forgets);
+            Box::pin(async move { live.forget_remote(&id).await })
         })),
     });
 }
@@ -1088,6 +1119,75 @@ mod tests {
 
     fn root_exe() -> PathBuf {
         std::env::temp_dir().join("tjommie-no-such-daemon.exe")
+    }
+
+    /// A saved PC, invented.
+    fn saved_pc(id: &str, name: &str) -> RemoteHost {
+        RemoteHost {
+            id: id.to_owned(),
+            name: protocol::remote::RemoteName::new(name).unwrap(),
+            device_id: None,
+            host_key: protocol::remote::RemoteKey::new(format!("AQ{}", "A".repeat(41))).unwrap(),
+            lan: Vec::new(),
+            relay: None,
+        }
+    }
+
+    /// M1.7 review I1: the host list follows the saved PCs when nothing else changes. Pairing saves a PC, and forgetting
+    /// a PC the window isn't on only rewrites the list (`Hosts::forget`'s last step): the connection's state never moves.
+    #[gpui::test]
+    fn the_host_list_follows_the_saved_pcs_when_the_connection_does_not_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Shared {
+            runtime: runtime.handle().clone(),
+            root: root.path().to_owned(),
+            daemon: Daemon::Unavailable("none in this test".to_owned()),
+            settings: Arc::new(LocalSettings::load(root.path())),
+            keys: None,
+            dialer: NetworkDialer::new(),
+            connection: OnceLock::new(),
+            hosts: HostControl::new(runtime.handle().clone()).0,
+            stopping: watch::channel(Stopping::Idle).0,
+        });
+        let live = AppConnection::new(DesktopEnv(Arc::clone(&shared)));
+        cx.update(|cx| feed(&live, &shared, cx));
+        let shown = |cx: &mut gpui::TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                cx.global::<ShellData>()
+                    .saved
+                    .iter()
+                    .map(|pc| pc.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(shown(cx).is_empty());
+        let version = live.state_and_version().0;
+        const HOME: &str = "5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11";
+        const WORK: &str = "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e";
+        shared
+            .settings
+            .set_hosts(vec![saved_pc(HOME, "Home PC"), saved_pc(WORK, "Work PC")]);
+        assert_eq!(shown(cx), ["Home PC", "Work PC"], "a pairing shows at once");
+        shared.settings.set_hosts(vec![saved_pc(HOME, "Home PC")]);
+        assert_eq!(
+            shown(cx),
+            ["Home PC"],
+            "a forgotten PC leaves the list at once"
+        );
+        assert_eq!(
+            live.state_and_version().0,
+            version,
+            "the connection's state never moved"
+        );
     }
 
     /// Review Minor 2: a quit during "Try again" must not leave a new daemon starting while the app exits.

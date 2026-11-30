@@ -3,8 +3,12 @@
 //! it. On a device that reaches only saved PCs (a Mac until M3) the form is the first screen, "Pair with your PC"
 //! ([`screen_form`]); anywhere, "Pair with another PC…" and "Pair again" open it as a dialog ([`open_dialog`]).
 //!
-//! The Mac's Keychain can wait on its owner (it asks once per new ad-hoc build), so while a pairing or a connection has
-//! waited on the key store for over a second, the screen says so ([`keychain_note`]).
+//! Forgetting a saved PC from the host list ([`open_forget`]) is a dialog too: asked first, busy while it runs, and if it
+//! fails (the Keychain refused, say) it says why and stays.
+//!
+//! The Mac's Keychain can wait on its owner (it asks once per new ad-hoc build), so while a pairing, a forget or a
+//! connection has waited on it for over a second, the screen says so ([`keychain_note`]). Windows' Credential Manager
+//! never waits on its owner, so Windows never says it.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -42,6 +46,8 @@ const NOT_READY: &str = "Tjommie is still starting. Try again in a moment.";
 
 /// Pairs with the PC a code names, as a name for this device; `Err` says why not, in words for the person.
 pub type PairFn = Rc<dyn Fn(String, String) -> LocalBoxFuture<'static, Result<(), String>>>;
+/// Forgets a saved PC by its id: its key and its place in the list go. `Err` says why not, in words for the person.
+pub type ForgetFn = Rc<dyn Fn(String) -> LocalBoxFuture<'static, Result<(), String>>>;
 
 /// How this window pairs with a PC, and whether it may connect to anything else. `live` sets it once the connection is
 /// wired; until then nothing can pair.
@@ -53,6 +59,7 @@ pub struct Pairing {
     /// What the name field starts with: this device's own name ([`default_device_name`]).
     pub device_name: SharedString,
     pub pair: Option<PairFn>,
+    pub forget: Option<ForgetFn>,
 }
 
 impl Global for Pairing {}
@@ -248,9 +255,9 @@ impl PairForm {
         cx.notify();
     }
 
-    /// Whether the key store has kept this pairing waiting long enough to say so.
+    /// Whether the Keychain has kept this pairing waiting long enough to say so.
     fn waiting_on_keychain(&self) -> bool {
-        self.busy && credential_wait().is_some_and(|waited| waited >= KEYCHAIN_AFTER)
+        self.busy && keychain_waiting()
     }
 }
 
@@ -449,11 +456,172 @@ pub fn open_dialog(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// "Waiting for Keychain permission…", while the key store has kept this device's calls waiting a second or more (a
+/// Whether to say the Keychain is waiting: a Mac's key store has kept this device's calls waiting [`KEYCHAIN_AFTER`] or
+/// more (it waits on its owner's answer).
+fn keychain_waiting() -> bool {
+    keychain_shows(cfg!(target_os = "macos"), credential_wait())
+}
+
+/// `keychain_waiting`'s rule: on a Mac, once a store call has waited long enough. Credential Manager never waits on its
+/// owner, so Windows never says it (M1.7 review M1).
+fn keychain_shows(mac: bool, waited: Option<Duration>) -> bool {
+    mac && waited.is_some_and(|waited| waited >= KEYCHAIN_AFTER)
+}
+
+/// Forget's dialog while it is open: whether the forget is running, and why the last one failed.
+struct Forgetting {
+    busy: bool,
+    problem: Option<SharedString>,
+}
+
+/// Forget for a saved PC (the host list's "Forget <PC>…"), asked first. While the forget runs the dialog is busy and says
+/// when the Keychain is waiting; if it fails it says why and stays; it closes once the PC is forgotten (M1.7 review I2).
+pub fn open_forget(id: SharedString, name: SharedString, window: &mut Window, cx: &mut App) {
+    let form = cx.new(|_| Forgetting {
+        busy: false,
+        problem: None,
+    });
+    let handle = window.window_handle();
+    let body: SharedString = format!(
+        "This device stops connecting to {name} and deletes its key for it. To use it again, pair again with a new code \
+         from that PC."
+    )
+    .into();
+    dialog::open_dialog(window, cx, move |surface, window, cx| {
+        let state = form.read(cx);
+        let (busy, failed) = (state.busy, state.problem.clone());
+        let confirm = {
+            let (form, id) = (form.clone(), id.clone());
+            Pill::new(
+                "dialog.confirm",
+                if busy { "Forgetting\u{2026}" } else { "Forget" },
+            )
+            .variant(PillVariant::Danger)
+            .disabled(busy)
+            .on_press(move |_, cx| forget(&form, id.to_string(), handle, cx))
+        };
+        let spinner = busy.then(|| crate::ui::shell::connection::spinner(16., window, cx));
+        let waiting = busy && keychain_waiting();
+        let theme = theme(cx);
+        let colors = palette(cx);
+        let progress = spinner.map(|spinner| {
+            div()
+                .flex()
+                .items_center()
+                .gap(r(theme.space.s8))
+                .child(spinner)
+                .when(waiting, |progress| {
+                    progress.child(
+                        div()
+                            .semantic("pair_pc.keychain", Role::Status)
+                            .aria_label(KEYCHAIN)
+                            .type_style(&theme.typography.desktop.small)
+                            .text_color(hsla(colors.text.secondary))
+                            .child(KEYCHAIN),
+                    )
+                })
+        });
+        surface
+            .w(window.rem_size() * 22.)
+            .title(title(format!("Forget {name}?"), cx))
+            // unguarded: returns a constant, nothing in it can panic
+            .on_ok(|_, _, _| false)
+            .child(
+                div()
+                    .semantic("pair_pc.forget_note", Role::Paragraph)
+                    .aria_label(body.clone())
+                    .type_style(&theme.typography.desktop.body)
+                    .text_color(hsla(colors.text.secondary))
+                    .child(body.clone()),
+            )
+            .problem(failed.map(|why| problem("pair_pc.forget_problem", why, cx)))
+            .footer(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(r(theme.space.s8))
+                    .child(div().flex_1().min_w_0().children(progress))
+                    .child(
+                        Pill::new("dialog.cancel", "Cancel")
+                            .variant(PillVariant::Grey)
+                            .on_press(|window, cx| window.close_dialog(cx)),
+                    )
+                    .child(confirm),
+            )
+    });
+}
+
+/// Runs the forget for Forget's dialog: busy until it answers, then closed if it worked (and this dialog is still the one
+/// in front), or why it didn't.
+fn forget(form: &Entity<Forgetting>, id: String, window: AnyWindowHandle, cx: &mut App) {
+    if form.read(cx).busy {
+        return;
+    }
+    let Some(forget) = cx
+        .try_global::<Pairing>()
+        .and_then(|pairing| pairing.forget.clone())
+    else {
+        form.update(cx, |form, cx| {
+            form.problem = Some(NOT_READY.into());
+            cx.notify();
+        });
+        return;
+    };
+    form.update(cx, |form, cx| {
+        form.busy = true;
+        form.problem = None;
+        cx.notify();
+    });
+    let opened = dialog::opened(cx);
+    let pending = forget(id);
+    let answered = form.downgrade();
+    cx.spawn(async move |cx| {
+        guarded_async("forget a PC", async move {
+            let forgotten = pending.await;
+            cx.update(|cx| match forgotten {
+                Ok(()) => {
+                    let _ = window.update(cx, |_, window, cx| {
+                        if window.has_active_dialog(cx) && dialog::opened(cx) == opened {
+                            window.close_dialog(cx);
+                        }
+                    });
+                }
+                Err(why) => {
+                    let _ = answered.update(cx, |form, cx| {
+                        form.busy = false;
+                        form.problem = Some(why.into());
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .await;
+    })
+    .detach();
+    // While it waits, a look every quarter second: the Keychain may be asking the owner.
+    let watched = form.downgrade();
+    cx.spawn(async move |cx| {
+        guarded_async("watch a forget wait", async move {
+            loop {
+                cx.background_executor().timer(LOOK_AGAIN).await;
+                let waiting = watched.update(cx, |form, cx| {
+                    cx.notify();
+                    form.busy
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .await;
+    })
+    .detach();
+}
+
+/// "Waiting for Keychain permission…", while the Keychain has kept this device's calls waiting a second or more (a
 /// connection that reads a PC's key, on a new ad-hoc build). The caller asks again soon ([`look_again_soon`]).
 pub fn keychain_note(cx: &App) -> Option<AnyElement> {
-    let waited = credential_wait()?;
-    (waited >= KEYCHAIN_AFTER).then(|| {
+    keychain_waiting().then(|| {
         let theme = theme(cx);
         div()
             .semantic("connection.keychain", Role::Status)
@@ -469,6 +637,10 @@ pub fn keychain_note(cx: &App) -> Option<AnyElement> {
 /// Draws the window again in a quarter second, once however often it is asked meanwhile: a screen that waits on the key
 /// store sees it change even when nothing else moves (reduced motion, a window in the back).
 pub fn look_again_soon(window: &mut Window, cx: &mut App) {
+    // Only the Mac's Keychain waits on its owner: Windows has nothing to look for.
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     let pending = window.use_keyed_state("pair_pc.look_again", cx, |_, _| false);
     if *pending.read(cx) {
         return;
@@ -518,6 +690,19 @@ mod tests {
             expires,
         })
         .expect("a pairing code")
+    }
+
+    #[test]
+    fn only_a_mac_says_the_keychain_is_waiting_and_only_after_a_second() {
+        let second = Duration::from_secs(1);
+        assert!(keychain_shows(true, Some(second)));
+        assert!(keychain_shows(true, Some(Duration::from_secs(30))));
+        assert!(!keychain_shows(true, Some(Duration::from_millis(999))));
+        assert!(!keychain_shows(true, None));
+        assert!(
+            !keychain_shows(false, Some(Duration::from_secs(30))),
+            "Credential Manager never waits on its owner"
+        );
     }
 
     #[test]
@@ -586,6 +771,7 @@ mod tests {
                     noted.borrow_mut().push((code, name));
                     Box::pin(std::future::ready(answer.clone()))
                 })),
+                forget: None,
             })
         });
         let made: Rc<RefCell<Option<Entity<PairForm>>>> = Rc::default();
@@ -675,6 +861,7 @@ mod tests {
                     noted.borrow_mut().push((code, name));
                     Box::pin(std::future::ready(Ok(())))
                 })),
+                forget: None,
             })
         });
         let cx = test_window(cx, |_, _| div().into_any_element());
@@ -699,5 +886,101 @@ mod tests {
             !cx.update(|window, cx| window.has_active_dialog(cx)),
             "paired: the dialog closed"
         );
+    }
+
+    /// Where the test answers a forget that is waiting.
+    type Answer = Rc<RefCell<Option<futures::channel::oneshot::Sender<Result<(), String>>>>>;
+
+    /// Forget's dialog, with a forget that answers when the test says (`answer`): the ids it was asked for are noted.
+    fn forget_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        &mut gpui::VisualTestContext,
+        Rc<RefCell<Vec<String>>>,
+        Answer,
+    ) {
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let answer: Answer = Rc::default();
+        let (noted, answering) = (asked.clone(), answer.clone());
+        cx.update(|cx| {
+            cx.set_global(Pairing {
+                remote_only: true,
+                forget: Some(Rc::new(move |id| {
+                    noted.borrow_mut().push(id);
+                    let (sender, receiver) = futures::channel::oneshot::channel();
+                    *answering.borrow_mut() = Some(sender);
+                    Box::pin(async move {
+                        receiver
+                            .await
+                            .unwrap_or_else(|_| Err("no answer".to_owned()))
+                    })
+                })),
+                ..Pairing::default()
+            })
+        });
+        let cx = test_window(cx, |_, _| div().into_any_element());
+        cx.update(|window, cx| {
+            open_forget(
+                "5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11".into(),
+                "Home PC".into(),
+                window,
+                cx,
+            )
+        });
+        draw(cx);
+        (cx, asked, answer)
+    }
+
+    fn reply(cx: &mut gpui::VisualTestContext, answer: &Answer, forgotten: Result<(), String>) {
+        let sender = answer.borrow_mut().take().expect("a forget waiting");
+        let _ = sender.send(forgotten);
+        draw(cx);
+        draw(cx);
+    }
+
+    /// M1.7 review I2: a forget that fails (the Keychain refused) says why in its dialog, which stays; while it runs the
+    /// dialog is busy.
+    #[gpui::test]
+    fn a_forget_that_fails_says_why_and_the_dialog_stays(cx: &mut gpui::TestAppContext) {
+        let (cx, asked, answer) = forget_window(cx);
+        assert_eq!(text("dialog.title"), "Forget Home PC?");
+        assert!(asked.borrow().is_empty(), "asked first");
+        click(cx, "dialog.confirm");
+        assert_eq!(
+            asked.borrow().as_slice(),
+            ["5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11"]
+        );
+        assert_eq!(
+            text("dialog.confirm"),
+            "Forgetting\u{2026}, unavailable",
+            "busy while it runs, and can't be pressed again"
+        );
+        reply(
+            cx,
+            &answer,
+            Err("Device key storage is unavailable.".to_owned()),
+        );
+        assert!(
+            cx.update(|window, cx| window.has_active_dialog(cx)),
+            "the dialog stays"
+        );
+        assert_eq!(
+            text("pair_pc.forget_problem"),
+            "Device key storage is unavailable."
+        );
+        assert_eq!(text("dialog.confirm"), "Forget", "ready to try again");
+    }
+
+    #[gpui::test]
+    fn a_forget_that_works_closes_its_dialog(cx: &mut gpui::TestAppContext) {
+        let (cx, _, answer) = forget_window(cx);
+        click(cx, "dialog.confirm");
+        assert!(
+            cx.update(|window, cx| window.has_active_dialog(cx)),
+            "open while it runs"
+        );
+        reply(cx, &answer, Ok(()));
+        assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(node("pair_pc.forget_problem").is_none());
     }
 }

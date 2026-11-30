@@ -27,7 +27,8 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 enum Entry {
     Item(MenuItem),
     Rule,
-    Note(SharedString),
+    /// Quiet text that isn't a choice: its semantic id, and the text.
+    Note(SharedString, SharedString),
 }
 
 pub struct MenuItem {
@@ -145,8 +146,18 @@ impl Menu {
         self
     }
 
-    pub fn note(mut self, text: impl Into<SharedString>) -> Self {
-        self.entries.push(Entry::Note(text.into()));
+    /// Quiet text under the rows, read as a paragraph (`menu.note`).
+    pub fn note(self, text: impl Into<SharedString>) -> Self {
+        self.note_with_id("menu.note", text)
+    }
+
+    /// A note with its own semantic id, for a menu that has more than one or a test that looks for it.
+    pub fn note_with_id(
+        mut self,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.entries.push(Entry::Note(id.into(), text.into()));
         self
     }
 }
@@ -161,7 +172,7 @@ impl RenderOnce for Menu {
             .iter()
             .map(|entry| match entry {
                 Entry::Item(item) => Some(focus_handle(&item.id, window, cx)),
-                Entry::Rule | Entry::Note(_) => None,
+                Entry::Rule | Entry::Note(..) => None,
             })
             .collect();
         let popover = Popover::new(self.id);
@@ -226,7 +237,9 @@ fn entry_row(
             .h(px(1.))
             .bg(hsla(colors.line.base))
             .into_any_element(),
-        (Entry::Note(text), _) => div()
+        (Entry::Note(id, text), _) => div()
+            .semantic(id, Role::Paragraph)
+            .aria_label(text.clone())
             .px(r(theme.space.s10))
             .pt(r(theme.space.s6))
             .pb(r(theme.space.s8))
