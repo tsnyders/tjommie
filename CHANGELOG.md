@@ -4,6 +4,8 @@
 
 - Tjommie now runs on a Mac with Apple silicon and macOS 15 or later, as a remote for Tjommie on your Windows PC: pair it with your PC, then chat with the PC's agents, send them files, approve or deny what they ask, stop a turn, watch or take over their browsers, and open PDFs. For now it is a test build, downloaded from GitHub Actions and opened once with Open Anyway in System Settings, and after each new build macOS asks once to let it use the keys it saved.
 - On a Mac, Tjommie's notifications come through Notification Center, and a click opens the chat or room they are about. Whether they make a sound is up to Tjommie's notification settings in System Settings.
+- On a Mac, Tjommie starts with Pair with your PC: paste the pairing code from your Windows PC (Settings → Devices → Pair a device), and Tjommie pairs and connects. The PC switcher at the foot of the sidebar lists your PCs, forgets one, and pairs another.
+- Connect to another computer… and Pair again now open a form for the other PC's pairing code, and Tjommie pairs and connects to it at once.
 - Your PC can now receive files sent to an agent's chat from your paired devices, up to 8 files and 200 MB per message. Each file lands in the agent's inbox folder without replacing a file already there, and Windows treats it as downloaded from the internet, so it warns before running it. Files that are never sent are removed after half an hour. Paired devices can attach files only by uploading them, never by naming a file on the PC.
 - A paired PC's chat can now take attached files: pick them with Attach or drop them on the message box, and each one uploads to that PC with its progress shown, and a way to cancel or retry it. A PC that still runs 0.6.0 or earlier says to update it first.
 

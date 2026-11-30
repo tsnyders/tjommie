@@ -10,6 +10,10 @@
 //!   sees, and redraws.
 //!
 //! An e2e build's daemon gets port 0 and listens for phones on loopback only (no `0.0.0.0` in tests).
+//!
+//! A Mac reaches only saved Windows PCs until the macOS plan's M3 ([`remote_only`]): it starts no daemon, no daemon clients
+//! and no local dictation, and a new PC is paired here ([`Live::pair_remote`]). Keychain calls refuse the main thread, so
+//! pairing, opening and forgetting a PC run on the live runtime.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -17,17 +21,19 @@ use std::time::{Duration, Instant};
 
 use client::{Client, ConnectError, Endpoint};
 use desktop_host::daemon_process::{self, DaemonLaunch, DaemonState, Env, Supervisor};
-use desktop_host::device_keys::DeviceKeys;
+use desktop_host::device_keys::{DeviceKeyError, DeviceKeys, SystemCredentials};
 use desktop_host::device_settings::{self, DeviceSettings, RemoteHost};
 use desktop_host::hosts::Local;
 use desktop_host::identity::{Identity, Kind};
-use desktop_host::remote_hosts::{DialError, HostError, HostStore, Hosts, NetworkDialer};
+use desktop_host::remote_hosts::{
+    DialError, HostError, HostStore, Hosts, NetworkDialer, new_private_key,
+};
 use desktop_host::updater::DaemonStop;
 use desktop_host::vault::host::HostToken;
 use futures::FutureExt as _;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
-use gpui::{App, SharedString};
+use gpui::{App, SharedString, Window};
 use tokio::sync::watch;
 
 use crate::guard::{guarded, guarded_async};
@@ -40,6 +46,12 @@ use crate::ui::shell::data::{self, Command, Recent, RecentKind, SavedHost, Shell
 
 /// The app's connection to a daemon.
 pub type Live = AppConnection<DesktopEnv>;
+
+/// Whether this device reaches only saved PCs and runs no daemon of its own: a Mac until the macOS plan's M3, which
+/// brings local bots there. Windows runs its own daemon.
+pub fn remote_only() -> bool {
+    cfg!(not(windows))
+}
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -113,7 +125,6 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
         kind: RecentKind::Room { unread: false },
     });
     ShellData {
-        connection,
         host: state.host.clone().map(SharedString::from),
         saved: saved
             .iter()
@@ -123,6 +134,11 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
             })
             .collect(),
         recents: bots.chain(rooms).collect(),
+        // Why forgetting the PC that removed this device failed is that screen's; it doesn't outlive it.
+        problem: (connection == data::Connection::Removed)
+            .then(|| base.problem.clone())
+            .flatten(),
+        connection,
         ..base.clone()
     }
 }
@@ -131,6 +147,9 @@ pub fn shell_data(state: &AppState, saved: &[SavedPc], base: &ShellData) -> Shel
 pub struct LocalSettings {
     root: PathBuf,
     settings: Mutex<DeviceSettings>,
+    /// Told after every change. The saved PCs aren't in the connection's state, so a change to them alone (pairing, or
+    /// forgetting a PC the window isn't on) must wake the shell's feed itself (M1.7 review I1).
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl LocalSettings {
@@ -138,7 +157,13 @@ impl LocalSettings {
         LocalSettings {
             root: root.to_owned(),
             settings: Mutex::new(device_settings::load_or_import(root)),
+            changed: OnceLock::new(),
         }
+    }
+
+    /// Who hears of each change from now on (the first to ask; the app has one, the shell's feed).
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(listener));
     }
 
     pub fn read(&self) -> DeviceSettings {
@@ -154,9 +179,16 @@ impl LocalSettings {
 
     /// `update`, saying whether the file was written: the change is kept for this run either way.
     pub fn try_update(&self, change: impl FnOnce(&mut DeviceSettings)) -> std::io::Result<()> {
-        let mut settings = locked(&self.settings);
-        change(&mut settings);
-        device_settings::save(&self.root, &settings)
+        let saved = {
+            let mut settings = locked(&self.settings);
+            change(&mut settings);
+            device_settings::save(&self.root, &settings)
+        };
+        // The change is kept for this run whether or not the file was written: it is told either way.
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+        saved
     }
 }
 
@@ -223,8 +255,7 @@ enum Stopping {
     Done(Result<Option<DaemonStop>, String>),
 }
 
-type SavedHosts<'a> =
-    Hosts<'a, LocalSettings, desktop_host::device_keys::WindowsCredentials, NetworkDialer>;
+type SavedHosts<'a> = Hosts<'a, LocalSettings, SystemCredentials, NetworkDialer>;
 
 impl Shared {
     fn hosts(&self) -> Option<SavedHosts<'_>> {
@@ -370,8 +401,8 @@ fn log_daemon_output(text: &str) {
 impl Environment for DesktopEnv {
     type Link = Client;
 
-    fn is_android(&self) -> bool {
-        false
+    fn remote_only(&self) -> bool {
+        remote_only()
     }
 
     fn now(&self) -> Instant {
@@ -415,11 +446,18 @@ impl Environment for DesktopEnv {
     }
 
     fn forget_host(&self, id: &str) -> impl Future<Output = Result<(), String>> + Send {
-        let forgotten = match self.0.hosts() {
-            Some(hosts) => hosts.forget(id).map_err(|error| error.to_string()),
+        let (shared, id) = (Arc::clone(&self.0), id.to_owned());
+        // The keys' store may wait on the owner (the Keychain's dialog) and refuses the main thread: the forget runs on the
+        // runtime's blocking pool, whoever asks.
+        let forgotten = self.0.runtime.spawn_blocking(move || match shared.hosts() {
+            Some(hosts) => hosts.forget(&id).map_err(|error| error.to_string()),
             None => Err(NO_KEYS.to_owned()),
-        };
-        async move { forgotten }
+        });
+        async move {
+            forgotten
+                .await
+                .unwrap_or_else(|_| Err("Forget didn't finish: Tjommie is closing.".to_owned()))
+        }
     }
 
     fn invalidate_files(
@@ -448,6 +486,39 @@ impl Environment for DesktopEnv {
 }
 
 const NO_KEYS: &str = "This PC's saved connection keys can't be read.";
+
+impl Live {
+    /// Pairs this device with the PC a pairing code names (`code`, bare or `tjommie://pair#…`), as `device_name`: a fresh
+    /// key for that PC ([`new_private_key`]), sealed with the PC's identity in the system's key store (the Keychain on a
+    /// Mac), the PC saved in `desktop-ui.json`, and then a connection to it at once. It all runs on the live runtime, never
+    /// on the UI thread, where the Keychain refuses to run; the UI awaits the answer.
+    pub fn pair_remote(
+        self: &Arc<Self>,
+        code: String,
+        device_name: String,
+    ) -> impl Future<Output = Result<RemoteHost, HostError>> + Send + 'static {
+        let (live, shared) = (Arc::clone(self), Arc::clone(&self.env().0));
+        // unguarded: a tokio task, off the UI thread, where a panic ends only that task
+        let paired = shared.runtime.clone().spawn(async move {
+            let Some(hosts) = shared.hosts() else {
+                return Err(HostError::Storage(DeviceKeyError::Unavailable));
+            };
+            let key = new_private_key()?;
+            let now = jiff::Timestamp::now().as_millisecond();
+            let host = hosts.pair(&code, &device_name, now, &key).await?;
+            // unguarded: the connection's own method, not a handler
+            live.connect_remote(Some(&host.id));
+            Ok(host)
+        });
+        async move {
+            paired.await.unwrap_or_else(|_| {
+                Err(HostError::Dial(DialError::Failed(
+                    "Pairing didn't finish: Tjommie is closing.".to_owned(),
+                )))
+            })
+        }
+    }
+}
 
 impl Shared {
     fn saved_hosts(&self) -> Vec<SavedPc> {
@@ -523,6 +594,10 @@ impl Shared {
     }
 }
 
+/// What a Mac says if it is ever asked for this PC's daemon (it never is: it connects only to saved PCs).
+const NO_LOCAL_DAEMON: &str =
+    "Tjommie runs no background service on this Mac yet. Pair with your Windows PC.";
+
 /// The exe the daemon runs from, or why there is none: the bundled one in a packaged app (production, and the update test
 /// app the same installer installs), otherwise `TJOMMIE_DAEMON_EXE` or the debug build in this exe's target folder
 /// ([`daemon_process::daemon_exe_for`] has the rule, with its tests).
@@ -547,14 +622,19 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
             return;
         }
     };
-    // This device's local dictation runs on the same runtime.
-    crate::speech::start(&identity, &root, runtime.handle(), cx);
+    let remote_only = remote_only();
+    // This device's local dictation runs on the same runtime; a Mac has none until M3.
+    if !remote_only {
+        crate::speech::start(&identity, &root, runtime.handle(), cx);
+    }
     // The browser panel's logins menu reaches the selected PC's vault through the app's logins client.
     cx.default_global::<crate::ui::browser::BrowserData>()
         .on_logins = Some(std::rc::Rc::new(crate::ui::logins::browser_logins));
     let base: Env = std::env::vars().collect();
     let env = launch_env(&identity, &root, &base);
-    let daemon = if identity.kind == Kind::Dev && root.join("daemon-token").exists() {
+    let daemon = if remote_only {
+        Daemon::Unavailable(NO_LOCAL_DAEMON.to_owned())
+    } else if identity.kind == Kind::Dev && root.join("daemon-token").exists() {
         Daemon::Development { env }
     } else {
         match daemon_exe(&identity, &env) {
@@ -589,7 +669,12 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     cx.set_global(DeviceFile(Arc::clone(&settings)));
     // The login vault, its gate and the control of the browser, Logins and worker clients of this PC's daemon. They start
     // when the daemon is running with its host token (`start_supervisor`), on the UI thread once the window has its engine.
-    let (app_hosts, orders, requests) = crate::hosts::create(&root, runtime.handle(), cx);
+    // A Mac has no daemon, so none of them: only a bare control, which the quit asks and nothing starts.
+    let local_hosts = (!remote_only).then(|| crate::hosts::create(&root, runtime.handle(), cx));
+    let control = match &local_hosts {
+        Some((app_hosts, _, _)) => app_hosts.control.clone(),
+        None => crate::hosts::HostControl::new(runtime.handle().clone()).0,
+    };
     let shared = Arc::new(Shared {
         runtime: runtime.handle().clone(),
         settings,
@@ -598,15 +683,18 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
         keys,
         dialer: NetworkDialer::new(),
         connection: OnceLock::new(),
-        hosts: app_hosts.control.clone(),
+        hosts: control,
         stopping: watch::channel(Stopping::Idle).0,
     });
     cx.set_global(DaemonOwner(Arc::new(Stopper(Arc::clone(&shared)))));
-    crate::hosts::serve(app_hosts.clone(), orders, requests, cx);
-    cx.set_global(app_hosts);
+    if let Some((app_hosts, orders, requests)) = local_hosts {
+        crate::hosts::serve(app_hosts.clone(), orders, requests, cx);
+        cx.set_global(app_hosts);
+    }
     let live = AppConnection::new(DesktopEnv(Arc::clone(&shared)));
     let _ = shared.connection.set(Arc::downgrade(&live));
     feed(&live, &shared, cx);
+    pairing(&live, remote_only, cx);
     {
         let _context = runtime.enter();
         // The first start is synchronous, inside the runtime: its state receiver is in place before the connection's
@@ -786,6 +874,12 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     let (changed, mut changes) = futures::channel::mpsc::unbounded::<()>();
     let (frames, mut streamed) =
         futures::channel::mpsc::unbounded::<protocol::browser::BrowserStreamFrame>();
+    // The saved PCs live in the settings, not in the connection's state: a change to them wakes the feed too.
+    let saved_changed = changed.clone();
+    // unguarded: the settings' own listener, not a GPUI handler; it only sends a signal, from whichever thread saved
+    shared.settings.on_change(move || {
+        let _ = saved_changed.unbounded_send(());
+    });
     // unguarded: the connection's own listener, not a GPUI handler; it only sends a signal (inside the connection's lock)
     live.subscribe(move |_| {
         let _ = changed.unbounded_send(());
@@ -798,9 +892,9 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     });
     let commands = Arc::clone(live);
     let base = ShellData {
-        on_command: Some(std::rc::Rc::new(move |command, _, cx| {
+        on_command: Some(std::rc::Rc::new(move |command, window, cx| {
             guarded("run a shell command", || {
-                command_for(&commands, command, cx)
+                command_for(&commands, command, window, cx)
             });
         })),
         ..ShellData::default()
@@ -872,14 +966,32 @@ fn feed(live: &Arc<Live>, shared: &Arc<Shared>, cx: &mut App) {
     .detach();
 }
 
-fn command_for(live: &Arc<Live>, command: Command, cx: &mut App) {
+/// How the shell pairs this device with a PC and forgets one (`ui::shell::pair_pc`): through [`Live::pair_remote`] and
+/// `forget_remote`, off the UI thread; the shell's dialogs wait for the answer.
+fn pairing(live: &Arc<Live>, remote_only: bool, cx: &mut App) {
+    let (pairs, forgets) = (Arc::clone(live), Arc::clone(live));
+    cx.set_global(crate::ui::shell::pair_pc::Pairing {
+        remote_only,
+        device_name: crate::ui::shell::pair_pc::default_device_name().into(),
+        pair: Some(std::rc::Rc::new(move |code, name| {
+            let paired = pairs.pair_remote(code, name);
+            Box::pin(async move { paired.await.map(|_| ()).map_err(|error| error.to_string()) })
+        })),
+        forget: Some(std::rc::Rc::new(move |id| {
+            let live = Arc::clone(&forgets);
+            Box::pin(async move { live.forget_remote(&id).await })
+        })),
+    });
+}
+
+fn command_for(live: &Arc<Live>, command: Command, window: &mut Window, cx: &mut App) {
     match command {
         Command::Retry => live.restart_daemon(),
         Command::ConnectLocal => live.connect_local(),
         Command::ConnectRemote(id) => live.connect_remote(Some(&id)),
+        // "Pair with another PC…" and the removed screen's "Pair again": this device pairs with a PC, here and now.
         Command::ConnectAnother | Command::PairAgain => {
-            use crate::ui::shell::route::{Navigate as _, Route, Section};
-            cx.navigate(Route::Settings(Section::Devices));
+            crate::ui::shell::pair_pc::open_dialog(window, cx)
         }
         Command::Forget(id) => {
             let live = Arc::clone(live);
@@ -1007,6 +1119,75 @@ mod tests {
 
     fn root_exe() -> PathBuf {
         std::env::temp_dir().join("tjommie-no-such-daemon.exe")
+    }
+
+    /// A saved PC, invented.
+    fn saved_pc(id: &str, name: &str) -> RemoteHost {
+        RemoteHost {
+            id: id.to_owned(),
+            name: protocol::remote::RemoteName::new(name).unwrap(),
+            device_id: None,
+            host_key: protocol::remote::RemoteKey::new(format!("AQ{}", "A".repeat(41))).unwrap(),
+            lan: Vec::new(),
+            relay: None,
+        }
+    }
+
+    /// M1.7 review I1: the host list follows the saved PCs when nothing else changes. Pairing saves a PC, and forgetting
+    /// a PC the window isn't on only rewrites the list (`Hosts::forget`'s last step): the connection's state never moves.
+    #[gpui::test]
+    fn the_host_list_follows_the_saved_pcs_when_the_connection_does_not_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Shared {
+            runtime: runtime.handle().clone(),
+            root: root.path().to_owned(),
+            daemon: Daemon::Unavailable("none in this test".to_owned()),
+            settings: Arc::new(LocalSettings::load(root.path())),
+            keys: None,
+            dialer: NetworkDialer::new(),
+            connection: OnceLock::new(),
+            hosts: HostControl::new(runtime.handle().clone()).0,
+            stopping: watch::channel(Stopping::Idle).0,
+        });
+        let live = AppConnection::new(DesktopEnv(Arc::clone(&shared)));
+        cx.update(|cx| feed(&live, &shared, cx));
+        let shown = |cx: &mut gpui::TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                cx.global::<ShellData>()
+                    .saved
+                    .iter()
+                    .map(|pc| pc.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(shown(cx).is_empty());
+        let version = live.state_and_version().0;
+        const HOME: &str = "5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11";
+        const WORK: &str = "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e";
+        shared
+            .settings
+            .set_hosts(vec![saved_pc(HOME, "Home PC"), saved_pc(WORK, "Work PC")]);
+        assert_eq!(shown(cx), ["Home PC", "Work PC"], "a pairing shows at once");
+        shared.settings.set_hosts(vec![saved_pc(HOME, "Home PC")]);
+        assert_eq!(
+            shown(cx),
+            ["Home PC"],
+            "a forgotten PC leaves the list at once"
+        );
+        assert_eq!(
+            live.state_and_version().0,
+            version,
+            "the connection's state never moved"
+        );
     }
 
     /// Review Minor 2: a quit during "Try again" must not leave a new daemon starting while the app exits.

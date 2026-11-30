@@ -1,6 +1,8 @@
 //! The Aegis sidebar (Phase 3 plan T2.1; navigation-shell.html `.sidebar`, navigation-host-switcher.html; the port of
 //! `rail.tsx` and `host-switcher.tsx`): the wordmark, the five sections, Recents with living avatars and state marks,
-//! View all, and at the foot the host button, which opens the host list, beside the New agent pill.
+//! View all, and at the foot the host button, which opens the host list, beside the New agent pill. On a device that
+//! reaches only saved PCs (a Mac until the macOS plan's M3) the list has no This PC: its saved PCs, Forget for each,
+//! "Pair with another PC…", and a note that local agents come later.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,6 +16,7 @@ use gpui::{
 use protocol::model::BotState;
 
 use super::data::{Command, Connection, Recent, RecentKind, SavedHost, ShellData};
+use super::pair_pc;
 use super::route::{Navigate as _, Route, Section};
 use crate::assets::DISPLAY_FAMILY;
 use crate::motion::flight;
@@ -31,6 +34,8 @@ use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r
 
 /// This PC's value in the host list; a saved PC's is its id (`THIS_PC`).
 pub(super) const THIS_PC: &str = "this-pc";
+/// What the host list says of this device where it reaches only saved PCs: it has no agents of its own yet.
+pub(super) const THIS_MAC: &str = "This Mac \u{2014} local agents coming later";
 /// A Recents row's height, in design px.
 const RECENT_HEIGHT: f32 = 36.;
 
@@ -160,7 +165,12 @@ pub(super) fn compact(
     let new = crate::ui::primitives::button::IconButton::new("sidebar.new", "plus", "New agent")
         .variant(crate::ui::primitives::button::IconVariant::Dark)
         .on_press(|_, cx| cx.navigate(Route::NewBot));
-    let host = host_menu(data, focus_handle("sidebar.host", window, cx), true);
+    let host = host_menu(
+        data,
+        focus_handle("sidebar.host", window, cx),
+        true,
+        pair_pc::remote_only(cx),
+    );
     let theme = theme(cx);
     div()
         .semantic("sidebar.compact", Role::Navigation)
@@ -239,7 +249,12 @@ pub(super) fn sidebar(
         .map(|leaving| leaving_row(leaving, cx))
         .collect();
     let view_all = view_all(window, cx);
-    let host = host_menu(data, focus_handle("sidebar.host", window, cx), false);
+    let host = host_menu(
+        data,
+        focus_handle("sidebar.host", window, cx),
+        false,
+        pair_pc::remote_only(cx),
+    );
     // The arrows move between the sections, and between Recents (T5.6); Tab still stops at each.
     let sections_list = window
         .use_keyed_state("sidebar.sections.list", cx, |_, cx| cx.focus_handle())
@@ -629,11 +644,13 @@ pub(super) struct HostRow {
     pub status: Option<&'static str>,
 }
 
-/// The host list: This PC, then the saved PCs. Only the PC in use has a known state; the others aren't connected.
+/// The host list: This PC, then the saved PCs. Only the PC in use has a known state; the others aren't connected. A device
+/// that reaches only saved PCs (`remote_only`) has no This PC to go back to.
 pub(super) fn host_rows(
     saved: &[SavedHost],
     current: Option<&str>,
     connection: &Connection,
+    remote_only: bool,
 ) -> Vec<HostRow> {
     let status = |id: &str| -> &'static str {
         if current != Some(id) {
@@ -646,17 +663,19 @@ pub(super) fn host_rows(
             _ => "Not connected",
         }
     };
-    std::iter::once(HostRow {
+    let this_pc = (!remote_only).then(|| HostRow {
         value: THIS_PC.into(),
         label: "This PC".into(),
         status: None,
-    })
-    .chain(saved.iter().map(|host| HostRow {
-        value: host.id.clone(),
-        label: host.name.clone(),
-        status: Some(status(&host.id)),
-    }))
-    .collect()
+    });
+    this_pc
+        .into_iter()
+        .chain(saved.iter().map(|host| HostRow {
+            value: host.id.clone(),
+            label: host.name.clone(),
+            status: Some(status(&host.id)),
+        }))
+        .collect()
 }
 
 /// What picking `value` in the host list asks for (`chooseHost`). The PC in use is left alone, so its link isn't
@@ -672,7 +691,8 @@ pub(super) fn choose_host(value: &str, current: Option<&str>) -> Option<Command>
 }
 
 /// The host button (`HostSwitcher`): its accessible name, the PC's name, and its face: the account's initial on This
-/// PC, a monitor on another PC (`None`), since the window is somewhere else.
+/// PC, a monitor on another PC (`None`), since the window is somewhere else. A device that reaches only saved PCs names
+/// the PC it is on, or that it has none yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HostButton {
     pub label: SharedString,
@@ -680,8 +700,9 @@ pub(super) struct HostButton {
     pub initial: Option<SharedString>,
 }
 
-pub(super) fn host_button(data: &ShellData) -> HostButton {
+pub(super) fn host_button(data: &ShellData, remote_only: bool) -> HostButton {
     let name: SharedString = match &data.host {
+        None if remote_only => "No PC yet".into(),
         None => "This PC".into(),
         Some(id) => data
             .saved
@@ -691,15 +712,15 @@ pub(super) fn host_button(data: &ShellData) -> HostButton {
     };
     HostButton {
         label: format!("Switch PC, now on {name}").into(),
-        initial: data.host.is_none().then(|| data.initial.clone()),
+        initial: (data.host.is_none() && !remote_only).then(|| data.initial.clone()),
         name,
     }
 }
 
 /// The host button's menu. The button is a tab stop: Enter or Space opens the menu (T5.6). `compact`: the rail's, its
-/// face alone.
-fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool) -> Menu {
-    let button = host_button(data);
+/// face alone. `remote_only`: the list of a device that reaches only saved PCs (`host_rows`), with Forget for each.
+fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: bool) -> Menu {
+    let button = host_button(data, remote_only);
     let via = data.via.clone();
     let current: Option<SharedString> = data.host.clone();
     let on = current.clone().unwrap_or_else(|| THIS_PC.into());
@@ -708,35 +729,69 @@ fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool) -> Menu {
     })
     .anchor(gpui::Anchor::BottomLeft)
     .offset(px(8.));
-    let menu = host_rows(&data.saved, data.host.as_deref(), &data.connection)
-        .into_iter()
-        .fold(menu, |menu, row| {
-            let picked = row.value.clone();
-            let current = current.clone();
-            let item = MenuItem::new(
-                format!("host.{}", row.value),
-                row.label,
-                move |window, cx| {
-                    if let Some(command) = choose_host(&picked, current.as_deref()) {
-                        ShellData::command(command, window, cx);
-                    }
-                },
+    let menu = host_rows(
+        &data.saved,
+        data.host.as_deref(),
+        &data.connection,
+        remote_only,
+    )
+    .into_iter()
+    .fold(menu, |menu, row| {
+        let picked = row.value.clone();
+        let current = current.clone();
+        let item = MenuItem::new(
+            format!("host.{}", row.value),
+            row.label,
+            move |window, cx| {
+                if let Some(command) = choose_host(&picked, current.as_deref()) {
+                    ShellData::command(command, window, cx);
+                }
+            },
+        )
+        .icon("monitor")
+        .checked(row.value == on);
+        menu.item(match row.status {
+            Some(status) => item.detail(status),
+            None => item,
+        })
+    });
+    if !remote_only {
+        return menu.rule().item(
+            MenuItem::new(
+                "host.connect",
+                "Connect to another computer\u{2026}",
+                |window, cx| ShellData::command(Command::ConnectAnother, window, cx),
             )
-            .icon("monitor")
-            .checked(row.value == on);
-            menu.item(match row.status {
-                Some(status) => item.detail(status),
-                None => item,
-            })
-        });
-    menu.rule().item(
+            .icon("plus"),
+        );
+    }
+    // With no PC yet the list above is empty: no rule under nothing (M1.7 review M2).
+    let menu = if data.saved.is_empty() {
+        menu
+    } else {
+        menu.rule()
+    };
+    let menu = data.saved.iter().fold(menu, |menu, host| {
+        let (id, name) = (host.id.clone(), host.name.clone());
+        menu.item(
+            MenuItem::new(
+                format!("host.forget.{id}"),
+                format!("Forget {name}\u{2026}"),
+                move |window, cx| pair_pc::open_forget(id.clone(), name.clone(), window, cx),
+            )
+            .icon("trash-2"),
+        )
+    });
+    menu.item(
         MenuItem::new(
             "host.connect",
-            "Connect to another computer\u{2026}",
+            "Pair with another PC\u{2026}",
             |window, cx| ShellData::command(Command::ConnectAnother, window, cx),
         )
         .icon("plus"),
     )
+    .rule()
+    .note_with_id("host.this-mac", THIS_MAC)
 }
 
 fn host_trigger(
@@ -923,7 +978,7 @@ mod tests {
     #[test]
     fn lists_this_pc_first_then_each_saved_pc_with_how_its_doing() {
         assert_eq!(
-            host_rows(&hosts(), None, &Connection::Ready),
+            host_rows(&hosts(), None, &Connection::Ready, false),
             [
                 row(THIS_PC, "This PC", None),
                 row(HOME, "Home PC", Some("Not connected")),
@@ -935,7 +990,7 @@ mod tests {
     #[test]
     fn gives_the_pc_in_use_the_connections_state_and_the_others_not_connected() {
         let status =
-            |connection: Connection| host_rows(&hosts(), Some(HOME), &connection)[1].status;
+            |connection: Connection| host_rows(&hosts(), Some(HOME), &connection, false)[1].status;
         assert_eq!(status(Connection::Ready), Some("Connected"));
         assert_eq!(status(Connection::Connecting), Some("Connecting"));
         assert_eq!(status(Connection::Reconnecting), Some("Connecting"));
@@ -947,7 +1002,7 @@ mod tests {
         }
         assert_eq!(status(Connection::Removed), Some("Not connected"));
         assert_eq!(
-            host_rows(&hosts(), Some(HOME), &Connection::Ready)[2].status,
+            host_rows(&hosts(), Some(HOME), &Connection::Ready, false)[2].status,
             Some("Not connected")
         );
     }
@@ -982,7 +1037,7 @@ mod tests {
             ..ShellData::default()
         };
         assert_eq!(
-            host_button(&data),
+            host_button(&data, false),
             HostButton {
                 label: "Switch PC, now on This PC".into(),
                 name: "This PC".into(),
@@ -1000,13 +1055,133 @@ mod tests {
             ..ShellData::default()
         };
         assert_eq!(
-            host_button(&data),
+            host_button(&data, false),
             HostButton {
                 label: "Switch PC, now on Home PC".into(),
                 name: "Home PC".into(),
                 initial: None,
             }
         );
+        assert_eq!(host_button(&data, true).name, "Home PC");
+    }
+
+    /// macOS plan M1.7: a device that reaches only saved PCs lists them without This PC, and its button names the PC it
+    /// is on, or that it has none yet.
+    #[test]
+    fn a_device_that_reaches_only_saved_pcs_lists_no_this_pc() {
+        assert_eq!(
+            host_rows(&hosts(), Some(HOME), &Connection::Ready, true),
+            [
+                row(HOME, "Home PC", Some("Connected")),
+                row(WORK, "Work PC", Some("Not connected")),
+            ]
+        );
+        let none = ShellData {
+            initial: "T".into(),
+            connection: Connection::Outside,
+            ..ShellData::default()
+        };
+        assert_eq!(
+            host_button(&none, true),
+            HostButton {
+                label: "Switch PC, now on No PC yet".into(),
+                name: "No PC yet".into(),
+                initial: None,
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn the_host_list_of_a_mac_offers_its_pcs_forget_and_pairing_but_no_this_pc(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::testing::{click, node, text};
+        cx.update(|cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                host: Some(HOME.into()),
+                saved: hosts(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing {
+                remote_only: true,
+                ..pair_pc::Pairing::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        assert_eq!(text("sidebar.host"), "Switch PC, now on Home PC");
+        click(cx, "sidebar.host");
+        assert!(node("host.this-pc").is_none(), "no This PC to connect to");
+        assert!(node(&format!("host.{HOME}")).is_some());
+        assert!(node(&format!("host.{WORK}")).is_some());
+        assert_eq!(
+            text(&format!("host.forget.{HOME}")),
+            "Forget Home PC\u{2026}"
+        );
+        assert_eq!(text("host.connect"), "Pair with another PC\u{2026}");
+        assert_eq!(
+            text("host.this-mac"),
+            THIS_MAC,
+            "says why there's no This Mac"
+        );
+    }
+
+    /// M1.7 review I3: a device with its own Tjommie lists This PC and says nothing of a Mac.
+    #[gpui::test]
+    fn the_host_list_of_a_pc_has_this_pc_and_no_mac_note(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::{click, node};
+        cx.update(|cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                saved: hosts(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing::default());
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        click(cx, "sidebar.host");
+        assert!(node("host.this-pc").is_some());
+        assert!(node("host.this-mac").is_none());
+    }
+
+    /// Forget is asked first; only the confirm forgets.
+    #[gpui::test]
+    fn forgetting_a_pc_from_the_host_list_is_confirmed_first(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::{click, node};
+        let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+        let noted = sent.clone();
+        cx.update(|cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                host: Some(HOME.into()),
+                saved: hosts(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing {
+                remote_only: true,
+                forget: Some(Rc::new(move |id| {
+                    noted.borrow_mut().push(id);
+                    Box::pin(std::future::ready(Ok(())))
+                })),
+                ..pair_pc::Pairing::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        click(cx, "sidebar.host");
+        click(cx, "host.forget.5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c11");
+        assert!(node("dialog.confirm").is_some(), "asked first");
+        assert!(sent.borrow().is_empty());
+        click(cx, "dialog.confirm");
+        assert_eq!(sent.borrow().as_slice(), [HOME]);
     }
 
     #[test]

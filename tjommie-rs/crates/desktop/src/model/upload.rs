@@ -5,7 +5,7 @@
 //! asks it again until the next connection. No GPUI here: the composer runs [`upload_file`] off the UI thread and draws
 //! what it reports.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -200,6 +200,11 @@ async fn send<R: Rpc>(
         return Err(failed("That PC asked for chunks of a size it can't take."));
     }
     let changed = || failed("The file changed while it was uploading. Attach it again.");
+    // A file that ends early has changed; any other failed read is a read error, and says so (M1 follow-up F2).
+    let unreadable = |error: std::io::Error| match error.kind() {
+        ErrorKind::UnexpectedEof => changed(),
+        _ => UploadError::Failed(format!("Couldn't read the file: {error}")),
+    };
     let mut hash = Sha256::new();
     let mut sent = 0u64;
     while sent < len {
@@ -208,7 +213,7 @@ async fn send<R: Rpc>(
         }
         let want = u64::from(chunk_bytes).min(len - sent);
         let mut chunk = vec![0u8; usize::try_from(want).map_err(|_| changed())?];
-        source.read_exact(&mut chunk).map_err(|_| changed())?;
+        source.read_exact(&mut chunk).map_err(unreadable)?;
         hash.update(&chunk);
         let ack = rpc
             .call::<method::AttachmentsUploadWrite>(AttachmentUploadWrite {
@@ -224,8 +229,15 @@ async fn send<R: Rpc>(
         }
         progress(sent, len);
     }
-    // A file that grew since it was measured has more to read.
-    if source.read(&mut [0u8; 1]).map_err(|_| changed())? != 0 {
+    // A file that grew since it was measured has more to read. A read a signal interrupted (EINTR, on Unix) is asked
+    // again, as `read_exact` does for the chunks.
+    let more = loop {
+        match source.read(&mut [0u8; 1]) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            read => break read.map_err(unreadable)?,
+        }
+    };
+    if more != 0 {
         return Err(changed());
     }
     if signal.aborted() {
@@ -481,6 +493,76 @@ mod tests {
                 |_, _| {},
             ));
             assert_eq!(outcome, changed);
+            assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
+            assert!(called(&rpc, "attachments.uploadCommit").is_empty());
+        }
+    }
+
+    /// A file as a reader that fails once, at read number `at` (0 is the first), with an error of `kind`, then reads on.
+    struct FailsOnce<'a> {
+        bytes: &'a [u8],
+        reads: usize,
+        at: usize,
+        kind: ErrorKind,
+    }
+
+    impl Read for FailsOnce<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let now = self.reads;
+            self.reads += 1;
+            if now == self.at {
+                return Err(std::io::Error::new(self.kind, "Access is denied."));
+            }
+            self.bytes.read(buf)
+        }
+    }
+
+    /// Uploads ten bytes in chunks of 4: reads 0 to 2 are the chunks, read 3 checks that the file didn't grow.
+    fn upload_failing_once(
+        at: usize,
+        kind: ErrorKind,
+    ) -> (FakeRpc, Result<AttachmentInfo, UploadError>) {
+        let rpc = host(4);
+        let mut source = FailsOnce {
+            bytes: b"0123456789",
+            reads: 0,
+            at,
+            kind,
+        };
+        let outcome = block_on(upload(
+            &rpc,
+            "notes.md",
+            10,
+            &mut source,
+            &Signal::new(),
+            |_, _| {},
+        ));
+        (rpc, outcome)
+    }
+
+    /// M1 follow-up F2: a read a signal interrupts (EINTR, on Unix) is read again, the last one too.
+    #[test]
+    fn an_interrupted_read_is_read_again() {
+        let expected = format!("{:x}", Sha256::digest(b"0123456789"));
+        for at in [1, 3] {
+            let (rpc, outcome) = upload_failing_once(at, ErrorKind::Interrupted);
+            assert_eq!(outcome, Ok(info(0, &expected)), "interrupted at read {at}");
+            assert!(called(&rpc, "attachments.uploadCancel").is_empty());
+        }
+    }
+
+    /// M1 follow-up F2: a read that fails says so; it isn't a file that changed. The upload is cancelled on the PC.
+    #[test]
+    fn a_read_that_fails_says_so_rather_than_that_the_file_changed() {
+        for at in [1, 3] {
+            let (rpc, outcome) = upload_failing_once(at, ErrorKind::PermissionDenied);
+            assert_eq!(
+                outcome,
+                Err(UploadError::Failed(
+                    "Couldn't read the file: Access is denied.".into()
+                )),
+                "failed at read {at}"
+            );
             assert_eq!(called(&rpc, "attachments.uploadCancel").len(), 1);
             assert!(called(&rpc, "attachments.uploadCommit").is_empty());
         }

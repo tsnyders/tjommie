@@ -237,8 +237,9 @@ pub trait Environment: Send + Sync + 'static {
 
     // The device.
 
-    /// `isAndroidApp()`: a phone connects to a saved PC and never to a daemon of its own.
-    fn is_android(&self) -> bool;
+    /// This device connects only to saved PCs, never to a daemon of its own: a phone (`isAndroidApp()`), and a Mac
+    /// until the macOS plan's M3 brings it bots of its own.
+    fn remote_only(&self) -> bool;
     /// The time now.
     fn now(&self) -> Instant;
     /// Runs detached work. It must run to its end (the connection's attempt task lives as long as its link does).
@@ -683,6 +684,11 @@ impl<E: Environment> AppConnection<E> {
         })
     }
 
+    /// The environment this connection runs on: the app reaches its own parts through it (pairing a new PC).
+    pub(crate) fn env(&self) -> &E {
+        &self.env
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner<E::Link>> {
         locked(&self.inner)
     }
@@ -934,7 +940,7 @@ impl<E: Environment> AppConnection<E> {
             return;
         }
         s.started = true;
-        if self.env.is_android() {
+        if self.env.remote_only() {
             self.connect_remote_in(&mut s, None);
             return;
         }
@@ -960,7 +966,7 @@ impl<E: Environment> AppConnection<E> {
     /// Asks the desktop app to start the daemon again after it failed. On another PC, it tries that PC again.
     pub fn restart_daemon(self: &Arc<Self>) {
         let mut s = self.lock();
-        if self.env.is_android() || s.is_remote() {
+        if self.env.remote_only() || s.is_remote() {
             let id = s.remote_id().map(str::to_owned);
             self.connect_remote_in(&mut s, id.as_deref());
             return;
@@ -989,7 +995,7 @@ impl<E: Environment> AppConnection<E> {
             self.leave(s);
         }
         let Some(id) = id else {
-            if self.env.is_android() && self.env.saved_hosts().is_empty() {
+            if self.env.remote_only() && self.env.saved_hosts().is_empty() {
                 let this = Arc::clone(self);
                 self.env.spawn(Box::pin(async move {
                     this.env.unregister_push().await;
@@ -1010,10 +1016,10 @@ impl<E: Environment> AppConnection<E> {
         self.begin(s, id);
     }
 
-    /// The desktop app's own PC again, after another PC.
+    /// The desktop app's own PC again, after another PC. A device that only reaches saved PCs has none to go back to.
     pub fn connect_local(self: &Arc<Self>) {
         let mut s = self.lock();
-        if !s.is_remote() {
+        if !s.is_remote() || self.env.remote_only() {
             return;
         }
         self.leave(&mut s);
@@ -1021,7 +1027,8 @@ impl<E: Environment> AppConnection<E> {
     }
 
     /// The PC's keys go first: if deleting them fails, nothing has moved (the removed screen stays and says why). Only then
-    /// does the window leave that PC, for the next saved one on a phone and this PC's own Tjommie on the desktop. Letting go
+    /// does the window leave that PC, for the next saved one on a device that only reaches saved PCs (or the pair screen
+    /// when it was the last), and this PC's own Tjommie on the desktop. Letting go
     /// of push is tidying up, so a PC or push service that fails or doesn't answer in time never holds Forget up. Forget
     /// finishes even if the caller stops waiting: it is never left half done.
     pub async fn forget_remote(self: &Arc<Self>, id: &str) -> Result<(), String> {
@@ -1033,11 +1040,11 @@ impl<E: Environment> AppConnection<E> {
     }
 
     async fn forget_remote_now(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let android = self.env.is_android();
+        let remote_only = self.env.remote_only();
         let (on_this_pc, current) = {
             let s = self.lock();
             (
-                android && s.remote_id() == Some(id),
+                remote_only && s.remote_id() == Some(id),
                 s.client.as_ref().map(|ready| (ready.id, ready.raw.clone())),
             )
         };
@@ -1056,7 +1063,9 @@ impl<E: Environment> AppConnection<E> {
                 let s = self.lock();
                 match &current {
                     Some((ready, link))
-                        if android && s.remote_id() == Some(id) && s.ready_id() == Some(*ready) =>
+                        if remote_only
+                            && s.remote_id() == Some(id)
+                            && s.ready_id() == Some(*ready) =>
                     {
                         Some(link.clone())
                     }
@@ -1071,7 +1080,7 @@ impl<E: Environment> AppConnection<E> {
             }
             return Err(error);
         }
-        if android && self.env.saved_hosts().is_empty() {
+        if remote_only && self.env.saved_hosts().is_empty() {
             self.at_most(FORGET_WAIT, self.env.unregister_push()).await;
         }
         let mut s = self.lock();
@@ -1079,7 +1088,7 @@ impl<E: Environment> AppConnection<E> {
             return Ok(());
         }
         self.leave(&mut s);
-        if android {
+        if remote_only {
             self.connect_remote_in(&mut s, None);
         } else {
             self.open_local();
@@ -2525,7 +2534,7 @@ mod tests {
     }
 
     struct EnvState {
-        android: bool,
+        remote_only: bool,
         clock: Mutex<Instant>,
         pc: Arc<Pc>,
         hosts: Mutex<Vec<SavedPc>>,
@@ -2548,9 +2557,9 @@ mod tests {
     struct FakeEnv(Arc<EnvState>);
 
     impl FakeEnv {
-        fn new(android: bool, hosts: Vec<SavedPc>) -> Self {
+        fn new(remote_only: bool, hosts: Vec<SavedPc>) -> Self {
             Self(Arc::new(EnvState {
-                android,
+                remote_only,
                 clock: Mutex::new(Instant::now()),
                 pc: Arc::new(Pc::default()),
                 hosts: Mutex::new(hosts),
@@ -2611,8 +2620,8 @@ mod tests {
     impl Environment for FakeEnv {
         type Link = FakeLink;
 
-        fn is_android(&self) -> bool {
-            self.0.android
+        fn remote_only(&self) -> bool {
+            self.0.remote_only
         }
 
         fn now(&self) -> Instant {
@@ -2756,11 +2765,15 @@ mod tests {
         statuses: Arc<Mutex<Vec<&'static str>>>,
     }
 
-    /// A phone paired with the synthetic PC (the TypeScript's `boot`), or the desktop window (`android: false`).
-    fn world(android: bool) -> World {
-        let name = if android { "Synthetic PC" } else { "Home PC" };
+    /// A phone paired with the synthetic PC (the TypeScript's `boot`), or the desktop window (`remote_only: false`).
+    fn world(remote_only: bool) -> World {
+        let name = if remote_only {
+            "Synthetic PC"
+        } else {
+            "Home PC"
+        };
         let env = FakeEnv::new(
-            android,
+            remote_only,
             vec![SavedPc {
                 id: HOST.to_owned(),
                 name: name.to_owned(),
@@ -2781,6 +2794,15 @@ mod tests {
 
     fn phone() -> World {
         world(true)
+    }
+
+    impl World {
+        /// A device that reaches only saved PCs (a Mac in M1), with `hosts` saved.
+        fn remote_only_with(hosts: Vec<SavedPc>) -> World {
+            let w = phone();
+            *locked(&w.env.0.hosts) = hosts;
+            w
+        }
     }
 
     fn desktop() -> World {
@@ -4082,6 +4104,68 @@ mod tests {
         assert_eq!(w.status(), Connection::Outside);
         assert_eq!(locked(&w.env.0.pushes).unregistered, 1);
         assert_eq!(w.pc().opens(), 0);
+    }
+
+    /// macOS plan M1.7: a Mac reaches only saved PCs. With none it waits on the pair screen (`Outside`) and never asks
+    /// for a daemon of its own.
+    #[tokio::test]
+    async fn a_remote_only_device_with_no_saved_pc_waits_to_pair_and_starts_no_daemon() {
+        let w = World::remote_only_with(Vec::new());
+        w.start().await;
+        assert_eq!(w.status(), Connection::Outside);
+        w.conn.restart_daemon();
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.env.local_connects(), 0);
+        assert_eq!(w.env.0.restarts.load(Ordering::SeqCst), 0);
+        assert_eq!(w.pc().opens(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_remote_only_device_connects_to_its_first_saved_pc_on_start() {
+        let w = World::remote_only_with(vec![
+            SavedPc {
+                id: HOST.to_owned(),
+                name: "Home PC".to_owned(),
+            },
+            SavedPc {
+                id: "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e".to_owned(),
+                name: "Work PC".to_owned(),
+            },
+        ]);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
+        assert_eq!(w.env.local_connects(), 0);
+        // M1.7 review I4: asked for this device's own Tjommie (a stale This PC, say), it has none: it stays on the PC.
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
+        assert_eq!(w.env.local_connects(), 0);
+        assert_eq!(w.pc().opens(), 1, "the PC's link was never dropped");
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_last_pc_takes_a_remote_only_device_back_to_the_pair_screen_without_a_daemon()
+     {
+        let w = World::remote_only_with(vec![SavedPc {
+            id: HOST.to_owned(),
+            name: "Home PC".to_owned(),
+        }]);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        w.conn.forget_remote(HOST).await.expect("forgotten");
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.conn.state().host, None);
+        assert_eq!(w.env.local_connects(), 0);
+        // This PC's own Tjommie isn't there to go back to either.
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.env.local_connects(), 0);
     }
 
     #[tokio::test]

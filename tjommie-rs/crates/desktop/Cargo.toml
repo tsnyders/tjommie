@@ -50,6 +50,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 # The test driver's socket on Unix: who serves it (`LOCAL_PEERPID`) and who connects (`getpeereid`). macOS plan M1.6.
+# The Mac's host name: the device name pairing offers (macOS plan M1.7).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

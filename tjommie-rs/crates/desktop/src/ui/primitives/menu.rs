@@ -27,7 +27,8 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 enum Entry {
     Item(MenuItem),
     Rule,
-    Note(SharedString),
+    /// Quiet text that isn't a choice: its semantic id, and the text.
+    Note(SharedString, SharedString),
 }
 
 pub struct MenuItem {
@@ -145,8 +146,25 @@ impl Menu {
         self
     }
 
-    pub fn note(mut self, text: impl Into<SharedString>) -> Self {
-        self.entries.push(Entry::Note(text.into()));
+    /// Quiet text under the rows, read as a paragraph. Its id is the menu's and its place among the menu's notes
+    /// (`<menu>.note.0`, `.note.1`…), so two notes, or two menus' notes, never share one (M1.7 re-review N1).
+    pub fn note(self, text: impl Into<SharedString>) -> Self {
+        let place = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Note(..)))
+            .count();
+        let id = format!("{}.note.{place}", self.id);
+        self.note_with_id(id, text)
+    }
+
+    /// A note with an id of its own choosing, for a test or a screen that looks for it.
+    pub fn note_with_id(
+        mut self,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        self.entries.push(Entry::Note(id.into(), text.into()));
         self
     }
 }
@@ -161,7 +179,7 @@ impl RenderOnce for Menu {
             .iter()
             .map(|entry| match entry {
                 Entry::Item(item) => Some(focus_handle(&item.id, window, cx)),
-                Entry::Rule | Entry::Note(_) => None,
+                Entry::Rule | Entry::Note(..) => None,
             })
             .collect();
         let popover = Popover::new(self.id);
@@ -226,7 +244,9 @@ fn entry_row(
             .h(px(1.))
             .bg(hsla(colors.line.base))
             .into_any_element(),
-        (Entry::Note(text), _) => div()
+        (Entry::Note(id, text), _) => div()
+            .semantic(id, Role::Paragraph)
+            .aria_label(text.clone())
             .px(r(theme.space.s10))
             .pt(r(theme.space.s6))
             .pb(r(theme.space.s8))
@@ -431,6 +451,30 @@ mod tests {
             crate::ui::testing::node("test.avatar").unwrap(),
         );
         assert!(picture.bounds.x < row.bounds.x + 40., "at the row's start");
+    }
+
+    /// M1.7 re-review N1: a menu with two notes (the browser's logins menu) gives each an id of its own.
+    #[gpui::test]
+    fn each_note_has_an_id_of_its_own(cx: &mut gpui::TestAppContext) {
+        let cx = test_window(cx, |_, _| {
+            Menu::new("test.menu", |_, _, _| {
+                div().id("test.trigger").size(px(40.)).into_any_element()
+            })
+            .note("First")
+            .item(MenuItem::new("test.one", "One", |_, _| {}))
+            .note("Second")
+            .into_any_element()
+        });
+        cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+        crate::ui::testing::draw(cx);
+        assert_eq!(crate::ui::testing::text("test.menu.note.0"), "First");
+        assert_eq!(crate::ui::testing::text("test.menu.note.1"), "Second");
+        let ids: Vec<_> = crate::test_driver::nodes()
+            .into_iter()
+            .map(|node| node.id)
+            .collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "no two nodes share an id: {ids:?}");
     }
 
     #[gpui::test]

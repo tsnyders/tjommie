@@ -8,7 +8,9 @@
 //! account = the target), through `credman::keychain`: [`MacOsKeychain`]. The namespace there comes from the POSIX path
 //! of the data root. A Keychain call can wait on a macOS dialog (an ad-hoc signed build asks once per new build until the
 //! owner clicks Always Allow), so every store call blocks: run it off the UI thread, and let the UI ask
-//! [`credential_wait`] how long the store has been busy, to say "Waiting for Keychain permission…".
+//! [`credential_wait`] how long the store has been busy, to say "Waiting for Keychain permission…". On a Tokio
+//! worker, [`DeviceKeys`] hands the worker's other tasks on before the call ([`off_the_workers`]), so a waiting dialog
+//! never holds up async work.
 
 use std::fmt;
 use std::io;
@@ -113,6 +115,23 @@ fn tracked_on<T>(main_thread: bool, call: impl FnOnce() -> io::Result<T>) -> io:
     }
     let _busy = Busy::start();
     call()
+}
+
+/// Runs one call to the key store so that its wait holds up no async work. On a worker of a multi-threaded Tokio runtime
+/// (the live runtime has two) the worker first hands its other tasks to another thread (`block_in_place`), as a
+/// `spawn_blocking` would, but without moving the call: it runs here, in the same order, with the same result (M1
+/// follow-up F1: a Keychain dialog left open no longer ties up one of the runtime's workers). Anywhere else (a
+/// blocking-pool thread, a thread outside Tokio, a single-threaded runtime, where `block_in_place` isn't allowed) it
+/// simply runs.
+fn off_the_workers<T>(call: impl FnOnce() -> T) -> T {
+    let multi_thread = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    });
+    if multi_thread {
+        tokio::task::block_in_place(call)
+    } else {
+        call()
+    }
 }
 
 /// macOS's main thread, where a Keychain call may wait on a dialog.
@@ -372,8 +391,7 @@ impl<S: CredentialStore> DeviceKeys<S> {
             return Err(DeviceKeyError::Invalid);
         }
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(key));
-        self.store
-            .write(&target, &text)
+        off_the_workers(|| self.store.write(&target, &text))
             .map_err(|_| DeviceKeyError::Unavailable)
     }
 
@@ -381,9 +399,7 @@ impl<S: CredentialStore> DeviceKeys<S> {
     /// of 1 to 1920 bytes.
     pub fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, DeviceKeyError> {
         let target = self.target(name)?;
-        let Some(saved) = self
-            .store
-            .read(&target)
+        let Some(saved) = off_the_workers(|| self.store.read(&target))
             .map_err(|_| DeviceKeyError::Unavailable)?
             .map(Zeroizing::new)
         else {
@@ -407,9 +423,8 @@ impl<S: CredentialStore> DeviceKeys<S> {
     }
 
     pub fn delete(&self, name: &str) -> Result<(), DeviceKeyError> {
-        self.store
-            .delete(&self.target(name)?)
-            .map_err(|_| DeviceKeyError::Unavailable)
+        let target = self.target(name)?;
+        off_the_workers(|| self.store.delete(&target)).map_err(|_| DeviceKeyError::Unavailable)
     }
 }
 
