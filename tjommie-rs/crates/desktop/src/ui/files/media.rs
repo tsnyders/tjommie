@@ -8,8 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::keyboard::FocusDirection;
-use desktop_host::media::{MediaSource, MediaViewer, Spawn};
+use desktop_host::media::{MediaError, MediaSource, MediaViewer, Spawn};
 use futures::future::LocalBoxFuture;
 use gpui::{
     App, AppContext as _, Bounds, Context, EntityId, InteractiveElement as _, IntoElement,
@@ -17,17 +18,19 @@ use gpui::{
     Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::WindowExt as _;
-use windows::Win32::Foundation::RECT;
 
 use super::source::Opened;
 use crate::guard::{guarded, guarded_async};
 use crate::semantic::SemanticExt as _;
-use crate::ui::browser::local::{LocalBrowser, physical, window_hwnd};
+use crate::ui::browser::local::{LocalBrowser, parent_of, physical};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::shield::BrowserShield;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, theme};
 
 const FAILED: &str = "This media is corrupt or its codec is unsupported on this device. Download is still available.";
+/// Where there is no player yet (macOS, until the macOS plan's M3): said plainly, and the file can still be downloaded.
+const NO_PLAYER: &str =
+    "Audio and video play here in a later version of Tjommie for Mac. Download is still available.";
 /// The virtual-key code of Escape.
 const ESCAPE: u32 = 0x1B;
 
@@ -66,7 +69,7 @@ struct Shared {
     /// The view is gone: a player that opens late is closed at once.
     gone: Rc<Cell<bool>>,
     /// Where the player goes, as of the last frame.
-    at: Rc<Cell<Option<RECT>>>,
+    at: Rc<Cell<Option<PageBounds>>>,
     problem: Rc<RefCell<Option<SharedString>>>,
     news: async_channel::Sender<Keyboard>,
     inbox: async_channel::Receiver<Keyboard>,
@@ -127,7 +130,12 @@ impl MediaView {
 }
 
 fn fail(shared: &Shared, view: EntityId, cx: &mut App) {
-    *shared.problem.borrow_mut() = Some(FAILED.into());
+    say(shared, view, FAILED, cx);
+}
+
+/// The preview shows `problem` in the player's place.
+fn say(shared: &Shared, view: EntityId, problem: &'static str, cx: &mut App) {
+    *shared.problem.borrow_mut() = Some(problem.into());
     cx.notify(view);
 }
 
@@ -170,11 +178,11 @@ fn place(
 }
 
 /// Opens the player in the bots' browser process (its own profile, `media`), then hands its keyboard news on.
-fn open(shared: Shared, view: EntityId, rect: RECT, window: &mut Window, cx: &mut App) {
+fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, cx: &mut App) {
     let root = cx
         .try_global::<crate::live::DataRoot>()
         .map(|root| root.0.join("data").join("webview2"));
-    let (Some(parent), Some(root)) = (window_hwnd(window), root) else {
+    let (Some(parent), Some(root)) = (parent_of(window), root) else {
         log::warn!("The media player has no window or data folder");
         fail(&shared, view, cx);
         return;
@@ -192,6 +200,10 @@ fn open(shared: Shared, view: EntityId, rect: RECT, window: &mut Window, cx: &mu
             let made = MediaViewer::open(parent, rect, source, shared.video, &root, spawn).await;
             let viewer = match made {
                 Ok(viewer) => viewer,
+                Err(MediaError::Unsupported) => {
+                    cx.update(|cx| say(&shared, view, NO_PLAYER, cx));
+                    return;
+                }
                 Err(error) => {
                     log::warn!("The media player didn't open: {error}");
                     cx.update(|cx| fail(&shared, view, cx));

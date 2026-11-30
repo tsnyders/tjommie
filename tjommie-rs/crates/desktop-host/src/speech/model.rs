@@ -95,6 +95,7 @@ fn is_owned_partial(name: &str, sha256: &str) -> bool {
         })
 }
 
+#[cfg(windows)]
 fn free_bytes(directory: &Path) -> Option<u64> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::core::PCWSTR;
@@ -108,6 +109,25 @@ fn free_bytes(directory: &Path) -> Option<u64> {
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }
         .ok()
         .map(|()| free)
+}
+
+/// The bytes this user may still write on `directory`'s volume (`f_bavail`, as `GetDiskFreeSpaceExW` gives its caller).
+#[cfg(unix)]
+fn free_bytes(directory: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: a NUL-terminated path and one statvfs the call fills, both alive for it; it is read only on success.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    // Both are unsigned, 32 or 64 bits by platform: widened, never truncated.
+    #[allow(clippy::useless_conversion)]
+    let (blocks, size) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
+    blocks.checked_mul(size)
 }
 
 impl SpeechModel {
@@ -758,5 +778,13 @@ mod tests {
         assert_eq!(pinned.bytes, 147_964_211);
         assert!(is_model_host(&Url::parse(&pinned.url).unwrap()));
         assert!(pinned.url.ends_with("/ggml-base.en.bin"));
+    }
+
+    // The download refuses to start without room for the model; that check reads the volume's free space.
+    #[test]
+    fn the_free_space_of_a_real_folder_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_bytes(dir.path()).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(&dir.path().join("missing").join("deeper")), None);
     }
 }

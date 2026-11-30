@@ -66,6 +66,8 @@ actions!(
         Prev,
         /// The item after.
         Next,
+        /// Quits the app gracefully, as the tray's Quit does: Cmd-Q on macOS (plan M1.6).
+        QuitApp,
     ]
 );
 
@@ -138,14 +140,28 @@ pub fn field_tab(cx: &gpui::App) -> Vec<KeyBinding> {
 /// The bindings that work wherever the focus is in the app's window (`Dismiss` stands aside inside an open overlay, and
 /// both panel keys in a Logins window).
 pub fn app_wide() -> Vec<KeyBinding> {
-    vec![
+    let mut bindings = vec![
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-b", TogglePanel, Some("!Logins")),
         KeyBinding::new("escape", Dismiss, Some(OUTSIDE_OVERLAYS)),
-    ]
+    ];
+    // macOS (plan M1.6): the same keys with Cmd, as a Mac app has them, and Cmd-Q. Copy, paste, cut and select all are
+    // gpui-kit's text fields' own Cmd bindings there. A page gives none of these back (`forwarded`): the Mac has no local
+    // bot pages until M3. The rest of the Mac's menu keys come with its menus (M2.M3).
+    if cfg!(target_os = "macos") {
+        bindings.extend([
+            KeyBinding::new("cmd-=", ZoomIn, None),
+            KeyBinding::new("cmd-+", ZoomIn, None),
+            KeyBinding::new("cmd--", ZoomOut, None),
+            KeyBinding::new("cmd-0", ZoomReset, None),
+            KeyBinding::new("cmd-b", TogglePanel, Some("!Logins")),
+            KeyBinding::new("cmd-q", QuitApp, None),
+        ]);
+    }
+    bindings
 }
 
 /// The app-wide bindings the page gives back: those with Ctrl or Alt, and Escape.
@@ -189,6 +205,28 @@ mod tests {
 
     fn typed(chord: &'static str) -> Keystroke {
         Keystroke::parse(chord).unwrap()
+    }
+
+    /// macOS (plan M1.6): Cmd-Q quits, and the zoom and panel keys have their Cmd forms; Windows' keys are unchanged, and no
+    /// Cmd chord is forwarded from a page.
+    #[test]
+    fn cmd_keys_are_bound_on_a_mac_only() {
+        let has = |key: &str| {
+            app_wide().iter().any(|binding| {
+                binding.keystrokes().iter().any(|keystroke| {
+                    let keystroke = keystroke.inner();
+                    keystroke.key == key && keystroke.modifiers.platform
+                })
+            })
+        };
+        for key in ["q", "=", "-", "0", "b"] {
+            assert_eq!(has(key), cfg!(target_os = "macos"), "cmd-{key}");
+        }
+        assert!(
+            page_forwarded()
+                .iter()
+                .all(|keystroke| !keystroke.modifiers.platform)
+        );
     }
 
     #[test]

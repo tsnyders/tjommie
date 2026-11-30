@@ -1,6 +1,8 @@
 //! `navigate` reports on its own navigation. A bot's browser opens with its start page still loading; a navigation made at once
 //! cancels that one, and the cancelled one's completion reaches WebView2's event first.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

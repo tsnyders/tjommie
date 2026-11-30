@@ -170,6 +170,7 @@ pub fn is_control(uri: &Uri) -> bool {
 }
 
 /// The request body, or 413 past `limit` bytes and 400 if it can't be read.
+#[allow(clippy::result_large_err)] // The error is the reply itself, made at most once per request.
 pub async fn body(body: Body, limit: usize) -> Result<Vec<u8>, Response> {
     let mut stream = body.into_data_stream();
     let mut bytes = Vec::new();

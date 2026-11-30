@@ -5,14 +5,13 @@
 use std::future::Future;
 
 use protocol::browser::{
-    BrowserControl, BrowserFrameResult, BrowserInput, BrowserState, BrowserTab, HistoryAction,
-    KeyAction, MouseAction, TabAction,
+    BrowserControl, BrowserInput, BrowserState, BrowserTab, HistoryAction, KeyAction, MouseAction,
+    TabAction,
 };
 use protocol::native_browser::{
     NativeBrowserCommand, NativeBrowserHostCommand, NativeBrowserRemoteAction,
     NativeBrowserRemoteCommand, NativeBrowserUiCommand,
 };
-use serde::Serialize;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, ICoreWebView2Deferral,
     ICoreWebView2NewWindowRequestedEventArgs,
@@ -28,13 +27,9 @@ use crate::browser::cdp::{
 };
 use crate::browser::keyboard::FocusDirection;
 use crate::browser::keys;
-use crate::browser::tools::ToolReply;
 use crate::browser::tools::protocol::{
     PageSetInterceptFileChooserDialog, SetInterceptFileChooserParams,
 };
-
-/// The person at this PC, as a controller. Remote controllers are named by their connection.
-pub const LOCAL: &str = "local";
 
 /// The longest address and title of a tab in a state: a page chooses both (history.pushState, document.title), and
 /// the state goes to the daemon and every watching device on each change.
@@ -50,56 +45,10 @@ const TAB_LIMIT: usize = 30;
 /// How long a disconnected remote controller is remembered, so its late commands are refused.
 const CONTROLLER_MEMORY: Duration = Duration::from_secs(60);
 
-/// A re-check made at each step of a long command: it fails once the caller's authority is gone.
-pub type Check<'a> = &'a dyn Fn() -> Result<(), EngineError>;
-
-/// Who a page action is for: the person's own click, or the bot's tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Actor {
-    Human,
-    Bot,
-}
-
-/// What a command answers: a browser state, or nothing (`{}`).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Reply {
-    State(Box<BrowserState>),
-    /// A browser tool's answer: text and images, with an error flag.
-    Tool(Box<ToolReply>),
-    /// A picture of the page, with the state it was taken in.
-    Frame(Box<BrowserFrameResult>),
-    Empty(Empty),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Empty {}
-
-impl Reply {
-    pub fn empty() -> Self {
-        Self::Empty(Empty {})
-    }
-
-    pub fn state(state: BrowserState) -> Self {
-        Self::State(Box::new(state))
-    }
-
-    pub fn tool(reply: ToolReply) -> Self {
-        Self::Tool(Box::new(reply))
-    }
-}
-
 /// A remote controller seen by this engine.
 pub(super) struct ControllerLife {
     closed: bool,
     expires: Option<Instant>,
-}
-
-/// What the daemon says about the bots, which decides whether a bot's browser may exist.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BotEvent {
-    Deleted { id: String },
-    Updated { id: String, browser: bool },
 }
 
 pub(super) fn run_check(check: Option<Check<'_>>) -> Result<(), EngineError> {

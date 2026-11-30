@@ -632,6 +632,7 @@ async fn rejects_foreign_app_id() {
 // Review finding 5. Checking the file and then starting it leaves a window in which the file could be swapped. The check is
 // made through a handle that denies writing, deleting and renaming, held until the installer has been started.
 #[tokio::test]
+#[cfg(windows)]
 async fn the_installer_cant_be_swapped_between_the_check_and_the_launch() {
     let f = fixture(serving_a_new_version(), Options::default());
     f.updater.check().await;
@@ -649,6 +650,7 @@ async fn the_installer_cant_be_swapped_between_the_check_and_the_launch() {
 
 // The real launcher starts a file that is held open that way (a process can be created from it), with no console.
 #[tokio::test]
+#[cfg(windows)]
 async fn the_real_launcher_starts_an_installer_held_open_for_reading() {
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:Windows".into());
     let folder = tempfile::tempdir().unwrap();
@@ -768,8 +770,31 @@ async fn overlapping_checks_are_one_check() {
     assert_eq!(f.updater.state(), ready("0.7.0"));
 }
 
+#[cfg(not(windows))]
+#[test]
+fn a_mac_has_no_update_feed_until_m3() {
+    let production = Identity {
+        update_feed: Some("https://github.com/example/app/releases/latest/download/latest.yml"),
+        ..crate::identity::PRODUCTION
+    };
+    assert_eq!(
+        resolve_feed(&production, &UpdateEnv::default()).unwrap(),
+        None
+    );
+    let test = Identity {
+        kind: Kind::UpdateTest,
+        ..crate::identity::DEV
+    };
+    let local = UpdateEnv {
+        update_feed: Some("http://127.0.0.1:9/feed/"),
+        ..UpdateEnv::default()
+    };
+    assert_eq!(resolve_feed(&test, &local).unwrap(), None);
+}
+
 // "disables checks by environment and ignores restart before an update is ready"
 #[test]
+#[cfg(windows)]
 fn the_environment_and_the_identity_decide_whether_there_is_a_feed() {
     fn identity(kind: Kind, update_feed: Option<&'static str>) -> Identity {
         Identity {

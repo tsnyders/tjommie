@@ -73,3 +73,105 @@ fn motion_switches_only_with_the_test_driver() {
         );
     }
 }
+
+/// The Mac client's crates (macOS plan M1.1) keep Windows-only crates behind `cfg(windows)`, so a Mac build never pulls
+/// them in. M3 adds the daemon's manifest when the daemon builds on a Mac.
+const CLIENT_MANIFESTS: [(&str, &str); 6] = [
+    ("protocol", include_str!("../../protocol/Cargo.toml")),
+    ("transport", include_str!("../../transport/Cargo.toml")),
+    ("client", include_str!("../../client/Cargo.toml")),
+    ("credman", include_str!("../../credman/Cargo.toml")),
+    (
+        "desktop-host",
+        include_str!("../../desktop-host/Cargo.toml"),
+    ),
+    ("desktop", include_str!("../Cargo.toml")),
+];
+const WINDOWS_ONLY: [&str; 2] = ["windows", "webview2-com"];
+const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// `cfg(windows)` however it is spaced (TOML's quotes are gone once it is parsed).
+fn is_windows_cfg(target: &str) -> bool {
+    target
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .eq("cfg(windows)".chars())
+}
+
+/// Every Windows-only crate a Cargo.toml declares outside `cfg(windows)`, by key or by `package`, in any of TOML's
+/// spellings (inline and dotted tables, quoted keys, `[dependencies.windows]`): its dotted path, e.g.
+/// `target.cfg(unix).dependencies.windows`.
+fn unguarded(manifest: &str) -> Result<Vec<String>, toml::de::Error> {
+    let manifest: toml::Table = toml::from_str(manifest)?;
+    let mut found = Vec::new();
+    let mut scan = |place: &str, tables: &toml::Table| {
+        for kind in DEPENDENCY_TABLES {
+            let Some(dependencies) = tables.get(kind).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for (key, spec) in dependencies {
+                let package = spec.get("package").and_then(toml::Value::as_str);
+                if WINDOWS_ONLY.contains(&key.as_str())
+                    || package.is_some_and(|name| WINDOWS_ONLY.contains(&name))
+                {
+                    found.push(format!("{place}{kind}.{key}"));
+                }
+            }
+        }
+    };
+    scan("", &manifest);
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    for (cfg, tables) in targets.into_iter().flatten() {
+        if let Some(tables) = tables.as_table().filter(|_| !is_windows_cfg(cfg)) {
+            scan(&format!("target.{cfg}."), tables);
+        }
+    }
+    Ok(found)
+}
+
+#[test]
+fn windows_only_crates_stay_behind_cfg_windows() {
+    for (name, manifest) in CLIENT_MANIFESTS {
+        assert_eq!(
+            unguarded(manifest).unwrap(),
+            Vec::<String>::new(),
+            "{name}/Cargo.toml: move these under [target.'cfg(windows)'.dependencies] or .dev-dependencies"
+        );
+    }
+}
+
+/// The check has teeth: each spelling of an unguarded declaration is caught once, and guarded ones are not.
+#[test]
+fn the_windows_only_check_catches_each_form() {
+    let unguarded_forms = [
+        "[dependencies]\nwindows = \"0.62.2\"",
+        "[dev-dependencies]\nwebview2-com.workspace = true",
+        "[build-dependencies]\nwindows = { version = \"0.62.2\" }",
+        "[dependencies.windows]\nversion = \"0.62.2\"",
+        "[ dependencies.windows ] # for now\nversion = \"0.62.2\"",
+        "[dependencies.\"windows\"]\nversion = \"0.62.2\"",
+        "[dependencies]\n\"windows\" = \"0.62.2\"",
+        "[dependencies]\nwindows\t= \"0.62.2\"",
+        "[dependencies]\nwin = { package = \"windows\", version = \"0.62.2\" }",
+        "[dependencies.win]\npackage = \"windows\"\nversion = \"0.62.2\"",
+        "dependencies = { windows = \"0.62.2\" }",
+        "dependencies.windows = \"0.62.2\"",
+        "[target.'cfg(unix)']\ndependencies = { windows = \"0.62.2\" }",
+        "[target.'cfg(unix)']\ndependencies.windows.workspace = true",
+        "[target.'cfg(target_os = \"macos\")'.dev-dependencies]\nwebview2-com = \"0.39.1\"",
+    ];
+    for form in unguarded_forms {
+        assert_eq!(unguarded(form).unwrap().len(), 1, "{form}");
+    }
+    let guarded_forms = [
+        "[target.'cfg(windows)'.dependencies]\nwindows = \"0.62.2\"",
+        "[target.\"cfg(windows)\".dependencies]\nwindows = \"0.62.2\"",
+        "[target.'cfg( windows )'.dev-dependencies.webview2-com]\nworkspace = true",
+        "[target.'cfg(windows)']\ndependencies = { win = { package = \"windows\", version = \"0.62.2\" } }",
+        "[features]\nwindows = []",
+        "[dependencies]\nwindows-sys = \"0.61.2\"\nlog = \"0.4.35\"",
+    ];
+    for form in guarded_forms {
+        assert_eq!(unguarded(form).unwrap(), Vec::<String>::new(), "{form}");
+    }
+}

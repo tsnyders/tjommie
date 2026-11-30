@@ -168,6 +168,7 @@ describe("the recorded values", () => {
     schema: number;
     nsis: { version: string; include: string[]; files: Record<string, string>; recordedFrom: { sha256: string; bytes: number; source: string } };
     pdfium: { version: string | null; source: string | null; archiveSha256: string | null; sha256: string | null; note: string };
+    "pdfium-mac-arm64": { version: string; source: string; archiveSha256: string; sha256: string; note: string };
   };
 
   it("hold a hash for every file the build can use, each a SHA-256, each under a folder the check reads", () => {
@@ -201,8 +202,27 @@ describe("the recorded values", () => {
   // The app refuses a DLL that is not PDFIUM_SHA256 (crates/desktop-host/src/pdf.rs), so the pin here and the pin in the app have to be one
   // value. pdf.rs arrives with the Chat lane; until then there is nothing to compare, and this says so rather than passing silently.
   const pdfRs = join(repo, "tjommie-rs", "crates", "desktop-host", "src", "pdf.rs");
-  const appPin = existsSync(pdfRs) ? /pub const PDFIUM_SHA256: &str = "([0-9a-f]{64})";/.exec(readFileSync(pdfRs, "utf8"))?.[1] : undefined;
+  const appPin = existsSync(pdfRs) ? /#\[cfg\(not\(target_os = "macos"\)\)\]\s*pub const PDFIUM_SHA256: &str = "([0-9a-f]{64})";/.exec(readFileSync(pdfRs, "utf8"))?.[1] : undefined;
   it.skipIf(appPin === undefined)("are the same pdfium the app checks for", () => {
     expect(manifest.pdfium.sha256).toBe(appPin);
+  });
+
+  // The Mac's pdfium (macOS plan M1.5): the same release, its Apple silicon archive, and the dylib inside it. The app's macOS pin and
+  // tools/fetch-pdfium.sh's pins are the same values, so a change to one without the others fails here.
+  it("pin pdfium for the Mac: the same release, its arm64 archive, and the dylib inside it, as the app and fetch-pdfium.sh pin them", () => {
+    const mac = manifest["pdfium-mac-arm64"];
+    expect(mac.version).toBe(manifest.pdfium.version);
+    expect(mac.source).toMatch(/^https:\/\/github\.com\/bblanchon\/pdfium-binaries\/releases\/download\/chromium%2F8125\/pdfium-mac-arm64\.tgz$/);
+    expect(mac.archiveSha256).toBe("4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d");
+    expect(mac.sha256).toBe("a45c44645523968525c710462691dd974f4efb1013ce1c249919a0939cfb373a");
+    expect(mac.note).toContain("fetch-pdfium.sh");
+    const macPin = /#\[cfg\(target_os = "macos"\)\]\s*pub const PDFIUM_SHA256: &str = "([0-9a-f]{64})";/.exec(readFileSync(pdfRs, "utf8"))?.[1];
+    expect(macPin).toBe(mac.sha256);
+    const script = readFileSync(join(repo, "tjommie-rs", "tools", "fetch-pdfium.sh"), "utf8");
+    const pinned = (name: string): string | undefined => new RegExp(`^${name}='([^']*)'$`, "m").exec(script)?.[1];
+    expect(pinned("RELEASE")).toBe(mac.version);
+    expect(pinned("ARCHIVE_SHA256")).toBe(mac.archiveSha256);
+    expect(pinned("DYLIB_SHA256")).toBe(mac.sha256);
+    expect(pinned("URL")).toBe(mac.source);
   });
 });

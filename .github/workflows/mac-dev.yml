@@ -1,0 +1,109 @@
+name: Mac dev
+
+# The macOS port's feedback loop (plan docs/superpowers/plans/2026-11-29-macos-port.md, M1 ruling R2). Builds are on
+# GitHub's macOS runners only: nothing here packages or publishes. M1.8 moves this job into ci.yml as a mandatory check.
+on:
+  push:
+    branches: ['mac/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Mac app's floor (LSMinimumSystemVersion 15.0): rustc's link step and every cc build read it.
+  MACOSX_DEPLOYMENT_TARGET: '15.0'
+
+jobs:
+  client-crates:
+    name: M1 client crates
+    runs-on: macos-latest
+    # A cold run takes about 8 minutes.
+    timeout-minutes: 60
+    # Red until M1 gates the Windows-only code (credman, desktop-host, desktop and the daemon dev-dependency of client
+    # and desktop-host). M1.8 drops this when the job moves into ci.yml.
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    env:
+      CRATES: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        run: rustup toolchain install
+      # Each step runs even when one before it failed, so one push shows every red step.
+      - run: cargo fmt --check $CRATES
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo clippy --locked --keep-going $CRATES --all-targets -- -D warnings
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo build --locked --keep-going $CRATES
+      # The Keychain tests (credman::keychain) get an unlocked keychain of their own, first in the search list and the
+      # default, so they never touch the runner's login keychain and nothing can ask for a password (M1.0 spike S3).
+      - name: An ephemeral keychain for the Keychain tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
+          pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"
+          # No -t and no -l: it never locks by itself.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          others=()
+          while IFS= read -r line; do
+            others+=("$(sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' <<<"$line")")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$kc" "${others[@]}"
+          security default-keychain -d user -s "$kc"
+      # The pinned libpdfium.dylib for the PDF tests (desktop-host's pdf::), checked by tools/fetch-pdfium.sh as the app
+      # checks it (macOS plan M1.5). Under TJOMMIE_CI_HOSTED the tests fail without it rather than skip.
+      - name: Fetch the pinned libpdfium.dylib
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          lib=$(./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib")
+          echo "TJOMMIE_PDFIUM_DLL=$lib" >> "$GITHUB_ENV"
+      # One crate at a time, so each crate that compiles runs its tests while another still doesn't.
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          failed=0
+          for crate in ${CRATES//-p /}; do
+            echo "::group::cargo test -p $crate"
+            cargo test --locked --no-fail-fast -p "$crate" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+        env:
+          # As on Windows CI. The pdf tests then need TJOMMIE_PDFIUM_DLL, which the fetch step above sets. The Keychain
+          # tests don't skip on it: they have the keychain above, and fail rather than hang when a call waits on a dialog.
+          TJOMMIE_CI_HOSTED: '1'
+      - name: Restore the login keychain
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
+
+  # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8):
+  # installer/macos/smoke-bundle.sh bundles a stand-in binary with the real tools and checks the result. rust-dev.yml's
+  # dev-macos bundles the real app the same way.
+  bundle-smoke:
+    name: The Mac app bundler
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same script ci.yml's rust-macos-client runs on every pull request.
+      - name: Bundle a stand-in app and check it
+        run: installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"

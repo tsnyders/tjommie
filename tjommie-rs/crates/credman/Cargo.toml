@@ -9,12 +9,23 @@ publish.workspace = true
 [dependencies]
 # The lock's warnings reach the desktop's log file through `log`; the daemon has no logger, so they go to stderr too.
 log = "0.4.35"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_System_Threading",
 ] }
+
+# The Unix lock (macOS plan M1.2): flock on a per-user file.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The Mac's Keychain (M1.2): the generic-password store behind credman::keychain, whose reads are wiped on drop.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7.0"
+zeroize = "1.8"
 
 [lints]
 workspace = true

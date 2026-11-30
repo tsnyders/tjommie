@@ -36,6 +36,8 @@ serde_json = "1.0.154"
 sha2 = "0.10.9"
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
 url = "2.5.8"
+
+[target.'cfg(windows)'.dependencies]
 # Always on, though only the test driver uses it: a feature that changed these would rebuild GPUI.
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
@@ -47,11 +49,22 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The test driver's socket on Unix: who serves it (`LOCAL_PEERPID`) and who connects (`getpeereid`). macOS plan M1.6.
+# The Mac's host name: the device name pairing offers (macOS plan M1.7).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # View tests: GPUI's TestAppContext.
 gpui = { workspace = true, features = ["test-support"] }
 # The keyboard e2e lists the credentials of its own temp root's namespaces (never all of them), under the shared lock.
 credman = { path = "../credman" }
+# The PDF viewer's lookup tests lay out an app in a temporary folder.
+tempfile = "3.27.0"
+# tests/pins.rs reads the client crates' Cargo.toml files.
+toml = "1.2.1"
+
+[target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62.2", features = ["Win32_Security_Credentials"] }
 
 [[bin]]

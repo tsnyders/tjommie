@@ -3,6 +3,8 @@
 //! the page gets the refusal, and the person is told. If one were shown it would block its page, so each test also
 //! has a bound: a prompt left open fails it.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

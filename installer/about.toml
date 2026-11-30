@@ -1,5 +1,7 @@
 # cargo-about's settings for the Rust crates in the installer's third-party notices (scripts/make-third-party-notices.ts adds the rest).
 # The release workflow runs: cargo-about generate --manifest-path tjommie-rs/Cargo.toml --workspace --locked --fail --config installer/about.toml
+# Its macos job runs it on crates/desktop/Cargo.toml with --target aarch64-apple-darwin, which overrides `targets` below: the Mac app's
+# crates, held to the same accepted list.
 #
 # `accepted` is the whole list of licences a shipped crate may be under. A crate whose licence is not on it fails the build: someone has to
 # read the new licence and add it here on purpose, in a reviewed commit. Never add a licence only to make a build pass.

@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use gpui::{InteractiveElement as _, Modifiers, VisualTestContext};
+use gpui::{Modifiers, VisualTestContext};
 use protocol::browser::{
     BrowserControl, BrowserDialog, BrowserFrame, BrowserState, BrowserTab, FrameMime, HistoryAction,
 };

@@ -242,6 +242,8 @@ mod tests {
         assert!(remove_profile(&missing, &hash('a')).unwrap());
     }
 
+    // Windows only: its paths are case-insensitive, and a Mac's or Linux's volume may not be.
+    #[cfg(windows)]
     #[test]
     fn accepts_a_differently_cased_windows_root_and_canonical_child() {
         let root = tempfile::tempdir().unwrap();
@@ -285,6 +287,7 @@ mod tests {
 
     #[test]
     fn refuses_root_profile_and_nested_junctions_without_touching_their_destination() {
+        use crate::browser::test_links::{link_folder as junction, unlink_folder};
         let root = tempfile::tempdir().unwrap();
         let name = hash('b');
         let owned = root.path().join("owned");
@@ -292,16 +295,6 @@ mod tests {
         fs::create_dir(&owned).unwrap();
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep"), "outside").unwrap();
-        // A junction needs no privilege on Windows, unlike a symlink: `mklink /J`.
-        let junction = |link: &Path, target: &Path| {
-            let made = crate::spawn::command("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "mklink failed");
-        };
         let alias = root.path().join("alias");
         junction(&alias, &outside);
         assert!(matches!(
@@ -313,7 +306,7 @@ mod tests {
             remove_profile(&owned, &name),
             Err(ProfileError::NotPhysical(_))
         ));
-        fs::remove_dir(owned.join(folder_name(&name))).unwrap();
+        unlink_folder(&owned.join(folder_name(&name)));
         fs::create_dir(owned.join(folder_name(&name))).unwrap();
         junction(&owned.join(folder_name(&name)).join("nested"), &outside);
         assert!(matches!(
@@ -321,8 +314,8 @@ mod tests {
             Err(ProfileError::NotPhysical(_))
         ));
         assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "outside");
-        fs::remove_dir(owned.join(folder_name(&name)).join("nested")).unwrap();
-        fs::remove_dir(&alias).unwrap();
+        unlink_folder(&owned.join(folder_name(&name)).join("nested"));
+        unlink_folder(&alias);
     }
 
     #[test]

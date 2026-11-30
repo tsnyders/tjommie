@@ -1,7 +1,10 @@
 //! About in Settings (Phase 3 plan T5.5; `settings/diagnostics-section.tsx`'s `AboutSection`): this device's version
 //! as against the host's and its daemon's, the release, source and license links, and the third-party notices in a
-//! dialog. The notices are `third-party-notices.txt` beside the app's exe, as the release bundles them; without the
-//! file the dialog says they are unavailable, as the TypeScript does when its notices can't be read.
+//! dialog. The notices are `third-party-notices.txt` where the release puts them: beside the app's exe on Windows, in
+//! the bundle's `Contents/Resources` on a Mac. Without the file the dialog says they are unavailable, as the
+//! TypeScript does when its notices can't be read.
+
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Role,
@@ -112,11 +115,21 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
 /// The notices as read: `None` while reading, then their text or `Err` when unavailable.
 type Notices = Option<Result<String, ()>>;
 
-/// Reads the notices beside the exe, off the UI thread.
+/// Where the release puts the notices for the app at `exe`: beside it on Windows (installer/assemble-payload.ps1); on
+/// a Mac in the bundle's `Contents/Resources` (installer/macos/bundle-app.sh), as `Contents/MacOS` may hold only code.
+fn notices_path(exe: &Path, mac: bool) -> Option<PathBuf> {
+    const NAME: &str = "third-party-notices.txt";
+    if mac {
+        Some(exe.parent()?.parent()?.join("Resources").join(NAME))
+    } else {
+        Some(exe.with_file_name(NAME))
+    }
+}
+
+/// Reads the notices, off the UI thread.
 fn read_notices() -> Result<String, ()> {
-    let path = std::env::current_exe()
-        .map_err(|_| ())?
-        .with_file_name("third-party-notices.txt");
+    let exe = std::env::current_exe().map_err(|_| ())?;
+    let path = notices_path(&exe, cfg!(target_os = "macos")).ok_or(())?;
     let size = std::fs::metadata(&path).map_err(|_| ())?.len();
     if size > NOTICES_LIMIT {
         return Err(());
@@ -230,6 +243,27 @@ mod tests {
         assert_eq!(
             text("settings.about.notices.problem"),
             "Notices are unavailable in this app build."
+        );
+    }
+
+    /// The notices are read where the release puts them: beside the exe on Windows, and in `Contents/Resources` of the
+    /// Mac bundle, which is where bundle-app.sh copies them (scripts/workflows.test.ts pins that side).
+    #[test]
+    fn the_notices_are_read_where_the_release_puts_them() {
+        use std::path::Path;
+        assert_eq!(
+            super::notices_path(
+                Path::new("/Applications/Tjommie.app/Contents/MacOS/Tjommie"),
+                true
+            ),
+            Some(
+                Path::new("/Applications/Tjommie.app/Contents/Resources/third-party-notices.txt")
+                    .to_path_buf()
+            )
+        );
+        assert_eq!(
+            super::notices_path(Path::new("C:/Apps/Tjommie/Tjommie.exe"), false),
+            Some(Path::new("C:/Apps/Tjommie/third-party-notices.txt").to_path_buf())
         );
     }
 

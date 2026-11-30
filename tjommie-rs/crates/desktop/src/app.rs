@@ -69,9 +69,13 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
             if after_crash {
                 notices::raise(Notice::ClosedUnexpectedly);
             }
-            match gpui_kit::open_window(window_options(&identity, cx), cx, |window, cx| {
-                // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown.
-                LocalBrowser::start(window, identity, cx);
+            let options = window_options(&identity, shell::Chrome::default(), cx);
+            match gpui_kit::open_window(options, cx, |window, cx| {
+                // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown. A device
+                // that reaches only saved PCs (a Mac until M3) has no bots of its own: their PC's browsers stream to it.
+                if !crate::live::remote_only() {
+                    LocalBrowser::start(window, identity, cx);
+                }
                 // What the vault's gate trusts a local request by, and a close that stops the daemon's clients first.
                 if let Some(hosts) = cx.try_global::<crate::hosts::AppHosts>().cloned() {
                     crate::hosts::watch_window(&hosts, window, cx);
@@ -117,7 +121,8 @@ fn starts_in_the_tray() -> bool {
     desktop_host::shell::login_item::starts_hidden(&args)
 }
 
-fn window_options(identity: &Identity, cx: &App) -> WindowOptions {
+/// The main window's options, framed as `chrome` frames it (this build's platform's, in the app).
+fn window_options(identity: &Identity, chrome: shell::Chrome, cx: &App) -> WindowOptions {
     WindowOptions {
         // A start in the tray shows no window (and takes no keyboard); the tray's Show brings it.
         show: !starts_in_the_tray(),
@@ -126,13 +131,18 @@ fn window_options(identity: &Identity, cx: &App) -> WindowOptions {
             size(px(1440.), px(900.)),
             cx,
         ))),
-        window_min_size: Some(size(px(360.), px(600.))),
-        // The caption buttons are the app's own (ui::shell), over the window's control areas.
+        window_min_size: Some(size(px(chrome.min_width()), px(600.))),
+        // No title bar is drawn. On Windows the caption buttons are the app's own (ui::shell), over the window's control
+        // areas; on a Mac macOS draws the traffic lights, in the sidebar where `Chrome` puts them (M2.M2). The title stays:
+        // it is hidden, but names the window in the Window menu, Mission Control and VoiceOver.
         titlebar: Some(TitlebarOptions {
             title: Some(identity.product.into()),
             appears_transparent: true,
-            traffic_light_position: None,
+            traffic_light_position: chrome.traffic_lights(),
         }),
+        // On a Mac the app says where the window moves from (`shell::drags_the_window`): AppKit's own drag of the band
+        // the lights sit in would delay, or take, the clicks of the panes' toolbar buttons there (M2.M2 review I1).
+        app_owns_titlebar_drag: chrome == shell::Chrome::Mac,
         // An e2e run never takes the owner's keyboard; the root holds the app's own focus either way.
         focus: identity.name != "e2e" && !starts_in_the_tray(),
         // Gate condition 5: no GPUI cap for an unfocused window. The motion clock (T2.3) throttles instead.
@@ -162,4 +172,35 @@ fn show_on_second_launch(instance: Instance, window: AnyWindowHandle, cx: &mut A
         .await
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::shell::{Chrome, TRAFFIC_LIGHTS};
+
+    /// M2.M2 review I1 and M4: a Mac window places the traffic lights and owns its title bar's drag; a Windows window
+    /// does neither (its caption bar is the app's own).
+    #[gpui::test]
+    fn a_window_is_framed_as_its_chrome_says(cx: &mut gpui::TestAppContext) {
+        for (chrome, lights, owns_drag, narrowest) in [
+            (Chrome::Mac, Some(TRAFFIC_LIGHTS), true, 386.),
+            (Chrome::Windows, None, false, 360.),
+        ] {
+            let options = cx.update(|cx| window_options(&desktop_host::identity::E2E, chrome, cx));
+            assert_eq!(
+                options
+                    .titlebar
+                    .and_then(|titlebar| titlebar.traffic_light_position),
+                lights,
+                "{chrome:?}"
+            );
+            assert_eq!(options.app_owns_titlebar_drag, owns_drag, "{chrome:?}");
+            assert_eq!(
+                options.window_min_size,
+                Some(size(px(narrowest), px(600.))),
+                "{chrome:?}: the content at its narrowest keeps Windows' 292"
+            );
+        }
+    }
 }

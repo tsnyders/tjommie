@@ -1,20 +1,27 @@
 //! Reads a string from an executable's version resource (`VS_VERSION_INFO`), which is where the installer carries its
 //! `AppId` (M8's NSIS `VIAddVersionKey`). The updater refuses an installer whose `AppId` isn't its own: a feed that
 //! points at some other app's installer, or at a dev build's, installs nothing.
+//!
+//! Windows-only: a Mac has no updater feed until the macOS plan's M3 (`resolve_feed`), so nothing asks it this there.
 
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::path::Path;
 
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// `name` from the string table of `path`'s version resource, in the first language the resource lists.
+#[cfg(windows)]
 pub fn read_string(path: &Path, name: &str) -> Result<String, String> {
     let file = wide(&path.to_string_lossy());
     let unreadable =
@@ -51,8 +58,10 @@ pub fn read_string(path: &Path, name: &str) -> Result<String, String> {
             let pairs = std::slice::from_raw_parts(languages.cast::<u16>(), (length / 2) as usize);
             blocks.extend(
                 pairs
-                    .chunks_exact(2)
-                    .filter_map(|pair| Some((*pair.first()?, *pair.get(1)?))),
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[language, page]| (language, page)),
             );
         }
         blocks.extend([
@@ -91,7 +100,17 @@ pub fn read_string(path: &Path, name: &str) -> Result<String, String> {
     }
 }
 
+/// macOS: no version resources to read (and no installer to check) until the macOS plan's M3.
+#[cfg(not(windows))]
+pub fn read_string(path: &Path, _name: &str) -> Result<String, String> {
+    Err(format!(
+        "{} has no version information (macOS updates are coming in Milestone M3).",
+        path.display()
+    ))
+}
+
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
 

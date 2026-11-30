@@ -1,13 +1,15 @@
 //! What the app opens outside itself (T6.6; the link rules of `app-protocol.ts`, `main.ts:567-585`). The native app has no
 //! pages of its own to navigate, so only the second half of `navigationFor` survives: a web link goes to the default
 //! browser, anything else is blocked. Folders and files open only when they pass the local-path rules.
+//!
+//! On macOS (plan M1.3) `/usr/bin/open` does what `ShellExecuteW "open"` does, and `/usr/bin/open -R` selects a file in
+//! Finder as Explorer's `/select` does.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use url::Url;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
 
 use crate::paths::local_file_path;
 use crate::spawn;
@@ -30,13 +32,14 @@ pub fn navigation_for(url: &str) -> Navigation {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 /// `ShellExecuteW "open"`: the default handler for `target`.
+#[cfg(windows)]
 fn shell_open(target: &str) -> Result<(), String> {
-    let target = wide(target);
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{PCWSTR, w};
+
+    let target: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: NUL-terminated strings that outlive the call.
     let result = unsafe {
         ShellExecuteW(
@@ -54,6 +57,34 @@ fn shell_open(target: &str) -> Result<(), String> {
     } else {
         Err("Windows could not open that.".into())
     }
+}
+
+/// macOS's `open`, by absolute path (never a PATH lookup). A web address or an absolute path, never an option: callers
+/// pass a parsed `http(s)` URL or a path `local_file_path` accepted, which starts with `/`.
+#[cfg(not(windows))]
+const OPEN: &str = "/usr/bin/open";
+
+/// `open <args>`: the default handler, or with `-R` Finder showing the file. It is reaped on a thread of its own, so the
+/// caller doesn't wait for it and no zombie is left behind.
+#[cfg(not(windows))]
+fn open_command(args: &[&str]) -> spawn::NoWindowCommand {
+    let mut command = spawn::command(OPEN);
+    command.args(args);
+    command
+}
+
+#[cfg(not(windows))]
+fn run_open(args: &[&str]) -> Result<(), String> {
+    let mut child = open_command(args)
+        .spawn()
+        .map_err(|_| "macOS could not open that.".to_string())?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn shell_open(target: &str) -> Result<(), String> {
+    run_open(&[target])
 }
 
 /// Opens a web link in the default browser. The address Windows gets is the parsed, normalized one, never the raw text.
@@ -88,6 +119,7 @@ pub fn open_folder(path: &str) -> Result<(), String> {
 
 /// `%SystemRoot%explorer.exe`, by absolute path (the daemon's convention for system tools, `cli::system32`): never a
 /// lookup through the PATH or the current folder.
+#[cfg(windows)]
 fn explorer_exe() -> PathBuf {
     std::env::var_os("SystemRoot")
         .map_or_else(|| PathBuf::from(r"C:Windows"), PathBuf::from)
@@ -96,6 +128,7 @@ fn explorer_exe() -> PathBuf {
 
 /// Explorer asked to select `path`. The path was checked to be an existing local file, which can't hold a quote, so
 /// quoting it by hand (Explorer wants `/select,"path"` as one argument) is safe.
+#[cfg(windows)]
 fn explorer_command(path: &str) -> spawn::NoWindowCommand {
     use std::os::windows::process::CommandExt as _;
     let mut command = spawn::command(explorer_exe());
@@ -108,10 +141,22 @@ pub fn show_in_folder(path: &str) -> Result<(), String> {
     if !local_file_path(path) || !Path::new(path).is_file() {
         return Err("That file can't be shown.".into());
     }
+    select_in_folder(path)
+}
+
+/// Explorer, showing the folder with `path` selected.
+#[cfg(windows)]
+fn select_in_folder(path: &str) -> Result<(), String> {
     explorer_command(path)
         .spawn()
         .map(drop)
         .map_err(|_| "Windows could not show that file.".to_string())
+}
+
+/// Finder, showing the folder with `path` selected.
+#[cfg(not(windows))]
+fn select_in_folder(path: &str) -> Result<(), String> {
+    run_open(&["-R", path])
 }
 
 /// `notes:open`: an agent's notes.md in the default editor, and no other file.
@@ -184,6 +229,7 @@ mod tests {
 
     // Review finding 6: a system tool is started by its absolute path, as the daemon starts taskkill, never found through the
     // PATH or the current folder, where a look-alike could sit.
+    #[cfg(windows)]
     #[test]
     fn explorer_is_started_by_its_full_system_path() {
         let explorer = explorer_exe();
@@ -194,13 +240,29 @@ mod tests {
         assert_eq!(command.get_program(), explorer.as_os_str());
     }
 
+    // macOS: the same rule for `open`, and Finder's select is `open -R <file>`.
+    #[cfg(not(windows))]
+    #[test]
+    fn open_is_started_by_its_full_system_path() {
+        assert!(Path::new(OPEN).is_absolute());
+        let command = open_command(&["-R", "/tmp/a b.txt"]);
+        assert_eq!(command.get_program(), OPEN);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-R", "/tmp/a b.txt"]);
+        #[cfg(target_os = "macos")]
+        assert!(Path::new(OPEN).is_file(), "macOS ships {OPEN}");
+    }
+
     #[test]
     fn folders_and_files_open_only_when_they_are_local_and_real() {
         assert!(open_folder(r"\\attacker\share").is_err());
         assert!(open_folder(r"C:\no\such\folder\anywhere").is_err());
+        assert!(open_folder("/no/such/folder/anywhere").is_err());
+        assert!(open_folder("//attacker/share").is_err());
         assert!(open_folder("relative").is_err());
         assert!(show_in_folder(r"\\attacker\share\a.txt").is_err());
         assert!(show_in_folder(r"C:\no\such\file.txt").is_err());
+        assert!(show_in_folder("/no/such/file.txt").is_err());
         let dir = tempfile::tempdir().unwrap();
         // A folder is not a file to show, and a file is not a folder to open.
         assert!(show_in_folder(&dir.path().to_string_lossy()).is_err());

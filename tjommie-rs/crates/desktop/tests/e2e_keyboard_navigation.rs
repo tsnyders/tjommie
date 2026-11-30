@@ -16,7 +16,8 @@
 //! the daemon built with the switch, beside the app:
 //! `cargo build -p daemon --bin tjommie-daemon --features provider-fixtures --locked`, then
 //! `TJOMMIE_IDENTITY=e2e cargo test -p desktop --features test-driver --test e2e_keyboard_navigation --locked`.
-#![cfg(feature = "test-driver")]
+// Windows only until the macOS plan's M3: it runs the daemon beside the app and cleans up Credential Manager.
+#![cfg(all(feature = "test-driver", windows))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

@@ -8,6 +8,8 @@
 //! deletes exactly the entries it wrote. Compare `cmdkey /list` before and after when you opt in: a killed run (no drop) can
 //! leave one entry behind in a namespace nothing can enumerate.
 
+// WebView2 and the real daemon (a Windows-only dev-dependency until the macOS plan's M3.1).
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

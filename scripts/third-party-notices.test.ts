@@ -122,6 +122,33 @@ describe("the third-party notices", () => {
     expect(run(["--version", "six", "--crates", s.crates, "--speech", s.speech, "--out", s.out]).output).toContain("x.y.z");
   });
 
+  // The Mac app's notices (macOS plan M1.10): it ships no speech runtime, so there is no part for one and none is asked for; pdfium's
+  // licence folder is the one inside Tjommie.app; and its crates are the app's alone (there is no daemon on a Mac).
+  it("writes the Mac app's with --mac: no speech part, the parts after it numbered on, pdfium's folder inside the app", () => {
+    const s = stub();
+    const made = run(["--mac", "--strict", "--version", "0.7.0", "--crates", s.crates, "--pdfium-licenses", s.pdfium, "--out", s.out]);
+    expect(made.status, made.output).toBe(0);
+    const text = readFileSync(s.out, "utf8");
+    expect(text).toContain("serde 1.0.0 - https://example.test/serde");
+    expect(text).toContain("  1. Rust crates (the app is written in Rust, and these are linked into it)");
+    expect(text).not.toContain("daemon");
+    expect(text).toContain("pdfium's own licence text, BSD-3-Clause");
+    expect(text).toContain("Tjommie.app/Contents/Resources/pdfium-licenses.");
+    expect(text).not.toContain("resources\\pdfium-licenses");
+    expect(text).not.toMatch(/Speech recognition|whisper|ggml/i);
+    const rule = "*".repeat(80);
+    const at = ["1. Rust crates\n", "2. pdfium\n", "3. Fonts", "4. Icons"].map((heading) => text.indexOf(`${rule}\n${heading}`));
+    expect(at.every((index) => index > 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(text).not.toContain(`${rule}\n5. `);
+    for (const line of ["  2. pdfium (the PDF viewer)", "  3. Fonts (Archivo and JetBrains Mono)", "  4. Icons (Lucide)"]) expect(text).toContain(line);
+    // Never a speech folder with --mac, and still always one without it.
+    const both = run(["--mac", "--version", "0.7.0", "--crates", s.crates, "--speech", s.speech, "--out", s.out]);
+    expect(both.status).not.toBe(0);
+    expect(both.output).toContain("ships no speech runtime");
+    expect(run(["--version", "0.7.0", "--crates", s.crates, "--out", s.out]).output).toContain("--speech is required");
+  });
+
   it("renders the parts in the order its own contents list gives", () => {
     const text = renderNotices({
       version: "1.2.3",
@@ -257,5 +284,33 @@ describe("the recorded cargo-about", () => {
     expect(entry.archiveSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(entry.sha256).not.toBe(entry.archiveSha256);
+  });
+
+  // The Mac's (M1.10): the same version for Apple silicon, and installer/macos/fetch-cargo-about.sh pins the same values, so a change to
+  // one without the other fails here.
+  it("has a Mac twin: the same version, its Apple silicon archive and the tool inside it, as fetch-cargo-about.sh pins them", () => {
+    const manifest = JSON.parse(readFileSync(join(installer, "tool-hashes.json"), "utf8")) as Record<string, { version: string; source: string; archiveSha256: string; sha256: string; note: string }>;
+    const mac = manifest["cargo-about-mac-arm64"];
+    expect(mac.version).toBe(entry.version);
+    expect(mac.source).toBe(`https://github.com/EmbarkStudios/cargo-about/releases/download/${mac.version}/cargo-about-${mac.version}-aarch64-apple-darwin.tar.gz`);
+    expect(mac.archiveSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(mac.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set([mac.archiveSha256, mac.sha256, entry.archiveSha256, entry.sha256]).size).toBe(4);
+    expect(mac.note).toContain("fetch-cargo-about.sh");
+    const script = readFileSync(join(installer, "macos", "fetch-cargo-about.sh"), "utf8");
+    const pinned = (name: string): string | undefined => new RegExp(`^${name}='([^']*)'$`, "m").exec(script)?.[1];
+    expect(pinned("VERSION")).toBe(mac.version);
+    expect(pinned("ARCHIVE_SHA256")).toBe(mac.archiveSha256);
+    expect(pinned("SHA256")).toBe(mac.sha256);
+    expect(pinned("URL")).toBe(mac.source);
+    // The archive is checked before anything is extracted, and the tool both inside the archive and once extracted.
+    const lines = script.split("\n").map((line) => line.trim());
+    const first = lines.findIndex((line) => line.startsWith('[ "$actual" = "$ARCHIVE_SHA256" ]'));
+    const extract = lines.indexOf('tar -xzf "$archive" -C "$scratch" "$inside"');
+    expect(first).toBeGreaterThan(-1);
+    expect(first).toBeLessThan(extract);
+    expect(lines.filter((line) => line.startsWith('[ "$actual" = "$SHA256" ]'))).toHaveLength(2);
+    expect(lines.findIndex((line) => line.startsWith('[ "$actual" = "$SHA256" ]'))).toBeLessThan(extract);
+    expect(lines).toContain("set -eu");
   });
 });

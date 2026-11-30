@@ -1,6 +1,8 @@
 //! T3.1: the engine's lazy environment and the visibility state machine, against the real WebView2 runtime, in a
 //! plain Win32 parent window, with fixtures on loopback and a temp root. No real site is ever visited.
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
@@ -15,12 +17,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::{Rig, webview_processes};
+use desktop_host::browser::Bounds;
 use desktop_host::browser::engine::{DeleteOutcome, Notification, Panel};
 use desktop_host::browser::lifecycle::{MemoryLevel, Placement};
 use desktop_host::browser::{flags, policy, profiles};
-use windows::Win32::Foundation::RECT;
 
-fn parked(rect: Option<RECT>) -> bool {
+fn parked(rect: Option<Bounds>) -> bool {
     rect.is_some_and(|rect| rect.right < -1000)
 }
 
@@ -174,7 +176,7 @@ fn a_moving_panel_clips_the_page_window_and_a_resting_one_does_not() {
         panel.rect.right - panel.rect.left,
         panel.rect.bottom - panel.rect.top,
     );
-    let clip = RECT {
+    let clip = Bounds {
         left: 0,
         top: 0,
         right: width / 3,

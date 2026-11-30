@@ -4,68 +4,113 @@
 //!
 //! Everything here runs on the UI thread. WebView2 callbacks hand their results to channels and never touch the
 //! engine's state; the state changes only in the engine's own methods and in [`Engine::apply_event`].
+//!
+//! The engine itself is Windows-only. What it is told and what it answers (the types up to [`ToolView`]) build
+//! everywhere; on macOS [`Engine`], [`TabHandle`], [`ToolGuard`] and [`AutomationSession`] come from `unsupported.rs`,
+//! with the same methods, where nothing can make one and `Engine::new` refuses: a local browser on the Mac is the
+//! macOS plan's M3.
 
+#[cfg(windows)]
 use std::cell::{Cell, RefCell};
+#[cfg(windows)]
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(windows)]
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use futures::future::LocalBoxFuture;
+#[cfg(windows)]
 use futures::lock::Mutex as AsyncMutex;
-use protocol::browser::{BROWSER_START_URL, BrowserDialog, MouseButton};
-use protocol::native_browser::{NativeBrowserStreamMessage, StreamEnd};
-use tokio::sync::Mutex as QueueMutex;
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Settings3,
-    ICoreWebView2Settings4,
+#[cfg(windows)]
+use protocol::browser::MouseButton;
+use protocol::browser::{
+    BROWSER_START_URL, BrowserControl, BrowserDialog, BrowserFrameResult, BrowserState,
 };
+use protocol::native_browser::NativeBrowserStreamMessage;
+#[cfg(windows)]
+use protocol::native_browser::StreamEnd;
+use serde::Serialize;
+#[cfg(windows)]
+use tokio::sync::Mutex as QueueMutex;
+#[cfg(windows)]
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2ScriptDialogOpeningEventArgs,
+    ICoreWebView2Settings3, ICoreWebView2Settings4,
+};
+#[cfg(windows)]
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     COMPLEXREGION, CreateRectRgn, CreateSolidBrush, DeleteObject, GDI_REGION_TYPE, GetRgnBox,
     GetWindowRgn, MapWindowPoints, SIMPLEREGION, SetWindowRgn,
 };
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, IsChild, IsWindowVisible,
     RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
     ShowWindow, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
 };
+#[cfg(windows)]
 use windows::core::{BOOL, Interface as _, w};
 
-use super::access::{Access, AccessError};
-use super::cdp::{self, CdpError};
-use super::com::{self, ComError};
-use super::lifecycle::{Lifecycle, MemoryLevel, Need, Placement, Plan, Timeouts};
-use super::policy::{self, PolicyError};
-use super::profiles::{self, ProfileError};
-use super::{BotIdentity, flags};
+use super::access::AccessError;
+use super::cdp::CdpError;
+use super::keyboard::{Chord, FocusDirection};
+use super::lifecycle::{MemoryLevel, Need, Placement, Timeouts};
+use super::policy::PolicyError;
+use super::profiles::ProfileError;
+use super::{Bounds, ComError, ParentWindow};
+use crate::browser::tools::ToolReply;
 use crate::identity::Identity;
-use crate::owner_safety;
+#[cfg(windows)]
+use {
+    super::access::Access,
+    super::lifecycle::{Lifecycle, Plan},
+    super::{BotIdentity, cdp, com, flags, policy, profiles},
+    crate::owner_safety,
+};
 
+#[cfg(windows)]
 mod automation;
+#[cfg(windows)]
 mod commands;
+#[cfg(windows)]
 mod events;
+#[cfg(windows)]
 mod input;
+#[cfg(windows)]
 mod stream;
 mod timer;
+#[cfg(not(windows))]
+mod unsupported;
+#[cfg(windows)]
 mod vault;
 
-pub use automation::{AutomationSession, ToolView};
-pub use commands::{Actor, BotEvent, Check, LOCAL, Reply};
-pub use events::{HostEvent, Notification};
-pub use input::{Shield, png_size};
-pub use vault::VaultFinish;
+#[cfg(windows)]
+pub use automation::AutomationSession;
+#[cfg(not(windows))]
+pub use unsupported::{AutomationSession, Engine, TabHandle, ToolGuard};
 
 /// Where a page that a tool or a stream keeps awake sits while no panel shows it: outside the window's client
 /// area, still "visible" to WebView2 (hiding it would stop it rendering).
+#[cfg(windows)]
 const PARK_ORIGIN: i32 = -32000;
 /// A parked page keeps the size of the panel it last had; this is its size before it ever had one.
+#[cfg(windows)]
 const DEFAULT_VIEWPORT: (i32, i32) = (1280, 800);
 /// How long, and how often, `delete_profile` waits for Windows to let go of a closed profile's files.
+#[cfg(windows)]
 const UNLOCK_ATTEMPTS: u32 = 20;
+#[cfg(windows)]
 const UNLOCK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Why an engine operation failed. The text is shown to the person and the bot.
@@ -138,6 +183,7 @@ impl EngineError {
         Self::Refused(message.to_string())
     }
 }
+#[cfg(windows)]
 impl From<windows::core::Error> for EngineError {
     fn from(error: windows::core::Error) -> Self {
         Self::Com(error.into())
@@ -147,7 +193,7 @@ impl From<windows::core::Error> for EngineError {
 /// What the engine needs from its host. Fields are public so a test can set the seams.
 pub struct EngineConfig {
     /// The app's window. Each bot's pages live in a child of it.
-    pub parent: HWND,
+    pub parent: ParentWindow,
     /// `<root>/data/webview2`.
     pub user_data_folder: PathBuf,
     /// Which build this is: it decides which roots may be used (`owner_safety`).
@@ -168,7 +214,7 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
-    pub fn new(parent: HWND, user_data_folder: PathBuf, identity: Identity) -> Self {
+    pub fn new(parent: ParentWindow, user_data_folder: PathBuf, identity: Identity) -> Self {
         Self {
             parent,
             user_data_folder,
@@ -186,12 +232,12 @@ impl EngineConfig {
 /// The panel's page frame, in physical pixels in the parent's client coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Panel {
-    pub rect: RECT,
+    pub rect: Bounds,
     /// A menu or dialog is over the page: its window is out of the way, but it stays awake.
     pub occluded: bool,
     /// While the panel moves, the part of the page window inside the panel, in the window's own coordinates: the window is
     /// clipped to it (the live variant, T3.7). `None` at rest: the whole window shows.
-    pub clip: Option<RECT>,
+    pub clip: Option<Bounds>,
 }
 
 /// What a test or a status line can read about a bot's browser: the engine's own record and WebView2's truth.
@@ -208,9 +254,9 @@ pub struct BotSnapshot {
     /// Whether the bot's container window is shown.
     pub container_shown: bool,
     /// The container's rectangle in the parent's client coordinates.
-    pub container: Option<RECT>,
+    pub container: Option<Bounds>,
     /// The bounds of the container's window region, in its own coordinates: `None` when it has none (it shows whole).
-    pub clip: Option<RECT>,
+    pub clip: Option<Bounds>,
     pub memory: MemoryLevel,
     pub generation: String,
 }
@@ -235,6 +281,173 @@ pub struct PruneReport {
     pub remains: Vec<String>,
 }
 
+/// The person at this PC, as a controller. Remote controllers are named by their connection.
+pub const LOCAL: &str = "local";
+
+/// A re-check made at each step of a long command: it fails once the caller's authority is gone.
+pub type Check<'a> = &'a dyn Fn() -> Result<(), EngineError>;
+
+/// Who a page action is for: the person's own click, or the bot's tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    Human,
+    Bot,
+}
+
+/// What a command answers: a browser state, or nothing (`{}`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Reply {
+    State(Box<BrowserState>),
+    /// A browser tool's answer: text and images, with an error flag.
+    Tool(Box<ToolReply>),
+    /// A picture of the page, with the state it was taken in.
+    Frame(Box<BrowserFrameResult>),
+    Empty(Empty),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Empty {}
+
+impl Reply {
+    pub fn empty() -> Self {
+        Self::Empty(Empty {})
+    }
+
+    pub fn state(state: BrowserState) -> Self {
+        Self::State(Box::new(state))
+    }
+
+    pub fn tool(reply: ToolReply) -> Self {
+        Self::Tool(Box::new(reply))
+    }
+}
+
+/// What the daemon says about the bots, which decides whether a bot's browser may exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotEvent {
+    Deleted { id: String },
+    Updated { id: String, browser: bool },
+}
+
+/// Typed messages from WebView2 callbacks and dropped guards, applied on the UI thread by `Engine::apply_event`.
+#[derive(Debug)]
+pub enum HostEvent {
+    /// A bot's need changed where no `await` could carry the change (a dropped tool guard): look at it again.
+    Reapply { bot_id: String },
+    /// A page's address, title, loading state or history changed. `navigation` is true when a new main-frame
+    /// navigation began, which makes whatever a controller saw of the old page stale.
+    PageChanged {
+        bot_id: String,
+        tab_id: String,
+        navigation: bool,
+        /// Set when the page started (true) or finished (false) loading: a loading page is not put to sleep.
+        loading: Option<bool>,
+    },
+    /// The page closed itself (`window.close()`).
+    TabClosed { bot_id: String, tab_id: String },
+    /// The page opened a window. Its contents are supplied to a new tab of the same bot, or refused.
+    #[cfg(windows)]
+    NewWindow {
+        bot_id: String,
+        args: ICoreWebView2NewWindowRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    },
+    /// The page opened a JavaScript dialog. It stays open until answered through `args` and `deferral`.
+    #[cfg(windows)]
+    Dialog {
+        bot_id: String,
+        tab_id: String,
+        kind: String,
+        message: String,
+        default_value: String,
+        args: ICoreWebView2ScriptDialogOpeningEventArgs,
+        deferral: ICoreWebView2Deferral,
+    },
+    /// Something for the person to read: a denied permission, a refused address, a failed page.
+    Notice { bot_id: String, message: String },
+    /// A panel is showing a page that had been given a fixed size: give it its window's size back.
+    RestoreViewport { bot_id: String, tab_id: String },
+    /// A page's screencast made a frame (`Page.screencastFrame`, as JSON text): decoded and acknowledged by the engine.
+    ScreencastFrame {
+        bot_id: String,
+        tab_id: String,
+        json: String,
+    },
+    /// A request to suspend a page was answered: if the bot wants the page awake by now, it fell asleep behind the
+    /// engine's back and must be resumed.
+    SuspendDone { bot_id: String },
+    /// The page's isolated world called the hand-off binding (Shift+Tab was pressed in the page), as JSON text.
+    BindingCalled { bot_id: String, json: String },
+    /// Focus is leaving the page by Tab (`next`) or Shift+Tab past its first or last control.
+    MoveFocus { bot_id: String, next: bool },
+    /// A chord the app keeps for itself was pressed with the page in focus; the page never saw it.
+    Shortcut { bot_id: String, chord: Chord },
+}
+
+/// What the engine tells its host: the state to draw, and things to say.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notification {
+    State(Box<BrowserState>),
+    Notice {
+        bot_id: String,
+        message: String,
+    },
+    /// Focus left the page by the keyboard and belongs to the app: it goes to the next or previous control.
+    FocusReturn {
+        bot_id: String,
+        direction: FocusDirection,
+    },
+    /// An app chord (`keymap::page_forwarded()`) was pressed with a page in focus: the app runs its action.
+    Shortcut {
+        bot_id: String,
+        chord: Chord,
+    },
+}
+
+/// What stands in for a page while a menu or dialog is over its area: a picture of it, taken while it was still visible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shield {
+    /// A PNG of the page as it was. Empty if the browser could not take one: the app then draws a plain cover.
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The pixel size of a PNG, from its header.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.get(..8)? != SIGNATURE {
+        return None;
+    }
+    let number = |at: usize| -> Option<u32> {
+        let four: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(u32::from_be_bytes(four))
+    };
+    Some((number(16)?, number(20)?))
+}
+
+/// How a private login ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultFinish {
+    /// The fields are cleared and shown to be empty, and the person may resume.
+    Clear,
+    /// The browser is closed, which clears everything.
+    Close,
+}
+
+/// Who controls a bot's browser, without touching the page: what a tool checks before and after every step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolView {
+    pub control: BrowserControl,
+    pub control_epoch: u64,
+    pub private_epoch: u64,
+    pub private_active: bool,
+    pub viewport_revision: u64,
+    pub dialog: Option<BrowserDialog>,
+}
+
+#[cfg(windows)]
 struct Tab {
     id: String,
     controller: ICoreWebView2Controller,
@@ -257,6 +470,7 @@ struct Tab {
     screencast_wired: Cell<bool>,
 }
 
+#[cfg(windows)]
 impl Tab {
     fn set_loading(&self, loading: bool, now: Instant) {
         self.loading.set(loading.then_some(now));
@@ -264,18 +478,20 @@ impl Tab {
 }
 
 /// What `apply` last did, so an unchanged plan costs no COM calls.
+#[cfg(windows)]
 #[derive(Debug, Clone, PartialEq)]
 struct Applied {
     plan: Plan,
-    rect: Option<RECT>,
+    rect: Option<Bounds>,
     occluded: bool,
-    clip: Option<RECT>,
+    clip: Option<Bounds>,
     active: Option<String>,
     tabs: usize,
     memory: MemoryLevel,
     interactive: bool,
 }
 
+#[cfg(windows)]
 struct BotState {
     generation: String,
     open: bool,
@@ -306,6 +522,7 @@ struct BotState {
     login: Option<vault::LoginState>,
 }
 
+#[cfg(windows)]
 struct Bot {
     identity: BotIdentity,
     profile: String,
@@ -320,6 +537,7 @@ struct Bot {
     stream_lock: AsyncMutex<()>,
 }
 
+#[cfg(windows)]
 pub struct Engine {
     config: EngineConfig,
     /// This engine, for the tasks it spawns on itself.
@@ -345,6 +563,7 @@ pub struct Engine {
 }
 
 /// The tab a tool or a test talks to. It keeps the page's COM object alive; use it only on the UI thread.
+#[cfg(windows)]
 #[derive(Clone)]
 pub struct TabHandle {
     id: String,
@@ -352,6 +571,7 @@ pub struct TabHandle {
     tab: Rc<Tab>,
 }
 
+#[cfg(windows)]
 impl TabHandle {
     pub fn id(&self) -> &str {
         &self.id
@@ -417,12 +637,14 @@ impl TabHandle {
 }
 
 /// A tool, a vault fill or a UI command in progress on a bot: while it lives the bot's page is awake and visible.
+#[cfg(windows)]
 pub struct ToolGuard {
     engine: Rc<Engine>,
     bot: Rc<Bot>,
     ended: Cell<bool>,
 }
 
+#[cfg(windows)]
 impl ToolGuard {
     /// The bot's active tab. A tab can only be reached through a guard: the guard keeps the page awake, visible and
     /// parked (or in the panel) for as long as it lives, because a suspended page answers nothing.
@@ -454,6 +676,7 @@ impl ToolGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ToolGuard {
     fn drop(&mut self) {
         if self.ended.get() {
@@ -477,6 +700,7 @@ impl Drop for ToolGuard {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn host_proc(
     hwnd: HWND,
     msg: u32,
@@ -487,6 +711,7 @@ unsafe extern "system" fn host_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+#[cfg(windows)]
 fn create_container(parent: HWND) -> Result<HWND, EngineError> {
     static REGISTER: Once = Once::new();
     // SAFETY: plain Win32 calls on the UI thread. The class and its brush live as long as the process.
@@ -520,12 +745,14 @@ fn create_container(parent: HWND) -> Result<HWND, EngineError> {
     }
 }
 
-fn rect_size(rect: &RECT) -> (i32, i32) {
+#[cfg(windows)]
+fn rect_size(rect: &Bounds) -> (i32, i32) {
     (rect.right - rect.left, rect.bottom - rect.top)
 }
 
-fn parked_rect(viewport: (i32, i32)) -> RECT {
-    RECT {
+#[cfg(windows)]
+fn parked_rect(viewport: (i32, i32)) -> Bounds {
+    Bounds {
         left: PARK_ORIGIN,
         top: PARK_ORIGIN,
         right: PARK_ORIGIN + viewport.0,
@@ -535,6 +762,7 @@ fn parked_rect(viewport: (i32, i32)) -> RECT {
 
 /// Settings of a bot's page: no native dialogs, menus, autofill or browser shortcuts. It is a page a bot drives and
 /// the person watches, not a browser (the same lockdown as `native-browser.ts`'s `preferences`).
+#[cfg(windows)]
 fn configure(webview: &ICoreWebView2) {
     // SAFETY: plain COM calls on interfaces we hold; a setting an older runtime lacks is skipped.
     unsafe {
@@ -556,6 +784,7 @@ fn configure(webview: &ICoreWebView2) {
     }
 }
 
+#[cfg(windows)]
 impl Engine {
     /// Nothing starts here: the environment waits for the first [`open`](Self::open). A browser profile folder the
     /// build identity may not use (the owner's, for anything but production) is refused.
@@ -1041,9 +1270,9 @@ impl Engine {
     fn place(
         container: HWND,
         tabs: &[Rc<Tab>],
-        rect: Option<RECT>,
+        rect: Option<Bounds>,
         window_hidden: bool,
-        clip: Option<RECT>,
+        clip: Option<Bounds>,
     ) {
         // SAFETY: plain Win32 and COM calls on windows and controllers this engine owns, on the UI thread.
         unsafe {
@@ -1414,7 +1643,7 @@ impl Engine {
                 };
                 MapWindowPoints(None, Some(self.config.parent), &mut corners);
             }
-            Some(RECT {
+            Some(Bounds {
                 left: corners[0].x,
                 top: corners[0].y,
                 right: corners[1].x,
@@ -1430,7 +1659,7 @@ impl Engine {
                 let read = (kind == SIMPLEREGION || kind == COMPLEXREGION)
                     && GetRgnBox(region, &mut bounds) != GDI_REGION_TYPE(0);
                 let _ = DeleteObject(region.into());
-                read.then_some(bounds)
+                read.then_some(bounds.into())
             }
         });
         Some(BotSnapshot {
@@ -1455,6 +1684,7 @@ impl Engine {
     }
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1505,5 +1735,23 @@ mod tests {
             !bot.state.borrow().life.need().tool,
             "and the tool's need ends there"
         );
+    }
+}
+
+#[cfg(test)]
+mod type_tests {
+    use super::png_size;
+
+    #[test]
+    fn a_png_header_gives_its_size() {
+        let mut bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
+        bytes.extend(1280u32.to_be_bytes());
+        bytes.extend(800u32.to_be_bytes());
+        assert_eq!(png_size(&bytes), Some((1280, 800)));
+        assert_eq!(png_size(&bytes[..20]), None, "cut off inside the header");
+        assert_eq!(png_size(b"GIF89a not a png at all"), None);
+        assert_eq!(png_size(&[]), None);
     }
 }

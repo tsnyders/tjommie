@@ -1,8 +1,20 @@
 //! Which app this binary is (spec §4, "Coexistence identity"). `TJOMMIE_IDENTITY` picks it at build time through
 //! build.rs: `dev` when unset, `production`, `updatetest` or `e2e`. A dev or e2e binary can't become production at
 //! run time, and only the production identity carries the update feed (spec §3.10).
+//!
+//! On macOS (plan M1.3) the id is the bundle identifier (`dev.tjommie.app`, with `.dev`, `.updatetest` or `.e2e` after it
+//! for the other three), the executable has no `.exe`, and the data folder is under `~/Library/Application Support`.
 
 use std::path::PathBuf;
+
+/// The Windows value, or the macOS one.
+const fn per_os(windows: &'static str, macos: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        macos
+    } else {
+        windows
+    }
+}
 
 /// Which of the four apps this is, for code that behaves differently per app (the updater, the login item, the
 /// notification id, the diagnostics report). One match on this, never string compares on `name`.
@@ -19,10 +31,11 @@ pub struct Identity {
     pub kind: Kind,
     /// The TJOMMIE_IDENTITY value.
     pub name: &'static str,
+    /// Windows' AppUserModelID; on macOS the bundle identifier.
     pub app_id: &'static str,
     /// The product name: window title, shortcuts, the installer.
     pub product: &'static str,
-    /// The installed exe's name.
+    /// The installed exe's name; on macOS the executable in the bundle's `Contents/MacOS`.
     pub exe: &'static str,
     pub data_root: DataRoot,
     pub ports: Ports,
@@ -34,9 +47,9 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataRoot {
-    /// This folder under %LOCALAPPDATA%.
+    /// This folder under %LOCALAPPDATA%; on macOS under `~/Library/Application Support`.
     LocalAppData(&'static str),
-    /// A disposable folder under %TEMP%, given as TJOMMIE_HOME (tests, the update test).
+    /// A disposable folder under %TEMP% (macOS: `std::env::temp_dir()`), given as TJOMMIE_HOME (tests, the update test).
     Disposable,
 }
 
@@ -61,9 +74,9 @@ const PRODUCTION_FEED: Option<&str> = None;
 pub const PRODUCTION: Identity = Identity {
     kind: Kind::Production,
     name: "production",
-    app_id: "com.tsnyders.tjommie",
+    app_id: per_os("com.tsnyders.tjommie", "dev.tjommie.app"),
     product: "Tjommie",
-    exe: "Tjommie.exe",
+    exe: per_os("Tjommie.exe", "Tjommie"),
     data_root: DataRoot::LocalAppData("Tjommie"),
     ports: Ports {
         app: 47100,
@@ -76,9 +89,9 @@ pub const PRODUCTION: Identity = Identity {
 pub const DEV: Identity = Identity {
     kind: Kind::Dev,
     name: "dev",
-    app_id: "com.tsnyders.tjommie-rs",
+    app_id: per_os("com.tsnyders.tjommie-rs", "dev.tjommie.app.dev"),
     product: "Tjommie RS",
-    exe: "TjommieRS.exe",
+    exe: per_os("TjommieRS.exe", "TjommieRS"),
     data_root: DataRoot::LocalAppData("Tjommie-rs"),
     ports: Ports {
         app: 47200,
@@ -92,9 +105,12 @@ pub const DEV: Identity = Identity {
 pub const UPDATE_TEST: Identity = Identity {
     kind: Kind::UpdateTest,
     name: "updatetest",
-    app_id: "com.tsnyders.tjommie.updatetest",
+    app_id: per_os(
+        "com.tsnyders.tjommie.updatetest",
+        "dev.tjommie.app.updatetest",
+    ),
     product: "Tjommie Update Test",
-    exe: "Tjommie Update Test.exe",
+    exe: per_os("Tjommie Update Test.exe", "Tjommie Update Test"),
     data_root: DataRoot::Disposable,
     ports: Ports { app: 0, lan: 0 },
     update_feed: None,
@@ -105,9 +121,9 @@ pub const UPDATE_TEST: Identity = Identity {
 pub const E2E: Identity = Identity {
     kind: Kind::E2e,
     name: "e2e",
-    app_id: "com.tsnyders.tjommie.e2e",
+    app_id: per_os("com.tsnyders.tjommie.e2e", "dev.tjommie.app.e2e"),
     product: "Tjommie E2E",
-    exe: "tjommie-desktop.exe",
+    exe: per_os("tjommie-desktop.exe", "tjommie-desktop"),
     data_root: DataRoot::Disposable,
     ports: Ports { app: 0, lan: 0 },
     update_feed: None,
@@ -125,22 +141,36 @@ pub const CURRENT: Identity = E2E;
 
 impl Identity {
     /// Where this run keeps its data: TJOMMIE_HOME when set (as in Electron's `dataRootFor`), else the identity's folder
-    /// under %LOCALAPPDATA%. A disposable identity has no folder of its own and needs TJOMMIE_HOME. The caller still
-    /// checks the result with `owner_safety::assert_root_allowed`.
+    /// under %LOCALAPPDATA% (macOS: `~/Library/Application Support`). A disposable identity has no folder of its own and
+    /// needs TJOMMIE_HOME. The caller still checks the result with `owner_safety::assert_root_allowed`.
     pub fn data_root(&self) -> Result<PathBuf, String> {
         if let Some(home) = std::env::var_os("TJOMMIE_HOME") {
             return Ok(PathBuf::from(home));
         }
         match self.data_root {
-            DataRoot::LocalAppData(folder) => std::env::var_os("LOCALAPPDATA")
-                .map(|local| PathBuf::from(local).join(folder))
-                .ok_or_else(|| "LOCALAPPDATA is not set".to_owned()),
+            DataRoot::LocalAppData(folder) => app_data()
+                .map(|base| base.join(folder))
+                .ok_or_else(|| per_os("LOCALAPPDATA is not set", "HOME is not set").to_owned()),
             DataRoot::Disposable => Err(format!(
-                "{} needs TJOMMIE_HOME, a folder under %TEMP%",
+                "{} needs TJOMMIE_HOME, a folder under the temp folder",
                 self.product
             )),
         }
     }
+}
+
+/// Where the apps' data folders live: %LOCALAPPDATA%, or on macOS `$HOME/Library/Application Support`. `None` when the
+/// variable is unset or empty.
+pub fn app_data() -> Option<PathBuf> {
+    let variable = per_os("LOCALAPPDATA", "HOME");
+    let base = std::env::var_os(variable)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)?;
+    Some(if cfg!(target_os = "macos") {
+        base.join("Library").join("Application Support")
+    } else {
+        base
+    })
 }
 
 #[cfg(test)]
@@ -175,6 +205,34 @@ mod tests {
             CURRENT.kind == Kind::Production,
             cfg!(tjommie_identity = "production")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_build_has_bundle_ids_and_application_support_folders() {
+        assert_eq!(
+            [PRODUCTION, DEV, UPDATE_TEST, E2E].map(|identity| identity.app_id),
+            [
+                "dev.tjommie.app",
+                "dev.tjommie.app.dev",
+                "dev.tjommie.app.updatetest",
+                "dev.tjommie.app.e2e"
+            ]
+        );
+        for identity in [PRODUCTION, DEV, UPDATE_TEST, E2E] {
+            assert!(!identity.exe.ends_with(".exe"), "{}", identity.exe);
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").expect("a Mac user has a HOME"));
+        let support = home.join("Library").join("Application Support");
+        assert_eq!(app_data(), Some(support.clone()));
+        if std::env::var_os("TJOMMIE_HOME").is_none() {
+            assert_eq!(DEV.data_root(), Ok(support.join("Tjommie-rs")));
+            assert_eq!(PRODUCTION.data_root(), Ok(support.join("Tjommie")));
+            assert!(
+                E2E.data_root().is_err(),
+                "a disposable app needs TJOMMIE_HOME"
+            );
+        }
     }
 
     #[test]

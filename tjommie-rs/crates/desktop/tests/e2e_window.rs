@@ -7,7 +7,9 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use desktop::test_driver::{Client, Predicate, UiBounds, current_user_sid};
+#[cfg(windows)]
+use desktop::test_driver::current_user_sid;
+use desktop::test_driver::{Client, Predicate, UiBounds};
 use desktop_host::{identity, owner_safety};
 
 fn wordmark(app: &mut Client) -> UiBounds {
@@ -57,20 +59,24 @@ fn e2e_window() {
 
     // Only the current user may open the pipe: a protected DACL with one ACE, full access, for this account. Windows
     // writes some accounts as an alias (the built-in Administrator, a hosted runner's runneradmin, is "LA"), so the
-    // trustee is compared as an account, not as text.
-    let dacl = app.pipe_dacl().unwrap();
-    let trustee = dacl
-        .strip_prefix("D:P(A;;FA;;;")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or_else(|| panic!("one protected full-access ACE: {dacl}"));
-    assert!(!trustee.contains('('), "exactly one ACE: {dacl}");
-    assert!(
-        same_account(trustee, &current_user_sid().unwrap()),
-        "the ACE is for another account: {dacl}"
-    );
+    // trustee is compared as an account, not as text. (macOS's socket is `0600`, in the test driver's own unit test.)
+    #[cfg(windows)]
+    {
+        let dacl = app.pipe_dacl().unwrap();
+        let trustee = dacl
+            .strip_prefix("D:P(A;;FA;;;")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("one protected full-access ACE: {dacl}"));
+        assert!(!trustee.contains('('), "exactly one ACE: {dacl}");
+        assert!(
+            same_account(trustee, &current_user_sid().unwrap()),
+            "the ACE is for another account: {dacl}"
+        );
+    }
 }
 
 /// Whether two SID strings, or SDDL aliases such as "LA", name the same account.
+#[cfg(windows)]
 fn same_account(a: &str, b: &str) -> bool {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertStringSidToSidW;

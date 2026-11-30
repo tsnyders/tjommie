@@ -44,7 +44,10 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
 use protocol::relay::PushData;
 use protocol::remote::DeviceRegisterPush;
-use protocol::wire::{ChatHistory, Empty, Id, RoomHistory, RoutinesList, method};
+use protocol::wire::{
+    ChatHistory, Empty, Id, Notify as Notice, PendingNotification, RoomHistory, RoutinesList,
+    method,
+};
 use protocol::{ClientMethod, Event};
 use tokio::sync::{Notify, Semaphore, broadcast, oneshot, watch};
 
@@ -60,6 +63,14 @@ use super::store::{AppStore, SubscriptionId};
 
 /// Messages per history page.
 pub const PAGE: u32 = 50;
+
+/// A notice for this device to show (macOS plan M1.9): a live `notify` from the PC, or, on each new link, the routine
+/// failures the PC still holds because nothing acknowledged them (`notifications.pending`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Noticed {
+    Live(Notice),
+    Pending(Vec<PendingNotification>),
+}
 /// Failed tries before "Starting Tjommie" says why it can't connect.
 pub const STARTING_TRIES: u32 = 3;
 /// Calls in flight at once; the PC's host for phones closes a connection with 32.
@@ -237,8 +248,9 @@ pub trait Environment: Send + Sync + 'static {
 
     // The device.
 
-    /// `isAndroidApp()`: a phone connects to a saved PC and never to a daemon of its own.
-    fn is_android(&self) -> bool;
+    /// This device connects only to saved PCs, never to a daemon of its own: a phone (`isAndroidApp()`), and a Mac
+    /// until the macOS plan's M3 brings it bots of its own.
+    fn remote_only(&self) -> bool;
     /// The time now.
     fn now(&self) -> Instant;
     /// Runs detached work. It must run to its end (the connection's attempt task lives as long as its link does).
@@ -434,6 +446,8 @@ struct Inner<L> {
     sleeps: BTreeMap<u64, Sleeper>,
     /// The visibility listeners of the downloads that wait for the file host.
     reacquiring: HashMap<u64, Arc<Notify>>,
+    /// Told each notice for this device to show, with the link it came on (`subscribe_notices`).
+    notices: Vec<Box<dyn FnMut(u64, Noticed) + Send>>,
 }
 
 impl<L> Inner<L> {
@@ -456,6 +470,7 @@ impl<L> Inner<L> {
             arriving: HashMap::new(),
             sleeps: BTreeMap::new(),
             reacquiring: HashMap::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -479,6 +494,13 @@ impl<L> Inner<L> {
         match self.latest.as_ref().map(|latest| &latest.target) {
             Some(Target::Remote(id)) => Some(id),
             _ => None,
+        }
+    }
+
+    /// Tells the notice listeners (`subscribe_notices`) of `noticed`, which came on link `link`.
+    fn tell_notices(&mut self, link: u64, noticed: &Noticed) {
+        for listener in &mut self.notices {
+            listener(link, noticed.clone());
         }
     }
 
@@ -683,6 +705,11 @@ impl<E: Environment> AppConnection<E> {
         })
     }
 
+    /// The environment this connection runs on: the app reaches its own parts through it (pairing a new PC).
+    pub(crate) fn env(&self) -> &E {
+        &self.env
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner<E::Link>> {
         locked(&self.inner)
     }
@@ -735,6 +762,17 @@ impl<E: Environment> AppConnection<E> {
         self.lock().store.subscribe_events(listener)
     }
 
+    /// `subscribe_notices(listener)`: on a device whose only Tjommie is a saved PC (`Environment::remote_only`, a Mac
+    /// until M3), told each notice its PC sends for it to show, with the link it came on (`link_id`): the routine
+    /// failures the PC still holds, on each new link; each `notify` that came while the lists loaded; then each live one
+    /// (M1.9). A desktop with its own daemon is told nothing: that daemon's own connection shows its notices
+    /// (`hosts::start`), and they would show twice. Like a subscriber, it must not call back into the connection.
+    pub fn subscribe_notices(&self, listener: impl FnMut(u64, Noticed) + Send + 'static) {
+        if self.env.remote_only() {
+            self.lock().notices.push(Box::new(listener));
+        }
+    }
+
     // Calls.
 
     /// Which connection is live, as a number a new connection changes (`daemon() === client` in the TypeScript, as
@@ -750,6 +788,24 @@ impl<E: Environment> AppConnection<E> {
             .as_ref()
             .map(|ready| ready.daemon.clone())
             .ok_or(RequestError::NotConnected)
+    }
+
+    /// Calls the daemon on link `link` (`link_id`) only, or fails with `NotConnected` once this device has moved to
+    /// another: what a notice that came on that link answers (its acknowledgement) goes to the PC that sent it, never to
+    /// one switched to since (M1.9 review I1). The daemon is bound to its own link, so a call once made stays on it.
+    pub async fn request_on<M: ClientMethod>(
+        &self,
+        link: u64,
+        params: M::Params,
+    ) -> Result<M::Result, RequestError> {
+        let daemon = {
+            let s = self.lock();
+            match &s.client {
+                Some(ready) if ready.id == link => ready.daemon.clone(),
+                _ => return Err(RequestError::NotConnected),
+            }
+        };
+        daemon.call::<M>(params).await.map_err(RequestError::Rpc)
     }
 
     /// Calls the daemon, or fails when Tjommie isn't connected.
@@ -934,7 +990,7 @@ impl<E: Environment> AppConnection<E> {
             return;
         }
         s.started = true;
-        if self.env.is_android() {
+        if self.env.remote_only() {
             self.connect_remote_in(&mut s, None);
             return;
         }
@@ -960,7 +1016,7 @@ impl<E: Environment> AppConnection<E> {
     /// Asks the desktop app to start the daemon again after it failed. On another PC, it tries that PC again.
     pub fn restart_daemon(self: &Arc<Self>) {
         let mut s = self.lock();
-        if self.env.is_android() || s.is_remote() {
+        if self.env.remote_only() || s.is_remote() {
             let id = s.remote_id().map(str::to_owned);
             self.connect_remote_in(&mut s, id.as_deref());
             return;
@@ -989,7 +1045,7 @@ impl<E: Environment> AppConnection<E> {
             self.leave(s);
         }
         let Some(id) = id else {
-            if self.env.is_android() && self.env.saved_hosts().is_empty() {
+            if self.env.remote_only() && self.env.saved_hosts().is_empty() {
                 let this = Arc::clone(self);
                 self.env.spawn(Box::pin(async move {
                     this.env.unregister_push().await;
@@ -1010,10 +1066,10 @@ impl<E: Environment> AppConnection<E> {
         self.begin(s, id);
     }
 
-    /// The desktop app's own PC again, after another PC.
+    /// The desktop app's own PC again, after another PC. A device that only reaches saved PCs has none to go back to.
     pub fn connect_local(self: &Arc<Self>) {
         let mut s = self.lock();
-        if !s.is_remote() {
+        if !s.is_remote() || self.env.remote_only() {
             return;
         }
         self.leave(&mut s);
@@ -1021,7 +1077,8 @@ impl<E: Environment> AppConnection<E> {
     }
 
     /// The PC's keys go first: if deleting them fails, nothing has moved (the removed screen stays and says why). Only then
-    /// does the window leave that PC, for the next saved one on a phone and this PC's own Tjommie on the desktop. Letting go
+    /// does the window leave that PC, for the next saved one on a device that only reaches saved PCs (or the pair screen
+    /// when it was the last), and this PC's own Tjommie on the desktop. Letting go
     /// of push is tidying up, so a PC or push service that fails or doesn't answer in time never holds Forget up. Forget
     /// finishes even if the caller stops waiting: it is never left half done.
     pub async fn forget_remote(self: &Arc<Self>, id: &str) -> Result<(), String> {
@@ -1033,11 +1090,11 @@ impl<E: Environment> AppConnection<E> {
     }
 
     async fn forget_remote_now(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        let android = self.env.is_android();
+        let remote_only = self.env.remote_only();
         let (on_this_pc, current) = {
             let s = self.lock();
             (
-                android && s.remote_id() == Some(id),
+                remote_only && s.remote_id() == Some(id),
                 s.client.as_ref().map(|ready| (ready.id, ready.raw.clone())),
             )
         };
@@ -1056,7 +1113,9 @@ impl<E: Environment> AppConnection<E> {
                 let s = self.lock();
                 match &current {
                     Some((ready, link))
-                        if android && s.remote_id() == Some(id) && s.ready_id() == Some(*ready) =>
+                        if remote_only
+                            && s.remote_id() == Some(id)
+                            && s.ready_id() == Some(*ready) =>
                     {
                         Some(link.clone())
                     }
@@ -1071,7 +1130,7 @@ impl<E: Environment> AppConnection<E> {
             }
             return Err(error);
         }
-        if android && self.env.saved_hosts().is_empty() {
+        if remote_only && self.env.saved_hosts().is_empty() {
             self.at_most(FORGET_WAIT, self.env.unregister_push()).await;
         }
         let mut s = self.lock();
@@ -1079,7 +1138,7 @@ impl<E: Environment> AppConnection<E> {
             return Ok(());
         }
         self.leave(&mut s);
-        if android {
+        if remote_only {
             self.connect_remote_in(&mut s, None);
         } else {
             self.open_local();
@@ -1595,6 +1654,8 @@ impl<E: Environment> AppConnection<E> {
                 raw: raw.clone(),
             });
             s.failures = 0;
+            // What the PC still holds, for this device to show (and the notices that came while the lists loaded, below).
+            let pending = snapshot.notifications.clone().unwrap_or_default();
             s.store.update(|state| {
                 let mut changed = connected(state, snapshot);
                 for event in &early {
@@ -1602,6 +1663,14 @@ impl<E: Environment> AppConnection<E> {
                 }
                 changed
             });
+            if !pending.is_empty() {
+                s.tell_notices(id, &Noticed::Pending(pending));
+            }
+            for event in &early {
+                if let Event::Notify(notice) = event {
+                    s.tell_notices(id, &Noticed::Live(notice.clone()));
+                }
+            }
             self.spawn_setup_status(daemon.clone(), id);
             self.catch_up_all(&mut s, id);
             if let Target::Remote(host) = &target {
@@ -1700,6 +1769,9 @@ impl<E: Environment> AppConnection<E> {
         }
         s.store.apply_all(events);
         for event in events {
+            if let Event::Notify(notice) = event {
+                s.tell_notices(link, &Noticed::Live(notice.clone()));
+            }
             if let Some((conversation, message)) = message_event(event)
                 && let Some(arrival) = s.arriving.get_mut(&conversation)
             {
@@ -2225,6 +2297,8 @@ mod tests {
         messages: HashMap<String, Vec<Message>>,
         failing: HashMap<&'static str, RpcError>,
         reach: Reach,
+        /// What `notifications.pending` answers.
+        pending: Vec<PendingNotification>,
     }
 
     #[derive(Default)]
@@ -2359,12 +2433,9 @@ mod tests {
             Ok(match name {
                 "bots.list" => json!(state.bots),
                 "settings.get" => json!({ "chainLimit": 5, "relayUrl": null }),
-                "routines.list"
-                | "rooms.list"
-                | "accounts.list"
-                | "notifications.pending"
-                | "setup.status" => json!([]),
-                "remote.ping" | "device.registerPush" => json!({}),
+                "notifications.pending" => json!(state.pending),
+                "routines.list" | "rooms.list" | "accounts.list" | "setup.status" => json!([]),
+                "remote.ping" | "device.registerPush" | "notifications.ack" => json!({}),
                 "exchanges.get" => json!({
                     "messages": [message("e1", "x1")], "hasMore": true,
                     "exchange": {
@@ -2525,7 +2596,7 @@ mod tests {
     }
 
     struct EnvState {
-        android: bool,
+        remote_only: bool,
         clock: Mutex<Instant>,
         pc: Arc<Pc>,
         hosts: Mutex<Vec<SavedPc>>,
@@ -2548,9 +2619,9 @@ mod tests {
     struct FakeEnv(Arc<EnvState>);
 
     impl FakeEnv {
-        fn new(android: bool, hosts: Vec<SavedPc>) -> Self {
+        fn new(remote_only: bool, hosts: Vec<SavedPc>) -> Self {
             Self(Arc::new(EnvState {
-                android,
+                remote_only,
                 clock: Mutex::new(Instant::now()),
                 pc: Arc::new(Pc::default()),
                 hosts: Mutex::new(hosts),
@@ -2611,8 +2682,8 @@ mod tests {
     impl Environment for FakeEnv {
         type Link = FakeLink;
 
-        fn is_android(&self) -> bool {
-            self.0.android
+        fn remote_only(&self) -> bool {
+            self.0.remote_only
         }
 
         fn now(&self) -> Instant {
@@ -2756,11 +2827,15 @@ mod tests {
         statuses: Arc<Mutex<Vec<&'static str>>>,
     }
 
-    /// A phone paired with the synthetic PC (the TypeScript's `boot`), or the desktop window (`android: false`).
-    fn world(android: bool) -> World {
-        let name = if android { "Synthetic PC" } else { "Home PC" };
+    /// A phone paired with the synthetic PC (the TypeScript's `boot`), or the desktop window (`remote_only: false`).
+    fn world(remote_only: bool) -> World {
+        let name = if remote_only {
+            "Synthetic PC"
+        } else {
+            "Home PC"
+        };
         let env = FakeEnv::new(
-            android,
+            remote_only,
             vec![SavedPc {
                 id: HOST.to_owned(),
                 name: name.to_owned(),
@@ -2781,6 +2856,15 @@ mod tests {
 
     fn phone() -> World {
         world(true)
+    }
+
+    impl World {
+        /// A device that reaches only saved PCs (a Mac in M1), with `hosts` saved.
+        fn remote_only_with(hosts: Vec<SavedPc>) -> World {
+            let w = phone();
+            *locked(&w.env.0.hosts) = hosts;
+            w
+        }
     }
 
     fn desktop() -> World {
@@ -4082,6 +4166,206 @@ mod tests {
         assert_eq!(w.status(), Connection::Outside);
         assert_eq!(locked(&w.env.0.pushes).unregistered, 1);
         assert_eq!(w.pc().opens(), 0);
+    }
+
+    /// macOS plan M1.7: a Mac reaches only saved PCs. With none it waits on the pair screen (`Outside`) and never asks
+    /// for a daemon of its own.
+    #[tokio::test]
+    async fn a_remote_only_device_with_no_saved_pc_waits_to_pair_and_starts_no_daemon() {
+        let w = World::remote_only_with(Vec::new());
+        w.start().await;
+        assert_eq!(w.status(), Connection::Outside);
+        w.conn.restart_daemon();
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.env.local_connects(), 0);
+        assert_eq!(w.env.0.restarts.load(Ordering::SeqCst), 0);
+        assert_eq!(w.pc().opens(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_remote_only_device_connects_to_its_first_saved_pc_on_start() {
+        let w = World::remote_only_with(vec![
+            SavedPc {
+                id: HOST.to_owned(),
+                name: "Home PC".to_owned(),
+            },
+            SavedPc {
+                id: "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e".to_owned(),
+                name: "Work PC".to_owned(),
+            },
+        ]);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
+        assert_eq!(w.env.local_connects(), 0);
+        // M1.7 review I4: asked for this device's own Tjommie (a stale This PC, say), it has none: it stays on the PC.
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(w.conn.state().host.as_deref(), Some(HOST));
+        assert_eq!(w.env.local_connects(), 0);
+        assert_eq!(w.pc().opens(), 1, "the PC's link was never dropped");
+    }
+
+    fn done(title: &str) -> Notice {
+        Notice::Done {
+            bot_id: BOT.into(),
+            title: title.into(),
+            body: "Finished".into(),
+            room_id: None,
+        }
+    }
+
+    fn failure() -> PendingNotification {
+        PendingNotification::RoutineFailed {
+            bot_id: BOT.into(),
+            routine_id: "r1".into(),
+            run_id: "run-1".into(),
+            title: "Nightly check failed".into(),
+            body: "It stopped at step 2.".into(),
+        }
+    }
+
+    /// What `subscribe_notices` told `w`'s listener, in order (the links each came on: `told_links`).
+    fn told_notices(w: &World) -> Arc<Mutex<Vec<Noticed>>> {
+        told_with_links(w).0
+    }
+
+    /// What a test's listener noted, in order.
+    type Noted<T> = Arc<Mutex<Vec<T>>>;
+
+    fn told_with_links(w: &World) -> (Noted<Noticed>, Noted<u64>) {
+        let told: Arc<Mutex<Vec<Noticed>>> = Arc::default();
+        let links: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let (noted, linked) = (Arc::clone(&told), Arc::clone(&links));
+        w.conn.subscribe_notices(move |link, notice| {
+            locked(&linked).push(link);
+            locked(&noted).push(notice);
+        });
+        (told, links)
+    }
+
+    /// macOS plan M1.9: a Mac shows its PC's notices. The routine failures the PC still holds come with the new link, then
+    /// each live `notify` as it comes.
+    #[tokio::test]
+    async fn a_remote_only_device_is_told_its_pcs_notices() {
+        let w = phone();
+        locked(&w.pc().state).pending = vec![failure()];
+        let told = told_notices(&w);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(*locked(&told), [Noticed::Pending(vec![failure()])]);
+        w.pc().emit(Event::Notify(done("Forge finished")));
+        w.settle().await;
+        assert_eq!(
+            *locked(&told),
+            [
+                Noticed::Pending(vec![failure()]),
+                Noticed::Live(done("Forge finished"))
+            ]
+        );
+    }
+
+    /// M1.9: a notice that comes while the new link's lists load is told too, after the pending ones.
+    #[tokio::test]
+    async fn a_notice_that_comes_while_the_lists_load_is_told_too() {
+        let w = phone();
+        let told = told_notices(&w);
+        w.pc().hold("notifications.pending");
+        w.conn.start_connection();
+        w.settle().await;
+        w.pc().emit(Event::Notify(done("Scout finished")));
+        w.settle().await;
+        assert!(locked(&told).is_empty(), "nothing before the lists");
+        w.pc().release("notifications.pending");
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Ready);
+        assert_eq!(*locked(&told), [Noticed::Live(done("Scout finished"))]);
+    }
+
+    /// M1.9 review I1 and I2: a notice is told with the link it came on, and its acknowledgement goes on that link only:
+    /// once the device has switched to another PC, the old link's acknowledgement is refused rather than sent to the new
+    /// PC, so the failure stays pending on the PC that sent it (it shows again from there, once).
+    #[tokio::test]
+    async fn an_acknowledgement_goes_only_on_the_link_its_notice_came_on() {
+        const WORK: &str = "9c4f6b1d-2a7e-4e3b-8d55-0f6a1c2b3d4e";
+        let w = World::remote_only_with(vec![
+            SavedPc {
+                id: HOST.to_owned(),
+                name: "Home PC".to_owned(),
+            },
+            SavedPc {
+                id: WORK.to_owned(),
+                name: "Work PC".to_owned(),
+            },
+        ]);
+        locked(&w.pc().state).pending = vec![failure()];
+        let (_, links) = told_with_links(&w);
+        w.start().await;
+        let home = w.conn.link_id().expect("on the home PC");
+        assert_eq!(*locked(&links), [home], "told with its link");
+        let ack = |run_id: &str| protocol::wire::NotificationsAck {
+            run_id: run_id.to_owned(),
+        };
+        w.conn
+            .request_on::<method::NotificationsAck>(home, ack("run-1"))
+            .await
+            .expect("acknowledged on its own link");
+        assert_eq!(w.pc().count("notifications.ack"), 1);
+
+        w.conn.connect_remote(Some(WORK));
+        w.settle().await;
+        assert_eq!(w.conn.state().host.as_deref(), Some(WORK));
+        let work = w.conn.link_id().expect("on the work PC");
+        assert_ne!(work, home);
+        assert!(matches!(
+            w.conn
+                .request_on::<method::NotificationsAck>(home, ack("run-1"))
+                .await,
+            Err(RequestError::NotConnected)
+        ));
+        assert_eq!(
+            w.pc().count("notifications.ack"),
+            1,
+            "nothing sent to the PC switched to"
+        );
+    }
+
+    /// M1.9: a desktop with its own daemon is told none: that daemon's own connection shows them (`hosts::start`), and on
+    /// Windows each would show twice.
+    #[tokio::test]
+    async fn a_desktop_is_told_no_notices_by_its_connection() {
+        let w = desktop();
+        locked(&w.pc().state).pending = vec![failure()];
+        let told = told_notices(&w);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        w.pc().emit(Event::Notify(done("Forge finished")));
+        w.settle().await;
+        assert!(locked(&told).is_empty(), "{:?}", locked(&told));
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_last_pc_takes_a_remote_only_device_back_to_the_pair_screen_without_a_daemon()
+     {
+        let w = World::remote_only_with(vec![SavedPc {
+            id: HOST.to_owned(),
+            name: "Home PC".to_owned(),
+        }]);
+        w.start().await;
+        assert_eq!(w.status(), Connection::Ready);
+        w.conn.forget_remote(HOST).await.expect("forgotten");
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.conn.state().host, None);
+        assert_eq!(w.env.local_connects(), 0);
+        // This PC's own Tjommie isn't there to go back to either.
+        w.conn.connect_local();
+        w.settle().await;
+        assert_eq!(w.status(), Connection::Outside);
+        assert_eq!(w.env.local_connects(), 0);
     }
 
     #[tokio::test]

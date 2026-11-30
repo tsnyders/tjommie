@@ -489,7 +489,7 @@ enum ImageSlot {
 
 /// Where a page goes before its panel has been painted: nowhere visible, until the first frame places it.
 const HIDDEN_PANEL: Panel = Panel {
-    rect: windows::Win32::Foundation::RECT {
+    rect: desktop_host::browser::Bounds {
         left: 0,
         top: 0,
         right: 1,

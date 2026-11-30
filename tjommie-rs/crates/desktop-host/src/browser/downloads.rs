@@ -14,8 +14,14 @@ fn other(message: &str) -> std::io::Error {
 }
 
 /// A file name the page cannot turn into a path: the last part only, no character Windows forbids, at most 160
-/// characters; `download` if nothing is left.
+/// characters; `download` if nothing is left. A Windows-style name (`C:\Users\x\report.pdf`) loses its folders
+/// everywhere: `Path` splits at backslashes only on Windows, so elsewhere the name is cut after its last backslash first.
 pub fn safe_name(suggested: &str) -> String {
+    #[cfg(not(windows))]
+    let suggested = suggested
+        .rsplit('\\')
+        .find(|part| !part.is_empty())
+        .unwrap_or_default();
     let base = Path::new(suggested)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -92,6 +98,8 @@ mod tests {
         assert_eq!(safe_name("tab\there\u{1}.txt"), "tab_here_.txt");
         assert_eq!(safe_name(""), "download");
         assert_eq!(safe_name("/"), "download");
+        assert_eq!(safe_name(r"\"), "download");
+        assert_eq!(safe_name(r"folder\"), "folder");
         assert_eq!(safe_name(&"x".repeat(500)).chars().count(), 160);
         // Characters, not bytes: no name is cut in the middle of one.
         assert_eq!(safe_name(&"é".repeat(500)).chars().count(), 160);
@@ -126,16 +134,11 @@ mod tests {
 
     #[test]
     fn a_browser_files_folder_that_is_a_junction_is_refused() {
+        use crate::browser::test_links::{link_folder, unlink_folder};
         let home = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let link = home.path().join("browser-files");
-        let made = crate::spawn::command("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(outside.path())
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "mklink failed");
+        link_folder(&link, outside.path());
         let error = target(home.path(), "report.txt").unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -145,6 +148,6 @@ mod tests {
             std::fs::read_dir(outside.path()).unwrap().next().is_none(),
             "nothing was written through the link"
         );
-        std::fs::remove_dir(&link).unwrap();
+        unlink_folder(&link);
     }
 }

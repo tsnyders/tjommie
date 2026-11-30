@@ -1,8 +1,9 @@
-//! The one place desktop-host creates processes. Every child gets `CREATE_NO_WINDOW`, so no console window ever
-//! opens. `clippy.toml` bans `Command::new` everywhere else. A copy of the daemon's `spawn.rs` (Phase 3 plan).
+//! The one place desktop-host creates processes. On Windows every child gets `CREATE_NO_WINDOW`, so no console window
+//! ever opens; elsewhere the flags are only recorded. `clippy.toml` bans `Command::new` everywhere else. A copy of the daemon's `spawn.rs` (Phase 3 plan).
 
 use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -32,6 +33,7 @@ impl NoWindowCommand {
     /// `CommandExt::creation_flags` (which would replace it), is the way to add flags; `clippy.toml` bans std's.
     pub fn creation_flags(&mut self, flags: u32) -> &mut Self {
         self.flags = CREATE_NO_WINDOW | flags;
+        #[cfg(windows)]
         #[allow(clippy::disallowed_methods)] // The one place creation flags reach std.
         self.command.creation_flags(self.flags);
         self

@@ -5,7 +5,7 @@ The agents run on your own computer through the official Claude Code and Codex c
 
 ![Agents overview in dark mode](docs/screens/agents-dark.png)
 
-**[Download Tjommie](https://github.com/tsnyders/tjommie/releases/latest)**: a Windows installer and an Android app.
+**[Download Tjommie](https://github.com/tsnyders/tjommie/releases/latest)**: a Windows installer, a Mac app and an Android app.
 
 ## How it works
 
@@ -14,6 +14,20 @@ The agents run on your own computer through the official Claude Code and Codex c
 Download `Tjommie-Setup-<version>.exe` and run it. Tjommie needs Windows 11. It installs for your Windows user only, needs no administrator rights, and starts Tjommie when it finishes.
 Windows SmartScreen may warn about an unknown publisher, because the installer isn't signed yet: choose **More info**, then **Run anyway**.
 Your agents, chats and settings are kept in `%LOCALAPPDATA%\Tjommie`. Uninstalling leaves them there.
+
+#### On a Mac
+
+Tjommie on a Mac drives the agents on your Windows PC; it doesn't run agents itself yet. You need a Mac with Apple silicon and macOS 15 or later, and a PC with Tjommie installed.
+
+1. Download `Tjommie-<version>-arm64.dmg` from the [latest release](https://github.com/tsnyders/tjommie/releases/latest).
+2. Open the disk image and drag **Tjommie** onto **Applications**.
+3. Open Tjommie from Applications. macOS blocks it the first time, because the app isn't signed with an Apple Developer ID.
+4. Open **System Settings**, then **Privacy & Security**, scroll down, and choose **Open Anyway** next to the message about Tjommie. macOS then asks for your password, and may ask whether to open it: choose **Open Anyway**.
+5. On the PC, open Tjommie, then **Settings**, then **Devices**, then **Pair a device**, and choose **Show pairing code**, then **Copy code**. Windows and macOS don't share a clipboard, so get the code to the Mac yourself, and paste it into **Pair with your PC**. Keep **Pair a device** open on the PC until the Mac says it has paired: closing it cancels the code. A code works once and lasts ten minutes, and the PC has to be awake with Tjommie open.
+
+If macOS asks whether Tjommie may find devices on your local network, allow it, so it can reach your PC.
+Tjommie on a Mac doesn't update itself yet: download the new disk image from the latest release and replace the app. macOS blocks each new version once, so repeat step 4, and choose **Always Allow** when macOS asks to let Tjommie use your keychain.
+Its settings and the PCs it has paired with are kept in `~/Library/Application Support/Tjommie`, and the keys for those PCs in your keychain.
 
 ### 2. Sign in
 

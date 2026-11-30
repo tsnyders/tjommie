@@ -323,6 +323,36 @@ fn the_header_shows_the_state_the_panel_button_and_whether_more_is_open(cx: &mut
     );
 }
 
+/// M2.M2 review I1: on a Mac the header's name column moves the window, and none of its buttons lies in it, so each
+/// keeps its click; on Windows the header moves nothing (the caption bar does).
+#[gpui::test]
+fn a_mac_chat_header_moves_the_window_from_its_name_not_its_buttons(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+    let (cx, _) = app(
+        cx,
+        Route::Chat("b1".into()),
+        chat(turns(2), false),
+        FakeRpc::new(),
+    );
+    assert!(node("chat.b1.pause").is_some() && node("chat.b1.panel").is_some());
+    let (areas, inside) = crate::ui::testing::drag_areas(cx, &["chat.b1.drag"]);
+    assert_eq!(areas.len(), 1, "the name's column is a handle");
+    assert!(inside.is_empty(), "no button in it: {inside:?}");
+}
+
+#[gpui::test]
+fn a_windows_chat_header_moves_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
+    let (cx, _) = app(
+        cx,
+        Route::Chat("b1".into()),
+        chat(turns(2), false),
+        FakeRpc::new(),
+    );
+    let (areas, _) = crate::ui::testing::drag_areas(cx, &["chat.b1.drag"]);
+    assert!(areas.is_empty());
+}
+
 mod exchange_view {
     use super::*;
     use protocol::wire::ExchangeView;
@@ -1722,14 +1752,26 @@ mod side_panels {
         holds_the_keyboard_until_escape(cx);
     }
 
-    /// M7 review M2: at 360 px the chat header keeps the name readable and every button inside the window: Pause and
-    /// Agent settings fold into More, and the state pill sits under the name, clear of the buttons.
+    /// M7 review M2: at the window's narrowest (Windows' 360 px; a Mac's 386, M2.M2 round 1) the chat header keeps the
+    /// name readable and every button inside the window: Pause and Agent settings fold into More, and the state pill sits
+    /// under the name, clear of the buttons.
     #[gpui::test]
     fn a_narrow_window_folds_pause_and_settings_into_more(cx: &mut TestAppContext) {
+        narrowest_header_folds_into_more(cx, crate::ui::shell::Chrome::Windows);
+    }
+
+    #[gpui::test]
+    fn a_narrow_mac_window_folds_pause_and_settings_into_more(cx: &mut TestAppContext) {
+        narrowest_header_folds_into_more(cx, crate::ui::shell::Chrome::Mac);
+    }
+
+    fn narrowest_header_folds_into_more(cx: &mut TestAppContext, chrome: crate::ui::shell::Chrome) {
+        cx.update(|cx| cx.set_global(chrome));
+        let width = chrome.min_width();
         let mut state = working();
         state.bots[0].state = BotState::Waiting;
         let (cx, _) = app_with_panel(cx, Route::Chat("b1".into()), state, FakeRpc::default());
-        cx.simulate_resize(size(px(360.), px(600.)));
+        cx.simulate_resize(size(px(width), px(600.)));
         draw(cx);
         let name = node("chat.b1.name").expect("the name");
         assert!(
@@ -1753,7 +1795,7 @@ mod side_panels {
             more.bounds
         );
         assert!(
-            panel.bounds.x + panel.bounds.width <= 360.,
+            panel.bounds.x + panel.bounds.width <= width,
             "the panel button ends inside the window: {:?}",
             panel.bounds
         );

@@ -73,9 +73,10 @@ pub struct UpdateEnv<'a> {
 ///   run beside a real install and must never update it;
 /// - an update-test build checks only the local feed in `TJOMMIE_UPDATE_FEED` (a folder address: `latest.yml` is
 ///   looked for in it), and nothing without one;
-/// - dev and e2e builds never check anything, whatever the environment says.
+/// - dev and e2e builds never check anything, whatever the environment says;
+/// - macOS never checks: the feed is the Windows installer's, and the Mac's own updates are the macOS plan's M3.
 pub fn resolve_feed(identity: &Identity, env: &UpdateEnv<'_>) -> Result<Option<Url>, String> {
-    if env.updates == Some("off") {
+    if cfg!(not(windows)) || env.updates == Some("off") {
         return Ok(None);
     }
     match identity.kind {
@@ -228,15 +229,19 @@ fn sha512_of_reader(file: &mut impl std::io::Read) -> std::io::Result<[u8; 64]> 
 
 /// Opens the installer so nobody can change it while it is checked and started: shared for reading only, so any other
 /// open for writing, deleting or renaming (a swap) is refused by Windows for as long as the returned handle lives. Checks
-/// its SHA-512 through that handle. Hold it until the installer has been started.
+/// its SHA-512 through that handle. Hold it until the installer has been started. (macOS has no share modes, and never
+/// gets this far: it has no feed until M3.)
 fn open_for_launch(path: &Path, expected: &[u8; 64]) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    /// FILE_SHARE_READ: others may read it (the loader must, to start it), nothing else.
-    const FILE_SHARE_READ: u32 = 1;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// FILE_SHARE_READ: others may read it (the loader must, to start it), nothing else.
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let mut file = options.open(path)?;
     if &sha512_of_reader(&mut file)? != expected {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

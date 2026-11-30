@@ -1519,8 +1519,11 @@ dependencies = [
 name = "credman"
 version = "0.6.1"
 dependencies = [
+ "libc",
  "log",
+ "security-framework",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1772,6 +1775,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "jiff",
+ "libc",
  "log",
  "markdown",
  "protocol",
@@ -1782,7 +1786,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
+ "toml 1.2.1+spec-1.1.0",
  "url",
  "windows 0.62.2",
 ]
@@ -1793,6 +1799,7 @@ version = "0.6.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
+ "block2 0.6.2",
  "client",
  "cpal",
  "credman",
@@ -1801,7 +1808,12 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "jiff",
+ "libc",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "pdfium-render",
  "protocol",
  "rcgen",

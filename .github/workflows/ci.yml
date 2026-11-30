@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # For a branch before its pull request, e.g. the macOS port's integration branch (macOS plan M1.8).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -126,3 +128,78 @@ jobs:
       - run: cargo test -p daemon --features provider-fixtures --locked --no-fail-fast
         env:
           TJOMMIE_CI_HOSTED: '1'
+
+  # The Mac remote client (macOS plan M1.8): the client crates build, lint and pass their tests on a Mac on every pull
+  # request, so Windows-only code that isn't behind cfg(windows) fails here. Runner policy: macos-latest is now macOS 26,
+  # so this pins macos-15, the oldest macOS the app supports (LSMinimumSystemVersion 15.0), with the build targeting the
+  # same floor.
+  rust-macos-client:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+      # The whole M1 Mac client: every client crate, and the desktop app's no-feed check (M1.8's staging, flipped at the
+      # final M1 integration; scripts/workflows.test.ts holds the job to exactly this set).
+      CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      TEST: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      DESKTOP: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      # No Metal toolchain step: the pinned gpui-kit builds GPUI's shaders at run time, so the build never runs
+      # `xcrun metal` (M1.0 spike S1).
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked $CLIPPY --all-targets -- -D warnings
+      # The Keychain tests (credman::keychain) get an unlocked keychain of their own, first in the search list and the
+      # default, so they never touch the runner's login keychain and nothing can ask for a password (M1.0 spike S3).
+      - name: An ephemeral keychain for the Keychain tests
+        run: |
+          kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
+          pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"
+          # No -t and no -l: it never locks by itself.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          others=()
+          while IFS= read -r line; do
+            others+=("$(sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' <<<"$line")")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$kc" "${others[@]}"
+          security default-keychain -d user -s "$kc"
+      # The pinned libpdfium.dylib for desktop-host's PDF tests, checked as the app checks it (M1.5).
+      - name: Fetch the pinned libpdfium.dylib
+        run: |
+          lib=$(./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib")
+          echo "TJOMMIE_PDFIUM_DLL=$lib" >> "$GITHUB_ENV"
+      - run: cargo test --locked --no-fail-fast $TEST
+        env:
+          # As in the rust job: the PDF tests fail without the pinned library rather than skip.
+          TJOMMIE_CI_HOSTED: '1'
+      # The Mac app's bundler (installer/macos/bundle-app.sh) with a stand-in binary: about a minute, no Rust build, so a
+      # pull request that changes the bundler proves it here. rust-dev.yml's dev-macos bundles the real app the same way.
+      - name: Bundle a stand-in app and check it
+        working-directory: .
+        run: installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"
+      # Spec §3.10: only the production build carries the update feed, as the rust job checks on Windows.
+      - name: The dev desktop build has no update feed
+        if: env.DESKTOP == 'true'
+        run: |
+          cargo build --locked -p desktop
+          # The binary must be there: a grep of a missing file finds nothing too.
+          test -f target/debug/tjommie-desktop
+          if grep -qaF 'tsnyders/tjommie/releases/latest/download' target/debug/tjommie-desktop; then
+            echo '::error::The dev desktop build contains the update feed.'
+            exit 1
+          fi
+      - name: Restore the login keychain
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db || true
+          security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true

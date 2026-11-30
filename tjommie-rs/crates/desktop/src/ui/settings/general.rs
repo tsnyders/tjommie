@@ -18,7 +18,24 @@ use crate::ui::primitives::button::{Pill, PillVariant};
 use crate::ui::primitives::settings_row::SettingsRow;
 use crate::ui::primitives::toggle::Toggle;
 
-const LOGIN: &str = "Start Tjommie when you sign in to Windows";
+const LOGIN: &str = if cfg!(target_os = "macos") {
+    "Start Tjommie when you log in to this Mac"
+} else {
+    "Start Tjommie when you sign in to Windows"
+};
+/// macOS: no login item until the macOS plan's M3. The switch stays (its refusal says so too), and the row says it first.
+const LOGIN_NOTE: Option<&str> = if cfg!(target_os = "macos") {
+    Some("Coming in a later version of Tjommie for Mac.")
+} else {
+    None
+};
+/// What closing the window does: Windows' tray keeps the app running; a Mac has no menu bar icon yet (macOS plan M2), so
+/// closing the window quits.
+const CLOSING: &str = if cfg!(target_os = "macos") {
+    "Closing the window quits Tjommie on this Mac."
+} else {
+    "Tjommie keeps running in this device's tray. Choose Quit from the tray to stop it."
+};
 
 /// The start-at-sign-in switch's line that says why the last change failed. The switch itself is read from the app each
 /// time General draws, so a change made outside the app (Task Manager's Startup tab) shows without a restart.
@@ -28,9 +45,8 @@ struct LoginState {
 }
 
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
-    let card = super::card(cx).child(SettingsRow::new("Closing the desktop window").description(
-        "Tjommie keeps running in this device's tray. Choose Quit from the tray to stop it.",
-    ));
+    let card =
+        super::card(cx).child(SettingsRow::new("Closing the desktop window").description(CLOSING));
     let card = match app_controls::controls(cx) {
         Some(app) => card
             .child(login_item(window, Arc::clone(&app), cx))
@@ -81,10 +97,14 @@ fn login_item(window: &mut Window, app: Arc<dyn DesktopApp>, cx: &mut App) -> An
                 set_login(&change, app.as_ref(), next, cx)
             });
         });
+    let row = match LOGIN_NOTE {
+        Some(note) => SettingsRow::new(LOGIN).description(note),
+        None => SettingsRow::new(LOGIN),
+    };
     div()
         .flex()
         .flex_col()
-        .child(SettingsRow::new(LOGIN).control(switch).ruled())
+        .child(row.control(switch).ruled())
         .children(said.map(|said| problem("settings.general.login_problem", said, cx)))
         .into_any_element()
 }

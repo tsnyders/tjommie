@@ -604,7 +604,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::io;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, mpsc};
 
     use futures_util::SinkExt;
     use protocol::remote::{LanEndpoint, PairingCode, PrefaceMode, encode_pairing_code};
@@ -997,6 +997,159 @@ mod tests {
             encode_identity(ID, &host_key(), &[1; 31]),
             Err(HostError::IdentityMismatch)
         );
+    }
+
+    /// Which of a key store's calls waits.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Call {
+        Read,
+        Write,
+        Delete,
+    }
+
+    /// A key store whose first `on` call waits, as the Keychain does while its dialog is open: it says it started
+    /// (`started`), then waits for the test to `release` it. Every other call answers at once.
+    struct Waits {
+        records: Creds,
+        on: Call,
+        waited: AtomicBool,
+        started: Mutex<mpsc::Sender<()>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Waits {
+        fn wait(&self, call: Call) {
+            if call == self.on && !self.waited.swap(true, Ordering::SeqCst) {
+                let _ = self.started.lock().unwrap().send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+        }
+    }
+
+    impl CredentialStore for Waits {
+        fn read(&self, target: &str) -> io::Result<Option<String>> {
+            self.wait(Call::Read);
+            self.records.read(target)
+        }
+        fn write(&self, target: &str, value: &str) -> io::Result<()> {
+            self.wait(Call::Write);
+            self.records.write(target, value)
+        }
+        fn delete(&self, target: &str) -> io::Result<()> {
+            self.wait(Call::Delete);
+            self.records.delete(target)
+        }
+    }
+
+    /// The PCs, keys and PC of a test whose key store waits.
+    type Waiting = Arc<(Store, DeviceKeys<Waits>, Fake)>;
+
+    fn hosts_of(world: &Waiting) -> Hosts<'_, Store, Waits, Fake> {
+        let (store, keys, dialer) = &**world;
+        Hosts {
+            store,
+            keys,
+            dialer,
+        }
+    }
+
+    /// M1 follow-up F1: a key store call that waits (the Keychain's dialog) holds none of the runtime's async workers.
+    /// On a runtime with a single worker, `run` reaches the key store's waiting `on` call; while it waits, other work
+    /// on the runtime still runs; once the store answers, `run` finishes, and its result is returned. `seed` sets the
+    /// world up first (its store calls don't wait: they come before `run`, and only the first `on` call waits).
+    fn other_work_runs_while_the_key_store_waits<T, F>(
+        on: Call,
+        seed: impl FnOnce(&Waiting),
+        run: impl FnOnce(Waiting) -> F,
+    ) -> T
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (started, store_waits) = mpsc::channel();
+        let (release, waiting) = mpsc::channel();
+        let keys = DeviceKeys::with_store(
+            Path::new("C:/isolated/tjommie-hosts"),
+            Waits {
+                records: Creds::default(),
+                on,
+                waited: AtomicBool::new(false),
+                started: Mutex::new(started),
+                release: Mutex::new(waiting),
+            },
+        )
+        .unwrap();
+        let world: Waiting = Arc::new((Store::default(), keys, Fake::default()));
+        seed(&world);
+        let running = runtime.spawn(run(Arc::clone(&world)));
+        store_waits
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the call reaches the key store");
+        // The store call is waiting. Other work on the runtime still runs.
+        let (done, other_ran) = mpsc::channel();
+        runtime.spawn(async move {
+            tokio::task::yield_now().await;
+            let _ = done.send(());
+        });
+        assert!(
+            other_ran.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "other async work ran while the key store's {on:?} waited"
+        );
+        release.send(()).unwrap();
+        runtime.block_on(running).unwrap()
+    }
+
+    /// A PC saved with an identity the fake PC accepts.
+    fn saved(world: &Waiting) {
+        let envelope = encode_identity(ID, &host_key(), &[9; 32]).unwrap();
+        world.1.seal(&identity_name(ID, false), &envelope).unwrap();
+        world.0.set_hosts(vec![host()]);
+        world.2.accept.lock().unwrap().insert(9);
+    }
+
+    /// `Hosts::open` reads the PC's key (`DeviceKeys::read`).
+    #[test]
+    fn a_key_store_that_waits_leaves_the_runtime_free_for_other_work() {
+        let opened =
+            other_work_runs_while_the_key_store_waits(Call::Read, saved, |world| async move {
+                hosts_of(&world).open(ID).await
+            });
+        assert_eq!(opened, Ok(()));
+    }
+
+    /// M1 follow-ups review I1: `Hosts::pair` seals the pending key before it dials (`DeviceKeys::seal`), the first
+    /// Keychain call a newly paired Mac makes.
+    #[test]
+    fn a_seal_that_waits_while_pairing_leaves_the_runtime_free() {
+        let (paired, entries) = other_work_runs_while_the_key_store_waits(
+            Call::Write,
+            |_| {},
+            |world| async move {
+                let paired = hosts_of(&world)
+                    .pair(&invite(), "Phone", NOW, &[20; 32])
+                    .await;
+                (paired, world.1.store().records.0.lock().unwrap().len())
+            },
+        );
+        // The fake PC drops the pairing before the confirmation: the pending key it sealed is gone again.
+        assert!(matches!(paired, Err(HostError::Dial(_))), "{paired:?}");
+        assert_eq!(entries, 0);
+    }
+
+    /// M1 follow-ups review I1: `Hosts::forget` deletes the PC's key (`DeviceKeys::delete`).
+    #[test]
+    fn a_delete_that_waits_while_forgetting_leaves_the_runtime_free() {
+        let (forgotten, hosts) =
+            other_work_runs_while_the_key_store_waits(Call::Delete, saved, |world| async move {
+                (hosts_of(&world).forget(ID), world.0.hosts())
+            });
+        assert_eq!(forgotten, Ok(()));
+        assert!(hosts.is_empty(), "the PC is forgotten");
     }
 
     #[tokio::test]

@@ -6,6 +6,8 @@
 //! (`TJOMMIE_OWNER_INPUT=1`; it takes the foreground, so it never runs unasked) and the 100/125/150% sweep (it needs the
 //! display scale changed, which no test does; `owner-checks-scale.ps1` of the spike does it and restores the scale).
 
+// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
