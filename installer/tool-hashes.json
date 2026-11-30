@@ -110,5 +110,12 @@
     "archiveSha256": "9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02",
     "sha256": "1d865e2cd72823b466a64831462046e6c9f7b6fb5d2984abfc186ccba1df9d89",
     "note": "cargo-about lists the Rust crates in the Windows binaries with their licence texts, for third-party-notices.txt (installer/about.toml says which licences are accepted; installer/about.hbs is the template). archiveSha256 is the archive as GitHub publishes it (the same value as its .sha256 asset); sha256 is cargo-about.exe inside it. installer/fetch-cargo-about.ps1 checks both before the release workflow runs the tool; it only ever downloads and extracts, nothing is installed. To move to a new version, change version, source, archiveSha256 and sha256 together, in a reviewed commit."
+  },
+  "cargo-about-mac-arm64": {
+    "version": "0.9.3",
+    "source": "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz",
+    "archiveSha256": "45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349",
+    "sha256": "d43f3ad43c48c36eb6c7a5abb2c7104396bea6117273cf0e6b74ad58add27af6",
+    "note": "cargo-about for the Mac app's third-party notices (macOS plan M1.10): the Windows entry's version, built for Apple silicon. archiveSha256 is the archive as GitHub publishes it (its asset digest); sha256 is cargo-about inside it. installer/macos/fetch-cargo-about.sh pins the same values (scripts/third-party-notices.test.ts holds them together) and checks both before the release workflow's macos job runs it with installer/about.toml and --target aarch64-apple-darwin. Change them here and in the script together, with the Windows entry, in a reviewed commit."
   }
 }

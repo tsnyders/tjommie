@@ -3,7 +3,8 @@
 # runners only: nothing is packaged on a developer's machine for release (AGENTS.md).
 #
 #   installer/macos/bundle-app.sh --identity dev --version 0.6.0 --binary target/release/tjommie-desktop \
-#       --pdfium <libpdfium.dylib> --pdfium-licenses <folder> --icon <a square PNG, 256 px or more> --out <folder>
+#       --pdfium <libpdfium.dylib> --pdfium-licenses <folder> --icon <a square PNG, 256 px or more> --out <folder> \
+#       [--notices <third-party-notices.txt>]
 #
 # It writes <out>/<product>.app, <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and the
 # executable's mode) and <out>/Tjommie-macos-arm64.dmg, the installer: the app beside a link to Applications, to drag it
@@ -13,6 +14,9 @@
 #   Contents/Frameworks/libpdfium.dylib     the pinned pdfium, checked here against the pin before and after signing
 #   Contents/Resources/AppIcon.icns         made here with sips and iconutil from the PNG
 #   Contents/Resources/pdfium-licenses/     pdfium's licence texts (Frameworks may hold code only, or codesign fails)
+#   Contents/Resources/third-party-notices.txt
+#                                           the notices (scripts/make-third-party-notices.ts --mac) the About screen
+#                                           reads; required for --identity production, which is public
 # The names per identity are crates/desktop-host/src/identity.rs's macOS ones; scripts/workflows.test.ts compares them,
 # and pins this script's guards. The dylib's pin is tjommie-rs/tools/fetch-pdfium.sh's DYLIB_SHA256, which
 # scripts/tool-hashes.test.ts holds to pdf.rs and installer/tool-hashes.json. POSIX sh (pipefail is POSIX since 2024).
@@ -35,11 +39,12 @@ pins="$here/../../tjommie-rs/tools/fetch-pdfium.sh"
 pinned=$(sed -n "s/^DYLIB_SHA256='\([0-9a-f]\{64\}\)'\$/\1/p" "$pins")
 [ -n "$pinned" ] || fail "No DYLIB_SHA256 in $pins."
 
-identity='' version='' binary='' pdfium='' licenses='' icon='' out=''
+identity='' version='' binary='' pdfium='' licenses='' icon='' out='' notices=''
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "$1 needs a value."
     case $1 in
         --identity) identity=$2 ;;
+        --notices) notices=$2 ;;
         --version) version=$2 ;;
         --binary) binary=$2 ;;
         --pdfium) pdfium=$2 ;;
@@ -60,6 +65,15 @@ esac
 case $version in
     '' | *[!0-9.]* | .* | *. | *..*) fail "--version is like 0.6.0, not '$version'." ;;
 esac
+# The production app is the public download, so it never ships without the licences of what it is made with.
+if [ -n "$notices" ]; then
+    [ -s "$notices" ] || fail "Missing or empty: '$notices' (the third-party notices)."
+    # The About screen refuses notices over 4 MiB (NOTICES_LIMIT in crates/desktop/src/ui/settings/about.rs).
+    bytes=$(wc -c <"$notices" | tr -d ' ')
+    [ "$bytes" -le 4194304 ] || fail "'$notices' is $bytes bytes, more than the 4 MiB the About screen will show."
+elif [ "$identity" = production ]; then
+    fail "--notices is required for --identity production: the public app ships its third-party notices."
+fi
 for file in "$binary" "$pdfium" "$icon"; do
     [ -f "$file" ] || fail "Missing: '$file'."
 done
@@ -86,6 +100,7 @@ cp -- "$binary" "$contents/MacOS/$executable"
 chmod 755 "$contents/MacOS/$executable"
 cp -- "$pdfium" "$contents/Frameworks/libpdfium.dylib"
 cp -- "$licenses"/* "$contents/Resources/pdfium-licenses/"
+[ -z "$notices" ] || cp -- "$notices" "$contents/Resources/third-party-notices.txt"
 
 # The icon, at each size the source has pixels for: the 256 px sources stop at 256, and macOS scales above that.
 rm -rf -- "$iconset"

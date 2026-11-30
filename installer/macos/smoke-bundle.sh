@@ -1,7 +1,8 @@
 #!/bin/sh
 # Proves the Mac app's bundler end to end without the real app (macOS plan M1.8): a stand-in binary, the pinned
 # libpdfium.dylib (tools/fetch-pdfium.sh), and installer/macos/bundle-app.sh with the real sips, iconutil, codesign and
-# ditto; then the bundle and its zip are checked. About a minute, no Rust build: ci.yml's rust-macos-client runs it on
+# ditto; then the bundle, its zip and its disk image are checked, and a production app without third-party notices is
+# shown to be refused. About a minute, no Rust build: ci.yml's rust-macos-client runs it on
 # every pull request, mac-dev.yml on every mac/** push. On a Mac only.
 #
 #   installer/macos/smoke-bundle.sh <an empty scratch folder>
@@ -22,9 +23,23 @@ printf 'int main(void) { return 0; }\n' >"$scratch/stub.c"
 cc -o "$scratch/tjommie-desktop" "$scratch/stub.c"
 "$repo/tjommie-rs/tools/fetch-pdfium.sh" "$scratch/pdfium/libpdfium.dylib" "$scratch/pdfium/licenses" >/dev/null
 version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/package.json")
+
+# The production app is the public download: without its third-party notices the bundler refuses, and writes nothing.
+if refused=$("$here/bundle-app.sh" --identity production --version "$version" --binary "$scratch/tjommie-desktop" \
+    --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
+    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/refused" 2>&1); then
+    fail 'bundle-app.sh made a production app without third-party notices.'
+fi
+case $refused in
+    *'--notices is required'*) ;;
+    *) fail "bundle-app.sh refused the production app for another reason: $refused" ;;
+esac
+[ ! -e "$scratch/refused" ] || fail 'The refused production run wrote something.'
+
+printf 'Tjommie - third-party notices (a stand-in)\n' >"$scratch/notices.txt"
 "$here/bundle-app.sh" --identity dev --version "$version" --binary "$scratch/tjommie-desktop" \
     --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
-    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out"
+    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt"
 
 app="$scratch/out/Tjommie RS.app"
 plist() {
@@ -42,6 +57,8 @@ ls "$scratch/check.iconset"
 # The app loads only the pinned dylib: what fetch-pdfium.sh checked is what the bundle holds, byte for byte.
 cmp "$scratch/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/libpdfium.dylib"
 [ -f "$app/Contents/Resources/pdfium-licenses/LICENSE" ] || fail "pdfium's LICENSE is missing."
+# Where the About screen reads them on a Mac (notices_path in crates/desktop/src/ui/settings/about.rs).
+cmp "$scratch/notices.txt" "$app/Contents/Resources/third-party-notices.txt"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Format|CDHash|Signature|CodeDirectory)'
 # Ad hoc, so Gatekeeper refuses it until the owner chooses Open Anyway: shown, not required.
@@ -64,4 +81,5 @@ ls "$mounted"
 [ -x "$mounted/Tjommie RS.app/Contents/MacOS/TjommieRS" ] || fail 'The disk image has no executable app.'
 codesign --verify --deep --strict "$mounted/Tjommie RS.app"
 cmp "$scratch/pdfium/libpdfium.dylib" "$mounted/Tjommie RS.app/Contents/Frameworks/libpdfium.dylib"
+cmp "$scratch/notices.txt" "$mounted/Tjommie RS.app/Contents/Resources/third-party-notices.txt"
 echo 'The bundle is whole and signed, its zip and disk image keep it so, and its executable runs.'

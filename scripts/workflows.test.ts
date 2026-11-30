@@ -192,6 +192,36 @@ describe("the GitHub workflows", () => {
       expect(script).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>15\.0<\/string>/);
     });
 
+    // M1.10: the public app never ships without the licences of what it is made with. The guard is read from the script
+    // here, and smoke-bundle.sh runs it on a Mac: a production bundle without --notices is refused and writes nothing.
+    it("refuses a production bundle without its third-party notices, and seals them where the About screen reads them", () => {
+      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
+      const lines = script.split("\n").map((line) => line.trim());
+      const at = (line: string): number => {
+        const index = lines.indexOf(line);
+        expect(index, line).toBeGreaterThan(-1);
+        return index;
+      };
+      const required = at('fail "--notices is required for --identity production: the public app ships its third-party notices."');
+      expect(lines[required - 1]).toBe('elif [ "$identity" = production ]; then');
+      // Checked before anything is written: the bundle's folders are made after it.
+      expect(required).toBeLessThan(at('rm -rf -- "$app" "$zip" "$dmg"'));
+      at(`[ -s "$notices" ] || fail "Missing or empty: '$notices' (the third-party notices)."`);
+      // The About screen's limit (NOTICES_LIMIT) is the bundler's.
+      at(`[ "$bytes" -le 4194304 ] || fail "'$notices' is $bytes bytes, more than the 4 MiB the About screen will show."`);
+      const about = readFileSync(join(repo, "tjommie-rs", "crates", "desktop", "src", "ui", "settings", "about.rs"), "utf8");
+      expect(about).toContain("const NOTICES_LIMIT: u64 = 4 * 1024 * 1024;");
+      // Copied in before the bundle is signed, so the seal covers them.
+      const copy = at('[ -z "$notices" ] || cp -- "$notices" "$contents/Resources/third-party-notices.txt"');
+      expect(copy).toBeLessThan(at('codesign --force --sign - "$app"'));
+      const smoke = readFileSync(join(repo, "installer", "macos", "smoke-bundle.sh"), "utf8");
+      expect(smoke).toContain('if refused=$("$here/bundle-app.sh" --identity production --version "$version"');
+      expect(smoke).toContain("*'--notices is required'*) ;;");
+      expect(smoke).toContain('[ ! -e "$scratch/refused" ] || fail');
+      expect(smoke).toContain('cmp "$scratch/notices.txt" "$app/Contents/Resources/third-party-notices.txt"');
+      expect(smoke).toContain('cmp "$scratch/notices.txt" "$mounted/Tjommie RS.app/Contents/Resources/third-party-notices.txt"');
+    });
+
     // The bundle's names are the app's own: identity.rs's macOS bundle id, product and executable for each identity it bundles.
     it("names each bundle as crates/desktop-host/src/identity.rs names that identity on macOS", () => {
       const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");

@@ -82,6 +82,19 @@ export const mutations: Mutation[] = [
   { label: "the kept NSIS hashes are uploaded on a release too", from: "if: ${{ always() && needs.verify.outputs.dry_run == 'true' }}", to: "if: ${{ always() }}" },
   { label: "the production identity is dropped from the cargo build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p daemon", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p daemon" },
   { label: "the production identity is dropped from the Mac build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p desktop", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p desktop" },
+  // The Mac app's notices (M1.10): a pinned cargo-about, the Mac app's own crates, the bundler given the file; built on the gate's image.
+  { label: "the Mac notices step downloads cargo-about itself", from: 'run: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"', to: 'run: curl -fsSL -o "$RUNNER_TEMP/cargo-about/cargo-about" https://example.test/cargo-about' },
+  { label: "the Mac notices list the crates of every target", from: "--target aarch64-apple-darwin --locked", to: "--locked" },
+  { label: "the Mac notices are written without --strict", from: "make-third-party-notices.ts --mac --strict", to: "make-third-party-notices.ts --mac" },
+  { label: "the Mac app is bundled without its notices", from: '--out "$RUNNER_TEMP/app" \\' + nl + '            --notices "$RUNNER_TEMP/third-party-notices.txt"', to: '--out "$RUNNER_TEMP/app"' },
+  { label: "the Mac app is built on a moving image", from: "    runs-on: macos-15", to: "    runs-on: macos-latest" },
+  // The M1.10 review: I1, what cargo compiled is checked; m1, the runtime checks read the real files and fail the step.
+  { label: "the Mac identity check accepts any build", from: `if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then`, to: "if false; then" },
+  { label: "the Mac identity check accepts more than one build", from: `if [ "$#" -ne 1 ] || ! grep -qFx`, to: "if ! grep -qFx" },
+  { label: "the Mac identity check accepts a dev build", from: `tjommie_identity="production"' "$1"; then`, to: `tjommie_identity="dev"' "$1"; then` },
+  { label: "the Mac test-driver grep reads nothing", from: 'if grep -qaF "$needle" "$app"; then', to: 'if grep -qaF "$needle" /dev/null; then' },
+  { label: "the Info.plist check never fails", from: 'if [ "$(read_key "${pair%%=*}")" != "${pair#*=}" ]; then', to: "if false; then" },
+  { label: "the manifest writes the signature down instead of reading it", from: '"signature": os.environ["SIGNATURE"]', to: '"signature": "adhoc"' },
   { label: "npm run package comes back", from: installNsis, to: "      - run: npm run package" + nl + installNsis },
   // The provider-fixtures review's F2: the daemon is built under the production identity, and its finished file is checked.
   {

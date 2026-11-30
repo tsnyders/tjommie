@@ -280,7 +280,9 @@ jobs:
   # job does its installer (never install one: it is a production build of unreleased code). A release uploads it under macos-assets.
   macos:
     needs: verify
-    runs-on: macos-latest
+    # The image the required gate (ci.yml's rust-macos-client) tests the Mac client on, so the app that ships is built where it is tested;
+    # release-workflow.test.ts holds the two equal.
+    runs-on: macos-15
     timeout-minutes: 90
     defaults:
       run:
@@ -304,12 +306,20 @@ jobs:
         env:
           TJOMMIE_IDENTITY: production
         run: cargo build --release --locked -p desktop
-      # A release has no test driver (the M0 review's N3), checked in the raw file cargo just wrote. The feed's address is compiled into every
-      # production build, but the Mac app never checks it (desktop-host's updater): its own updates are M3.
-      - name: The production Mac app has no test driver
+      # What cargo compiled, not what the build step asked for (the M1.10 review's I1): desktop-host's build script prints the identity it
+      # compiled in (crates/desktop-host/build.rs; the app's names, bundle id and data folder follow it), once per build of it, so this fresh
+      # runner has exactly one, and it has to be production. Then no test driver (the M0 review's N3), in the raw file cargo just wrote.
+      # Unlike Windows' check, this one does not look for the update feed's address: the Mac app checks no feed (desktop-host's updater returns
+      # before reading one on any OS but Windows), so nothing keeps that string in the binary. Its own updates are the plan's M3.
+      - name: The Mac app was compiled as production, with no test driver
         run: |
           app=tjommie-rs/target/release/tjommie-desktop
           test -f "$app"
+          set -- tjommie-rs/target/release/build/desktop-host-*/output
+          if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then
+            echo "::error::The Mac app was not compiled as production (desktop-host build output: $*)."
+            exit 1
+          fi
           for needle in tjommie-ui- tjommie-test-path-answer; do
             if grep -qaF "$needle" "$app"; then
               echo "::error::The production Mac app contains $needle."
@@ -320,13 +330,35 @@ jobs:
       # bundle-app.sh checks again against the same pin before and after signing.
       - name: Fetch pdfium and check it against the recorded hash
         run: ./tjommie-rs/tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib" "$RUNNER_TEMP/pdfium/licenses"
+      # The third-party notices the About screen shows, in Contents/Resources. cargo-about is fetched at the version and SHA-256 recorded in
+      # installer/tool-hashes.json (cargo-about-mac-arm64: the archive is checked, then the tool inside it), by a script, so this job runs no
+      # download of its own.
+      - name: Fetch cargo-about at the pinned version
+        run: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"
+      # The notices generator is TypeScript run by Node itself, with no packages, so it needs Node and no npm ci.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      # Only what is in the Mac app: the desktop crate's dependencies for Apple silicon (--target overrides about.toml's Windows target; its
+      # accepted licences are the same list, and a licence not on it fails the build). Then make-third-party-notices.ts --mac adds pdfium, the
+      # fonts and the icon set (no speech runtime: the Mac app ships none), and refuses to write a shorter file if any of them is missing.
+      - name: Write the third-party notices
+        run: |
+          # Inside tjommie-rs, so the pinned toolchain and Cargo.lock are the ones cargo-about reads.
+          (cd tjommie-rs && "$RUNNER_TEMP/cargo-about/cargo-about" generate --manifest-path crates/desktop/Cargo.toml \
+            --target aarch64-apple-darwin --locked --fail --config ../installer/about.toml \
+            -o "$RUNNER_TEMP/crates-licenses.txt" ../installer/about.hbs)
+          node scripts/make-third-party-notices.ts --mac --strict --version "$VERSION" --crates "$RUNNER_TEMP/crates-licenses.txt" \
+            --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" --out "$RUNNER_TEMP/third-party-notices.txt"
       # Tjommie.app, signed ad hoc, on a disk image beside a link to Applications; the version is package.json's (the verify job's output).
+      # bundle-app.sh refuses a production app without the notices.
       - name: Assemble, sign and image Tjommie.app
         run: |
           installer/macos/bundle-app.sh --identity production --version "$VERSION" \
             --binary tjommie-rs/target/release/tjommie-desktop \
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
-            --icon packages/desktop/assets/icon-256.png --out "$RUNNER_TEMP/app"
+            --icon packages/desktop/assets/icon-256.png --out "$RUNNER_TEMP/app" \
+            --notices "$RUNNER_TEMP/third-party-notices.txt"
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
       # What was built, read back from the app it holds: the bundle's id, name, version and floor are checked against the release, and the
@@ -342,14 +374,24 @@ jobs:
               exit 1
             fi
           done
+          # The notices the app was sealed with are the ones just written, where the About screen reads them.
+          NOTICES="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/third-party-notices.txt"
+          cmp "$RUNNER_TEMP/third-party-notices.txt" "$NOTICES"
+          # The signature as codesign reads it from the app, not as this job believes it.
+          SIGNATURE=$(codesign -dv "$RUNNER_TEMP/app/Tjommie.app" 2>&1 | sed -n 's/^Signature=//p')
+          if [ "$SIGNATURE" != adhoc ]; then
+            echo "::error::Tjommie.app's signature is '$SIGNATURE', not adhoc."
+            exit 1
+          fi
           RUSTC=$(cd tjommie-rs && rustc --version)
           XCODE=$(xcodebuild -version | tr '\n' ' ')
           DMG="dist-macos/Tjommie-$VERSION-arm64.dmg"
-          export RUSTC XCODE DMG
+          export RUSTC XCODE DMG NOTICES SIGNATURE
           python3 -I - <<'PY' > dist-macos/macos-release-manifest.json
           import hashlib, json, os, platform
           dmg = os.environ["DMG"]
           data = open(dmg, "rb").read()
+          notices = open(os.environ["NOTICES"], "rb").read()
           print(json.dumps({
               "schema": 1,
               "dryRun": os.environ["DRY_RUN"] == "true",
@@ -361,7 +403,8 @@ jobs:
                         "rustc": os.environ["RUSTC"], "xcode": os.environ["XCODE"].strip()},
               "dmg": {"name": os.path.basename(dmg), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()},
               "app": {"bundleId": "dev.tjommie.app", "name": "Tjommie", "minimumSystemVersion": "15.0",
-                      "signature": "adhoc", "notarised": False, "updateFeed": None},
+                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": None,
+                      "notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}},
           }, indent=2))
           PY
           cat dist-macos/macos-release-manifest.json

@@ -756,22 +756,89 @@ describe("release.yml", () => {
 
     it("builds on a Mac for macOS 15 and later, after verify, with no secret and no token", () => {
       expect(needsOf(jobs.macos)).toEqual(["verify"]);
-      expect(String(jobs.macos["runs-on"])).toMatch(/^macos-/);
-      expect(jobs.macos.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
-      expect(jobs.macos.env?.DRY_RUN).toBe("${{ needs.verify.outputs.dry_run }}");
+      // Built where the required gate tests it: the same pinned image, never a moving -latest.
+      const gate = parseWorkflow(join(workflowDir, "ci.yml")).jobs?.["rust-macos-client"]?.["runs-on"];
+      expect(jobs.macos["runs-on"]).toBe("macos-15");
+      expect(jobs.macos["runs-on"]).toBe(gate);
+      // The whole environment, as the Windows job's is held: the mode and version from verify, and the Mac app's floor.
+      expect(jobs.macos.env).toEqual({
+        DRY_RUN: "${{ needs.verify.outputs.dry_run }}",
+        VERSION: "${{ needs.verify.outputs.version }}",
+        MACOSX_DEPLOYMENT_TARGET: "15.0",
+      });
       expect(JSON.stringify(jobs.macos)).not.toMatch(/secrets\.|github\.token|GITHUB_TOKEN|GH_TOKEN/);
     });
 
     it("checks the production app for the test driver, then bundles the pinned pdfium into a production Tjommie.app on a versioned disk image", () => {
-      const order = [/cargo build --release --locked -p desktop/, /The production Mac app has no test driver/, /fetch-pdfium\.sh/, /bundle-app\.sh --identity production/, /Write the Mac release manifest/];
+      const order = [
+        /cargo build --release --locked -p desktop/,
+        /The Mac app was compiled as production, with no test driver/,
+        /fetch-pdfium\.sh/,
+        /fetch-cargo-about\.sh/,
+        /make-third-party-notices\.ts --mac/,
+        /bundle-app\.sh --identity production/,
+        /Write the Mac release manifest/,
+      ];
       const at = order.map((pattern) => macos().findIndex((step) => pattern.test(`${step.name ?? ""}\n${step.run ?? ""}`)));
       for (const [index, position] of at.entries()) expect(position, String(order[index])).toBeGreaterThan(-1);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
-      const check = findStep("macos", /The production Mac app has no test driver/).run ?? "";
+      const check = findStep("macos", /The Mac app was compiled as production, with no test driver/).run ?? "";
       for (const needle of ["test -f", "tjommie-ui-", "tjommie-test-path-answer"]) expect(check).toContain(needle);
+      // The greps read the binary cargo wrote, and a find fails the step.
+      expect(check).toContain('app=tjommie-rs/target/release/tjommie-desktop\ntest -f "$app"');
+      expect(check).toContain('  if grep -qaF "$needle" "$app"; then\n    echo "::error::The production Mac app contains $needle."\n    exit 1');
       expect(runs()).toContain('mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"');
       const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
       for (const key of ["CFBundleIdentifier=dev.tjommie.app", "CFBundleName=Tjommie", "LSMinimumSystemVersion=15.0", '"published": False']) expect(manifest).toContain(key);
+      // Each Info.plist value is compared, and a difference fails the step.
+      expect(manifest).toContain('  if [ "$(read_key "${pair%%=*}")" != "${pair#*=}" ]; then\n    echo "::error::Info.plist');
+      expect(manifest).toMatch(/not '\$\{pair#\*=\}'\."\n {4}exit 1\n/);
+      // The signature is read back from the app with codesign, not written down.
+      expect(manifest).toContain("SIGNATURE=$(codesign -dv \"$RUNNER_TEMP/app/Tjommie.app\" 2>&1 | sed -n 's/^Signature=//p')");
+      expect(manifest).toContain('if [ "$SIGNATURE" != adhoc ]; then');
+      expect(manifest).toContain('"signature": os.environ["SIGNATURE"]');
+    });
+
+    // The M1.10 review's I1: what cargo compiled is checked, not only what the build step asked for. desktop-host's build script prints the
+    // identity it compiled in; the job finds exactly one such output on its fresh runner and requires it to be production.
+    it("checks that the binary was compiled as production, from desktop-host's build output, before anything is bundled", () => {
+      const check = findStep("macos", /The Mac app was compiled as production, with no test driver/).run ?? "";
+      expect(check).toContain("set -- tjommie-rs/target/release/build/desktop-host-*/output");
+      expect(check).toContain(`if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then`);
+      expect(check).toMatch(/::error::The Mac app was not compiled as production[^\n]*\n\s*exit 1\n/);
+      // The line it looks for is the one the build script prints, for the identity the build step sets.
+      const build = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "build.rs"), "utf8");
+      expect(build).toContain('println!("cargo::rustc-cfg=tjommie_identity=\\"{identity}\\"");');
+      expect(findStep("macos", /cargo build --release --locked -p desktop/).env).toEqual({ TJOMMIE_IDENTITY: "production" });
+      const names = macos().map((step) => step.name ?? "");
+      expect(names.indexOf("The Mac app was compiled as production, with no test driver")).toBeLessThan(names.indexOf("Assemble, sign and image Tjommie.app"));
+    });
+
+    // The public app carries the licences of what it is made with (the M1.10 review's blocker): the Mac app's own crates, from a pinned
+    // cargo-about held to installer/about.toml's accepted list, and pdfium, the fonts and the icons; sealed in the app where About reads them.
+    it("writes the Mac app's third-party notices with a pinned cargo-about, fails on an unaccepted licence, and seals them in the app", () => {
+      expect(findStep("macos", /fetch-cargo-about\.sh/).run).toBe('./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"');
+      const notices = findStep("macos", /make-third-party-notices\.ts/);
+      expect(notices.name).toBe("Write the third-party notices");
+      // The Mac app's crates only: the desktop crate for Apple silicon, from the lock file; --fail stops on a licence about.toml does not accept.
+      expect(notices.run).toContain(
+        '(cd tjommie-rs && "$RUNNER_TEMP/cargo-about/cargo-about" generate --manifest-path crates/desktop/Cargo.toml \\\n' +
+          "  --target aarch64-apple-darwin --locked --fail --config ../installer/about.toml \\\n" +
+          '  -o "$RUNNER_TEMP/crates-licenses.txt" ../installer/about.hbs)',
+      );
+      // Strict in every run: this job always has pdfium's licences, so a dry run proves the release's file.
+      expect(notices.run).toContain('node scripts/make-third-party-notices.ts --mac --strict --version "$VERSION" --crates "$RUNNER_TEMP/crates-licenses.txt"');
+      expect(notices.run).toContain('--pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" --out "$RUNNER_TEMP/third-party-notices.txt"');
+      // Node runs the TypeScript itself; the job installs no packages.
+      const node = macos().findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
+      expect(node).toBeGreaterThan(-1);
+      expect(node).toBeLessThan(macos().indexOf(notices));
+      expect(runs()).not.toMatch(/\bnpm\s+(?:ci|install)\b/);
+      expect(findStep("macos", /bundle-app\.sh/).run).toContain('--notices "$RUNNER_TEMP/third-party-notices.txt"');
+      const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
+      expect(manifest).toContain('cmp "$RUNNER_TEMP/third-party-notices.txt" "$NOTICES"');
+      expect(manifest).toContain('NOTICES="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/third-party-notices.txt"');
+      expect(manifest).toContain('"notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}');
     });
 
     // No Mac update feed until the plan's M3: latest.yml stays the Windows installer's alone, and the Mac job never writes a feed.
