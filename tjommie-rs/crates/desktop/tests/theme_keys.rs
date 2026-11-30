@@ -203,10 +203,117 @@ fn role(palette: &Palette, path: &str) -> Option<gpui::Rgba> {
         "surface.paper" => palette.surface.paper,
         "surface.raised" => palette.surface.raised,
         "surface.sunk" => palette.surface.sunk,
+        "surface.panel" => palette.surface.panel,
+        "state.sunkHover" => palette.state.sunk_hover,
+        "danger.text" => palette.danger.text,
         "glass.selection" => palette.glass.selection,
         "glass.frameNeed" => palette.glass.frame_need,
         _ => return None,
     })
+}
+
+const WHITE: gpui::Rgba = gpui::Rgba {
+    r: 1.,
+    g: 1.,
+    b: 1.,
+    a: 1.,
+};
+const BLACK: gpui::Rgba = gpui::Rgba {
+    r: 0.,
+    g: 0.,
+    b: 0.,
+    a: 1.,
+};
+
+/// The worst contrast of `text` on `layers` (bottom first) laid over any wallpaper: every blurred wallpaper lies between
+/// pure white and pure black. An opaque bottom layer hides the wallpaper, so Aegis gets its plain contrast.
+fn worst(palette: &Palette, text: &str, layers: &[&str]) -> f32 {
+    let label = text;
+    let text = role(palette, text).unwrap();
+    let unders = [WHITE, BLACK].map(|backdrop| {
+        layers.iter().fold(backdrop, |under, layer| {
+            over(role(palette, layer).unwrap(), under)
+        })
+    });
+    // The ends bound every wallpaper between them only while the text stays lighter, or darker, than both (Track K
+    // review M5): a text between the two composites could fail on a mid-grey wallpaper that neither end shows.
+    let [lighter_than_white, lighter_than_black] =
+        unders.map(|under| luminance(over(text, under)) > luminance(under));
+    assert_eq!(
+        lighter_than_white, lighter_than_black,
+        "{label} on {layers:?} sits between its white and black composites"
+    );
+    unders
+        .into_iter()
+        .map(|under| contrast(over(text, under), under))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Where the app draws text the review found short of AA in Kiln (Track K review I1): the danger text on the panel (the
+/// connection screen's, the composer's and the file previews' errors), on an agent card, on the Danger pill at rest and
+/// on hover; and the sidebar's quiet text straight on the frame (Recents, a PC's "via" line, the row marks).
+const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 5] = [
+    (
+        "Errors on the panel",
+        "danger.text",
+        &["surface.frame", "surface.panel"],
+        4.5,
+    ),
+    (
+        "An agent card's problem line",
+        "danger.text",
+        &["surface.frame", "surface.panel", "surface.raised"],
+        4.5,
+    ),
+    (
+        "The Danger pill",
+        "danger.text",
+        &["surface.frame", "surface.panel", "surface.sunk"],
+        4.5,
+    ),
+    (
+        "The Danger pill, hovered",
+        "danger.text",
+        &["surface.frame", "surface.panel", "state.sunkHover"],
+        4.5,
+    ),
+    (
+        "The sidebar's Recents label, via line and row marks",
+        "text.tertiary",
+        &["surface.frame"],
+        4.5,
+    ),
+];
+
+/// Track K review I1: in every theme, light and dark, on glass and on the solid fills, the text the app draws clears AA
+/// over any wallpaper. (The Logins window paints its paper straight over the window and opens only on Windows until the
+/// macOS plan's M3; `danger_text_clears_4_5_to_1_where_it_sits` covers it.)
+#[test]
+fn every_theme_clears_aa_where_the_app_draws_text() {
+    for (name, theme) in [
+        ("aegis", Theme::aegis().unwrap()),
+        ("kiln", Theme::kiln().unwrap()),
+    ] {
+        for (mode, colours, fills) in [
+            (
+                "light",
+                &theme.color.light,
+                &theme.reduce_transparency.light,
+            ),
+            ("dark", &theme.color.dark, &theme.reduce_transparency.dark),
+        ] {
+            let solid = colours.clone().solid(fills);
+            for (fill, palette) in [("glass", colours), ("solid", &solid)] {
+                for (label, text, layers, min) in WHERE_TEXT_SITS {
+                    let ratio = worst(palette, text, layers);
+                    assert!(
+                        ratio >= min,
+                        "{name} {mode} {fill}: {label} is {ratio:.2}:1, under {min}:1"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Plan Track K, TK.4: every contrast row of `design/macos/glass/kiln-tokens.json` holds in Kiln as the app draws it, in
@@ -223,18 +330,6 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
     let rows = tokens["contrast"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 16);
     let kiln = Theme::kiln().unwrap();
-    let white = gpui::Rgba {
-        r: 1.,
-        g: 1.,
-        b: 1.,
-        a: 1.,
-    };
-    let black = gpui::Rgba {
-        r: 0.,
-        g: 0.,
-        b: 0.,
-        a: 1.,
-    };
     let mut checked = 0;
     for (mode, glass, fills) in [
         ("light", &kiln.color.light, &kiln.reduce_transparency.light),
@@ -247,17 +342,13 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
         ] {
             for row in rows {
                 let label = row["label"].as_str().unwrap();
-                let text = role(palette, row["text"].as_str().unwrap()).unwrap();
-                let layers = row["on"].as_array().unwrap();
-                let worst = [white, black]
-                    .into_iter()
-                    .map(|backdrop| {
-                        let under = layers.iter().fold(backdrop, |under, layer| {
-                            over(role(palette, layer.as_str().unwrap()).unwrap(), under)
-                        });
-                        contrast(over(text, under), under)
-                    })
-                    .fold(f32::INFINITY, f32::min);
+                let layers: Vec<&str> = row["on"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|layer| layer.as_str().unwrap())
+                    .collect();
+                let worst = worst(palette, row["text"].as_str().unwrap(), &layers);
                 let min = row["min"].as_f64().unwrap() as f32;
                 let designed = row[column.as_str()].as_f64().unwrap() as f32;
                 assert!(

@@ -29,7 +29,7 @@
         "marker": "#AC711F"
       },
       "text": {
-        "tertiary": "#5C5449",
+        "tertiary": "#40392F",
         "primary": "#1F1B15",
         "secondary": "#40392F"
       },
@@ -66,7 +66,7 @@
         "primary": "#191A1C"
       },
       "danger": {
-        "text": "#B02F29"
+        "text": "#A62B25"
       },
       "glass": {
         "frameNeed": "#F0CF96C7",
@@ -105,7 +105,7 @@
         "marker": "#DDA351"
       },
       "text": {
-        "tertiary": "#B5AB9C",
+        "tertiary": "#D5CEC2",
         "primary": "#F2EDE4",
         "secondary": "#DAD2C5"
       },
@@ -142,7 +142,7 @@
         "primary": "#F2EDE4"
       },
       "danger": {
-        "text": "#DC6F6B"
+        "text": "#E8807C"
       },
       "glass": {
         "frameNeed": "#3A270DC7",

@@ -30,7 +30,7 @@
         "marker": "#AC711F"
       },
       "text": {
-        "tertiary": "#5C5449",
+        "tertiary": "#40392F",
         "primary": "#1F1B15",
         "secondary": "#40392F"
       },
@@ -67,7 +67,7 @@
         "primary": "#191A1C"
       },
       "danger": {
-        "text": "#B02F29"
+        "text": "#A62B25"
       },
       "glass": {
         "frameNeed": "#F0CF96C7",
@@ -106,7 +106,7 @@
         "marker": "#DDA351"
       },
       "text": {
-        "tertiary": "#B5AB9C",
+        "tertiary": "#D5CEC2",
         "primary": "#F2EDE4",
         "secondary": "#DAD2C5"
       },
@@ -143,7 +143,7 @@
         "primary": "#F2EDE4"
       },
       "danger": {
-        "text": "#DC6F6B"
+        "text": "#E8807C"
       },
       "glass": {
         "frameNeed": "#3A270DC7",
@@ -326,10 +326,10 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 6.08,
-        "dark": 5.66,
-        "lightSolid": 7.09,
-        "darkSolid": 6.78
+        "light": 9.3,
+        "dark": 8.2,
+        "lightSolid": 10.84,
+        "darkSolid": 9.83
       },
       {
         "label": "Times, panel on the warmed frame",
@@ -339,10 +339,10 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 6.09,
-        "dark": 5.64,
-        "lightSolid": 7.09,
-        "darkSolid": 6.78
+        "light": 9.31,
+        "dark": 8.17,
+        "lightSolid": 10.84,
+        "darkSolid": 9.83
       },
       {
         "label": "Tool and toolbar icons",
@@ -407,10 +407,10 @@
           "surface.raised"
         ],
         "min": 4.5,
-        "light": 7.39,
-        "dark": 5.57,
-        "lightSolid": 7.45,
-        "darkSolid": 5.57
+        "light": 11.3,
+        "dark": 8.07,
+        "lightSolid": 11.39,
+        "darkSolid": 8.07
       },
       {
         "label": "Needs you chip",

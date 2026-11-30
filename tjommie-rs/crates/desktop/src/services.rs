@@ -437,7 +437,7 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     // theme follows Reduce transparency and Increase contrast from now on.
     #[cfg(target_os = "macos")]
     {
-        window.set_background_appearance(crate::ui::style::window_background(cx));
+        crate::ui::style::give_backdrop(window, cx);
         crate::ui::style::follow_less_transparency(cx);
     }
     // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
@@ -1545,6 +1545,39 @@ mod tests {
         } else {
             Err(desktop_host::shell::login_item::MAC_NOT_YET.to_owned())
         }
+    }
+
+    /// Track K review I2: the main window takes the theme's backdrop as the services start, before its first frame: the
+    /// blur under Kiln's glass on a Mac; on Windows nothing is given and the window keeps its own.
+    #[gpui::test]
+    fn the_window_takes_the_themes_backdrop_as_the_services_start(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Tokio(runtime.handle().clone()));
+            cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+            cx.set_global(crate::ui::style::Appearance {
+                skin: desktop_host::device_settings::ThemeSkin::Kiln,
+                ..crate::ui::style::Appearance::default()
+            });
+            cx.set_global(crate::ui::style::LessTransparency(false));
+        });
+        let window = cx.add_window(|_, _| Blank);
+        window
+            .update(cx, |_, window, cx| start(&E2E, window, cx))
+            .unwrap();
+        let given = cx.update(|cx| {
+            cx.try_global::<crate::ui::style::GivenBackdrop>()
+                .map(|given| given.0)
+        });
+        let blur = cfg!(target_os = "macos").then_some(gpui::WindowBackgroundAppearance::Blurred);
+        assert_eq!(
+            given, blur,
+            "a Mac's window, before its first frame; Windows' as it is"
+        );
     }
 
     /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the

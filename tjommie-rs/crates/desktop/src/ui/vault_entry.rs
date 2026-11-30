@@ -271,6 +271,9 @@ fn open(ask: Ask, cancel: Cancel, answer: Answer, cx: &mut App) {
     };
     let hide = cx.global::<HideFromCapture>().0;
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        // The options gave its first frame the theme's backdrop; this records it, and keeps it the same rule as the
+        // main window's (Track K review I2).
+        crate::ui::style::give_backdrop(window, cx);
         let hidden = hide(window);
         let view = cx.new(|cx| EntryView::new(ask, answer, hidden, window, cx));
         // The keyboard starts in the window, so its own keys (Escape) are its.

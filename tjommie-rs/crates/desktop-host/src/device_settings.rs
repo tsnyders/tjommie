@@ -52,6 +52,12 @@ fn is_aegis(skin: &ThemeSkin) -> bool {
     *skin == ThemeSkin::Aegis
 }
 
+/// A theme this build knows, or Aegis for anything else: another build's theme name, or a value that isn't a name.
+fn skin_or_aegis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ThemeSkin, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
@@ -194,8 +200,9 @@ impl TryFrom<RawHost> for RemoteHost {
 pub struct DeviceSettings {
     pub version: u32,
     pub theme: Theme,
-    /// Aegis isn't written: a file stays as it was until a Mac chooses Kiln.
-    #[serde(skip_serializing_if = "is_aegis")]
+    /// Aegis isn't written: a file stays as it was until a Mac chooses Kiln. A theme this build doesn't know (a later
+    /// build's) reads as Aegis, so the rest of the file still reads after a downgrade (Track K review I3).
+    #[serde(skip_serializing_if = "is_aegis", deserialize_with = "skin_or_aegis")]
     pub theme_skin: ThemeSkin,
     pub text_size: TextSize,
     pub density: Density,

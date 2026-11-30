@@ -336,7 +336,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use crate::theme::Theme;
 
@@ -403,21 +403,33 @@ mod tests {
         assert!(node("settings.appearance.skin.aegis").unwrap().toggled);
         let saved = || desktop_host::device_settings::load_or_import(root.path()).theme_skin;
         let frame = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| palette(cx).surface.frame);
+        // What the window was given (review I2).
+        let given = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.try_global::<crate::ui::style::GivenBackdrop>()
+                    .map(|given| given.0)
+            })
+        };
         click(cx, "settings.appearance.skin.kiln");
         assert!(node("settings.appearance.skin.kiln").unwrap().toggled);
         assert_eq!(frame(cx), Theme::kiln().unwrap().color.dark.surface.frame);
         cx.run_until_parked();
         assert_eq!(saved(), ThemeSkin::Kiln);
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Blurred));
         cx.update(|_, cx| crate::ui::style::set_less_transparency(true, cx));
         crate::ui::testing::draw(cx);
         assert_eq!(
             text("settings.appearance.skin.note"),
             "Reduce transparency or Increase contrast is on in System Settings, so Kiln shows solid colours."
         );
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Opaque));
+        cx.update(|_, cx| crate::ui::style::set_less_transparency(false, cx));
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Blurred));
         click(cx, "settings.appearance.skin.aegis");
         assert_eq!(frame(cx), Theme::aegis().unwrap().color.dark.surface.frame);
         cx.run_until_parked();
         assert_eq!(saved(), ThemeSkin::Aegis);
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Opaque));
     }
 
     #[gpui::test]

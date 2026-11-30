@@ -251,19 +251,34 @@ pub fn follow_less_transparency(cx: &mut App) {
     .detach();
 }
 
-/// Gives every open window the backdrop the theme shown needs (TK.2), once the current update ends: a window can't be
-/// changed while it handles the click that chose the theme. Windows' windows are left as they are (no Kiln there).
-fn give_windows_the_backdrop(cx: &mut App) {
+/// The backdrop a window was given last (TK.2). GPUI's test windows ignore a backdrop, so this is how a test sees the
+/// windows take it (Track K review I2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivenBackdrop(pub WindowBackgroundAppearance);
+
+impl Global for GivenBackdrop {}
+
+/// Gives `window` the backdrop the theme shown needs (TK.2): the main window as the services start, the Logins window as
+/// it opens, every window when the theme or the transparency changes. Windows' windows keep theirs (no Kiln there).
+pub fn give_backdrop(window: &mut Window, cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
     let backdrop = window_background(cx);
-    cx.defer(move |cx| {
+    window.set_background_appearance(backdrop);
+    cx.set_global(GivenBackdrop(backdrop));
+}
+
+/// Gives every open window its backdrop once the current update ends: a window can't be changed while it handles the
+/// click that chose the theme.
+fn give_windows_the_backdrop(cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    cx.defer(|cx| {
         guarded("give the windows the theme's backdrop", || {
             for window in cx.windows() {
-                let _ = window.update(cx, |_, window, _| {
-                    window.set_background_appearance(backdrop);
-                });
+                let _ = window.update(cx, |_, window, cx| give_backdrop(window, cx));
             }
         });
     });
@@ -356,7 +371,7 @@ mod tests {
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
-        Appearance, LessTransparency, backdrop_for, palette, set_less_transparency,
+        Appearance, GivenBackdrop, LessTransparency, backdrop_for, palette, set_less_transparency,
         show_appearance, shown, shown_skin, window_background,
     };
     use crate::theme::Theme;
@@ -457,6 +472,17 @@ mod tests {
     #[gpui::test]
     fn less_transparency_turns_kiln_solid_and_back_at_once(cx: &mut TestAppContext) {
         start(false, cx);
+        cx.add_empty_window();
+        let mac = cfg!(target_os = "macos");
+        let (kiln, aegis) = (Theme::kiln().unwrap(), Theme::aegis().unwrap());
+        let aegis = aegis.color.light.surface.frame;
+        let frame = |cx: &mut TestAppContext| cx.update(|cx| palette(cx).surface.frame);
+        let backdrop = |cx: &mut TestAppContext| cx.update(|cx| window_background(cx));
+        // What the open window was given (review I2): each step is an update of its own, at whose end the windows take
+        // their backdrop.
+        let given = |cx: &mut TestAppContext| {
+            cx.update(|cx| cx.try_global::<GivenBackdrop>().map(|given| given.0))
+        };
         cx.update(|cx| {
             let kiln = Appearance {
                 mode: Mode::Light,
@@ -464,30 +490,33 @@ mod tests {
                 ..Appearance::default()
             };
             show_appearance(kiln, cx);
-            let mac = cfg!(target_os = "macos");
-            let (kiln, aegis) = (Theme::kiln().unwrap(), Theme::aegis().unwrap());
-            let aegis = aegis.color.light.surface.frame;
-            set_less_transparency(true, cx);
-            let solid = if mac {
-                kiln.reduce_transparency.light.surface.frame
-            } else {
-                aegis
-            };
-            assert_eq!(palette(cx).surface.frame, solid);
-            assert_eq!(window_background(cx), WindowBackgroundAppearance::Opaque);
-            set_less_transparency(false, cx);
-            let glass = if mac {
-                kiln.color.light.surface.frame
-            } else {
-                aegis
-            };
-            assert_eq!(palette(cx).surface.frame, glass);
-            let backdrop = if mac {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
-            };
-            assert_eq!(window_background(cx), backdrop);
         });
+        cx.update(|cx| set_less_transparency(true, cx));
+        let solid = if mac {
+            kiln.reduce_transparency.light.surface.frame
+        } else {
+            aegis
+        };
+        assert_eq!(frame(cx), solid);
+        assert_eq!(backdrop(cx), WindowBackgroundAppearance::Opaque);
+        assert_eq!(given(cx), mac.then_some(WindowBackgroundAppearance::Opaque));
+        cx.update(|cx| set_less_transparency(false, cx));
+        let glass = if mac {
+            kiln.color.light.surface.frame
+        } else {
+            aegis
+        };
+        assert_eq!(frame(cx), glass);
+        let blur = if mac {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        assert_eq!(backdrop(cx), blur);
+        assert_eq!(
+            given(cx),
+            mac.then_some(WindowBackgroundAppearance::Blurred),
+            "a Mac's window takes it; Windows' windows are left as they are"
+        );
     }
 }

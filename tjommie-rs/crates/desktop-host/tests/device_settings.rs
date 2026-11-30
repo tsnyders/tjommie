@@ -431,6 +431,25 @@ fn the_theme_skin_is_aegis_unless_kiln_is_chosen_and_aegis_is_never_written() {
     assert_eq!(load_or_import(root.path()), kiln);
 }
 
+/// Track K review I3: a theme a later build added reads as Aegis here, and the rest of the file, its paired PCs among
+/// them, still reads: a file a newer build wrote must read after a downgrade.
+#[test]
+fn a_theme_this_build_does_not_know_reads_as_aegis_and_the_rest_still_reads() {
+    let root = root();
+    for skin in [json!("aurora"), json!(7)] {
+        let file = json!({ "version": 1, "theme": "light", "themeSkin": skin, "hosts": [host(1, json!({}))] });
+        write(settings_file(root.path()), &file.to_string());
+        let settings = load_or_import(root.path());
+        assert_eq!(settings.theme_skin, ThemeSkin::Aegis, "{skin}");
+        assert_eq!(settings.theme, Theme::Light);
+        assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    }
+    assert!(
+        copies(root.path()).is_empty(),
+        "never kept aside as unreadable"
+    );
+}
+
 #[test]
 fn a_settings_file_with_more_fields_than_this_build_knows_still_reads() {
     // A newer build wrote a field this one has never heard of; going back to this build must not lose the paired PCs.
