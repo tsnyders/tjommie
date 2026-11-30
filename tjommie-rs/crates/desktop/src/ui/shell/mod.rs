@@ -101,6 +101,16 @@ impl Chrome {
         cx.try_global::<Chrome>().copied().unwrap_or_default()
     }
 
+    /// The window's narrowest, in points: Windows' 360, and on a Mac 26 more (its rail is 32 wider than Windows' 56, its
+    /// inset 6 narrower than 12), so the content keeps Windows' 292 and the narrow chat header still fits (the Mac run of
+    /// `a_narrow_window_folds_pause_and_settings_into_more`, M2.M2 round 1).
+    pub fn min_width(self) -> f32 {
+        match self {
+            Chrome::Windows => 360.,
+            Chrome::Mac => 386.,
+        }
+    }
+
     /// Where macOS puts the traffic lights; `None` where the app draws its own caption buttons.
     pub fn traffic_lights(self) -> Option<Point<Pixels>> {
         (self == Chrome::Mac).then_some(TRAFFIC_LIGHTS)
@@ -413,11 +423,13 @@ impl Render for Shell {
                         chrome,
                         "window.drag.sidebar",
                     ))
+                    // From the sidebar's edge: the two never overlap, or a press in both would move the window
+                    // twice, and a double-click would zoom it and back (M2.M2 re-review m1).
                     .child(drags_the_window(
                         div()
                             .absolute()
                             .top_0()
-                            .left_0()
+                            .left(width)
                             .right_0()
                             .h(chrome.top(theme)),
                         chrome,
@@ -783,7 +795,8 @@ mod tests {
             .iter()
             .map(|area| (f32::from(area.size.width), f32::from(area.size.height)))
             .collect();
-        assert_eq!(sizes, [(264., 64.), (1440., 6.)]);
+        assert_eq!(sizes, [(264., 64.), (1440. - 264., 6.)]);
+        assert!(apart(&areas), "no press lands in two: {areas:?}");
         assert!(inside.is_empty(), "no control in a drag area: {inside:?}");
         assert_eq!(cx.update(|window, cx| room(window, cx)), 1440. - 264. - 6.);
     }
@@ -791,12 +804,14 @@ mod tests {
     #[gpui::test]
     fn a_narrow_mac_window_moves_from_its_rails_top(cx: &mut gpui::TestAppContext) {
         let (cx, _) = frame_window(cx, Chrome::Mac, 500.);
-        let (areas, inside) = crate::ui::testing::drag_areas(cx, &["window.drag.sidebar"]);
+        let (areas, inside) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
         let sizes: Vec<_> = areas
             .iter()
             .map(|area| (f32::from(area.size.width), f32::from(area.size.height)))
             .collect();
-        assert_eq!(sizes, [(MAC_RAIL, 52.)]);
+        assert_eq!(sizes, [(MAC_RAIL, 52.), (500. - MAC_RAIL, 6.)]);
+        assert!(apart(&areas), "no press lands in two: {areas:?}");
         assert!(inside.is_empty(), "no control in a drag area: {inside:?}");
     }
 
@@ -822,6 +837,16 @@ mod tests {
         assert_eq!(main, (272., 32.));
         assert_eq!(wordmark, Some(24.));
         assert_eq!(Chrome::Windows.traffic_lights(), None);
+    }
+
+    /// Whether no two of `areas` overlap: a press in two would move the window twice (M2.M2 re-review m1).
+    fn apart(areas: &[gpui::Bounds<gpui::Pixels>]) -> bool {
+        areas.iter().enumerate().all(|(n, area)| {
+            areas
+                .iter()
+                .skip(n + 1)
+                .all(|other| !area.intersects(other))
+        })
     }
 
     /// Windows moves by its caption bar's strip: no Mac drag areas.

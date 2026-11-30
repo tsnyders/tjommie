@@ -131,7 +131,7 @@ fn window_options(identity: &Identity, chrome: shell::Chrome, cx: &App) -> Windo
             size(px(1440.), px(900.)),
             cx,
         ))),
-        window_min_size: Some(size(px(360.), px(600.))),
+        window_min_size: Some(size(px(chrome.min_width()), px(600.))),
         // No title bar is drawn. On Windows the caption buttons are the app's own (ui::shell), over the window's control
         // areas; on a Mac macOS draws the traffic lights, in the sidebar where `Chrome` puts them (M2.M2). The title stays:
         // it is hidden, but names the window in the Window menu, Mission Control and VoiceOver.
@@ -183,9 +183,9 @@ mod tests {
     /// does neither (its caption bar is the app's own).
     #[gpui::test]
     fn a_window_is_framed_as_its_chrome_says(cx: &mut gpui::TestAppContext) {
-        for (chrome, lights, owns_drag) in [
-            (Chrome::Mac, Some(TRAFFIC_LIGHTS), true),
-            (Chrome::Windows, None, false),
+        for (chrome, lights, owns_drag, narrowest) in [
+            (Chrome::Mac, Some(TRAFFIC_LIGHTS), true, 386.),
+            (Chrome::Windows, None, false, 360.),
         ] {
             let options = cx.update(|cx| window_options(&desktop_host::identity::E2E, chrome, cx));
             assert_eq!(
@@ -196,6 +196,11 @@ mod tests {
                 "{chrome:?}"
             );
             assert_eq!(options.app_owns_titlebar_drag, owns_drag, "{chrome:?}");
+            assert_eq!(
+                options.window_min_size,
+                Some(size(px(narrowest), px(600.))),
+                "{chrome:?}: the content at its narrowest keeps Windows' 292"
+            );
         }
     }
 }

@@ -1752,14 +1752,26 @@ mod side_panels {
         holds_the_keyboard_until_escape(cx);
     }
 
-    /// M7 review M2: at 360 px the chat header keeps the name readable and every button inside the window: Pause and
-    /// Agent settings fold into More, and the state pill sits under the name, clear of the buttons.
+    /// M7 review M2: at the window's narrowest (Windows' 360 px; a Mac's 386, M2.M2 round 1) the chat header keeps the
+    /// name readable and every button inside the window: Pause and Agent settings fold into More, and the state pill sits
+    /// under the name, clear of the buttons.
     #[gpui::test]
     fn a_narrow_window_folds_pause_and_settings_into_more(cx: &mut TestAppContext) {
+        narrowest_header_folds_into_more(cx, crate::ui::shell::Chrome::Windows);
+    }
+
+    #[gpui::test]
+    fn a_narrow_mac_window_folds_pause_and_settings_into_more(cx: &mut TestAppContext) {
+        narrowest_header_folds_into_more(cx, crate::ui::shell::Chrome::Mac);
+    }
+
+    fn narrowest_header_folds_into_more(cx: &mut TestAppContext, chrome: crate::ui::shell::Chrome) {
+        cx.update(|cx| cx.set_global(chrome));
+        let width = chrome.min_width();
         let mut state = working();
         state.bots[0].state = BotState::Waiting;
         let (cx, _) = app_with_panel(cx, Route::Chat("b1".into()), state, FakeRpc::default());
-        cx.simulate_resize(size(px(360.), px(600.)));
+        cx.simulate_resize(size(px(width), px(600.)));
         draw(cx);
         let name = node("chat.b1.name").expect("the name");
         assert!(
@@ -1783,7 +1795,7 @@ mod side_panels {
             more.bounds
         );
         assert!(
-            panel.bounds.x + panel.bounds.width <= 360.,
+            panel.bounds.x + panel.bounds.width <= width,
             "the panel button ends inside the window: {:?}",
             panel.bounds
         );
