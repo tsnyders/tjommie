@@ -133,7 +133,7 @@ describe("the GitHub workflows", () => {
       expect(Object.keys(dev.on)).toEqual(expect.arrayContaining(["push", "workflow_dispatch"]));
       expect(dev.permissions).toEqual({ contents: "read" });
       const job = dev.jobs["dev-macos"];
-      expect(job["runs-on"]).toMatch(/^macos-/);
+      expect(job["runs-on"]).toBe("macos-15");
       expect(job.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
       alwaysRuns(job);
       const runs = job.steps.map((step) => step.run ?? "").join("\n");
@@ -158,6 +158,33 @@ describe("the GitHub workflows", () => {
       alwaysRuns(job);
       expect(job.steps.filter((step) => step.run === 'installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"')).toHaveLength(1);
       pinned(job);
+    });
+
+    // K0.6: M1.8 moved the client-crate gate into ci.yml and left this job's continue-on-error behind, so a broken mac/**
+    // push reported green. Nothing may let any part of the job fail silently again.
+    it("fails Mac dev when the M1 client crates fail, rather than reporting green", () => {
+      const job = workflow("mac-dev.yml").jobs["client-crates"];
+      expect(job).not.toHaveProperty("continue-on-error");
+      for (const step of job.steps) {
+        const label = step.name ?? step.run ?? step.uses ?? "";
+        expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
+      }
+      // The parsed job is what GitHub runs, but the text check also catches a key nested somewhere the types above miss.
+      expect(readFileSync(join(folder, "mac-dev.yml"), "utf8")).not.toContain("continue-on-error: true");
+    });
+
+    // K0.7: the .dmg the owner tests must be built where the released one is. release.yml's macos job and ci.yml's gate both
+    // run on macos-15, and dev-macos joins them, so owner-tested builds link the shipping SDK (plan K0.7).
+    // mac-dev.yml stays on macos-latest on purpose: its job is the newer-macOS test signal, which relies on its tests
+    // pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
+    it("builds the owner-tested Mac app where the release is built, and keeps mac-dev on the newer macOS", () => {
+      const release = workflow("release.yml").jobs["macos"];
+      expect(release["runs-on"]).toBe("macos-15");
+      const dev = workflow("rust-dev.yml").jobs["dev-macos"];
+      expect(dev["runs-on"]).toBe("macos-15");
+      expect(dev["runs-on"]).toBe(release["runs-on"]);
+      const mac = workflow("mac-dev.yml");
+      for (const id of ["client-crates", "bundle-smoke"]) expect(mac.jobs[id]["runs-on"], id).toBe("macos-latest");
     });
 
     // The bundler's guards, read from its text, since only a Mac runs it: a pull request that weakens one fails here on any OS.
