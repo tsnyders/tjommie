@@ -4,10 +4,16 @@
 //! `semantic()`, with its AccessKit role and text as Windows UI Automation sees them. Only the current user may open
 //! the pipe. The app creates it as the name's first instance and the client checks that the app it launched serves it,
 //! so a process that takes the name first can't stand in for the app (review F10).
+//!
+//! On macOS (plan M1.6) the pipe is the Unix socket `$TMPDIR/tjommie-ui-<pid>.sock`, made `0600` (and the temp folder is
+//! the user's own), with the same lines; the client checks the socket's peer process (`LOCAL_PEERPID`) is the app it
+//! launched, as the pipe's server process is checked on Windows.
 
 use std::cell::RefCell;
+#[cfg(windows)]
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead, BufReader, Write};
+#[cfg(windows)]
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -23,22 +29,29 @@ use gpui::{
     Styled, Window, point, px,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
 };
+#[cfg(windows)]
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
     TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+#[cfg(windows)]
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(windows)]
 use windows::core::{HSTRING, PWSTR};
 
 use crate::guard::{guarded, guarded_async};
@@ -52,10 +65,87 @@ const _: () = assert!(
     "the test driver never builds into the production identity"
 );
 
+#[cfg(windows)]
 const PIPE_PREFIX: &str = r"\\.\pipe\tjommie-ui-";
 
+#[cfg(windows)]
 pub fn pipe_name(pid: u32) -> String {
     format!("{PIPE_PREFIX}{pid}")
+}
+
+/// The app's socket: in this user's private `0700` folder under the temp folder (`single_instance`'s), named for its
+/// process.
+#[cfg(unix)]
+pub fn pipe_name(pid: u32) -> String {
+    socket_in(&std::env::temp_dir(), pid)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `<base>/tjommie-<uid>/tjommie-ui-<pid>.sock`.
+#[cfg(unix)]
+fn socket_in(base: &Path, pid: u32) -> PathBuf {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let uid = unsafe { libc::geteuid() };
+    base.join(format!("tjommie-{uid}"))
+        .join(format!("tjommie-ui-{pid}.sock"))
+}
+
+/// One end of the driver's connection: a pipe handle, or on Unix a socket.
+#[cfg(windows)]
+type Pipe = File;
+#[cfg(unix)]
+type Pipe = std::os::unix::net::UnixStream;
+
+/// The client's end, opened by name.
+#[cfg(windows)]
+fn open_pipe(name: &str) -> io::Result<Pipe> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)
+}
+
+#[cfg(unix)]
+fn open_pipe(name: &str) -> io::Result<Pipe> {
+    Pipe::connect(name)
+}
+
+/// The process serving the other end: the pipe's server.
+#[cfg(windows)]
+fn server_pid(pipe: &Pipe) -> io::Result<u32> {
+    let mut server = 0;
+    // SAFETY: `pipe` is an open pipe handle and `server` outlives the call.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server) }?;
+    Ok(server)
+}
+
+/// macOS: the socket's peer process, as the kernel recorded it when the connection was made.
+/// Another Unix has no `LOCAL_PEERPID`: the client then refuses rather than trusts.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn server_pid(_pipe: &Pipe) -> io::Result<u32> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "macos")]
+fn server_pid(pipe: &Pipe) -> io::Result<u32> {
+    use std::os::fd::AsRawFd as _;
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: an open socket, and a `pid_t` with its size for the option to fill.
+    let read = unsafe {
+        libc::getsockopt(
+            pipe.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &mut size,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(pid).map_err(io::Error::other)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,8 +294,8 @@ pub struct UiBounds {
 /// An e2e test's handle on a running app: launched on a root, driven through its pipe, killed on drop.
 pub struct Client {
     app: std::process::Child,
-    reader: BufReader<File>,
-    writer: File,
+    reader: BufReader<Pipe>,
+    writer: Pipe,
 }
 
 impl Client {
@@ -234,17 +324,9 @@ impl Client {
         let name = pipe_name(app.id());
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&name)
-            {
+            match open_pipe(&name) {
                 Ok(pipe) => {
-                    let mut server = 0;
-                    // SAFETY: `pipe` is an open pipe handle and `server` outlives the call.
-                    unsafe {
-                        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)
-                    }?;
+                    let server = server_pid(&pipe)?;
                     if server != app.id() {
                         let _ = app.kill();
                         return Err(io::Error::other(format!(
@@ -383,6 +465,7 @@ impl Client {
     }
 
     /// The pipe's access list as Windows reports it, in SDDL.
+    #[cfg(windows)]
     pub fn pipe_dacl(&self) -> io::Result<String> {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         let mut text = PWSTR::null();
@@ -422,6 +505,7 @@ impl Drop for Client {
 }
 
 /// The current user's SID, e.g. `S-1-5-21-…`.
+#[cfg(windows)]
 pub fn current_user_sid() -> io::Result<String> {
     let mut token = HANDLE::default();
     // SAFETY: the token handle is closed below; the buffer is u64-aligned for TOKEN_USER and sized by the first call;
@@ -686,6 +770,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
 }
 
 /// The pipe, open to the current user only, and remote clients refused.
+#[cfg(windows)]
 fn create_pipe() -> io::Result<File> {
     let sddl = format!("D:P(A;;GA;;;{})", current_user_sid()?);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -722,6 +807,43 @@ fn create_pipe() -> io::Result<File> {
     }
 }
 
+/// The socket, reachable by the current user only (review M1.6 I4): it is made inside this user's private folder, which
+/// `single_instance::private_dir` makes `0700` and checks through its handle, so no one else can reach it even before
+/// its own `chmod 0600`. A socket left by an earlier process with this pid is replaced.
+#[cfg(unix)]
+fn create_pipe_in(
+    base: &Path,
+    pid: u32,
+) -> io::Result<(std::os::unix::net::UnixListener, PathBuf)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    desktop_host::shell::single_instance::private_dir(base)?;
+    let name = socket_in(base, pid);
+    let _ = std::fs::remove_file(&name);
+    let listener = std::os::unix::net::UnixListener::bind(&name)?;
+    if let Err(error) = std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(&name);
+        return Err(error);
+    }
+    Ok((listener, name))
+}
+
+/// Whether a client may talk to the driver: only a process of this same user (`getpeereid`), whatever reached the socket.
+#[cfg(unix)]
+fn admits(peer_uid: Option<u32>, own_uid: u32) -> bool {
+    peer_uid == Some(own_uid)
+}
+
+/// The connecting process's effective user, as the kernel recorded it.
+#[cfg(unix)]
+fn peer_uid(connection: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd as _;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: an open socket, and two integers for the call to fill.
+    let read = unsafe { libc::getpeereid(connection.as_raw_fd(), &mut uid, &mut gid) };
+    (read == 0).then_some(uid)
+}
+
+#[cfg(windows)]
 fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
     let pipe = create_pipe()?;
     loop {
@@ -732,21 +854,47 @@ fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
         {
             return Err(error.into());
         }
-        let mut reader = BufReader::new(&pipe);
-        let mut line = String::new();
-        while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
-            let response = match serde_json::from_str::<Request>(&line) {
-                Ok(request) => answer(request, asks),
-                Err(error) => Response::failed(format!("not a request: {error}")),
-            };
-            line.clear();
-            let mut out = serde_json::to_string(&response)?;
-            out.push('\n');
-            (&pipe).write_all(out.as_bytes())?;
-        }
+        converse(BufReader::new(&pipe), &pipe, asks)?;
         // SAFETY: as above.
         let _ = unsafe { DisconnectNamedPipe(HANDLE(pipe.as_raw_handle())) };
     }
+}
+
+/// One client at a time, as the pipe has one instance; a client of another user is dropped unanswered.
+#[cfg(unix)]
+fn serve(asks: &UnboundedSender<Ask>) -> io::Result<()> {
+    let (listener, _name) = create_pipe_in(&std::env::temp_dir(), std::process::id())?;
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let own = unsafe { libc::geteuid() };
+    for connection in listener.incoming() {
+        let connection = connection?;
+        if !admits(peer_uid(&connection), own) {
+            log::warn!("The test driver refused a client of another user.");
+            continue;
+        }
+        converse(BufReader::new(&connection), &connection, asks)?;
+    }
+    Ok(())
+}
+
+/// Answers a client's lines until it goes: one JSON request in, one JSON response out.
+fn converse(
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+    asks: &UnboundedSender<Ask>,
+) -> io::Result<()> {
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
+        let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => answer(request, asks),
+            Err(error) => Response::failed(format!("not a request: {error}")),
+        };
+        line.clear();
+        let mut out = serde_json::to_string(&response)?;
+        out.push('\n');
+        writer.write_all(out.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// `wait` polls snapshots here, off the UI thread; everything else is answered by the UI thread.
@@ -1051,5 +1199,61 @@ mod click_tests {
         assert_eq!(aim("half", window), Ok((50., 390.)));
         assert!(aim("flat", window).unwrap_err().contains("has no size"));
         assert!(aim("gone", window).unwrap_err().contains("not on screen"));
+    }
+}
+
+/// macOS: the driver's socket is the user's alone, and a client sees which process serves it (review F10's check).
+#[cfg(all(test, target_os = "macos"))]
+mod socket_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// Review M1.6 I4: on a fresh base the socket's private `0700` folder is made by `create_pipe_in` itself, the socket
+    /// is `0600`, its client sees which process serves it, and the server which user connects.
+    #[test]
+    fn the_socket_is_private_and_names_its_server() {
+        let base = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let (listener, name) = create_pipe_in(base.path(), pid).unwrap();
+        assert_eq!(name, socket_in(base.path(), pid));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(name.parent().unwrap()), 0o700);
+        assert_eq!(mode(&name), 0o600);
+        let client = open_pipe(&name.to_string_lossy()).unwrap();
+        assert_eq!(server_pid(&client).unwrap(), pid);
+        let (accepted, _) = listener.accept().unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let own = unsafe { libc::geteuid() };
+        assert_eq!(peer_uid(&accepted), Some(own));
+    }
+
+    /// Review M1.6 I4: a socket an earlier process left behind (its listener gone, the file still there) is replaced. The
+    /// private folder is made by hand here, so only the replacement is under test.
+    #[test]
+    fn a_stale_socket_is_replaced() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let base = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let stale = socket_in(base.path(), pid);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(stale.parent().unwrap())
+            .unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        assert!(stale.exists(), "a stale socket file");
+        let (listener, name) =
+            create_pipe_in(base.path(), pid).expect("a stale socket is replaced");
+        assert_eq!(name, stale);
+        assert!(open_pipe(&name.to_string_lossy()).is_ok());
+        drop(listener);
+    }
+
+    /// Review M1.6 I4: only this user's processes are answered; another user, or one the kernel can't name, is not.
+    #[test]
+    fn only_this_users_clients_are_admitted() {
+        assert!(admits(Some(501), 501));
+        assert!(!admits(Some(502), 501));
+        assert!(!admits(Some(0), 501));
+        assert!(!admits(None, 501));
     }
 }

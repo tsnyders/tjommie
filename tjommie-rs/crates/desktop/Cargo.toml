@@ -49,6 +49,10 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The test driver's socket on Unix: who serves it (`LOCAL_PEERPID`) and who connects (`getpeereid`). macOS plan M1.6.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # View tests: GPUI's TestAppContext.
 gpui = { workspace = true, features = ["test-support"] }

@@ -18,6 +18,11 @@
 //!
 //! An e2e build (the test driver, e2e identity) swaps the real tray, toasts and registry for in-memory fakes the driver can
 //! read, so a test never puts an icon in the owner's tray, a toast on their desktop or a value in their registry.
+//!
+//! On macOS (plan M1.6) the toasts are `UNUserNotificationCenter`'s (`MacNotifications`; a click shows the window and goes
+//! to the notice's chat or room, as on Windows), the window is shown and hidden through GPUI (`activate_window`,
+//! `App::activate`, `App::hide`), and there is no registry: the login item is off until M3 and its stand-in reads nothing.
+//! Every notification is shown off the UI thread: `MacNotifications` waits for the notification center's answers.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -30,10 +35,18 @@ use desktop_host::app_dirs::{AppDirs, DirsEnv};
 use desktop_host::daemon_process::{DaemonError, QUIT_TIMEOUT, StopOutcome};
 use desktop_host::identity::{Identity, Kind};
 use desktop_host::shell::login_item::{LoginItem, LoginItemConfig};
+#[cfg(target_os = "macos")]
+use desktop_host::shell::notify::MacNotifications;
 use desktop_host::shell::notify::{
-    Acknowledge, Notifications, Notifier, ToastBackend, WinRtToasts, WindowState, register_aumid,
+    Acknowledge, Notifications, Notifier, ToastBackend, WindowState,
 };
-use desktop_host::shell::registry::{Registry, Windows};
+#[cfg(windows)]
+use desktop_host::shell::notify::{WinRtToasts, register_aumid};
+#[cfg(not(windows))]
+use desktop_host::shell::registry::Hive;
+use desktop_host::shell::registry::Registry;
+#[cfg(windows)]
+use desktop_host::shell::registry::Windows;
 use desktop_host::shell::tray::{self, Tray, TrayConfig, TrayEvent};
 use desktop_host::updater::{
     DaemonStop, DetachedLauncher, Http, Policy, QuitHost, QuitOutcome, ReqwestHttp, UpdateEnv,
@@ -53,6 +66,7 @@ use crate::guard::{guarded, guarded_async};
 use crate::hosts::AppHosts;
 use crate::live::DaemonControl;
 use crate::notices::{self, Notice};
+#[cfg(windows)]
 use crate::ui::browser::local::window_hwnd;
 use crate::ui::shell::route::{Navigate as _, Route};
 
@@ -62,7 +76,8 @@ const TRAY_ICON: &[u8] = include_bytes!("../../../design/tray-32.png");
 // ---- the window ------------------------------------------------------------------------------------------------------
 
 /// What a window needs to be shown or hidden from the tray.
-fn show_command(window: &Window) {
+#[cfg(windows)]
+fn show_command(window: &Window, _cx: &mut App) {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SW_SHOW, ShowWindowAsync};
     if let Some(hwnd) = window_hwnd(window) {
         // SAFETY: the app's own window handle; both calls only post a request to its message loop.
@@ -76,7 +91,8 @@ fn show_command(window: &Window) {
     window.activate_window();
 }
 
-fn hide_command(window: &Window) {
+#[cfg(windows)]
+fn hide_command(window: &Window, _cx: &mut App) {
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
     if let Some(hwnd) = window_hwnd(window) {
         // SAFETY: the app's own window handle; this only posts a request to its message loop.
@@ -86,12 +102,71 @@ fn hide_command(window: &Window) {
     }
 }
 
+/// macOS: the app comes to the front (from another app, or from hidden) and the window takes the keyboard.
+#[cfg(not(windows))]
+fn show_command(window: &Window, cx: &mut App) {
+    cx.activate(true);
+    window.activate_window();
+}
+
+/// macOS: the app hides, as Cmd-H does; the Dock or a notification brings it back.
+#[cfg(not(windows))]
+fn hide_command(_window: &Window, cx: &mut App) {
+    cx.hide();
+}
+
+/// The registry, on Windows.
+#[cfg(windows)]
+fn system_registry() -> Arc<dyn Registry> {
+    Arc::new(Windows)
+}
+
+/// macOS has no registry: what stands in reads nothing and writes nothing (the login item it would serve is off there
+/// until the macOS plan's M3).
+#[cfg(not(windows))]
+fn system_registry() -> Arc<dyn Registry> {
+    struct NoRegistry;
+    impl Registry for NoRegistry {
+        fn read_string(&self, _: Hive, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn read_binary(&self, _: Hive, _: &str, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn write_string(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Err("macOS has no registry".into())
+        }
+        fn delete_value(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("macOS has no registry".into())
+        }
+    }
+    Arc::new(NoRegistry)
+}
+
+/// The OS's notifications, under this build's own id. A click sends its route to `clicks`.
+#[cfg(windows)]
+fn system_toasts(
+    identity: &Identity,
+    clicks: std::sync::mpsc::Sender<String>,
+) -> Arc<dyn ToastBackend> {
+    Arc::new(WinRtToasts::new(identity.app_id, clicks))
+}
+
+/// macOS: Notification Center, inside the app bundle (outside one, every notice is "off" and stays pending).
+#[cfg(target_os = "macos")]
+fn system_toasts(
+    _identity: &Identity,
+    clicks: std::sync::mpsc::Sender<String>,
+) -> Arc<dyn ToastBackend> {
+    Arc::new(MacNotifications::new(clicks))
+}
+
 /// Shows the window and gives it the keyboard (`showWindow`): a hidden one comes back, a minimized one is restored. Asked
 /// from anywhere, even inside an update of the window itself, so it is done once that update has finished.
 pub fn show_window(window: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         guarded("show the window", || {
-            let _ = window.update(cx, |_, window, _| show_command(window));
+            let _ = window.update(cx, |_, window, cx| show_command(window, cx));
         });
     });
 }
@@ -100,17 +175,34 @@ pub fn show_window(window: AnyWindowHandle, cx: &mut App) {
 pub fn hide_window(window: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         guarded("hide the window", || {
-            let _ = window.update(cx, |_, window, _| hide_command(window));
+            let _ = window.update(cx, |_, window, cx| hide_command(window, cx));
         });
     });
 }
 
+/// What the window says of itself (shown, focused): the local hosts' facts, which the Logins gate reads too, or on a
+/// remote-only Mac, which starts no local hosts (M1.7), the services' own. Kept up by `look_at_window`.
+#[derive(Clone)]
+enum Facts {
+    Hosts(Arc<desktop_host::hosts::Hosts>),
+    Own(Arc<desktop_host::hosts::WindowFacts>),
+}
+
+impl Facts {
+    fn get(&self) -> &desktop_host::hosts::WindowFacts {
+        match self {
+            Facts::Hosts(hosts) => hosts.window(),
+            Facts::Own(facts) => facts,
+        }
+    }
+}
+
 /// Whether a notice is already in front of the person: the window is shown and focused (`win.isVisible() && win.isFocused()`).
-struct Up(Arc<desktop_host::hosts::Hosts>);
+struct Up(Facts);
 
 impl WindowState for Up {
     fn visible_and_focused(&self) -> bool {
-        self.0.window().visible_and_focused()
+        self.0.get().visible_and_focused()
     }
 }
 
@@ -120,7 +212,7 @@ impl WindowState for Up {
 #[derive(Clone)]
 pub struct Services {
     window: AnyWindowHandle,
-    hosts: AppHosts,
+    facts: Facts,
     /// Where the "still running" hint's marker is kept; `None` when the folders were refused (no hint is shown then).
     user_data: Option<PathBuf>,
     notifier: Arc<Notifier>,
@@ -145,9 +237,10 @@ struct Quit {
 
 impl Global for Quit {}
 
-/// Whether this run uses in-memory stand-ins for the tray, the toasts and the registry: an e2e build.
+/// Whether this run uses in-memory stand-ins for the tray, the toasts and the registry: an e2e build, or a unit test
+/// that starts the services (never a real tray icon or toast on the test machine).
 fn uses_fakes(identity: &Identity) -> bool {
-    cfg!(feature = "test-driver") && identity.kind == Kind::E2e
+    cfg!(any(test, feature = "test-driver")) && identity.kind == Kind::E2e
 }
 
 /// The start-at-sign-in setting of this run: allowed for an identity that has one, never for a run with its own
@@ -340,8 +433,17 @@ fn disallowed_login_item(identity: &Identity, registry: Arc<dyn Registry>) -> Lo
 /// updater's HTTP client come in the background (M6 re-review Nit 3). Until Windows has taken the icon, closing the
 /// window quits, as it does with no tray.
 pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
-    let Some(hosts) = cx.try_global::<AppHosts>().cloned() else {
-        return;
+    // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
+    // its notifications, its updater and its quit.
+    let facts = match cx.try_global::<AppHosts>() {
+        Some(hosts) => Facts::Hosts(hosts.hosts.clone()),
+        None => {
+            let own = Arc::new(desktop_host::hosts::WindowFacts::default());
+            own.show();
+            own.set_visible(window.is_visible());
+            own.set_focused(window.is_window_active());
+            Facts::Own(own)
+        }
     };
     let Some(runtime) = cx
         .try_global::<crate::live::Tokio>()
@@ -376,6 +478,10 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     };
     let handle = window.window_handle();
     let fake = uses_fakes(identity);
+    // Cmd-Q (macOS; `keymap::app_wide`): the graceful quit the tray's Quit runs.
+    cx.on_action(|_: &crate::keymap::QuitApp, cx| {
+        guarded("quit from the keyboard", || begin_quit(cx));
+    });
     #[cfg(any(test, feature = "test-driver"))]
     let fakes = fake.then(|| Arc::new(fakes::Fakes::default()));
 
@@ -383,10 +489,10 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     #[cfg(any(test, feature = "test-driver"))]
     let registry: Arc<dyn Registry> = match &fakes {
         Some(fakes) => fakes.registry.clone(),
-        None => Arc::new(Windows),
+        None => system_registry(),
     };
     #[cfg(not(any(test, feature = "test-driver")))]
-    let registry: Arc<dyn Registry> = Arc::new(Windows);
+    let registry: Arc<dyn Registry> = system_registry();
     let login_item = match dirs.as_ref().map(|dirs| {
         login_item_for(
             identity,
@@ -408,24 +514,24 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     #[cfg(any(test, feature = "test-driver"))]
     let backend: Arc<dyn ToastBackend> = match &fakes {
         Some(fakes) => fakes.toasts.clone(),
-        None => Arc::new(WinRtToasts::new(identity.app_id, clicks)),
+        None => system_toasts(identity, clicks),
     };
     #[cfg(not(any(test, feature = "test-driver")))]
-    let backend: Arc<dyn ToastBackend> = Arc::new(WinRtToasts::new(identity.app_id, clicks));
-    let notifier = Arc::new(Notifier::new(backend, Arc::new(Up(hosts.hosts.clone()))));
+    let backend: Arc<dyn ToastBackend> = system_toasts(identity, clicks);
+    let notifier = Arc::new(Notifier::new(backend, Arc::new(Up(facts.clone()))));
     let notifications = Arc::new(Notifications::new(notifier.clone()));
 
     // What waits on the registry (start at sign-in, set once on the first packaged run, and the toasts' id) is written
     // off the UI thread, so the window opens without waiting for it (M6 re-review Nit 3). Each is logged if it fails.
-    let (syncing, toasts_id, this_run) = (
-        login_item.clone(),
-        (!fake).then(|| registry.clone()),
-        *identity,
-    );
+    let syncing = login_item.clone();
+    #[cfg(windows)]
+    let (toasts_id, this_run) = ((!fake).then(|| registry.clone()), *identity);
     runtime.spawn_blocking(move || {
         if let Err(error) = syncing.sync() {
             log::warn!("Could not set start at sign-in: {error}");
         }
+        // Windows shows a toast only for an id it knows; a macOS bundle's id is its own.
+        #[cfg(windows)]
         if let Some(registry) = toasts_id
             && let Err(error) = register_aumid(&*registry, &this_run)
         {
@@ -471,7 +577,7 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
 
     let services = Services {
         window: handle,
-        hosts: hosts.clone(),
+        facts,
         user_data: dirs.map(|dirs| dirs.user_data),
         notifier,
         notifications,
@@ -590,12 +696,12 @@ pub fn on_close_requested(window: &mut Window, cx: &mut App) -> bool {
         return false;
     }
     // The window is being updated now (this is its close hook), so it is hidden through the handle we were given.
-    hide_command(window);
-    // The marker's write and the toast are WinRT calls, which the close hook (inside the window's WM_CLOSE and its update)
-    // must not make: they run once it has returned.
+    hide_command(window, cx);
+    // The marker's write and the toast are OS calls the close hook (inside the window's WM_CLOSE and its update) must not
+    // make, and showing a toast can wait (macOS waits on the notification center), so both run off the UI thread.
     if let Some(user_data) = services.user_data.clone() {
         let notifier = services.notifier.clone();
-        cx.defer(move |_| {
+        services.runtime.spawn_blocking(move || {
             guarded("show the still-running hint", || {
                 tray::hint_once(&user_data, |title, body| notifier.show_plain(title, body));
             });
@@ -818,7 +924,7 @@ pub fn connected(client: Arc<Client>, cx: &mut App) {
 impl Services {
     /// Tells the notifier whether the window is up front, as it is now.
     fn look_at_window(&self, cx: &mut App) {
-        let facts = self.hosts.hosts.window();
+        let facts = self.facts.get();
         let pretend = self.pretended_focus();
         let _ = self.window.update(cx, |_, window, _| {
             facts.set_visible(window.is_visible());
@@ -884,10 +990,12 @@ pub fn tell_of_a_restart_in_the_tray(cx: &mut App) {
     let Some(services) = services(cx) else {
         return;
     };
-    // A WinRT call: made once the window that is being built is done.
-    cx.defer(move |_| {
+    // An OS call that can wait (macOS waits on the notification center): off the UI thread, so it never holds up the window
+    // that is being built.
+    let notifier = services.notifier.clone();
+    services.runtime.spawn_blocking(move || {
         guarded("tell of the restart", || {
-            services.notifier.show_opening(
+            notifier.show_opening(
                 "Tjommie closed unexpectedly",
                 "It restarted, and your agents were restarted too. It is waiting in the tray.",
             );
@@ -1164,7 +1272,7 @@ pub fn poke(poke: Poke, cx: &mut App) -> Result<(), String> {
         Poke::HoldQuit(on) => fakes.hold_quit.store(on, Ordering::SeqCst),
         Poke::Focus(on) => {
             fakes.focused.store(on, Ordering::SeqCst);
-            services.hosts.hosts.window().set_focused(on);
+            services.facts.get().set_focused(on);
         }
         Poke::ClickToast(index) => {
             let link = fakes
@@ -1422,6 +1530,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// What asking a login item that may not write to change answers: nothing on Windows (a dev or test build stays
+    /// silent), and on a Mac, where none may until the macOS plan's M3, the reason, for the person who asked.
+    fn refused_change() -> Result<(), String> {
+        if cfg!(windows) {
+            Ok(())
+        } else {
+            Err(desktop_host::shell::login_item::MAC_NOT_YET.to_owned())
+        }
+    }
+
+    /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
+    /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
+    /// the window is in front and shown once it isn't.
+    #[gpui::test]
+    fn the_services_start_without_the_local_hosts_and_follow_the_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Tokio(runtime.handle().clone()));
+            cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+        });
+        assert!(
+            cx.update(|cx| !cx.has_global::<AppHosts>()),
+            "no local hosts here"
+        );
+        let window = cx.add_window(|_, _| Blank);
+        window
+            .update(cx, |_, window, cx| start(&E2E, window, cx))
+            .unwrap();
+        let services = cx
+            .update(|cx| cx.try_global::<Services>().cloned())
+            .expect("the services start without the local hosts");
+        assert!(
+            matches!(services.facts, Facts::Own(_)),
+            "the services' own facts"
+        );
+        let fakes = services.fakes.clone().expect("a test run's fakes");
+        let notice = || Notify::Done {
+            bot_id: "bot".into(),
+            title: "Done".into(),
+            body: "Finished".into(),
+            room_id: None,
+        };
+        fakes.focused.store(true, Ordering::SeqCst);
+        cx.update(|cx| services.look_at_window(cx));
+        assert!(services.facts.get().visible_and_focused(), "in front");
+        assert!(
+            services.notifier.show_notice(&notice()),
+            "skipped, but taken"
+        );
+        assert!(
+            fakes.toasts.shown.lock().unwrap().is_empty(),
+            "nothing shown while in front"
+        );
+        fakes.focused.store(false, Ordering::SeqCst);
+        cx.update(|cx| services.look_at_window(cx));
+        assert!(!services.facts.get().visible_and_focused(), "not in front");
+        assert!(services.notifier.show_notice(&notice()));
+        assert_eq!(
+            fakes.toasts.shown.lock().unwrap().len(),
+            1,
+            "shown once not in front"
+        );
+    }
+
     /// Re-review M1: where the folders were refused (or the exe path can't be read) the start-at-sign-in setting stands in as
     /// one that is never allowed, and the updater has no feed; neither writes or fetches anything.
     #[test]
@@ -1429,7 +1607,7 @@ mod tests {
         let registry = Arc::new(Counting::default());
         let item = disallowed_login_item(&PRODUCTION, registry.clone());
         item.sync().unwrap();
-        item.set(true).unwrap();
+        assert_eq!(item.set(true), refused_change());
         assert!(!item.get());
         assert_eq!(registry.writes.load(Ordering::SeqCst), 0);
 
@@ -1509,8 +1687,8 @@ mod tests {
             let registry = Arc::new(Counting::default());
             let item = login_item_for(identity, &folder.0, None, registry.clone()).unwrap();
             item.sync().unwrap();
-            item.set(true).unwrap();
-            item.set(false).unwrap();
+            assert_eq!(item.set(true), refused_change(), "{}", identity.name);
+            assert_eq!(item.set(false), refused_change(), "{}", identity.name);
             assert!(!item.get(), "{}", identity.name);
             assert_eq!(
                 registry.writes.load(Ordering::SeqCst),
@@ -1526,7 +1704,24 @@ mod tests {
         }
     }
 
+    /// macOS: production's first run writes no login item, leaves no marker and says nothing (no loop, no log, no nag);
+    /// only turning it on in Settings answers, with the reason. Windows' first run is the test below.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_first_run_leaves_start_at_login_alone_and_says_why_when_asked() {
+        let folder = Folder::new("production-mac");
+        let registry = Arc::new(Counting::default());
+        let item = login_item_for(&PRODUCTION, &folder.0, None, registry.clone()).unwrap();
+        item.sync().unwrap();
+        item.sync().unwrap();
+        assert!(!item.get());
+        assert_eq!(item.set(true), refused_change());
+        assert_eq!(registry.writes.load(Ordering::SeqCst), 0);
+        assert!(!folder.0.exists(), "a marker or a folder was left");
+    }
+
     /// T6.3: the first packaged run turns it on once, and a later choice is left alone.
+    #[cfg(windows)]
     #[test]
     fn the_first_packaged_run_sets_start_at_sign_in_once() {
         let folder = Folder::new("production");

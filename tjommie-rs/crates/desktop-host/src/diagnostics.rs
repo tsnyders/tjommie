@@ -29,7 +29,7 @@ use crate::identity::{Identity, Kind};
 use crate::shell::registry::{Hive, Registry};
 
 /// The report's `device.platform`, one of the values its allowlist takes.
-const PLATFORM: &str = if cfg!(target_os = "macos") {
+pub const PLATFORM: &str = if cfg!(target_os = "macos") {
     "macos"
 } else {
     "windows"
