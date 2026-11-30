@@ -7,11 +7,16 @@ use daemon::context::{Context, handlers};
 use daemon::server::{Handlers, Server, ServerOptions};
 
 struct Api {
-    _server: Server,
+    server: Server,
     client: Client,
 }
 
 async fn api(h: &Harness) -> Api {
+    api_with(h, false).await
+}
+
+/// `files`: install M6 too, so the client can upload and download and `chat.send` can claim uploads.
+async fn api_with(h: &Harness, files: bool) -> Api {
     let options = ServerOptions {
         port: 0,
         token: "t".into(),
@@ -41,18 +46,29 @@ async fn api(h: &Harness) -> Api {
         accounts,
         late: daemon::context::Late::default(),
     };
-    server
-        .activate(
-            "t",
-            daemon::runner::register(handlers(&context), &context, &h.runner),
+    let mut table = handlers(&context);
+    if files {
+        fs::create_dir_all(h.root.0.join("shared-files")).unwrap();
+        let m6 = daemon::m6::install(
+            &mut table,
+            &mut daemon::server::Routes::default(),
+            daemon::m6::M6Deps {
+                db: h.db.clone(),
+                data_root: h.root.0.clone(),
+                desktop_host_token: None,
+                bot_for: Arc::new(|_: &str| None),
+                worker: None,
+            },
         )
+        .unwrap();
+        let _ = context.late.m6.set(Arc::new(m6));
+    }
+    server
+        .activate("t", daemon::runner::register(table, &context, &h.runner))
         .unwrap();
     let mut client = connect(server.port()).await;
     client.hello("t").await;
-    Api {
-        _server: server,
-        client,
-    }
+    Api { server, client }
 }
 
 fn error_of(response: &Value) -> (String, String) {
@@ -60,6 +76,166 @@ fn error_of(response: &Value) -> (String, String) {
         response["error"]["code"].as_str().unwrap().to_owned(),
         response["error"]["message"].as_str().unwrap().to_owned(),
     )
+}
+
+#[tokio::test]
+async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use sha2::{Digest, Sha256};
+    let h = harness();
+    let bot = h.bot(json!({}));
+    let mut api = api_with(&h, true).await;
+    let inbox = std::path::Path::new(&bot.home_folder).join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::write(inbox.join("notes.md"), b"an earlier file").unwrap();
+    let bytes = b"# Notes\nShip it.\n";
+    let open = api
+        .client
+        .call(
+            1,
+            "attachments.uploadBegin",
+            json!({ "name": "notes.md", "byteLength": bytes.len() }),
+        )
+        .await;
+    let upload = open["result"]["uploadId"].clone();
+    api.client
+        .call(
+            2,
+            "attachments.uploadWrite",
+            json!({ "uploadId": upload, "offset": 0, "bytes": STANDARD.encode(bytes) }),
+        )
+        .await;
+    let committed = api
+        .client
+        .call(
+            3,
+            "attachments.uploadCommit",
+            json!({ "uploadId": upload, "sha256": format!("{:x}", Sha256::digest(bytes)) }),
+        )
+        .await;
+    let id = committed["result"]["attachment"]["id"].clone();
+    let sent = api
+        .client
+        .call(
+            4,
+            "chat.send",
+            json!({ "botId": bot.id, "text": "Read this", "attachmentIds": [id] }),
+        )
+        .await;
+    // The earlier inbox file stays; the upload takes a new name beside it.
+    let name = sent["result"]["data"]["files"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("{sent}"))
+        .to_owned();
+    assert!(name.ends_with("-notes.md"), "{name}");
+    assert_eq!(fs::read(inbox.join(&name)).unwrap(), bytes);
+    assert_eq!(
+        fs::read(inbox.join("notes.md")).unwrap(),
+        b"an earlier file"
+    );
+    // Windows treats the copy as downloaded from the internet, as a browser's download would be.
+    let mut zone = inbox.join(&name).into_os_string();
+    zone.push(":Zone.Identifier");
+    assert_eq!(
+        fs::read_to_string(zone).unwrap(),
+        "[ZoneTransfer]\r\nZoneId=3\r\n"
+    );
+    wait_for(|| h.sent(0) > 0).await;
+    assert_eq!(
+        h.session(0).sent()[0],
+        format!("Read this\n\n[Attached files, now in your inbox folder: {name}]")
+    );
+    // The message links the stored copy, so it downloads back by message and index.
+    let opened = api
+        .client
+        .call(
+            5,
+            "attachments.open",
+            json!({ "messageId": sent["result"]["id"], "attachmentIndex": 0 }),
+        )
+        .await;
+    let read = api
+        .client
+        .call(
+            6,
+            "attachments.read",
+            json!({ "transferId": opened["result"]["transferId"], "offset": 0, "length": 1024 }),
+        )
+        .await;
+    assert_eq!(
+        STANDARD
+            .decode(read["result"]["bytes"].as_str().unwrap())
+            .unwrap(),
+        bytes
+    );
+    let again = api
+        .client
+        .call(
+            7,
+            "chat.send",
+            json!({ "botId": bot.id, "text": "Again", "attachmentIds": [id] }),
+        )
+        .await;
+    assert_eq!(error_of(&again).0, "unavailable", "claimed once only");
+}
+
+#[tokio::test]
+async fn refuses_a_paired_devices_chat_send_that_names_files_on_this_pc() {
+    use daemon::server::{Principal, RequestContext};
+    use tokio_util::sync::CancellationToken;
+    let h = harness();
+    let bot = h.bot(json!({}));
+    let api = api(&h).await;
+    let secret = h.root.0.join("on-this-pc.txt");
+    fs::write(&secret, "only for this PC").unwrap();
+    let params = json!({ "botId": bot.id, "text": "Take this", "files": [secret] });
+    let context = |principal| RequestContext {
+        connection_id: "connection".into(),
+        principal,
+        signal: CancellationToken::new(),
+    };
+    let phone = Principal::Device {
+        device_id: "phone".into(),
+    };
+    let refused = api
+        .server
+        .dispatch("chat.send", params.clone(), Some(context(phone)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{}", refused.message);
+    let inbox = std::path::Path::new(&bot.home_folder).join("inbox");
+    assert!(!inbox.join("on-this-pc.txt").exists());
+    assert!(history(&h.db(), &bot.id, None, 50).unwrap().is_empty());
+    assert_eq!(h.session_count(), 0);
+    // This PC still attaches its own files.
+    let sent = api
+        .server
+        .dispatch("chat.send", params, Some(context(Principal::Local)))
+        .await
+        .unwrap();
+    assert_eq!(sent["data"]["files"], json!(["on-this-pc.txt"]));
+    assert_eq!(
+        fs::read_to_string(inbox.join("on-this-pc.txt")).unwrap(),
+        "only for this PC"
+    );
+}
+
+#[tokio::test]
+async fn refuses_uploaded_files_where_the_daemon_has_no_file_store() {
+    let h = harness();
+    let bot = h.bot(json!({}));
+    let mut api = api(&h).await;
+    let sent = api
+        .client
+        .call(
+            1,
+            "chat.send",
+            json!({ "botId": bot.id, "text": "Hi", "attachmentIds": ["41f8bac7-358c-48cf-9f48-a3a358804da6"] }),
+        )
+        .await;
+    assert_eq!(error_of(&sent).0, "unavailable");
+    assert_eq!(h.session_count(), 0);
 }
 
 #[tokio::test]

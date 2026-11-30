@@ -14,7 +14,7 @@ it("names every protocol method and event, in order", () => {
   const manifest = protocolManifest();
   expect(manifest.methods.map((entry) => entry.name)).toEqual(Object.keys(methods));
   expect(manifest.events.map((entry) => entry.name)).toEqual(Object.keys(events));
-  expect(manifest.methods).toHaveLength(103);
+  expect(manifest.methods).toHaveLength(107);
   expect(manifest.events).toHaveLength(27);
 });
 

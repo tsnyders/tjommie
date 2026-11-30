@@ -156,3 +156,65 @@ pub struct AttachmentChunk {
 pub struct TransferId {
     pub transfer_id: String,
 }
+
+/// Uploads from a paired device: at most this many files per message, together at most [`MAX_UPLOAD_MESSAGE_BYTES`].
+pub const MAX_UPLOAD_FILES_PER_MESSAGE: usize = 8;
+pub const MAX_UPLOAD_MESSAGE_BYTES: u64 = 200 * 1024 * 1024;
+/// The host's default [`AttachmentUploadOpen::chunk_bytes`]. It may allow more, never above [`ATTACHMENT_CHUNK_BYTES`].
+/// 47 KiB is 64,172 base64 characters, so a whole `attachments.uploadWrite` request fits one Noise record (65,514 bytes of
+/// message) and never splits; `client` tests that against the real framing.
+pub const UPLOAD_CHUNK_BYTES: u32 = 47 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadBegin {
+    pub name: String,
+    pub byte_length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadOpen {
+    pub upload_id: String,
+    /// The most each write may carry; the client obeys it.
+    pub chunk_bytes: u32,
+    pub max_bytes: u64,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadWrite {
+    pub upload_id: String,
+    pub offset: u64,
+    /// Standard base64.
+    pub bytes: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadAck {
+    pub upload_id: String,
+    pub received_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadCommit {
+    pub upload_id: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadCommitted {
+    pub attachment: AttachmentInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentUploadCancel {
+    pub upload_id: String,
+}

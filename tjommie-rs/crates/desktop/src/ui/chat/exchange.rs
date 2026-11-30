@@ -217,6 +217,7 @@ impl ExchangeView {
             RoomPost {
                 room_id: TEAM_ROOM_ID.into(),
                 text: format!("{} {}", mentions.join(" "), self.text.trim()),
+                attachment_ids: Vec::new(),
             },
         );
         let sent = self.revision;

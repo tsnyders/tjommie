@@ -114,6 +114,10 @@ pub struct ChatSend {
     pub text: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Committed uploads (`attachments.upload*`) this message claims. Left out when empty, so a 0.6.0 daemon sees the same
+    /// request it always did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +160,9 @@ pub struct RoomPost {
     #[serde(default = "team_room")]
     pub room_id: String,
     pub text: String,
+    /// As [`ChatSend::attachment_ids`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +346,10 @@ methods! {
     "attachments.open" => AttachmentsOpen(attachments::AttachmentRef) -> attachments::AttachmentOpen,
     "attachments.read" => AttachmentsRead(attachments::AttachmentRead) -> attachments::AttachmentChunk,
     "attachments.close" => AttachmentsClose(attachments::TransferId) -> Empty,
+    "attachments.uploadBegin" => AttachmentsUploadBegin(attachments::AttachmentUploadBegin) -> attachments::AttachmentUploadOpen,
+    "attachments.uploadWrite" => AttachmentsUploadWrite(attachments::AttachmentUploadWrite) -> attachments::AttachmentUploadAck,
+    "attachments.uploadCommit" => AttachmentsUploadCommit(attachments::AttachmentUploadCommit) -> attachments::AttachmentUploadCommitted,
+    "attachments.uploadCancel" => AttachmentsUploadCancel(attachments::AttachmentUploadCancel) -> Empty,
     "projects.repositories" => ProjectsRepositories(Empty) -> Vec<projects::ProjectRepository>,
     "projects.registerRepository" => ProjectsRegisterRepository(projects::RepositoryPath) -> projects::ProjectRepository,
     "projects.list" => ProjectsList(Empty) -> Vec<projects::Project>,
