@@ -732,6 +732,14 @@ mod mac {
             .map_err(|_| ToastError::Failed("macOS did not answer in time".into()))
     }
 
+    /// Whether `UNUserNotificationCenter`'s authorization status permits notifications: `Authorized`, `Provisional`,
+    /// and `Ephemeral` all count as authorized, shared by `authorization_status` and `MacNotifications::show`.
+    fn is_authorized(status: UNAuthorizationStatus) -> bool {
+        status == UNAuthorizationStatus::Authorized
+            || status == UNAuthorizationStatus::Provisional
+            || status == UNAuthorizationStatus::Ephemeral
+    }
+
     /// Queries the center's permission for the settings readout (plan 0.7.N1). BLOCKS on `answer`, so the app calls it
     /// off the main thread; a process that isn't an app bundle has no settings to query. `Provisional` and `Ephemeral`
     /// count as `Authorized`.
@@ -748,13 +756,7 @@ mod mac {
             center.getNotificationSettingsWithCompletionHandler(&block);
         });
         match status {
-            Ok(status)
-                if status == UNAuthorizationStatus::Authorized
-                    || status == UNAuthorizationStatus::Provisional
-                    || status == UNAuthorizationStatus::Ephemeral =>
-            {
-                Authorization::Authorized
-            }
+            Ok(status) if is_authorized(status) => Authorization::Authorized,
             Ok(status) if status == UNAuthorizationStatus::Denied => Authorization::Denied,
             // NotDetermined, a timeout, or an unexpected future value: the app can still ask for permission.
             _ => Authorization::NotDetermined,
@@ -762,9 +764,7 @@ mod mac {
     }
 
     fn require_authorized(status: UNAuthorizationStatus) -> Result<(), ToastError> {
-        if status == UNAuthorizationStatus::Authorized
-            || status == UNAuthorizationStatus::Provisional
-        {
+        if is_authorized(status) {
             Ok(())
         } else {
             Err(ToastError::Disabled(format!("{status:?}")))
@@ -970,26 +970,29 @@ mod mac {
             }
         }
 
-        /// Plan 0.7.C1: MacNotifications::show refuses when permission is Denied or NotDetermined so first-close
-        /// notice callers get false and can try again once allowed.
+        /// Plan 0.7.C1: MacNotifications::show permits Authorized, Provisional, and Ephemeral (matching
+        /// `authorization_status`) and refuses Denied or NotDetermined so first-close notice callers get false and can
+        /// try again once allowed.
         #[test]
-        fn only_authorized_or_provisional_status_allows_showing() {
-            assert_eq!(
-                require_authorized(UNAuthorizationStatus::Authorized),
-                Ok(())
-            );
-            assert_eq!(
-                require_authorized(UNAuthorizationStatus::Provisional),
-                Ok(())
-            );
-            assert!(matches!(
-                require_authorized(UNAuthorizationStatus::Denied),
-                Err(ToastError::Disabled(_))
-            ));
-            assert!(matches!(
-                require_authorized(UNAuthorizationStatus::NotDetermined),
-                Err(ToastError::Disabled(_))
-            ));
+        fn only_authorized_status_allows_showing() {
+            for allowed in [
+                UNAuthorizationStatus::Authorized,
+                UNAuthorizationStatus::Provisional,
+                UNAuthorizationStatus::Ephemeral,
+            ] {
+                assert!(is_authorized(allowed), "{allowed:?} is authorized");
+                assert_eq!(require_authorized(allowed), Ok(()));
+            }
+            for blocked in [
+                UNAuthorizationStatus::Denied,
+                UNAuthorizationStatus::NotDetermined,
+            ] {
+                assert!(!is_authorized(blocked), "{blocked:?} is not authorized");
+                assert!(matches!(
+                    require_authorized(blocked),
+                    Err(ToastError::Disabled(_))
+                ));
+            }
         }
     }
 }
@@ -1588,9 +1591,8 @@ mod tests {
         assert_eq!(acked.load(Ordering::SeqCst), 0);
         assert!(backend.shown.lock().unwrap().is_empty());
 
-        // 2. Unmute routine failures and bring the window in front, then replay the still-pending failure.
+        // 2. Unmute routine failures and replay while still unfocused, then again with the window in front.
         current.lock().unwrap().routine_failed = true;
-        focused.store(true, Ordering::SeqCst);
         let pending = |id: &str| {
             vec![PendingNotification::RoutineFailed {
                 bot_id: "bot".into(),
@@ -1600,6 +1602,21 @@ mod tests {
                 body: "Failure".into(),
             }]
         };
+        notifications
+            .replay(pending("run"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "muted routine failure must not be acknowledged on replay after unmuting while unfocused"
+        );
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "muted routine failure must not show a banner on replay after unmuting while unfocused"
+        );
+
+        focused.store(true, Ordering::SeqCst);
         notifications
             .replay(pending("run"), &acknowledge)
             .await
@@ -1619,6 +1636,21 @@ mod tests {
             .unwrap();
         assert_eq!(acked.load(Ordering::SeqCst), 0);
         current.lock().unwrap().routine_failed = true;
+        focused.store(false, Ordering::SeqCst);
+        notifications
+            .replay(pending("run-front"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "routine failure muted while in front must not be acknowledged on replay after unmuting while unfocused"
+        );
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "routine failure muted while in front must not show a banner on replay after unmuting while unfocused"
+        );
+        focused.store(true, Ordering::SeqCst);
         notifications
             .replay(pending("run-front"), &acknowledge)
             .await

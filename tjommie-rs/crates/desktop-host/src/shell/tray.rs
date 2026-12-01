@@ -199,9 +199,30 @@ pub const HINT_BODY: &str = HINT_BODY_MAC;
 /// On Windows, the marker is written before showing (0.7.0 behaviour, matching `hintTray`: even a refused toast is
 /// never repeated), and a marker that can't be written means no notice. On a Mac (plan 0.7.C1), when notifications
 /// are denied or not yet allowed (`show` returns false), the marker is not written so the next close tries again; we
-/// still check the marker folder can be made before showing so an unwritable folder never repeats forever.
+/// still verify the marker folder can be made and is writable before showing so an unwritable folder never repeats
+/// forever.
 pub fn hint_once(user_data: &Path, show: impl FnOnce(&str, &str) -> bool) -> bool {
     hint_once_for(user_data, cfg!(target_os = "macos"), show)
+}
+
+/// Probes whether a file can be created inside `user_data` by creating and immediately removing a unique temporary
+/// sibling. Uses `create_new(true)` so concurrent probes never collide and no existing file is truncated.
+fn probe_writable(user_data: &Path) -> bool {
+    static PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = user_data.join(format!(".{HINT_MARKER}.{}.{n}.probe", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn hint_once_for(user_data: &Path, is_mac: bool, show: impl FnOnce(&str, &str) -> bool) -> bool {
@@ -217,6 +238,9 @@ fn hint_once_for(user_data: &Path, is_mac: bool, show: impl FnOnce(&str, &str) -
             return false;
         }
         return show(HINT_TITLE, HINT_BODY_WINDOWS);
+    }
+    if !probe_writable(user_data) {
+        return false;
     }
     if !show(HINT_TITLE, HINT_BODY_MAC) {
         return false;
@@ -1257,6 +1281,13 @@ mod tests {
             !marker.exists(),
             "refused notice must not write marker on a Mac"
         );
+        assert!(
+            std::fs::read_dir(user_data.path())
+                .unwrap()
+                .next()
+                .is_none(),
+            "writable probe sibling must be removed"
+        );
 
         let shown = hint_once_for(user_data.path(), true, |title, body| {
             assert_eq!(title, HINT_TITLE);
@@ -1315,6 +1346,29 @@ mod tests {
         assert!(!hint_once_for(&blocked.join("sub"), false, |_, _| panic!(
             "must not show when marker cannot be written"
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_still_running_hint_does_not_show_in_a_read_only_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreWritable(std::path::PathBuf);
+        impl Drop for RestoreWritable {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let readonly = tempfile::tempdir().unwrap();
+        let dir = readonly.path().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = RestoreWritable(dir.clone());
+
+        assert!(!hint_once_for(&dir, true, |_, _| panic!(
+            "must not show when marker folder is read-only"
+        )));
+        assert!(!dir.join(HINT_MARKER).exists());
     }
 
     /// Plan 0.7.C1: the Mac still-running notice names the Dock, menu bar and Command-Q; Windows keeps its 0.7.0 words.

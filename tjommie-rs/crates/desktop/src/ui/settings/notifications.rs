@@ -435,7 +435,7 @@ mod tests {
     use crate::ui::shell::route::{Route, Section};
     #[cfg(target_os = "macos")]
     use crate::ui::testing::{app, click, state, text};
-    use crate::ui::testing::{draw, ids, node};
+    use crate::ui::testing::{draw, node};
 
     #[cfg(target_os = "macos")]
     use super::{PermissionQuery, permission_words};
@@ -642,10 +642,11 @@ mod tests {
         let cx = crate::ui::primitives::test_window(cx, |_, cx| super::windows_section(cx));
         draw(cx);
 
-        assert_eq!(
-            ids("settings.notifications."),
-            vec!["settings.notifications.title".to_owned()]
-        );
+        let all_ids: Vec<String> = crate::test_driver::nodes()
+            .into_iter()
+            .map(|node| node.id)
+            .collect();
+        assert_eq!(all_ids, vec!["settings.notifications.title".to_owned()]);
         assert_eq!(
             node("settings.notifications.title").unwrap().text,
             "Notifications"
