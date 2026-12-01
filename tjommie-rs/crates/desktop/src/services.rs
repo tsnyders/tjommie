@@ -25,7 +25,7 @@
 //! A full-screen window closed with Keep running leaves full screen before the app hides.
 //! Every notification is shown off the UI thread: `MacNotifications` waits for the notification center's answers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::channel;
@@ -822,18 +822,27 @@ const FULL_SCREEN_POLLS: u32 = 50;
 /// that and the hide.
 const FULL_SCREEN_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A closed Mac window on its way out of full screen (plan 0.7.C1). While this is set, one task waits for it.
-struct LeavingFullScreen {
-    /// Off once the window is asked for again, or the app starts to quit.
-    then_hide: bool,
-}
+/// A closed Mac window on its way out of full screen (plan 0.7.C1): whether to hide it once it is out. The task waiting
+/// for that holds the only strong reference, so the wait is pending only while the task (before there is one, the call
+/// starting it) is alive. Dropping that reference is the guard: it happens however the task ends, a panic included.
+///
+/// The hide is called off by `show_window` (the menu bar's Show, a notification, a second launch) and by a quit starting.
+/// A Dock click during the exit does not call it off: GPUI calls `on_reopen` only when no window is visible
+/// (`applicationShouldHandleReopen:hasVisibleWindows:`), so the window is still hidden once it is out.
+struct LeavingFullScreen(std::rc::Weak<Cell<bool>>);
 
 impl Global for LeavingFullScreen {}
 
+/// Whether to hide, of the wait still alive; none when no window is on its way out of full screen.
+fn pending_hide(cx: &App) -> Option<Rc<Cell<bool>>> {
+    cx.try_global::<LeavingFullScreen>()
+        .and_then(|leaving| leaving.0.upgrade())
+}
+
 /// A hide still waiting for full screen to be left is no longer wanted.
 fn forget_pending_hide(cx: &mut App) {
-    if cx.has_global::<LeavingFullScreen>() {
-        cx.global_mut::<LeavingFullScreen>().then_hide = false;
+    if let Some(then_hide) = pending_hide(cx) {
+        then_hide.set(false);
     }
 }
 
@@ -896,7 +905,7 @@ fn answer_close(
         }
         // The graceful quit, unless the panic was inside one: that one will never finish.
         if !cx.has_global::<Quit>()
-            && guarded("quit after the close failed", || begin_quit(cx)).is_some()
+            && guarded("quit gracefully after the close failed", || begin_quit(cx)).is_some()
         {
             return false;
         }
@@ -912,30 +921,35 @@ fn answer_close(
 fn leave_full_screen_then_hide(
     window: &mut Window,
     cx: &mut App,
+    toggle: fn(&Window),
+    is_full_screen: fn(&Window) -> bool,
     hide: impl FnOnce(&Window, &mut App) + 'static,
 ) {
-    cx.set_global(LeavingFullScreen { then_hide: true });
-    window.toggle_fullscreen();
+    // Before the toggle: should anything from here on panic, this drops and nothing stays pending.
+    let then_hide = Rc::new(Cell::new(true));
+    cx.set_global(LeavingFullScreen(Rc::downgrade(&then_hide)));
+    toggle(window);
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         guarded_async("hide after leaving full screen", async move {
             for _ in 0..FULL_SCREEN_POLLS {
                 cx.background_executor().timer(FULL_SCREEN_POLL).await;
                 let full_screen =
-                    cx.update(|cx| handle.update(cx, |_, window, _| window.is_fullscreen()));
+                    cx.update(|cx| handle.update(cx, |_, window, _| is_full_screen(window)));
                 if !matches!(full_screen, Ok(true)) {
                     cx.background_executor().timer(FULL_SCREEN_SETTLE).await;
                     break;
                 }
             }
             cx.update(|cx| {
-                let wanted = cx.has_global::<LeavingFullScreen>()
-                    && cx.remove_global::<LeavingFullScreen>().then_hide;
+                // The wait is over before the hide.
+                let wanted = then_hide.get();
+                drop(then_hide);
                 if !wanted || cx.has_global::<Quit>() {
                     return;
                 }
                 let _ = handle.update(cx, |_, window, cx| {
-                    if window.is_fullscreen() {
+                    if is_full_screen(window) {
                         log::warn!("The window did not leave full screen, so it was not hidden.");
                     } else {
                         hide(window, cx);
@@ -974,13 +988,19 @@ fn on_close_requested_with(
         return false;
     }
     // Already on its way out of full screen for an earlier close, which showed the notice: that one's wait hides it.
-    if cx.has_global::<LeavingFullScreen>() {
-        cx.global_mut::<LeavingFullScreen>().then_hide = true;
+    if let Some(then_hide) = pending_hide(cx) {
+        then_hide.set(true);
         return false;
     }
     // The window is being updated now (this is its close hook), so it is hidden through the handle we were given.
     if action == CloseAction::LeaveFullScreenThenHide {
-        leave_full_screen_then_hide(window, cx, hide);
+        leave_full_screen_then_hide(
+            window,
+            cx,
+            Window::toggle_fullscreen,
+            Window::is_fullscreen,
+            hide,
+        );
     } else {
         hide(window, cx);
     }
@@ -2441,10 +2461,11 @@ mod tests {
         assert_eq!(hides.get(), 2);
     }
 
-    /// Plan 0.7.C1: the window asked for again (Dock, menu bar, a notification) while it is leaving full screen is not
-    /// hidden afterwards; closing it once more is.
+    /// Plan 0.7.C1: a window `show_window` is asked for (the menu bar's Show, a notification, a second launch) while it is
+    /// leaving full screen is not hidden afterwards; closing it once more is. A Dock click during the exit is not one of
+    /// these (see `LeavingFullScreen`).
     #[gpui::test]
-    fn a_window_asked_for_while_leaving_full_screen_is_not_hidden(cx: &mut gpui::TestAppContext) {
+    fn a_window_shown_while_leaving_full_screen_is_not_hidden(cx: &mut gpui::TestAppContext) {
         let it = Closing::new(cx, "asked-again", crate::ui::shell::Chrome::Mac);
         let hides = Rc::new(Cell::new(0));
         it.flip_full_screen(cx);
@@ -2454,9 +2475,9 @@ mod tests {
         cx.run_until_parked();
         it.flip_full_screen(cx);
         pass(cx, LONG);
-        assert_eq!(hides.get(), 0, "the window asked for was hidden");
+        assert_eq!(hides.get(), 0, "the window shown was hidden");
 
-        // Asked for, then closed again, all while on the way out: the last word is the close.
+        // Shown, then closed again, all while on the way out: the last word is the close.
         it.flip_full_screen(cx);
         assert!(!close_counting(it.window, cx, &hides));
         it.flip_full_screen(cx);
@@ -2511,6 +2532,71 @@ mod tests {
         assert!(!it.full_screen(cx), "the next close did not try again");
         pass(cx, LONG);
         assert_eq!(hides.get(), 1);
+    }
+
+    /// A wait that died with a panic leaves nothing pending: closing a full-screen window then tries again. A new window,
+    /// since GPUI loses one whose update panics.
+    fn the_next_close_tries_again(it: &Closing, cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, _| Blank);
+        let full_screen = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .unwrap()
+        };
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        let hides = Rc::new(Cell::new(0));
+        assert!(!close_counting(window, cx, &hides));
+        assert!(!full_screen(cx), "the next close did not try again");
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1, "the next close did not hide");
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui::test]
+    fn a_panic_while_asking_to_leave_full_screen_leaves_nothing_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "panic-toggle", crate::ui::shell::Chrome::Mac);
+        let caught = it
+            .window
+            .update(cx, |_, window, cx| {
+                guarded("a test's close", || {
+                    leave_full_screen_then_hide(
+                        window,
+                        cx,
+                        |_| panic!("a planted panic in the toggle"),
+                        Window::is_fullscreen,
+                        |_, _| {},
+                    )
+                })
+                .is_none()
+            })
+            .unwrap();
+        assert!(caught);
+        the_next_close_tries_again(&it, cx);
+    }
+
+    #[gpui::test]
+    fn a_panic_while_waiting_for_full_screen_to_be_left_leaves_nothing_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "panic-poll", crate::ui::shell::Chrome::Mac);
+        it.window
+            .update(cx, |_, window, cx| {
+                leave_full_screen_then_hide(
+                    window,
+                    cx,
+                    Window::toggle_fullscreen,
+                    |_| panic!("a planted panic in a look at the window"),
+                    |_, _| {},
+                )
+            })
+            .unwrap();
+        pass(cx, FULL_SCREEN_POLL);
+        the_next_close_tries_again(&it, cx);
     }
 
     /// Windows unchanged: a full-screen window with a tray hides at once and stays full screen.
