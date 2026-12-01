@@ -44,7 +44,7 @@ trap 'rm -rf "$scratch"; [ -z "$partial" ] || rm -f "$partial"' EXIT
 trap 'exit 1' HUP INT TERM
 
 archive="$scratch/pdfium-mac-arm64.tgz"
-curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$URL"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 5 -o "$archive" "$URL"
 actual=$(sha256 < "$archive")
 [ "$actual" = "$ARCHIVE_SHA256" ] ||
     fail "pdfium-mac-arm64.tgz ($RELEASE) has SHA-256 $actual, not the pinned $ARCHIVE_SHA256."

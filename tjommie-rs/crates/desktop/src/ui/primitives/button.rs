@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Div, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Transformation, Window, div, relative, svg,
+    AnyView, App, AppContext as _, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, RenderOnce, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Transformation, Window, div, relative, svg,
 };
 
 use super::focus_handle;
@@ -294,6 +294,7 @@ impl RenderOnce for IconButton {
         } else {
             hover
         };
+        let has_label = !self.label.is_empty();
         let name: SharedString = if self.disabled {
             format!("{}, unavailable", self.label).into()
         } else if self.busy {
@@ -313,6 +314,15 @@ impl RenderOnce for IconButton {
                 .into_any_element()
         });
         let (scale, down) = press_motion(&self.id, window, cx);
+        // Plan 0.7.T1: an icon button says its accessible name on hover. Nothing floats when it has no label, when its
+        // menu is already open (the menu names the action), or while it is pressed (the press is the answer then);
+        // GPUI draws the tooltip over the window, so it never joins the layout. The view is made here, so the closure
+        // GPUI registers only clones it, and has nothing in it that can panic (it is a builder, not a handler).
+        let tooltip = (has_label && self.expanded != Some(true) && !*down.read(cx))
+            .then(|| cx.new(|_| super::tooltip::Tooltip::new(name.clone())));
+        let tooltip = tooltip.map(|view| {
+            move |_window: &mut Window, _cx: &mut App| -> AnyView { view.clone().into() }
+        });
         let theme = crate::ui::style::theme(cx);
         let button = div()
             .semantic(self.id.clone(), Role::Button)
@@ -322,6 +332,7 @@ impl RenderOnce for IconButton {
             .track_focus(&focus)
             .size(r(size))
             .flex_none()
+            .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
             .child(press_fill(self.id.clone(), fill, hover, scale))
             .child(glyph)
             .children(ring_or_reveal(&focus, theme.radius.pill, window, cx));
@@ -437,7 +448,21 @@ mod tests {
     use gpui::{IntoElement as _, ParentElement as _, div};
 
     use super::Pill;
-    use crate::ui::testing::{click, draw, node};
+    use crate::ui::testing::{click, draw, node, text};
+
+    /// Hovers the middle of `id` and lets GPUI's tooltip delay (500 ms) pass, so the tooltip, if it has one, shows.
+    fn hover_until_tooltip(cx: &mut gpui::VisualTestContext, id: &'static str) {
+        use gpui::Modifiers;
+        use std::time::Duration;
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is not on screen"));
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        draw(cx);
+    }
 
     /// motion.html "Press, hover and lift": the pointer pressing springs the fill in to 94%, letting go springs it back;
     /// the words stay put. Enter presses with no motion.
@@ -548,5 +573,137 @@ mod tests {
         cx.simulate_keystrokes("enter");
         click(cx, "test.refresh");
         assert_eq!(pressed.get(), 0, "neither Enter nor a click presses it");
+    }
+
+    /// Plan 0.7.T1: an icon button says its accessible label on hover, in a floating tooltip, so every icon-only button
+    /// across the app names its action.
+    #[gpui::test]
+    fn an_icon_button_shows_its_label_on_hover(cx: &mut gpui::TestAppContext) {
+        let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
+            div()
+                .child(super::IconButton::new(
+                    "test.attach",
+                    "plus",
+                    "Attach files",
+                ))
+                .into_any_element()
+        });
+        draw(cx);
+        assert!(
+            node("tooltip").is_none(),
+            "no tooltip before the pointer rests on it"
+        );
+        hover_until_tooltip(cx, "test.attach");
+        assert_eq!(text("tooltip"), "Attach files");
+    }
+
+    /// Plan 0.7.T1: the tooltip floats over the page, so the button keeps the exact bounds it has without one, on both
+    /// platforms (Windows stays byte-identical to 0.7.0).
+    #[gpui::test]
+    fn an_icon_buttons_bounds_do_not_change_with_its_tooltip(cx: &mut gpui::TestAppContext) {
+        for chrome in [
+            crate::ui::shell::Chrome::Windows,
+            crate::ui::shell::Chrome::Mac,
+        ] {
+            tooltip_leaves_the_button_alone(cx, chrome);
+        }
+    }
+
+    fn tooltip_leaves_the_button_alone(
+        cx: &mut gpui::TestAppContext,
+        chrome: crate::ui::shell::Chrome,
+    ) {
+        cx.update(|cx| cx.set_global(chrome));
+        let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
+            div()
+                .child(super::IconButton::new("test.hide", "plus", "Hide panel"))
+                .into_any_element()
+        });
+        draw(cx);
+        let before = cx.debug_bounds("test.hide").expect("the button");
+        hover_until_tooltip(cx, "test.hide");
+        assert_eq!(text("tooltip"), "Hide panel");
+        let after = cx.debug_bounds("test.hide").expect("the button");
+        assert_eq!(
+            before, after,
+            "{chrome:?}: the tooltip floats, the button stays"
+        );
+    }
+
+    /// Plan 0.7.T1: a button with no label has nothing to say, so it gets no tooltip, whether it is available or not
+    /// (an unavailable one's name is ", unavailable", which is not a name to float).
+    #[gpui::test]
+    fn an_icon_button_with_no_label_shows_no_tooltip(cx: &mut gpui::TestAppContext) {
+        let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
+            div()
+                .child(super::IconButton::new("test.quiet", "plus", ""))
+                .child(super::IconButton::new("test.quiet.off", "plus", "").disabled(true))
+                .into_any_element()
+        });
+        draw(cx);
+        for id in ["test.quiet", "test.quiet.off"] {
+            hover_until_tooltip(cx, id);
+            assert!(node("tooltip").is_none(), "{id}: no label, no tooltip");
+        }
+    }
+
+    /// Plan 0.7.T1: an open menu already says what the trigger does, so its tooltip stays away.
+    #[gpui::test]
+    fn an_icon_button_with_its_menu_open_shows_no_tooltip(cx: &mut gpui::TestAppContext) {
+        let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
+            div()
+                .child(super::IconButton::new("test.more", "plus", "More").expanded(true))
+                .into_any_element()
+        });
+        draw(cx);
+        hover_until_tooltip(cx, "test.more");
+        assert!(node("tooltip").is_none(), "the menu is open");
+    }
+
+    /// Plan 0.7.T1: a press hides the tooltip (GPUI's own doing), and none comes back while the button is held: GPUI
+    /// would show one again when the pointer moves on the button and rests, so the pressed button draws without one.
+    #[gpui::test]
+    fn a_press_hides_the_tooltip(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        use std::time::Duration;
+        let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
+            div()
+                .child(super::IconButton::new("test.press", "plus", "Pause Scout"))
+                .into_any_element()
+        });
+        draw(cx);
+        hover_until_tooltip(cx, "test.press");
+        assert_eq!(text("tooltip"), "Pause Scout");
+        let bounds = cx.debug_bounds("test.press").expect("the button");
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert!(node("tooltip").is_none(), "pressed: no tooltip");
+        // Still held: the pointer moves a little on the button and rests there longer than the tooltip's delay.
+        let held = bounds.center() + point(px(2.), px(0.));
+        cx.simulate_mouse_move(held, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        draw(cx);
+        assert!(node("tooltip").is_none(), "held: no tooltip comes back");
+    }
+
+    /// Plan 0.7.T1: the sidebar foot's "+" is an icon button on a Mac, and its tooltip says "New agent", through the
+    /// whole app as a person sees it.
+    #[gpui::test]
+    fn the_sidebar_foot_plus_shows_new_agent_on_a_mac(cx: &mut gpui::TestAppContext) {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::shell::route::Route;
+        use crate::ui::testing::{app, state};
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+        let (cx, _) = app(
+            cx,
+            Route::Agents,
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        assert_eq!(node("sidebar.new").expect("New agent").text, "New agent");
+        hover_until_tooltip(cx, "sidebar.new");
+        assert_eq!(text("tooltip"), "New agent");
     }
 }

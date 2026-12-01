@@ -20,12 +20,18 @@ use crate::ui::fields::{Link, problem};
 use crate::ui::primitives::button::Pill;
 use crate::ui::primitives::dialog::{open_dialog, title};
 use crate::ui::primitives::settings_row::SettingsRow;
+use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
 const RELEASES: &str = "https://github.com/tsnyders/tjommie/releases/latest";
 const PROJECT: &str = "https://github.com/tsnyders/tjommie";
 const LICENSE: &str = "https://github.com/tsnyders/tjommie/blob/main/LICENSE";
+/// Plan 0.7.U1: on a Mac, General checks GitHub Releases for a newer `.dmg`; Windows keeps its
+/// automatic updater wording.
+const UPDATES_MAC: &str = "Tjommie checks for a newer version on GitHub; see Settings, General.";
+const UPDATES_WINDOWS: &str =
+    "This device's automatic update state is in General. Update the host on that PC.";
 
 /// The notices' largest size: 4 MiB. The release generates them (the crates, pdfium's licences, whisper, the fonts and
 /// the icons: about 400 KiB) and checks they stay under this; the TypeScript's 256 KiB held only its own list.
@@ -57,6 +63,24 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let device_version = diagnostic_version(Some(&Value::from(APP_VERSION)))
         .unwrap_or_else(|| "Unknown in this app".to_owned());
     let theme = theme(cx);
+    let updates_row = |note| {
+        SettingsRow::new("Updates")
+            .description(note)
+            .control(
+                Link::new("settings.about.releases", "Latest release")
+                    .on_press(|_, _| open(RELEASES)),
+            )
+            .ruled()
+    };
+    let updates: AnyElement = if Chrome::of(cx) == Chrome::Mac {
+        div()
+            .semantic("settings.about.updates", Role::Group)
+            .aria_label(UPDATES_MAC)
+            .child(updates_row(UPDATES_MAC))
+            .into_any_element()
+    } else {
+        updates_row(UPDATES_WINDOWS).into_any_element()
+    };
     super::frame(
         "about",
         "About",
@@ -65,10 +89,11 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     )
     .child(
         super::card(cx)
-            .child(
-                SettingsRow::new("This device's app version")
-                    .control(value("settings.about.device_version", device_version, cx)),
-            )
+            .child(SettingsRow::new("This device's app version").control(value(
+                "settings.about.device_version",
+                device_version,
+                cx,
+            )))
             .child(
                 SettingsRow::new("Connected host's app version")
                     .description(if paired {
@@ -84,29 +109,27 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                     .control(value("settings.about.daemon_version", daemon_version, cx))
                     .ruled(),
             )
-            .child(
-                SettingsRow::new("Updates")
-                    .description("This device's automatic update state is in General. Update the host on that PC.")
-                    .control(Link::new("settings.about.releases", "Latest release").on_press(|_, _| open(RELEASES)))
-                    .ruled(),
-            )
+            .child(updates)
             .child(
                 SettingsRow::new("Source code")
-                    .control(Link::new("settings.about.source", "GitHub project").on_press(|_, _| open(PROJECT)))
+                    .control(
+                        Link::new("settings.about.source", "GitHub project")
+                            .on_press(|_, _| open(PROJECT)),
+                    )
                     .ruled(),
             )
             .child(
                 SettingsRow::new("License")
                     .control(
-                        Link::new("settings.about.license", "Apache License 2.0").on_press(|_, _| open(LICENSE)),
+                        Link::new("settings.about.license", "Apache License 2.0")
+                            .on_press(|_, _| open(LICENSE)),
                     )
                     .ruled(),
             ),
     )
     .child(
         div().mt(r(theme.space.s16)).child(
-            Pill::new("settings.about.notices", "Third-party notices")
-                .on_press(open_notices),
+            Pill::new("settings.about.notices", "Third-party notices").on_press(open_notices),
         ),
     )
     .into_any_element()
@@ -314,6 +337,43 @@ mod tests {
             text.bounds.height > shown.height,
             "the dialog's body scrolls them: {shown:?} of {:?}",
             text.bounds
+        );
+    }
+
+    /// Plan 0.7.U1: on a Mac the Updates row points to General's GitHub check; Windows keeps its 0.7.0 wording.
+    #[gpui::test]
+    fn updates_description_points_to_general_on_mac_and_keeps_windows_unchanged(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::About),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.update(|_, cx| {
+            cx.set_global(crate::ui::shell::Chrome::Mac);
+            cx.refresh_windows();
+        });
+        draw(cx);
+        assert_eq!(text("settings.about.updates"), super::UPDATES_MAC);
+
+        cx.update(|_, cx| {
+            cx.set_global(crate::ui::shell::Chrome::Windows);
+            cx.refresh_windows();
+        });
+        draw(cx);
+        assert!(
+            node("settings.about.updates").is_none(),
+            "Windows keeps 0.7.0's Updates row with no extra semantic group"
+        );
+        assert!(
+            node("settings.about.releases").is_some(),
+            "the Updates row's Latest release link still renders on Windows"
+        );
+        assert_eq!(
+            super::UPDATES_WINDOWS,
+            "This device's automatic update state is in General. Update the host on that PC."
         );
     }
 }

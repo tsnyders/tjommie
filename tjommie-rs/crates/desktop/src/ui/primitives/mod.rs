@@ -11,6 +11,7 @@ pub mod sheet;
 pub mod shield;
 pub mod toast;
 pub mod toggle;
+pub mod tooltip;
 
 use std::collections::HashMap;
 

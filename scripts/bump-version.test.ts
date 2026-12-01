@@ -4,19 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// tools/bump-version.ps1 moves every place that carries Tjommie's version in one step. It is tried here on a COPY of those files in a temporary
+// tools/bump-version.ts moves every place that carries Tjommie's version in one step. It is tried here on a COPY of those files in a temporary
 // folder (the repository is never touched), to a version far above any real one, so the test holds before and after the real 0.6.0 bump. The
 // check is what changed, line by line: only the version-carrying lines, and nothing else, in any file.
 
 vi.setConfig({ testTimeout: 90_000 });
 
 const repo = resolve(import.meta.dirname, "..");
-const script = join(repo, "tools", "bump-version.ps1");
-const windows = process.platform === "win32";
-const shell = ((): string => {
-  for (const candidate of ["pwsh", "powershell"]) if (spawnSync(candidate, ["-NoProfile", "-Command", "exit 0"], { windowsHide: true }).status === 0) return candidate;
-  return "powershell";
-})();
+const script = join(repo, "tools", "bump-version.ts");
 const TARGET = "9.9.9";
 
 const folders: string[] = [];
@@ -48,7 +43,7 @@ const text = (root: string, file: string): string => readFileSync(join(root, fil
 const snapshot = (root: string): Record<string, string> => Object.fromEntries(versionFiles().map((file) => [file, text(root, file)]));
 
 function bump(root: string, version: string): { status: number | null; output: string } {
-  const run = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version, "-Root", root], { encoding: "utf8", windowsHide: true });
+  const run = spawnSync(process.execPath, [script, version, "--root", root], { encoding: "utf8", windowsHide: true });
   return { status: run.status, output: `${run.stdout}${run.stderr}` };
 }
 
@@ -61,7 +56,7 @@ function changedLines(before: string, after: string): { before: string; after: s
   return a.flatMap((line, index) => (line === b[index] ? [] : [{ before: line.replace(/\r$/, ""), after: b[index].replace(/\r$/, "") }]));
 }
 
-describe.skipIf(!windows)("the version bump", () => {
+describe("the version bump", () => {
   const current = (JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { version: string }).version;
 
   it("changes exactly the lines that carry Tjommie's version, in every file, and no others", () => {
@@ -137,6 +132,30 @@ describe.skipIf(!windows)("the version bump", () => {
     expect(snapshot(root)).toEqual(done);
   });
 
+  it("compares versions as numbers, part by part, not as text", () => {
+    const root = copyOfRepo();
+    // As text "9.9.9" comes after "9.9.10"; as a version it comes before.
+    const up = bump(root, "9.9.10");
+    expect(up.status, up.output).toBe(0);
+    const done = snapshot(root);
+    const down = bump(root, "9.9.9");
+    expect(down.status, down.output).not.toBe(0);
+    expect(down.output).toMatch(/lower\s+than\s+the\s+current/);
+    expect(snapshot(root)).toEqual(done);
+  });
+
+  it("refuses an empty --root rather than taking it for the current folder", () => {
+    // Run from inside a copy, so that a script that does take it for the current folder changes the copy and never the repository.
+    const root = copyOfRepo();
+    const before = snapshot(root);
+    for (const args of [["--root", ""], ["--root="]]) {
+      const run = spawnSync(process.execPath, [script, TARGET, ...args], { cwd: root, encoding: "utf8", windowsHide: true });
+      expect(run.status, `${run.stdout}${run.stderr}`).not.toBe(0);
+      expect(run.stderr).toContain("--root needs a folder.");
+      expect(snapshot(root)).toEqual(before);
+    }
+  });
+
   it("writes nothing at all when a file has changed shape, so a half-bumped tree is never left behind", () => {
     const root = copyOfRepo();
     writeFileSync(join(root, "packages/mobile/scripts/apply-native.mjs"), text(root, "packages/mobile/scripts/apply-native.mjs").replace(/const versionCodes = new Map\(/, "const codes = new Map("));
@@ -151,6 +170,38 @@ describe.skipIf(!windows)("the version bump", () => {
     const before2 = snapshot(root2);
     expect(bump(root2, TARGET).status).not.toBe(0);
     expect(snapshot(root2)).toEqual(before2);
+  });
+
+  it("refuses a file that starts with a byte order mark, with nothing written", () => {
+    const root = copyOfRepo();
+    // The last file the script reads, so every other file has been changed in memory by the time it is refused.
+    const marked = "tjommie-rs/Cargo.lock";
+    writeFileSync(join(root, marked), `\uFEFF${text(root, marked)}`);
+    const before = snapshot(root);
+    const run = bump(root, TARGET);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain(`${marked} starts with a byte order mark`);
+    expect(snapshot(root)).toEqual(before);
+  });
+
+  it("keeps a CRLF tree CRLF and changes only the version lines", () => {
+    const lf = copyOfRepo();
+    const crlf = copyOfRepo();
+    // Both made from the same text whatever this checkout's line endings are.
+    for (const file of versionFiles()) {
+      const unix = text(lf, file).replaceAll("\r\n", "\n");
+      writeFileSync(join(lf, file), unix);
+      writeFileSync(join(crlf, file), unix.replaceAll("\n", "\r\n"));
+    }
+    const before = snapshot(crlf);
+    for (const root of [lf, crlf]) {
+      const run = bump(root, TARGET);
+      expect(run.status, run.output).toBe(0);
+    }
+    for (const file of versionFiles()) expect(text(crlf, file), file).toBe(text(lf, file).replaceAll("\n", "\r\n"));
+    const changed = versionFiles().flatMap((file) => changedLines(before[file], text(crlf, file)));
+    expect(changed.length).toBeGreaterThan(20);
+    for (const line of changed) expect(line.after).toMatch(/9\.9\.9|^\s+versionCode \d+$/);
   });
 });
 

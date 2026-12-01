@@ -313,4 +313,29 @@ describe("the recorded cargo-about", () => {
     expect(lines.findIndex((line) => line.startsWith('[ "$actual" = "$SHA256" ]'))).toBeLessThan(extract);
     expect(lines).toContain("set -eu");
   });
+
+  it("retries transient cargo-about downloads in fetch-cargo-about.sh and fetch-cargo-about.ps1 without retrying hash mismatches", () => {
+    const sh = readFileSync(join(installer, "macos", "fetch-cargo-about.sh"), "utf8");
+    const curlLine = sh.split("\n").find((line) => line.trim().startsWith("curl "));
+    expect(curlLine).toBeDefined();
+    expect(curlLine).toContain("-fsSL");
+    expect(curlLine).toContain("--proto '=https'");
+    expect(curlLine).toContain("--tlsv1.2");
+    expect(curlLine).toContain("--retry 3");
+    expect(curlLine).toContain("--retry-all-errors");
+    expect(curlLine).toContain("--retry-delay 5");
+
+    const ps1 = readFileSync(join(installer, "fetch-cargo-about.ps1"), "utf8");
+    expect(ps1).not.toContain("-MaximumRetryCount");
+    const loopStart = ps1.indexOf("for ($attempt = 1; $attempt -le 4; $attempt++)");
+    const invoke = ps1.indexOf("Invoke-WebRequest -Uri $Url -OutFile $archive");
+    const sleep = ps1.indexOf("Start-Sleep -Seconds 5");
+    const rethrow = ps1.indexOf("if ($attempt -eq 4) { throw }");
+    const hashCheck = ps1.indexOf("Get-FileHash -LiteralPath $archive -Algorithm SHA256");
+    expect(loopStart).toBeGreaterThan(-1);
+    expect(invoke).toBeGreaterThan(loopStart);
+    expect(sleep).toBeGreaterThan(invoke);
+    expect(rethrow).toBeGreaterThan(loopStart);
+    expect(hashCheck).toBeGreaterThan(sleep);
+  });
 });

@@ -38,6 +38,39 @@ pub enum Theme {
     Dark,
 }
 
+/// The theme a Mac shows (plan Track K; the owner keeps every new theme to macOS): Aegis, solid stone and paper, or Kiln,
+/// glass the desktop shows through. Windows always shows Aegis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeSkin {
+    #[default]
+    Aegis,
+    Kiln,
+}
+
+fn is_aegis(skin: &ThemeSkin) -> bool {
+    *skin == ThemeSkin::Aegis
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// The value, or its default when this build can't read it (a later build's choice, or the wrong type): one setting
+/// never makes the whole file unreadable.
+fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// A theme this build knows, or Aegis for anything else: another build's theme name, or a value that isn't a name.
+fn skin_or_aegis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ThemeSkin, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
@@ -53,6 +86,45 @@ pub enum Density {
     #[default]
     Comfortable,
     Compact,
+}
+
+/// What closing the window does on a Mac (plan 0.7.C1; owner Q3): keep running, the window hidden so notifications keep
+/// arriving (the default), or quit. Windows keeps its tray behaviour and never reads this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseBehavior {
+    #[default]
+    KeepRunning,
+    Quit,
+}
+
+/// Which notifications this Mac shows as banners, and whether they play a sound (plan 0.7.N1). All on by default. A Mac
+/// only: Windows' notification permission and sound stay with Windows. A field missing from the file is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotificationPrefs {
+    /// The master switch: off, no banner of any kind is shown.
+    pub enabled: bool,
+    pub sound: bool,
+    pub approval: bool,
+    pub limit: bool,
+    pub routine_failed: bool,
+    pub done: bool,
+    pub failed: bool,
+}
+
+impl Default for NotificationPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sound: true,
+            approval: true,
+            limit: true,
+            routine_failed: true,
+            done: true,
+            failed: true,
+        }
+    }
 }
 
 /// A PC this device is paired with (`RemoteHostSchema` in `remote-hosts.ts`). Validated when read: an `id` or `deviceId`
@@ -180,6 +252,10 @@ impl TryFrom<RawHost> for RemoteHost {
 pub struct DeviceSettings {
     pub version: u32,
     pub theme: Theme,
+    /// Aegis isn't written: a file stays as it was until a Mac chooses Kiln. A theme this build doesn't know (a later
+    /// build's) reads as Aegis, so the rest of the file still reads after a downgrade (Track K review I3).
+    #[serde(skip_serializing_if = "is_aegis", deserialize_with = "skin_or_aegis")]
+    pub theme_skin: ThemeSkin,
     pub text_size: TextSize,
     pub density: Density,
     /// App zoom as a percentage, 25 to 500.
@@ -189,6 +265,22 @@ pub struct DeviceSettings {
     pub pending: Vec<RemoteHost>,
     /// The "Tjommie is still running in the tray" notice has been shown once.
     pub tray_hint_shown: bool,
+    /// A Mac's choice for closing the window (plan 0.7.C1). Omitted when at its default (`KeepRunning`) so Windows'
+    /// file stays unchanged from 0.7.0. A value this build doesn't know reads as the default, so the rest of the file
+    /// (the paired PCs) still reads, as `theme_skin` does.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub close_behavior: CloseBehavior,
+    /// A Mac's notification choices (plan 0.7.N1); omitted when all on (default) so Windows' file stays unchanged from
+    /// 0.7.0; unreadable, all on.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub notifications: NotificationPrefs,
+    /// Whether this Mac's person wants Tjommie to start at login (plan 0.7.L1): kept so a launch after an update can see
+    /// that macOS dropped the login item (an ad-hoc build's code hash changes with each version). `None` until chosen.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub start_at_login: Option<bool>,
 }
 
 impl Default for DeviceSettings {
@@ -196,12 +288,16 @@ impl Default for DeviceSettings {
         Self {
             version: VERSION,
             theme: Theme::default(),
+            theme_skin: ThemeSkin::default(),
             text_size: TextSize::default(),
             density: Density::default(),
             zoom_percent: 100,
             hosts: Vec::new(),
             pending: Vec::new(),
             tray_hint_shown: false,
+            close_behavior: CloseBehavior::default(),
+            notifications: NotificationPrefs::default(),
+            start_at_login: None,
         }
     }
 }

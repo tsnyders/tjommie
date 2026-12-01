@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use desktop_host::shell::login_item::LoginItemStatus;
 use desktop_host::updater::UpdateState;
 use gpui::{App, Global};
 
@@ -19,6 +20,16 @@ pub trait DesktopApp: Send + Sync {
     fn check_for_updates(&self);
     /// Restarts to install the ready update (`updates.restart`).
     fn restart_to_update(&self);
+    /// The login item's state now (plan 0.7.L1). General caches it on a Mac and reads it off the UI thread when
+    /// General first draws, when the window regains focus, and after each toggle. An app that knows only on or off
+    /// reports Enabled or Disabled; a Mac's also says when macOS wants approval or why it can't have one.
+    fn login_item_status(&self) -> LoginItemStatus {
+        if self.login_item() {
+            LoginItemStatus::Enabled
+        } else {
+            LoginItemStatus::Disabled
+        }
+    }
 }
 
 /// The app's controls, once `services` has started them. Without them (a view test that gives none) General says they
@@ -32,4 +43,35 @@ impl Global for AppControls {}
 pub fn controls(cx: &App) -> Option<Arc<dyn DesktopApp>> {
     cx.try_global::<AppControls>()
         .map(|controls| Arc::clone(&controls.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use desktop_host::shell::login_item::LoginItemStatus;
+    use desktop_host::updater::UpdateState;
+
+    use super::DesktopApp;
+
+    struct Plain(bool);
+
+    impl DesktopApp for Plain {
+        fn login_item(&self) -> bool {
+            self.0
+        }
+        fn set_login_item(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn update_state(&self) -> UpdateState {
+            UpdateState::Idle
+        }
+        fn check_for_updates(&self) {}
+        fn restart_to_update(&self) {}
+    }
+
+    /// Plan 0.7.L1: an app that only knows on or off reports its login item's status as Enabled or Disabled.
+    #[test]
+    fn the_login_items_status_follows_on_and_off_by_default() {
+        assert_eq!(Plain(true).login_item_status(), LoginItemStatus::Enabled);
+        assert_eq!(Plain(false).login_item_status(), LoginItemStatus::Disabled);
+    }
 }

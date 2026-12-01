@@ -12,6 +12,12 @@ pub enum UpdateState {
     Ready {
         version: String,
     },
+    /// A Mac build that can't install updates itself (plan 0.7.U1): a newer release has a `.dmg`, and this is its
+    /// verified download address on the repository's GitHub releases.
+    Available {
+        version: String,
+        download_url: String,
+    },
     Error {
         message: String,
     },

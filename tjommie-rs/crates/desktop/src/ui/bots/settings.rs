@@ -53,6 +53,20 @@ pub fn screen(bot_id: &str, window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// plan 0.7.K0.4: on a Mac, wrap the plain-text chip we pass the shared `bots::header` so the empty header space
+/// around it moves the window. Windows passes the chip through untouched, keeping its layout byte-identical.
+fn draggable_chip(chip: AnyElement, chrome: crate::ui::shell::Chrome) -> AnyElement {
+    if chrome != crate::ui::shell::Chrome::Mac {
+        return chip;
+    }
+    crate::ui::shell::drags_the_window(div(), chrome, "bot_settings.drag")
+        .flex_1()
+        .flex()
+        .justify_center()
+        .child(chip)
+        .into_any_element()
+}
+
 /// About this agent's notes: being read, unreadable, or their text.
 enum Notes {
     Loading,
@@ -138,6 +152,7 @@ fn run<T: 'static>(
 impl Render for BotSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = store::snapshot(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         // The agent as it is now: its state, name and routines follow changes made elsewhere.
         let bot = state
             .bots
@@ -291,17 +306,20 @@ impl Render for BotSettings {
             &scroll,
             header(
                 "bot_settings.back",
-                chip(
-                    BotAvatar::new(bot.color, bot.shape, 24.).into_any_element(),
-                    div()
-                        .semantic("screen.bot_settings", Role::Heading)
-                        .aria_label(bot.name.clone())
-                        .min_w_0()
-                        .truncate()
-                        .child(bot.name.clone())
-                        .into_any_element(),
-                    Some(status),
-                    cx,
+                draggable_chip(
+                    chip(
+                        BotAvatar::new(bot.color, bot.shape, 24.).into_any_element(),
+                        div()
+                            .semantic("screen.bot_settings", Role::Heading)
+                            .aria_label(bot.name.clone())
+                            .min_w_0()
+                            .truncate()
+                            .child(bot.name.clone())
+                            .into_any_element(),
+                        Some(status),
+                        cx,
+                    ),
+                    chrome,
                 ),
                 window,
                 cx,

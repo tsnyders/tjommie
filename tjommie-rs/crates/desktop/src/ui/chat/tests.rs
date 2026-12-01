@@ -1714,8 +1714,10 @@ mod side_panels {
             let bounds = node(row)
                 .unwrap_or_else(|| panic!("{row} is on screen"))
                 .bounds;
+            // One line: Windows' tool row is 28 and a Mac's comfortable one 32 (plan §5); a row wrapped a letter a line
+            // is hundreds tall.
             assert!(
-                bounds.height <= 30.,
+                bounds.height <= 34.,
                 "{row} is one line, not a letter a line: {bounds:?}"
             );
         }
@@ -1822,5 +1824,414 @@ mod side_panels {
             "narrow: the compact navigation"
         );
         header_lines_are_one_line_each();
+    }
+}
+
+/// Plan 0.7.P3: regression pins for the Mac spacing pass (§5) and Windows byte-identical geometry.
+mod mac_spacing_pins {
+    use super::*;
+    use desktop_host::device_settings::Density;
+    use gpui::{VisualTestContext, size};
+
+    use crate::ui::shell::Chrome;
+    use crate::ui::style::{Appearance, LessTransparency, Spacing, show_appearance, spacing};
+    use crate::ui::testing::larger_text_and_zoom;
+
+    fn open_chat(
+        cx: &mut TestAppContext,
+        chrome: Chrome,
+        density: Density,
+        messages: Vec<Message>,
+        width: f32,
+        height: f32,
+    ) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(messages, false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        cx
+    }
+
+    /// Truthsayer finding 6 (plan §5 "Header height, hairline"): a Mac's chat header draws a 1 pt hairline along its
+    /// bottom, at the header's bottom edge; Windows draws none.
+    #[gpui::test]
+    fn a_mac_header_has_its_hairline_and_windows_has_none(cx: &mut TestAppContext) {
+        let cx = open_chat(cx, Chrome::Mac, Density::Comfortable, turns(2), 1000., 600.);
+        let hairline = cx
+            .debug_bounds("chat.header.hairline")
+            .expect("a Mac's header hairline");
+        assert_eq!(f32::from(hairline.size.height), 1.);
+        let screen = node("screen.chat").expect("screen.chat").bounds;
+        let bottom = f32::from(hairline.origin.y + hairline.size.height);
+        assert!(
+            (bottom - (screen.y + 52.)).abs() < 0.5,
+            "at the header's bottom: {bottom}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_header_has_no_hairline(cx: &mut TestAppContext) {
+        let cx = open_chat(
+            cx,
+            Chrome::Windows,
+            Density::Comfortable,
+            turns(2),
+            1000.,
+            600.,
+        );
+        assert!(cx.debug_bounds("chat.header.hairline").is_none());
+    }
+
+    #[gpui::test]
+    fn mac_header_and_transcript_clear_the_hairline_comfortable(cx: &mut TestAppContext) {
+        check_mac_header_and_transcript(cx, Density::Comfortable, 20., 12.);
+    }
+
+    #[gpui::test]
+    fn mac_header_and_transcript_clear_the_hairline_compact(cx: &mut TestAppContext) {
+        check_mac_header_and_transcript(cx, Density::Compact, 12., 8.);
+    }
+
+    fn check_mac_header_and_transcript(
+        cx: &mut TestAppContext,
+        density: Density,
+        expected_top: f32,
+        expected_stamp_py: f32,
+    ) {
+        let cx = open_chat(cx, Chrome::Mac, density, turns(4), 1000., 600.);
+        let s = cx.update(|_, cx| spacing(cx));
+        assert_eq!(s.header_height, 52.);
+        assert_eq!(s.header_hairline, 1.);
+        assert_eq!(s.thread_top, expected_top);
+        assert_eq!(s.stamp_py, expected_stamp_py);
+
+        let screen = node("screen.chat").expect("screen.chat");
+        let thread = node("chat.thread").expect("chat.thread");
+        let header_span = thread.bounds.y - screen.bounds.y;
+        assert!(
+            (51.5..=53.5).contains(&header_span),
+            "Mac {density:?} header + hairline span: {header_span}"
+        );
+
+        let first = node("bubble.m0").expect("first message");
+        assert!(
+            first.bounds.y >= thread.bounds.y - 0.5,
+            "Mac {density:?} first row clears header: {:?} vs {:?}",
+            first.bounds,
+            thread.bounds
+        );
+        assert!(first.visible.is_some(), "first row is not clipped");
+    }
+
+    #[gpui::test]
+    fn mac_full_transcript_never_clips_above_the_thread_top_comfortable(cx: &mut TestAppContext) {
+        check_mac_full_transcript(cx, Density::Comfortable);
+    }
+
+    #[gpui::test]
+    fn mac_full_transcript_never_clips_above_the_thread_top_compact(cx: &mut TestAppContext) {
+        check_mac_full_transcript(cx, Density::Compact);
+    }
+
+    fn check_mac_full_transcript(cx: &mut TestAppContext, density: Density) {
+        let _cx = open_chat(cx, Chrome::Mac, density, turns(40), 1000., 600.);
+        let screen = node("screen.chat").expect("screen.chat");
+        let thread = node("chat.thread").expect("chat.thread");
+        assert!(
+            thread.bounds.y - screen.bounds.y >= 52. - 0.5,
+            "Mac {density:?} thread starts below header"
+        );
+        let newest = node("prose.m39").expect("newest reply");
+        assert!(
+            newest.bounds.y >= thread.bounds.y - 0.5,
+            "Mac {density:?} newest reply inside thread: {:?} vs {:?}",
+            newest.bounds,
+            thread.bounds
+        );
+    }
+
+    #[gpui::test]
+    fn mac_user_bubble_padding_and_max_width_comfortable(cx: &mut TestAppContext) {
+        check_mac_user_bubble(cx, Density::Comfortable, 18., 12., 0.76, 22.);
+    }
+
+    #[gpui::test]
+    fn mac_user_bubble_padding_and_max_width_compact(cx: &mut TestAppContext) {
+        check_mac_user_bubble(cx, Density::Compact, 16., 9., 0.82, 20.);
+    }
+
+    fn check_mac_user_bubble(
+        cx: &mut TestAppContext,
+        density: Density,
+        exp_px: f32,
+        exp_py: f32,
+        exp_ratio: f32,
+        exp_lh: f32,
+    ) {
+        let long_body = "Word ".repeat(80);
+        let messages = vec![
+            message("m0", "you", "Hi", 0),
+            message("m1", "you", &long_body, 1),
+        ];
+        let cx = open_chat(cx, Chrome::Mac, density, messages, 1400., 700.);
+        let s = cx.update(|_, cx| spacing(cx));
+        assert_eq!(s.bubble_px, exp_px);
+        assert_eq!(s.bubble_py, exp_py);
+        assert_eq!(s.bubble_max_w_ratio, exp_ratio);
+        assert_eq!(s.bubble_max_w_px, Some(520.));
+        assert_eq!(s.body_line_height, exp_lh);
+
+        let short = node("bubble.m0").expect("one-line bubble");
+        let expected_h = 2.0 * exp_py + exp_lh;
+        assert!(
+            (short.bounds.height - expected_h).abs() <= 1.0,
+            "Mac {density:?} one-line height: {} vs {expected_h}",
+            short.bounds.height
+        );
+
+        // Wide window: 520 rem-px cap binds before ratio * col_w.
+        let rem_px: f32 = cx.update(|window, _| window.rem_size().into());
+        let thread = node("chat.thread").expect("chat.thread");
+        let col_w = thread.bounds.width - 2.0 * s.thread_side * (rem_px / 16.0);
+        let cap_wide = (col_w * exp_ratio).min(520.0 * rem_px / 16.0);
+        let long_wide = node("bubble.m1").expect("long bubble wide");
+        assert!(
+            long_wide.bounds.width <= cap_wide + 1.0,
+            "Mac {density:?} wide cap: {} <= {cap_wide}",
+            long_wide.bounds.width
+        );
+
+        // Narrower window: ratio * col_w binds before 520 rem-px.
+        cx.simulate_resize(size(px(600.), px(700.)));
+        draw(cx);
+        let thread_n = node("chat.thread").expect("chat.thread");
+        let col_n = thread_n.bounds.width - 2.0 * s.thread_side * (rem_px / 16.0);
+        let cap_narrow = (col_n * exp_ratio).min(520.0 * rem_px / 16.0);
+        let long_narrow = node("bubble.m1").expect("long bubble narrow");
+        assert!(
+            long_narrow.bounds.width <= cap_narrow + 1.0,
+            "Mac {density:?} narrow cap: {} <= {cap_narrow}",
+            long_narrow.bounds.width
+        );
+
+        // Zoomed (Larger text + zoom in): 520 rem-px scales with rem_px.
+        cx.simulate_resize(size(px(1400.), px(700.)));
+        larger_text_and_zoom(cx, true);
+        draw(cx);
+        let rem_zoom: f32 = cx.update(|window, _| window.rem_size().into());
+        let thread_z = node("chat.thread").expect("chat.thread");
+        let col_z = thread_z.bounds.width - 2.0 * s.thread_side * (rem_zoom / 16.0);
+        let cap_zoom = (col_z * exp_ratio).min(520.0 * rem_zoom / 16.0);
+        let long_zoom = node("bubble.m1").expect("long bubble zoomed");
+        assert!(
+            long_zoom.bounds.width <= cap_zoom + 1.0,
+            "Mac {density:?} zoomed cap: {} <= {cap_zoom} (rem={rem_zoom})",
+            long_zoom.bounds.width
+        );
+        larger_text_and_zoom(cx, false);
+    }
+
+    /// The type scale's mechanism, live (plan 0.7.P2): choosing the other Spacing in Settings shows the Mac scale
+    /// again, and a chat already on screen follows on its next frame. Its bubbles take the new padding and line
+    /// height, and the list lays its rows out with the new gap (it keeps a row's height once measured).
+    #[gpui::test]
+    fn a_drawn_mac_chat_follows_a_live_spacing_switch(cx: &mut TestAppContext) {
+        use desktop_host::device_settings::Theme as Mode;
+
+        /// The first bubble's height and the gap to the second, a row of the same turn.
+        fn bubbles() -> (f32, f32) {
+            let first = node("bubble.m0").expect("bubble.m0").bounds;
+            let second = node("bubble.m1").expect("bubble.m1").bounds;
+            (first.height, second.y - (first.y + first.height))
+        }
+        fn near((height, gap): (f32, f32), want: (f32, f32), spacing: Density) {
+            assert!(
+                (height - want.0).abs() <= 0.5 && (gap - want.1).abs() <= 0.5,
+                "{spacing:?}: a {height} px bubble and {gap} px to the next, not {want:?}"
+            );
+        }
+
+        let messages = vec![
+            message("m0", "you", "Hi", 0),
+            message("m1", "you", "Second", 1),
+        ];
+        let cx = open_chat(cx, Chrome::Mac, Density::Comfortable, messages, 1000., 600.);
+        cx.update(|_, cx| cx.set_global(LessTransparency(false)));
+        // One line of body: 12 + 22 + 12 Comfortable, 9 + 20 + 9 Compact; the same-turn gap is 12 or 8.
+        near(bubbles(), (46., 12.), Density::Comfortable);
+        for (density, want) in [
+            (Density::Compact, (38., 8.)),
+            (Density::Comfortable, (46., 12.)),
+        ] {
+            cx.update(|_, cx| {
+                show_appearance(
+                    Appearance {
+                        mode: Mode::Light,
+                        density,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            draw(cx);
+            near(bubbles(), want, density);
+        }
+    }
+
+    #[gpui::test]
+    fn windows_spacing_stays_unchanged(cx: &mut TestAppContext) {
+        let long_body = "Word ".repeat(80);
+        let messages = vec![
+            message("m0", "you", "Hi", 0),
+            message("m1", "you", "Second", 1),
+            message("m2", "you", &long_body, 2),
+        ];
+        let cx = open_chat(
+            cx,
+            Chrome::Windows,
+            Density::Comfortable,
+            messages,
+            1400.,
+            700.,
+        );
+        let s = cx.update(|_, cx| spacing(cx));
+        assert_eq!(s, Spacing::windows(false));
+        assert_eq!(s.header_height, 52.);
+        assert_eq!(s.header_hairline, 0.);
+        assert_eq!(s.bubble_px, 16.);
+        assert_eq!(s.bubble_py, 8.);
+        assert_eq!(s.bubble_max_w_ratio, 0.9);
+        assert_eq!(s.bubble_max_w_px, None);
+        assert_eq!(s.row_gap, 10.);
+
+        let screen = node("screen.chat").expect("screen.chat");
+        let thread = node("chat.thread").expect("chat.thread");
+        assert!(
+            (thread.bounds.y - screen.bounds.y - 52.).abs() <= 0.5,
+            "Windows header is 52 with no hairline: {} vs {}",
+            thread.bounds.y,
+            screen.bounds.y
+        );
+
+        let b0 = node("bubble.m0").expect("bubble.m0");
+        assert!(
+            (b0.bounds.height - (2.0 * 8.0 + 22.0)).abs() <= 1.0,
+            "Windows bubble height 38: {}",
+            b0.bounds.height
+        );
+
+        let b1 = node("bubble.m1").expect("bubble.m1");
+        let gap = b1.bounds.y - (b0.bounds.y + b0.bounds.height);
+        assert!(
+            (gap - 10.0).abs() <= 0.5,
+            "Windows rows are 10 apart: {gap}"
+        );
+
+        let b2 = node("bubble.m2").expect("bubble.m2");
+        let col_w = thread.bounds.width - 2.0 * 28.0;
+        assert!(
+            b2.bounds.width <= col_w * 0.9 + 1.0,
+            "Windows bubble max 90%: {} <= {}",
+            b2.bounds.width,
+            col_w * 0.9
+        );
+        assert!(
+            b2.bounds.width > 520.0,
+            "Windows bubble is not capped at 520: {}",
+            b2.bounds.width
+        );
+    }
+
+    #[gpui::test]
+    fn narrow_mac_window_lays_out_chat_header_without_overlap_comfortable(cx: &mut TestAppContext) {
+        check_narrow_mac_header(cx, Density::Comfortable);
+    }
+
+    #[gpui::test]
+    fn narrow_mac_window_lays_out_chat_header_without_overlap_compact(cx: &mut TestAppContext) {
+        check_narrow_mac_header(cx, Density::Compact);
+    }
+
+    fn check_narrow_mac_header(cx: &mut TestAppContext, density: Density) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let mut st = chat(turns(2), false);
+        st.bots[0].state = BotState::Waiting;
+        let (cx, _) = app(cx, Route::Chat("b1".into()), st, FakeRpc::new());
+        cx.simulate_resize(size(px(386.), px(600.)));
+        draw(cx);
+
+        let screen = node("screen.chat").expect("screen.chat");
+        let thread = node("chat.thread").expect("chat.thread");
+        let name = node("chat.b1.name").expect("chat.b1.name");
+        let pill = node("chat.b1.state").expect("chat.b1.state");
+        let model = node("chat.b1.model").expect("chat.b1.model");
+        let more = node("chat.b1.more.open").expect("chat.b1.more.open");
+        let panel = node("chat.b1.panel").expect("chat.b1.panel");
+
+        for n in [&name, &pill, &model, &more, &panel] {
+            assert!(
+                n.bounds.x >= 0. && n.bounds.x + n.bounds.width <= 386. + 0.5,
+                "Mac {density:?} {} inside 386pt width: {:?}",
+                n.id,
+                n.bounds
+            );
+            assert!(
+                n.bounds.y >= screen.bounds.y - 0.5
+                    && n.bounds.y + n.bounds.height <= thread.bounds.y + 0.5,
+                "Mac {density:?} {} inside header band: {:?}",
+                n.id,
+                n.bounds
+            );
+        }
+        assert!(
+            pill.bounds.y >= name.bounds.y + name.bounds.height - 0.5,
+            "pill below name: {:?} vs {:?}",
+            pill.bounds,
+            name.bounds
+        );
+        assert!(
+            model.bounds.y >= name.bounds.y + name.bounds.height - 0.5,
+            "model below name: {:?} vs {:?}",
+            model.bounds,
+            name.bounds
+        );
+        assert!(
+            model.bounds.x >= pill.bounds.x + pill.bounds.width - 0.5,
+            "model right of pill: {:?} vs {:?}",
+            model.bounds,
+            pill.bounds
+        );
+        for left in [&name, &pill, &model] {
+            assert!(
+                left.bounds.x + left.bounds.width <= more.bounds.x + 0.5,
+                "{} clears more button: {:?} vs {:?}",
+                left.id,
+                left.bounds,
+                more.bounds
+            );
+        }
+        assert!(
+            more.bounds.x + more.bounds.width <= panel.bounds.x + 0.5,
+            "more clears panel: {:?} vs {:?}",
+            more.bounds,
+            panel.bounds
+        );
     }
 }

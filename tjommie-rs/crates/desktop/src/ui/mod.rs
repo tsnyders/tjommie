@@ -4,6 +4,8 @@ pub mod agents;
 pub mod bots;
 pub mod browser;
 pub mod chat;
+#[cfg(test)]
+mod drag_tests;
 pub mod fields;
 pub mod files;
 pub mod logins;

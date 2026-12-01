@@ -28,7 +28,9 @@ use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::shell::route::{Navigate as _, Route, Section};
-use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, theme};
+use crate::ui::style::{
+    TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, spacing, theme,
+};
 
 /// The sections in the order they show (`SECTIONS`): the key in ids, the label and the icon.
 pub const SECTIONS: [(Section, &str, &str, &str); 12] = [
@@ -110,6 +112,25 @@ fn nav(chosen: Section, window: &mut Window, cx: &mut App) -> AnyElement {
         .clone();
     let theme = theme(cx);
     let colors = palette(cx);
+    // The heading, as 0.7.0 draws it. Windows shows that one element and nothing around it. On a Mac it sits in the
+    // window-move handle for every section (plan 0.7.K0.4): the handle takes the 16 px to the links as its margin,
+    // outside its bounds, so no link touches it.
+    let title = div()
+        .semantic("settings.title", Role::Heading)
+        .aria_label("Settings")
+        .px(r(theme.space.s12))
+        .type_style(&theme.typography.desktop.display_s)
+        .text_color(hsla(colors.text.primary))
+        .child("Settings");
+    let title = match crate::ui::shell::Chrome::of(cx) {
+        chrome @ crate::ui::shell::Chrome::Mac => {
+            crate::ui::shell::drags_the_window(div(), chrome, "settings.drag")
+                .mb(r(theme.space.s16))
+                .child(title)
+                .into_any_element()
+        }
+        crate::ui::shell::Chrome::Windows => title.mb(r(theme.space.s16)).into_any_element(),
+    };
     div()
         .w(r(220.))
         .flex_none()
@@ -120,16 +141,7 @@ fn nav(chosen: Section, window: &mut Window, cx: &mut App) -> AnyElement {
         .pb(r(theme.space.s16))
         .border_r_1()
         .border_color(hsla(colors.line.base))
-        .child(
-            div()
-                .semantic("settings.title", Role::Heading)
-                .aria_label("Settings")
-                .px(r(theme.space.s12))
-                .mb(r(theme.space.s16))
-                .type_style(&theme.typography.desktop.display_s)
-                .text_color(hsla(colors.text.primary))
-                .child("Settings"),
-        )
+        .child(title)
         .child(arrows(
             div()
                 .id("settings.nav")
@@ -235,7 +247,7 @@ pub(crate) fn card(cx: &App) -> Div {
     let theme = theme(cx);
     let colors = palette(cx);
     div()
-        .mt(r(theme.space.s16))
+        .mt(r(spacing(cx).settings_card_gap))
         .flex()
         .flex_col()
         .min_w_0()
@@ -259,9 +271,124 @@ pub(crate) fn heading(text: &'static str, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use desktop_host::device_settings::Density;
+    use gpui::{IntoElement as _, ParentElement as _, Role, Styled as _, div, px};
+
+    use super::card;
     use crate::model::testing::FakeRpc;
+    use crate::semantic::SemanticExt as _;
+    use crate::ui::shell::Chrome;
     use crate::ui::shell::route::{self, Route, Section};
+    use crate::ui::style::Appearance;
     use crate::ui::testing::{app, click, draw, ids, next_frame, node, state};
+
+    fn measure_card_gap(cx: &mut gpui::TestAppContext, chrome: Chrome, density: Density) -> f32 {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |_, cx| {
+            div()
+                .flex()
+                .flex_col()
+                .child(card(cx).semantic("test.card.1", Role::Group).h(px(50.)))
+                .child(card(cx).semantic("test.card.2", Role::Group).h(px(50.)))
+                .into_any_element()
+        });
+        draw(cx);
+        let c1 = node("test.card.1").expect("card 1").bounds;
+        let c2 = node("test.card.2").expect("card 2").bounds;
+        c2.y - (c1.y + c1.height)
+    }
+
+    #[gpui::test]
+    fn windows_card_gap_keeps_070_spacing(cx: &mut gpui::TestAppContext) {
+        let comf = measure_card_gap(cx, Chrome::Windows, Density::Comfortable);
+        let comp = measure_card_gap(cx, Chrome::Windows, Density::Compact);
+        assert!(
+            (comf - 16.).abs() < 0.5,
+            "Windows Comfortable card gap: {comf}"
+        );
+        // 0.7.0 drew a settings card 16 px under the one before it in compact spacing too: only the Agents and Rooms
+        // grids (`card_gap`) close up to 8 px.
+        assert!((comp - 16.).abs() < 0.5, "Windows Compact card gap: {comp}");
+    }
+
+    #[gpui::test]
+    fn mac_comfortable_card_gap_matches_spacing_spec(cx: &mut gpui::TestAppContext) {
+        let gap = measure_card_gap(cx, Chrome::Mac, Density::Comfortable);
+        assert!((gap - 20.).abs() < 0.5, "Mac Comfortable card gap: {gap}");
+    }
+
+    #[gpui::test]
+    fn mac_compact_card_gap_matches_spacing_spec(cx: &mut gpui::TestAppContext) {
+        let gap = measure_card_gap(cx, Chrome::Mac, Density::Compact);
+        assert!((gap - 10.).abs() < 0.5, "Mac Compact card gap: {gap}");
+    }
+
+    /// The Settings heading on Windows is 0.7.0's: one element, 12 px in from the links' column, 20 px tall, with the
+    /// first link 16 px under it, and no window-move handle (Windows moves by its caption bar). The numbers are
+    /// 0.7.0's own, read from a build of `2b6db08`.
+    #[gpui::test]
+    fn windows_settings_title_is_070s(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            cx.set_global(Appearance::default());
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Files),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        draw(cx);
+        let title = node("settings.title").expect("the heading").bounds;
+        let first = node("settings.nav.general").expect("the first link").bounds;
+        assert_eq!(
+            (title.x, title.y, title.width, title.height),
+            (284., 65., 195., 20.)
+        );
+        assert_eq!((first.x, first.y), (284., 101.));
+        assert!(cx.debug_bounds("settings.drag").is_none());
+    }
+
+    /// On a Mac the heading sits in the window-move handle (plan 0.7.K0.4): the handle holds the heading whole and
+    /// ends 16 px over the first link, so a press on a link never moves the window.
+    #[gpui::test]
+    fn a_macs_settings_title_sits_in_the_drag_handle(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance::default());
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Files),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        draw(cx);
+        let handle = cx.debug_bounds("settings.drag").expect("the handle");
+        let title = node("settings.title").expect("the heading").bounds;
+        let first = node("settings.nav.general").expect("the first link").bounds;
+        let (top, bottom) = (
+            f32::from(handle.origin.y),
+            f32::from(handle.origin.y + handle.size.height),
+        );
+        assert!(
+            top <= title.y && title.y + title.height <= bottom,
+            "the heading in the handle: {title:?} in {handle:?}"
+        );
+        assert!(
+            (first.y - bottom - 16.).abs() <= 0.5,
+            "the first link 16 px under the handle: {} after {bottom}",
+            first.y
+        );
+    }
 
     /// The chat's setup banner links to one account (`?section=accounts&account=…&action=signin`).
     #[gpui::test]

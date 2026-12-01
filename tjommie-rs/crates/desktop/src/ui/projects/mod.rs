@@ -473,6 +473,7 @@ impl Render for ProjectsScreen {
         let teams_scroll = scroll_handle("projects.teams", window, cx);
         let theme = theme(cx);
         let colors = palette(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let new_project = {
             let screen = screen.clone();
             pill(
@@ -502,7 +503,9 @@ impl Render for ProjectsScreen {
                         header.flex_row_reverse().flex_wrap_reverse()
                     })
                     .child(
-                        div()
+                        // plan 0.7.K0.4: the Developer teams title is plain text, so on a Mac the empty header
+                        // space around it moves the window; New project is a flex sibling, outside the handle.
+                        crate::ui::shell::drags_the_window(div(), chrome, "projects.drag")
                             .flex_1()
                             .min_w_0()
                             .when(narrow, |title| title.flex_basis(relative(1.)))

@@ -59,6 +59,7 @@ fn open(
         cx.bind_keys(crate::keymap::field_tab(cx));
         cx.bind_keys(crate::keymap::bindings());
         cx.set_global(Theme::aegis().unwrap());
+        crate::ui::style::show_type_scale(cx);
         crate::notices::init(cx);
         cx.set_global(ShellData {
             connection: data::Connection::Ready,
@@ -290,30 +291,133 @@ pub fn room(id: &str, name: &str, bot_ids: &[&str]) -> Room {
     }
 }
 
+fn drag_bounds(
+    cx: &mut VisualTestContext,
+    names: &[&'static str],
+) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    names
+        .iter()
+        .filter_map(|name| cx.debug_bounds(name))
+        .collect()
+}
+
+fn intersects_any(
+    bounds: &crate::test_driver::UiBounds,
+    areas: &[gpui::Bounds<gpui::Pixels>],
+) -> bool {
+    areas.iter().any(|area| {
+        let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+        let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+        bounds.x < x + w
+            && x < bounds.x + bounds.width
+            && bounds.y < y + h
+            && y < bounds.y + bounds.height
+    })
+}
+
 /// The window's drag areas (`drags_the_window`), and every control that lies in one: none may (a press there would
 /// move the window instead of pressing it).
 pub fn drag_areas(
     cx: &mut VisualTestContext,
     names: &[&'static str],
 ) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
-    let areas: Vec<_> = names
-        .iter()
-        .filter_map(|name| cx.debug_bounds(name))
-        .collect();
+    let areas = drag_bounds(cx, names);
     let inside = crate::test_driver::nodes()
         .into_iter()
-        .filter(|node| node.interactive)
-        .filter(|node| {
-            let b = &node.bounds;
-            areas.iter().any(|area| {
-                let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
-                let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
-                b.x < x + w && x < b.x + b.width && b.y < y + h && y < b.y + b.height
-            })
-        })
+        .filter(|node| node.interactive && intersects_any(&node.bounds, &areas))
         .map(|node| node.id)
         .collect();
     (areas, inside)
+}
+
+/// plan 0.7.K0.4: the drag handles `names` that sit, at a non-zero size, in the main pane's top band (its first
+/// ~60 pt), and every interactive control that lies in any of `names` (in band or not). A screen passes only when it
+/// has a handle of its own: the global `window.drag.top` strip is never one of `names`, so it cannot stand in for a
+/// missing screen handle.
+pub fn drag_areas_in_top_band(
+    cx: &mut VisualTestContext,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    drag_areas_in_band(cx, None, names)
+}
+
+/// Like [`drag_areas_in_top_band`], for an occluding sheet `sheet_id` layered over `main`: interactive controls drawn
+/// earlier inside `sheet_id`'s bounds are covered by the sheet and excluded, while the sheet's own controls remain
+/// checked for intersection with `names`. Every area in `names` must lie inside the sheet, or it panics: a handle
+/// outside it is not the sheet's. That the sheet really occludes what is behind it is for the caller to prove by a click.
+pub fn drag_areas_in_sheet_top_band(
+    cx: &mut VisualTestContext,
+    sheet_id: &str,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    drag_areas_in_band(cx, Some(sheet_id), names)
+}
+
+fn drag_areas_in_band(
+    cx: &mut VisualTestContext,
+    occluded_by: Option<&str>,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    let areas = drag_bounds(cx, names);
+    let nodes = crate::test_driver::nodes();
+    let sheet = occluded_by.map(|sheet_id| {
+        nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.id == sheet_id)
+            .map(|(index, node)| (index, node.bounds))
+            .unwrap_or_else(|| panic!("{sheet_id} is not on screen"))
+    });
+    if let (Some(sheet_id), Some((_, s))) = (occluded_by, sheet) {
+        for area in &areas {
+            let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+            let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+            assert!(
+                x >= s.x - 0.5
+                    && y >= s.y - 0.5
+                    && x + w <= s.x + s.width + 0.5
+                    && y + h <= s.y + s.height + 0.5,
+                "drag area {area:?} must lie inside sheet {sheet_id} ({s:?})"
+            );
+        }
+    }
+    let main_top = nodes
+        .iter()
+        .find(|node| node.id == "main")
+        .expect("the main pane")
+        .bounds
+        .y;
+    let inside = nodes
+        .into_iter()
+        .enumerate()
+        .filter(|(index, node)| {
+            if !node.interactive {
+                return false;
+            }
+            if let Some((sheet_index, s)) = sheet {
+                let b = &node.bounds;
+                let occluded = *index < sheet_index
+                    && b.x >= s.x - 0.5
+                    && b.y >= s.y - 0.5
+                    && b.x + b.width <= s.x + s.width + 0.5
+                    && b.y + b.height <= s.y + s.height + 0.5;
+                if occluded {
+                    return false;
+                }
+            }
+            intersects_any(&node.bounds, &areas)
+        })
+        .map(|(_, node)| node.id)
+        .collect();
+    let top = areas
+        .into_iter()
+        .filter(|area| {
+            let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+            let y = f32::from(area.origin.y);
+            w > 0. && h > 0. && y >= main_top - 1. && y < main_top + 60.
+        })
+        .collect();
+    (top, inside)
 }
 
 #[cfg(test)]
@@ -329,5 +433,41 @@ mod tests {
         draw(cx);
         let pill = node("test.pill").expect("the pill is in the tree");
         assert_eq!((pill.role.as_str(), pill.text.as_str()), ("Button", "Save"));
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "must lie inside sheet")]
+    fn drag_areas_in_sheet_top_band_rejects_a_handle_outside_the_sheet(cx: &mut TestAppContext) {
+        use crate::semantic::SemanticExt as _;
+        use gpui::{InteractiveElement as _, ParentElement as _, Role, Styled as _, div, px};
+        let cx = test_window(cx, |_, _| {
+            div()
+                .semantic("main", Role::Main)
+                .w(px(600.))
+                .h(px(400.))
+                .relative()
+                .child(
+                    div()
+                        .debug_selector(|| "outside.drag".to_owned())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(100.))
+                        .h(px(50.)),
+                )
+                .child(Pill::new("behind", "Behind"))
+                .child(
+                    div()
+                        .semantic("sheet", Role::Complementary)
+                        .absolute()
+                        .top_0()
+                        .left(px(300.))
+                        .w(px(300.))
+                        .h(px(400.)),
+                )
+                .into_any_element()
+        });
+        draw(cx);
+        drag_areas_in_sheet_top_band(cx, "sheet", &["outside.drag"]);
     }
 }

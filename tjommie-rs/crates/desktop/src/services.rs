@@ -22,9 +22,10 @@
 //! On macOS (plan M1.6) the toasts are `UNUserNotificationCenter`'s (`MacNotifications`; a click shows the window and goes
 //! to the notice's chat or room, as on Windows), the window is shown and hidden through GPUI (`activate_window`,
 //! `App::activate`, `App::hide`), and there is no registry: the login item is off until M3 and its stand-in reads nothing.
+//! A full-screen window closed with Keep running leaves full screen before the app hides.
 //! Every notification is shown off the UI thread: `MacNotifications` waits for the notification center's answers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::channel;
@@ -33,8 +34,9 @@ use std::sync::{Arc, OnceLock};
 use client::Client;
 use desktop_host::app_dirs::{AppDirs, DirsEnv};
 use desktop_host::daemon_process::{DaemonError, QUIT_TIMEOUT, StopOutcome};
+use desktop_host::device_settings::CloseBehavior;
 use desktop_host::identity::{Identity, Kind};
-use desktop_host::shell::login_item::{LoginItem, LoginItemConfig};
+use desktop_host::shell::login_item::{LoginItem, LoginItemConfig, LoginItemStatus};
 #[cfg(target_os = "macos")]
 use desktop_host::shell::notify::MacNotifications;
 use desktop_host::shell::notify::{
@@ -49,8 +51,9 @@ use desktop_host::shell::registry::Registry;
 use desktop_host::shell::registry::Windows;
 use desktop_host::shell::tray::{self, Tray, TrayConfig, TrayEvent};
 use desktop_host::updater::{
-    DaemonStop, DetachedLauncher, Http, Policy, QuitHost, QuitOutcome, ReqwestHttp, UpdateEnv,
-    UpdateState, Updater, UpdaterConfig, UpdaterDeps, VersionResource, resolve_feed, run_quit,
+    DaemonStop, DetachedLauncher, Http, Policy, QuitHost, QuitOutcome, ReleaseCheckConfig,
+    ReleaseHttp, ReleaseResponse, ReqwestHttp, ReqwestReleaseHttp, UpdateEnv, UpdateState, Updater,
+    UpdaterConfig, UpdaterDeps, VersionResource, resolve_feed, resolve_release_check, run_quit,
     this_version,
 };
 use futures::FutureExt as _;
@@ -110,10 +113,15 @@ fn show_command(window: &Window, cx: &mut App) {
 }
 
 /// macOS: the app hides, as Cmd-H does; the Dock or a notification brings it back.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 fn hide_command(_window: &Window, cx: &mut App) {
     cx.hide();
 }
+
+/// GPUI's `TestPlatform::hide` is `unimplemented!()`, so tests no-op the OS hide (`on_close_requested_with` injects a
+/// recorder where a test checks that hiding ran).
+#[cfg(all(not(windows), test))]
+fn hide_command(_window: &Window, _cx: &mut App) {}
 
 /// The registry, on Windows.
 #[cfg(windows)]
@@ -164,6 +172,7 @@ fn system_toasts(
 /// Shows the window and gives it the keyboard (`showWindow`): a hidden one comes back, a minimized one is restored. Asked
 /// from anywhere, even inside an update of the window itself, so it is done once that update has finished.
 pub fn show_window(window: AnyWindowHandle, cx: &mut App) {
+    forget_pending_hide(cx);
     cx.defer(move |cx| {
         guarded("show the window", || {
             let _ = window.update(cx, |_, window, cx| show_command(window, cx));
@@ -363,12 +372,95 @@ fn no_feed_updater(runtime: &tokio::runtime::Handle) -> Updater {
     )
 }
 
-/// This run's updater: its feed is the compiled-in one in a production build, a local one in an update test, and none
-/// otherwise; `UpdateState::Unsupported` says so. `quit` asks the app to run its graceful quit (Restart to update). With no
+/// The Mac release check's HTTP client, made on the first request rather than while the window opens (as `LazyHttp`
+/// does, M6 re-review Nit 3; plan 0.7.U1). One that can't be made fails each request.
+struct LazyReleaseHttp {
+    client: OnceLock<Option<ReqwestReleaseHttp>>,
+}
+
+impl LazyReleaseHttp {
+    fn client(&self) -> Result<&ReqwestReleaseHttp, String> {
+        self.client
+            .get_or_init(|| {
+                ReqwestReleaseHttp::new()
+                    .inspect_err(|error| log::warn!("Updates can't be checked: {error}"))
+                    .ok()
+            })
+            .as_ref()
+            .ok_or_else(|| "The update check could not start.".to_owned())
+    }
+}
+
+impl ReleaseHttp for LazyReleaseHttp {
+    fn latest<'a>(
+        &'a self,
+        url: &'a Url,
+        etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ReleaseResponse, String>> {
+        match self.client() {
+            Ok(http) => http.latest(url, etag),
+            Err(error) => async move { Err(error) }.boxed(),
+        }
+    }
+}
+
+/// Decides whether this run uses the Mac GitHub release check (plan 0.7.U1). `is_mac` is a parameter so tests pin the
+/// OS instead of reading the runner's (plan §2 rule 8).
+fn release_check_for(
+    identity: &Identity,
+    env: &UpdateEnv<'_>,
+    is_mac: bool,
+) -> Option<ReleaseCheckConfig> {
+    if is_mac == cfg!(target_os = "macos") {
+        return resolve_release_check(identity, env);
+    }
+    if !is_mac {
+        return None;
+    }
+    let (api, prefix) = identity.release_api()?;
+    if env.updates == Some("off") || env.user_data.is_some_and(|dir| !dir.is_empty()) {
+        return None;
+    }
+    Some(ReleaseCheckConfig {
+        current: this_version(),
+        api_url: Url::parse(api).ok()?,
+        download_prefix: prefix.to_owned(),
+    })
+}
+
+/// This run's updater: on a Mac production run, the GitHub release-check updater (plan 0.7.U1); otherwise its feed is
+/// the compiled-in one in a production build, a local one in an update test, and none otherwise
+/// (`UpdateState::Unsupported` says so). `quit` asks the app to run its graceful quit (Restart to update). With no
 /// folder to download to (`download_root`) it has no feed either.
 fn updater_for(
     identity: &Identity,
     download_root: Option<&Path>,
+    runtime: &tokio::runtime::Handle,
+    quit: impl Fn() + Send + Sync + 'static,
+) -> Updater {
+    let updates = std::env::var("TJOMMIE_UPDATES").ok();
+    let update_feed = std::env::var("TJOMMIE_UPDATE_FEED").ok();
+    let user_data = std::env::var("TJOMMIE_USER_DATA").ok();
+    let env = UpdateEnv {
+        updates: updates.as_deref(),
+        update_feed: update_feed.as_deref(),
+        user_data: user_data.as_deref(),
+    };
+    updater_for_on(
+        identity,
+        download_root,
+        &env,
+        cfg!(target_os = "macos"),
+        runtime,
+        quit,
+    )
+}
+
+fn updater_for_on(
+    identity: &Identity,
+    download_root: Option<&Path>,
+    env: &UpdateEnv<'_>,
+    is_mac: bool,
     runtime: &tokio::runtime::Handle,
     quit: impl Fn() + Send + Sync + 'static,
 ) -> Updater {
@@ -383,15 +475,15 @@ fn updater_for(
             Arc::new(quit),
         );
     };
-    let updates = std::env::var("TJOMMIE_UPDATES").ok();
-    let update_feed = std::env::var("TJOMMIE_UPDATE_FEED").ok();
-    let user_data = std::env::var("TJOMMIE_USER_DATA").ok();
-    let env = UpdateEnv {
-        updates: updates.as_deref(),
-        update_feed: update_feed.as_deref(),
-        user_data: user_data.as_deref(),
-    };
-    let feed = resolve_feed(identity, &env).unwrap_or_else(|error| {
+    if let Some(config) = release_check_for(identity, env, is_mac) {
+        let http: Arc<dyn ReleaseHttp> = Arc::new(LazyReleaseHttp {
+            client: OnceLock::new(),
+        });
+        let updater = Updater::release_check(config, http, runtime.clone());
+        updater.start();
+        return updater;
+    }
+    let feed = resolve_feed(identity, env).unwrap_or_else(|error| {
         log::warn!("Updates are off: {error}");
         None
     });
@@ -410,6 +502,23 @@ fn updater_for(
         runtime,
         Arc::new(quit),
     )
+}
+
+/// Builds the `Notifier` (plan 0.7.N1). On a Mac (`is_mac`), wires live `NotificationPrefs` from `device_file` (or
+/// all-on when absent, as in tests without a settings file); on Windows, keeps `Notifier::new` unchanged.
+/// `is_mac` is a parameter so tests pin it on every OS (plan §2 rule 8).
+fn build_notifier(
+    backend: Arc<dyn ToastBackend>,
+    window: Arc<dyn WindowState>,
+    device_file: Option<Arc<crate::live::LocalSettings>>,
+    is_mac: bool,
+) -> Notifier {
+    let notifier = Notifier::new(backend, window);
+    if is_mac && let Some(settings) = device_file {
+        notifier.with_prefs(Arc::new(move || settings.read().notifications))
+    } else {
+        notifier
+    }
 }
 
 /// A start-at-sign-in setting that is never allowed: it reads off and writes nothing. What stands in when its config can't
@@ -433,6 +542,13 @@ fn disallowed_login_item(identity: &Identity, registry: Arc<dyn Registry>) -> Lo
 /// updater's HTTP client come in the background (M6 re-review Nit 3). Until Windows has taken the icon, closing the
 /// window quits, as it does with no tray.
 pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
+    // The Kiln theme (plan Track K, macOS only): the window takes the theme's backdrop before its first frame, and the
+    // theme follows Reduce transparency and Increase contrast from now on.
+    #[cfg(target_os = "macos")]
+    {
+        crate::ui::style::give_backdrop(window, cx);
+        crate::ui::style::follow_less_transparency(cx);
+    }
     // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
     // its notifications, its updater and its quit.
     let facts = match cx.try_global::<AppHosts>() {
@@ -442,6 +558,12 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
             own.show();
             own.set_visible(window.is_visible());
             own.set_focused(window.is_window_active());
+            // `hosts::watch_window` hands the close button to the services only where there are local hosts; a
+            // remote-only Mac has none, so its close comes here too (Truthsayer finding 1, plan 0.7.C1).
+            // unguarded: guarded() wraps the whole body; `on_close_requested` answers its own panics (a Mac quits)
+            window.on_window_should_close(cx, move |window, cx| {
+                guarded("close the app", || on_close_requested(window, cx)).unwrap_or(true)
+            });
             Facts::Own(own)
         }
     };
@@ -518,7 +640,13 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     };
     #[cfg(not(any(test, feature = "test-driver")))]
     let backend: Arc<dyn ToastBackend> = system_toasts(identity, clicks);
-    let notifier = Arc::new(Notifier::new(backend, Arc::new(Up(facts.clone()))));
+    let notifier = Arc::new(build_notifier(
+        backend,
+        Arc::new(Up(facts.clone())),
+        cx.try_global::<crate::live::DeviceFile>()
+            .map(|file| Arc::clone(&file.0)),
+        cfg!(target_os = "macos"),
+    ));
     let notifications = Arc::new(Notifications::new(notifier.clone()));
 
     // What waits on the registry (start at sign-in, set once on the first packaged run, and the toasts' id) is written
@@ -675,13 +803,170 @@ pub fn tray_event(event: TrayEvent, cx: &mut App) {
     match event {
         TrayEvent::Show => show_window(services.window, cx),
         TrayEvent::Restart => services.updater.restart(),
+        TrayEvent::DownloadUpdate => {
+            if let UpdateState::Available { download_url, .. } = services.updater.state()
+                && let Err(error) = desktop_host::links::open_external(&download_url)
+            {
+                log::warn!("The update's download did not open: {error}");
+            }
+        }
         TrayEvent::Quit => begin_quit(cx),
     }
 }
 
-/// The window's close button (`window.on("close")`): with a tray icon to bring it back, it only hides, and the first time
-/// says that Tjommie keeps running; without one it quits. The app's own graceful quit is what finally lets it close.
+/// How often a window leaving full screen is looked at.
+const FULL_SCREEN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How many looks (5 s) before it is taken that the window will not leave.
+const FULL_SCREEN_POLLS: u32 = 50;
+/// GPUI says when the window's full-screen style is gone, not when AppKit's animation has ended, so this passes between
+/// that and the hide.
+const FULL_SCREEN_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A closed Mac window on its way out of full screen (plan 0.7.C1): whether to hide it once it is out. The task waiting
+/// for that holds the only strong reference, so the wait is pending only while the task (before there is one, the call
+/// starting it) is alive. Dropping that reference is the guard: it happens however the task ends, a panic included.
+///
+/// The hide is called off by `show_window` (the menu bar's Show, a notification, a second launch) and by a quit starting.
+/// A Dock click during the exit does not call it off: GPUI calls `on_reopen` only when no window is visible
+/// (`applicationShouldHandleReopen:hasVisibleWindows:`), so the window is still hidden once it is out.
+struct LeavingFullScreen(std::rc::Weak<Cell<bool>>);
+
+impl Global for LeavingFullScreen {}
+
+/// Whether to hide, of the wait still alive; none when no window is on its way out of full screen.
+fn pending_hide(cx: &App) -> Option<Rc<Cell<bool>>> {
+    cx.try_global::<LeavingFullScreen>()
+        .and_then(|leaving| leaving.0.upgrade())
+}
+
+/// A hide still waiting for full screen to be left is no longer wanted.
+fn forget_pending_hide(cx: &mut App) {
+    if let Some(then_hide) = pending_hide(cx) {
+        then_hide.set(false);
+    }
+}
+
+/// What closing the window should do (plan 0.7.C1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    Hide,
+    LeaveFullScreenThenHide,
+    Quit,
+}
+
+/// Decides whether closing the window hides it or quits the app (plan 0.7.C1).
+/// - On a Mac (`chrome_is_mac`), follows `CloseBehavior` (`KeepRunning` hides even if the menu bar icon failed,
+///   because the Dock icon always reopens the app; `Quit` quits). A `full_screen` window leaves full screen before it
+///   hides: hiding the app there may do nothing, or leave an empty black Space.
+/// - On Windows, byte-identical to 0.7.0: hides when a tray icon can bring it back, quits without one, whatever
+///   `choice` and `full_screen` say.
+fn close_action(
+    chrome_is_mac: bool,
+    choice: CloseBehavior,
+    has_tray: bool,
+    full_screen: bool,
+) -> CloseAction {
+    if chrome_is_mac {
+        match choice {
+            CloseBehavior::KeepRunning if full_screen => CloseAction::LeaveFullScreenThenHide,
+            CloseBehavior::KeepRunning => CloseAction::Hide,
+            CloseBehavior::Quit => CloseAction::Quit,
+        }
+    } else if has_tray {
+        CloseAction::Hide
+    } else {
+        CloseAction::Quit
+    }
+}
+
+/// The window's close button (`window.on("close")`): on a Mac (plan 0.7.C1), follows `DeviceSettings::close_behavior`
+/// (default `KeepRunning`, hiding the window and showing the one-time still-running notice); on Windows, with a tray
+/// icon to bring it back it only hides, and without one it quits. The app's own graceful quit is what finally lets it
+/// close.
 pub fn on_close_requested(window: &mut Window, cx: &mut App) -> bool {
+    answer_close(window, cx, |window, cx| {
+        on_close_requested_with(window, cx, hide_command)
+    })
+}
+
+/// The close hook's answer, even when `close` panics. On Windows that answer is "close". A Mac app whose window closes
+/// runs on with nothing to bring one back, so there a panic quits it.
+fn answer_close(
+    window: &mut Window,
+    cx: &mut App,
+    close: impl FnOnce(&mut Window, &mut App) -> bool,
+) -> bool {
+    if let Some(answer) = guarded("close the app", || close(window, cx)) {
+        return answer;
+    }
+    guarded("quit after the close failed", || {
+        if crate::ui::shell::Chrome::of(cx) != crate::ui::shell::Chrome::Mac {
+            return true;
+        }
+        // The graceful quit, unless the panic was inside one: that one will never finish.
+        if !cx.has_global::<Quit>()
+            && guarded("quit gracefully after the close failed", || begin_quit(cx)).is_some()
+        {
+            return false;
+        }
+        quit_now(cx, App::quit);
+        true
+    })
+    .unwrap_or(true)
+}
+
+/// Asks the window to leave full screen and hides it once it has (plan 0.7.C1). GPUI's `toggle_fullscreen` only queues
+/// AppKit's animated `toggleFullScreen:`, so the window is looked at until it is out. A window that stays in full screen
+/// is left in view, and the next close tries again.
+fn leave_full_screen_then_hide(
+    window: &mut Window,
+    cx: &mut App,
+    toggle: fn(&Window),
+    is_full_screen: fn(&Window) -> bool,
+    hide: impl FnOnce(&Window, &mut App) + 'static,
+) {
+    // Before the toggle: should anything from here on panic, this drops and nothing stays pending.
+    let then_hide = Rc::new(Cell::new(true));
+    cx.set_global(LeavingFullScreen(Rc::downgrade(&then_hide)));
+    toggle(window);
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        guarded_async("hide after leaving full screen", async move {
+            for _ in 0..FULL_SCREEN_POLLS {
+                cx.background_executor().timer(FULL_SCREEN_POLL).await;
+                let full_screen =
+                    cx.update(|cx| handle.update(cx, |_, window, _| is_full_screen(window)));
+                if !matches!(full_screen, Ok(true)) {
+                    cx.background_executor().timer(FULL_SCREEN_SETTLE).await;
+                    break;
+                }
+            }
+            cx.update(|cx| {
+                // The wait is over before the hide.
+                let wanted = then_hide.get();
+                drop(then_hide);
+                if !wanted || cx.has_global::<Quit>() {
+                    return;
+                }
+                let _ = handle.update(cx, |_, window, cx| {
+                    if is_full_screen(window) {
+                        log::warn!("The window did not leave full screen, so it was not hidden.");
+                    } else {
+                        hide(window, cx);
+                    }
+                });
+            });
+        })
+        .await;
+    })
+    .detach();
+}
+
+fn on_close_requested_with(
+    window: &mut Window,
+    cx: &mut App,
+    hide: impl FnOnce(&Window, &mut App) + 'static,
+) -> bool {
     if let Some(quit) = cx.try_global::<Quit>() {
         return quit.done;
     }
@@ -691,12 +976,34 @@ pub fn on_close_requested(window: &mut Window, cx: &mut App) -> bool {
         begin_quit(cx);
         return false;
     };
-    if !services.has_tray() {
+    let chrome_is_mac = crate::ui::shell::Chrome::of(cx) == crate::ui::shell::Chrome::Mac;
+    let choice = cx
+        .try_global::<crate::live::DeviceFile>()
+        .map(|file| file.0.read().close_behavior)
+        .unwrap_or_default();
+    let full_screen = chrome_is_mac && window.is_fullscreen();
+    let action = close_action(chrome_is_mac, choice, services.has_tray(), full_screen);
+    if action == CloseAction::Quit {
         begin_quit(cx);
         return false;
     }
+    // Already on its way out of full screen for an earlier close, which showed the notice: that one's wait hides it.
+    if let Some(then_hide) = pending_hide(cx) {
+        then_hide.set(true);
+        return false;
+    }
     // The window is being updated now (this is its close hook), so it is hidden through the handle we were given.
-    hide_command(window, cx);
+    if action == CloseAction::LeaveFullScreenThenHide {
+        leave_full_screen_then_hide(
+            window,
+            cx,
+            Window::toggle_fullscreen,
+            Window::is_fullscreen,
+            hide,
+        );
+    } else {
+        hide(window, cx);
+    }
     // The marker's write and the toast are OS calls the close hook (inside the window's WM_CLOSE and its update) must not
     // make, and showing a toast can wait (macOS waits on the notification center), so both run off the UI thread.
     if let Some(user_data) = services.user_data.clone() {
@@ -823,6 +1130,7 @@ pub fn begin_quit(cx: &mut App) {
     if cx.has_global::<Quit>() {
         return;
     }
+    forget_pending_hide(cx);
     // The quit needs the clients' control, the daemon's owner and an updater to ask whether an update waits: not the services
     // as a whole. Without them (a part that failed to start) it still stops everything, with a no-feed updater; only a
     // view test with no hosts at all just quits.
@@ -835,7 +1143,10 @@ pub fn begin_quit(cx: &mut App) {
             .map(|tokio| no_feed_updater(&tokio.0)),
     };
     let (Some(hosts), Some(updater)) = (hosts, updater) else {
-        cx.quit();
+        // Nothing local to stop (a remote-only Mac, or a view test): the quit is done now, so the close hook agrees and
+        // the menu bar icon goes with the app (Truthsayer finding 1, plan 0.7.C1).
+        cx.set_global(Quit { done: true });
+        quit_now(cx, App::quit);
         return;
     };
     cx.set_global(Quit { done: false });
@@ -1073,6 +1384,10 @@ impl DesktopApp for RealApp {
         self.login_item.set(on)
     }
 
+    fn login_item_status(&self) -> LoginItemStatus {
+        self.login_item.status()
+    }
+
     fn update_state(&self) -> UpdateState {
         self.updater.state()
     }
@@ -1080,10 +1395,10 @@ impl DesktopApp for RealApp {
     fn check_for_updates(&self) {
         let updater = self.updater.clone();
         // On the updater's own runtime, not a throwaway one: a connection the check pools must outlive it, for the scheduled
-        // checks that follow. `check` itself refuses a second check while one runs.
+        // checks that follow. `check_now` itself refuses a second check while one runs.
         // unguarded: a tokio task, off the UI thread, where a panic ends only that task
         self.runtime.spawn(async move {
-            updater.check().await;
+            updater.check_now().await;
         });
     }
 
@@ -1320,9 +1635,11 @@ mod tests {
     use desktop_host::daemon_process::DaemonError;
     use desktop_host::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};
     use desktop_host::shell::registry::Hive;
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     /// A registry in memory that counts its writes.
     #[derive(Default)]
@@ -1554,13 +1871,38 @@ mod tests {
         }
     }
 
+    /// Plan 0.7.C1: Cmd-Q (`QuitApp`) and the menu bar's Quit run `begin_quit`; on a remote-only Mac there is nothing
+    /// local to stop, so the quit is done at once and the close hook then agrees (Truthsayer finding 1).
+    #[gpui::test]
+    fn a_quit_with_nothing_local_to_stop_is_done_at_once(cx: &mut gpui::TestAppContext) {
+        assert!(
+            cx.update(|cx| !cx.has_global::<AppHosts>()),
+            "no local hosts here"
+        );
+        cx.update(begin_quit);
+        assert_eq!(
+            cx.update(|cx| cx.try_global::<Quit>().map(|quit| quit.done)),
+            Some(true)
+        );
+        let window = cx.add_window(|_, _| Blank);
+        let closes = window
+            .update(cx, |_, window, cx| on_close_requested(window, cx))
+            .unwrap();
+        assert!(closes, "a window closing as the app quits is let go");
+    }
+
     /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
     /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
-    /// the window is in front and shown once it isn't.
+    /// the window is in front and shown once it isn't. And (Track K review I2) the window takes the theme's backdrop as
+    /// they start, before its first frame: the blur under Kiln's glass on a Mac; on Windows nothing is given. One test
+    /// for both, since two runs of the real services start in one test process race each other's threads.
     #[gpui::test]
     fn the_services_start_without_the_local_hosts_and_follow_the_window(
         cx: &mut gpui::TestAppContext,
     ) {
+        // The services start threads of their own, which wake the app's tasks, sometimes after the test has ended (it
+        // then aborted under load): not a deterministic test.
+        cx.executor().allow_parking();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1569,6 +1911,11 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(Tokio(runtime.handle().clone()));
             cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+            cx.set_global(crate::ui::style::Appearance {
+                skin: desktop_host::device_settings::ThemeSkin::Kiln,
+                ..crate::ui::style::Appearance::default()
+            });
+            cx.set_global(crate::ui::style::LessTransparency(false));
         });
         assert!(
             cx.update(|cx| !cx.has_global::<AppHosts>()),
@@ -1578,6 +1925,15 @@ mod tests {
         window
             .update(cx, |_, window, cx| start(&E2E, window, cx))
             .unwrap();
+        let given = cx.update(|cx| {
+            cx.try_global::<crate::ui::style::GivenBackdrop>()
+                .map(|given| given.0)
+        });
+        let blur = cfg!(target_os = "macos").then_some(gpui::WindowBackgroundAppearance::Blurred);
+        assert_eq!(
+            given, blur,
+            "a Mac's window, before its first frame; Windows' as it is"
+        );
         let services = cx
             .update(|cx| cx.try_global::<Services>().cloned())
             .expect("the services start without the local hosts");
@@ -1612,6 +1968,23 @@ mod tests {
             1,
             "shown once not in front"
         );
+
+        // Truthsayer finding 1 (plan 0.7.C1): with no local hosts (a remote-only Mac) the window's close still goes to
+        // the services, and a quit with no hosts to stop finishes: the close hook then agrees. A Mac that chose Quit
+        // quits; Windows' fakes have a tray, so its window only hides.
+        let settings = Arc::new(crate::live::LocalSettings::load(root.path()));
+        settings.update(|stored| {
+            stored.close_behavior = desktop_host::device_settings::CloseBehavior::Quit;
+        });
+        cx.update(|cx| cx.set_global(crate::live::DeviceFile(settings)));
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(!visual.simulate_close(), "the services answer the close");
+        let quitting = cx.update(|cx| cx.try_global::<Quit>().map(|quit| quit.done));
+        if cfg!(target_os = "macos") {
+            assert_eq!(quitting, Some(true), "a Mac that chose Quit quits at once");
+        } else {
+            assert_eq!(quitting, None, "Windows hides to its tray");
+        }
     }
 
     /// Re-review M1: where the folders were refused (or the exe path can't be read) the start-at-sign-in setting stands in as
@@ -1794,5 +2167,686 @@ mod tests {
         for identity in [&DEV, &E2E] {
             assert_eq!(resolve_feed(identity, &env), Ok(None), "{}", identity.name);
         }
+    }
+
+    /// Plan 0.7.C1: pure close decision across every `(chrome_is_mac, choice, has_tray, full_screen)` combination.
+    /// Windows stays byte-identical to 0.7.0 (tray hides, no tray quits) whatever `choice` and `full_screen` say; a Mac
+    /// follows `choice`, hides on `KeepRunning` even when the menu bar icon failed (the Dock reopens it), and leaves
+    /// full screen before it hides.
+    #[test]
+    fn close_action_follows_mac_choice_and_keeps_windows_tray_rule() {
+        for choice in [CloseBehavior::KeepRunning, CloseBehavior::Quit] {
+            for full_screen in [true, false] {
+                assert_eq!(
+                    close_action(false, choice, true, full_screen),
+                    CloseAction::Hide,
+                    "Windows with tray hides regardless of {choice:?}, full_screen={full_screen}"
+                );
+                assert_eq!(
+                    close_action(false, choice, false, full_screen),
+                    CloseAction::Quit,
+                    "Windows without tray quits regardless of {choice:?}, full_screen={full_screen}"
+                );
+            }
+        }
+        for has_tray in [true, false] {
+            assert_eq!(
+                close_action(true, CloseBehavior::KeepRunning, has_tray, false),
+                CloseAction::Hide,
+                "Mac KeepRunning, windowed, hides (has_tray={has_tray})"
+            );
+            assert_eq!(
+                close_action(true, CloseBehavior::KeepRunning, has_tray, true),
+                CloseAction::LeaveFullScreenThenHide,
+                "Mac KeepRunning, full screen, leaves it before hiding (has_tray={has_tray})"
+            );
+            for full_screen in [true, false] {
+                assert_eq!(
+                    close_action(true, CloseBehavior::Quit, has_tray, full_screen),
+                    CloseAction::Quit,
+                    "Mac Quit quits (has_tray={has_tray}, full_screen={full_screen})"
+                );
+            }
+        }
+    }
+
+    /// Plan 0.7.C1: on a Mac, closing without a settings file defaults to `KeepRunning` (hides and shows the hint
+    /// once), a second close does not repeat the hint, and switching `DeviceFile` to `Quit` runs the graceful quit.
+    #[gpui::test]
+    fn on_close_requested_follows_mac_close_behavior_and_shows_hint_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let folder = Folder::new("close-mac");
+        let user_data = folder.0.join("user-data");
+        let settings = Arc::new(crate::live::LocalSettings::load(&folder.0));
+        let owner = Arc::new(Owner::default());
+        let (app, root) = quitting_app(cx, &runtime, "close-mac-hosts", &owner);
+        let window = cx.add_window(|_, _| Blank);
+        let handle = window
+            .update(cx, |_, window, _| window.window_handle())
+            .unwrap();
+        let toasts = Arc::new(fakes::FakeToasts::default());
+        let facts = Facts::Own(Arc::new(desktop_host::hosts::WindowFacts::default()));
+        let notifier = Arc::new(Notifier::new(toasts.clone(), Arc::new(Up(facts.clone()))));
+        let services = Services {
+            window: handle,
+            facts,
+            user_data: Some(user_data),
+            notifier: notifier.clone(),
+            notifications: Arc::new(Notifications::new(notifier)),
+            updater: no_feed_updater(runtime.handle()),
+            login_item: Arc::new(disallowed_login_item(
+                &PRODUCTION,
+                Arc::new(Counting::default()),
+            )),
+            tray: None,
+            runtime: runtime.handle().clone(),
+            client: Rc::default(),
+            fakes: None,
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::ui::shell::Chrome::Mac);
+            cx.set_global(services);
+        });
+
+        // 1. No DeviceFile: defaults to KeepRunning, hides (even with no tray), shows the hint once.
+        let hides = Rc::new(Cell::new(0));
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            1,
+            "no settings file defaults to KeepRunning and hides"
+        );
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+        runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
+        {
+            let shown = toasts.shown.lock().unwrap();
+            assert_eq!(shown.len(), 1, "first close shows the still-running hint");
+            assert_eq!(shown[0].title, tray::HINT_TITLE);
+            assert_eq!(shown[0].body, tray::HINT_BODY);
+        }
+
+        // 2. Second close with DeviceFile set to KeepRunning: hides again, no second hint.
+        cx.update(|cx| cx.set_global(crate::live::DeviceFile(settings.clone())));
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            2,
+            "KeepRunning hides even without a menu bar icon"
+        );
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+        runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
+        assert_eq!(
+            toasts.shown.lock().unwrap().len(),
+            1,
+            "second close must not repeat the hint"
+        );
+
+        // 3. Switching DeviceFile to Quit runs the graceful quit.
+        settings
+            .try_update(|s| s.close_behavior = CloseBehavior::Quit)
+            .unwrap();
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            2,
+            "Quit does not take the keep-running hide path"
+        );
+        cx.run_until_parked();
+        assert_eq!(owner.stops.load(Ordering::SeqCst), 1);
+        assert!(app.control.quitting());
+        cx.update(|cx| assert!(cx.global::<Quit>().done));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Presses the close button, with a hide that only counts.
+    fn close_counting(
+        window: gpui::WindowHandle<Blank>,
+        cx: &mut gpui::TestAppContext,
+        hides: &Rc<Cell<usize>>,
+    ) -> bool {
+        let hides = hides.clone();
+        window
+            .update(cx, |_, window, cx| {
+                on_close_requested_with(window, cx, move |_, _| hides.set(hides.get() + 1))
+            })
+            .unwrap()
+    }
+
+    /// The services, hosts and a window for a close: `chrome` pinned, no settings file (so `KeepRunning`).
+    struct Closing {
+        window: gpui::WindowHandle<Blank>,
+        toasts: Arc<fakes::FakeToasts>,
+        runtime: tokio::runtime::Runtime,
+        owner: Arc<Owner>,
+        app: AppHosts,
+        root: PathBuf,
+        _folder: Folder,
+    }
+
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Closing {
+        fn new(
+            cx: &mut gpui::TestAppContext,
+            name: &str,
+            chrome: crate::ui::shell::Chrome,
+        ) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(1)
+                .build()
+                .unwrap();
+            let folder = Folder::new(name);
+            let owner = Arc::new(Owner::default());
+            let (app, root) = quitting_app(cx, &runtime, &format!("{name}-hosts"), &owner);
+            let window = cx.add_window(|_, _| Blank);
+            let handle = window
+                .update(cx, |_, window, _| window.window_handle())
+                .unwrap();
+            let toasts = Arc::new(fakes::FakeToasts::default());
+            let facts = Facts::Own(Arc::new(desktop_host::hosts::WindowFacts::default()));
+            let notifier = Arc::new(Notifier::new(toasts.clone(), Arc::new(Up(facts.clone()))));
+            let services = Services {
+                window: handle,
+                facts,
+                user_data: Some(folder.0.join("user-data")),
+                notifier: notifier.clone(),
+                notifications: Arc::new(Notifications::new(notifier)),
+                updater: no_feed_updater(runtime.handle()),
+                login_item: Arc::new(disallowed_login_item(
+                    &PRODUCTION,
+                    Arc::new(Counting::default()),
+                )),
+                // Windows hides only to a tray: the fakes stand in for one.
+                tray: None,
+                runtime: runtime.handle().clone(),
+                client: Rc::default(),
+                fakes: (chrome != crate::ui::shell::Chrome::Mac)
+                    .then(|| Arc::new(fakes::Fakes::default())),
+            };
+            cx.update(|cx| {
+                cx.set_global(chrome);
+                cx.set_global(services);
+            });
+            Closing {
+                window,
+                toasts,
+                runtime,
+                owner,
+                app,
+                root,
+                _folder: folder,
+            }
+        }
+
+        fn full_screen(&self, cx: &mut gpui::TestAppContext) -> bool {
+            self.window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .unwrap()
+        }
+
+        /// The test window's full screen flips at once. A Mac's takes a while: flipping it back says "still on the way
+        /// out", and flipping it again says "out".
+        fn flip_full_screen(&self, cx: &mut gpui::TestAppContext) {
+            self.window
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        /// The hint is shown off the UI thread, on the one blocking thread: wait for it.
+        fn hints(&self) -> usize {
+            self.runtime
+                .block_on(self.runtime.spawn_blocking(|| ()))
+                .unwrap();
+            self.toasts.shown.lock().unwrap().len()
+        }
+    }
+
+    fn pass(cx: &mut gpui::TestAppContext, time: Duration) {
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    }
+
+    /// Longer than any wait for full screen to be left.
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// Plan 0.7.C1: on a Mac, closing a full-screen window with Keep running leaves full screen and hides only once that
+    /// is over. A second close meanwhile neither toggles full screen again nor hides early; the notice is shown once.
+    #[gpui::test]
+    fn a_full_screen_close_hides_only_once_full_screen_is_left(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "full-screen", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(!it.full_screen(cx), "the close asks to leave full screen");
+        assert_eq!(hides.get(), 0, "nothing hides on the close itself");
+        // AppKit is still animating.
+        it.flip_full_screen(cx);
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(
+            it.full_screen(cx),
+            "a second close toggled full screen again"
+        );
+        pass(cx, Duration::from_secs(1));
+        assert_eq!(hides.get(), 0, "hidden while still full screen");
+
+        // Out of full screen: a moment to settle, then the window hides.
+        it.flip_full_screen(cx);
+        pass(cx, FULL_SCREEN_POLL);
+        assert_eq!(hides.get(), 0, "hidden with no moment to settle");
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 0, "a close while settling hid early");
+        pass(cx, FULL_SCREEN_SETTLE);
+        assert_eq!(hides.get(), 1);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1, "it hides once");
+        assert_eq!(it.hints(), 1, "the notice is shown once");
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+
+        // Windowed now: the next close hides at once.
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 2);
+    }
+
+    /// Plan 0.7.C1: a window `show_window` is asked for (the menu bar's Show, a notification, a second launch) while it is
+    /// leaving full screen is not hidden afterwards; closing it once more is. A Dock click during the exit is not one of
+    /// these (see `LeavingFullScreen`).
+    #[gpui::test]
+    fn a_window_shown_while_leaving_full_screen_is_not_hidden(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "asked-again", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        cx.update(|cx| show_window(it.window.into(), cx));
+        cx.run_until_parked();
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "the window shown was hidden");
+
+        // Shown, then closed again, all while on the way out: the last word is the close.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        cx.update(|cx| show_window(it.window.into(), cx));
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(it.full_screen(cx), "full screen was toggled again");
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1);
+    }
+
+    /// Plan 0.7.C1: a quit while the window is leaving full screen runs as ever, and the waiting hide does nothing, even
+    /// when that quit is given up (an update not installed) and the app comes back.
+    #[gpui::test]
+    fn a_quit_while_leaving_full_screen_drops_the_waiting_hide(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "quit-leaving", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+
+        cx.update(begin_quit);
+        cx.run_until_parked();
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 1);
+        assert!(it.app.control.quitting());
+        cx.update(|cx| {
+            assert!(cx.global::<Quit>().done);
+            // The quit given up.
+            cx.remove_global::<Quit>();
+        });
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "the app that came back was hidden");
+    }
+
+    /// Plan 0.7.C1: a window that never leaves full screen (AppKit failed to) is left in view, and the next close tries
+    /// again.
+    #[gpui::test]
+    fn a_window_stuck_in_full_screen_stays_and_the_next_close_tries_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "stuck", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "a full-screen window was hidden");
+        assert!(it.full_screen(cx));
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(!it.full_screen(cx), "the next close did not try again");
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1);
+    }
+
+    /// A wait that died with a panic leaves nothing pending: closing a full-screen window then tries again. A new window,
+    /// since GPUI loses one whose update panics.
+    fn the_next_close_tries_again(it: &Closing, cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, _| Blank);
+        let full_screen = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .unwrap()
+        };
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        let hides = Rc::new(Cell::new(0));
+        assert!(!close_counting(window, cx, &hides));
+        assert!(!full_screen(cx), "the next close did not try again");
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1, "the next close did not hide");
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 0);
+    }
+
+    #[gpui::test]
+    fn a_panic_while_asking_to_leave_full_screen_leaves_nothing_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "panic-toggle", crate::ui::shell::Chrome::Mac);
+        let caught = it
+            .window
+            .update(cx, |_, window, cx| {
+                guarded("a test's close", || {
+                    leave_full_screen_then_hide(
+                        window,
+                        cx,
+                        |_| panic!("a planted panic in the toggle"),
+                        Window::is_fullscreen,
+                        |_, _| {},
+                    )
+                })
+                .is_none()
+            })
+            .unwrap();
+        assert!(caught);
+        the_next_close_tries_again(&it, cx);
+    }
+
+    #[gpui::test]
+    fn a_panic_while_waiting_for_full_screen_to_be_left_leaves_nothing_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "panic-poll", crate::ui::shell::Chrome::Mac);
+        it.window
+            .update(cx, |_, window, cx| {
+                leave_full_screen_then_hide(
+                    window,
+                    cx,
+                    Window::toggle_fullscreen,
+                    |_| panic!("a planted panic in a look at the window"),
+                    |_, _| {},
+                )
+            })
+            .unwrap();
+        pass(cx, FULL_SCREEN_POLL);
+        the_next_close_tries_again(&it, cx);
+    }
+
+    /// Windows unchanged: a full-screen window with a tray hides at once and stays full screen.
+    #[gpui::test]
+    fn a_windows_close_ignores_full_screen(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "windows-full-screen", crate::ui::shell::Chrome::Windows);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 1);
+        assert!(it.full_screen(cx));
+    }
+
+    /// Plan 0.7.C1: on a Mac a close hook that panics quits the app (answering "close" would leave it running with no
+    /// window and no way back), gracefully.
+    #[gpui::test]
+    fn a_panic_in_a_macs_close_hook_quits_the_app(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-mac", crate::ui::shell::Chrome::Mac);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, _| {
+                    panic!("a planted panic in the close hook")
+                })
+            })
+            .unwrap();
+        assert!(!closes, "the window closed before the app quit");
+        cx.run_until_parked();
+        assert_eq!(
+            it.owner.stops.load(Ordering::SeqCst),
+            1,
+            "the daemon was not stopped"
+        );
+        cx.update(|cx| assert!(cx.global::<Quit>().done, "the app did not quit"));
+    }
+
+    /// A panic part way through the quit leaves nothing that would finish it: a Mac quits at once and the window goes.
+    #[gpui::test]
+    fn a_panic_part_way_through_a_macs_quit_quits_at_once(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-quit", crate::ui::shell::Chrome::Mac);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, cx| {
+                    cx.set_global(Quit { done: false });
+                    panic!("a planted panic in the quit")
+                })
+            })
+            .unwrap();
+        assert!(closes);
+        cx.update(|cx| assert!(cx.global::<Quit>().done, "the app did not quit"));
+    }
+
+    /// Windows unchanged: a panic in the close hook answers "close", and nothing else is done.
+    #[gpui::test]
+    fn a_panic_in_the_windows_close_hook_answers_close(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-windows", crate::ui::shell::Chrome::Windows);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, _| {
+                    panic!("a planted panic in the close hook")
+                })
+            })
+            .unwrap();
+        assert!(closes);
+        cx.run_until_parked();
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 0);
+        cx.update(|cx| assert!(!cx.has_global::<Quit>()));
+    }
+
+    /// Plan 0.7.N1: the Mac `Notifier` reads `LocalSettings::notifications` live on every notice; muting a kind via
+    /// `try_update` suppresses the next notice of that kind while leaving other kinds on. Windows keeps all-on.
+    #[test]
+    fn mac_notifier_reads_settings_file_prefs_live() {
+        struct Unfocused;
+        impl WindowState for Unfocused {
+            fn visible_and_focused(&self) -> bool {
+                false
+            }
+        }
+
+        let folder = Folder::new("notify-live");
+        let settings = Arc::new(crate::live::LocalSettings::load(&folder.0));
+        let mac_toasts = Arc::new(fakes::FakeToasts::default());
+        let mac = build_notifier(
+            mac_toasts.clone(),
+            Arc::new(Unfocused),
+            Some(settings.clone()),
+            true,
+        );
+        let done = Notify::Done {
+            bot_id: "bot".into(),
+            title: "Done".into(),
+            body: "Finished".into(),
+            room_id: None,
+        };
+        let limit = Notify::Limit {
+            bot_id: "bot".into(),
+            title: "Limit".into(),
+            body: "Reached".into(),
+        };
+
+        assert!(mac.show_notice(&done), "all on by default");
+        assert_eq!(mac_toasts.shown.lock().unwrap().len(), 1);
+
+        settings
+            .try_update(|s| s.notifications.done = false)
+            .unwrap();
+        assert!(
+            !mac.show_notice(&done),
+            "muted kind is suppressed immediately without restarting"
+        );
+        assert_eq!(mac_toasts.shown.lock().unwrap().len(), 1);
+        assert!(mac.show_notice(&limit), "unmuted kinds still show");
+        assert_eq!(mac_toasts.shown.lock().unwrap().len(), 2);
+
+        // Windows ignores Mac notification prefs (byte-identical to 0.7.0).
+        let win_toasts = Arc::new(fakes::FakeToasts::default());
+        let win = build_notifier(
+            win_toasts.clone(),
+            Arc::new(Unfocused),
+            Some(settings),
+            false,
+        );
+        assert!(win.show_notice(&done));
+        assert_eq!(win_toasts.shown.lock().unwrap().len(), 1);
+
+        // Without a DeviceFile (e.g. unit tests), Mac defaults to all on.
+        let no_file_toasts = Arc::new(fakes::FakeToasts::default());
+        let no_file = build_notifier(no_file_toasts.clone(), Arc::new(Unfocused), None, true);
+        assert!(no_file.show_notice(&done));
+        assert_eq!(no_file_toasts.shown.lock().unwrap().len(), 1);
+    }
+
+    /// Plan 0.7.L1: `DesktopApp::login_item_status` defaults to Enabled/Disabled, while `RealApp` overrides it to
+    /// return the real `LoginItem::status()` (including `Unavailable` when disallowed).
+    #[test]
+    fn login_item_status_uses_default_for_plain_app_and_real_status_for_real_app() {
+        struct Plain(bool);
+        impl DesktopApp for Plain {
+            fn login_item(&self) -> bool {
+                self.0
+            }
+            fn set_login_item(&self, _: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn update_state(&self) -> UpdateState {
+                UpdateState::Idle
+            }
+            fn check_for_updates(&self) {}
+            fn restart_to_update(&self) {}
+        }
+        assert_eq!(Plain(true).login_item_status(), LoginItemStatus::Enabled);
+        assert_eq!(Plain(false).login_item_status(), LoginItemStatus::Disabled);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let item = Arc::new(disallowed_login_item(
+            &PRODUCTION,
+            Arc::new(Counting::default()),
+        ));
+        let expected = item.status();
+        assert!(
+            matches!(expected, LoginItemStatus::Unavailable(_)),
+            "disallowed login item reports Unavailable, not Disabled"
+        );
+        let app = RealApp {
+            login_item: item,
+            updater: no_feed_updater(runtime.handle()),
+            runtime: runtime.handle().clone(),
+        };
+        assert_eq!(app.login_item_status(), expected);
+    }
+
+    /// Plan 0.7.U1 (and §2 rule 8): `updater_for` picks the GitHub release-check updater on a pinned "macOS
+    /// production" input, and falls back to the feed path otherwise (never reading the runner's OS).
+    #[test]
+    fn updater_for_picks_release_check_on_pinned_mac_production_and_feed_otherwise() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let folder = Folder::new("updater-mac");
+        let env = UpdateEnv::default();
+
+        // Pinned macOS + Production -> active release-check updater (Idle, not Unsupported).
+        assert!(release_check_for(&PRODUCTION, &env, true).is_some());
+        let mac_prod = updater_for_on(
+            &PRODUCTION,
+            Some(&folder.0),
+            &env,
+            true,
+            runtime.handle(),
+            || {},
+        );
+        assert_eq!(mac_prod.state(), UpdateState::Idle);
+        mac_prod.stop();
+
+        // Pinned macOS + non-production identities -> no release check, Unsupported.
+        for identity in [&DEV, &E2E, &UPDATE_TEST] {
+            assert!(
+                release_check_for(identity, &env, true).is_none(),
+                "{}",
+                identity.name
+            );
+            let updater = updater_for_on(
+                identity,
+                Some(&folder.0),
+                &env,
+                true,
+                runtime.handle(),
+                || {},
+            );
+            assert_eq!(
+                updater.state(),
+                UpdateState::Unsupported,
+                "{}",
+                identity.name
+            );
+        }
+
+        // Pinned macOS + Production with TJOMMIE_UPDATES=off or TJOMMIE_USER_DATA -> no release check.
+        for disabled in [
+            UpdateEnv {
+                updates: Some("off"),
+                ..UpdateEnv::default()
+            },
+            UpdateEnv {
+                user_data: Some("/tmp/smoke"),
+                ..UpdateEnv::default()
+            },
+        ] {
+            assert!(release_check_for(&PRODUCTION, &disabled, true).is_none());
+            let updater = updater_for_on(
+                &PRODUCTION,
+                Some(&folder.0),
+                &disabled,
+                true,
+                runtime.handle(),
+                || {},
+            );
+            assert_eq!(updater.state(), UpdateState::Unsupported);
+        }
+
+        // Pinned Windows (is_mac = false) never picks the Mac release check.
+        assert!(release_check_for(&PRODUCTION, &env, false).is_none());
+        let win_dev = updater_for_on(&DEV, Some(&folder.0), &env, false, runtime.handle(), || {});
+        assert_eq!(win_dev.state(), UpdateState::Unsupported);
     }
 }

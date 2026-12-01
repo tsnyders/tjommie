@@ -47,9 +47,12 @@ jobs:
           retention-days: 14
 
   # The Mac app (macOS plan M1.8): the dev identity's Tjommie RS.app for Apple silicon, signed ad hoc, in a disk image
-  # uploaded as a workflow artifact only. Built with the newest Xcode for macOS 15 and later (LSMinimumSystemVersion 15.0).
+  # uploaded as a workflow artifact only.
+  # Pinned to macos-15 (plan 0.7.K0.7): the owner tests these .dmg builds by hand, so they must be built with the same
+  # runner and SDK as the released app — release.yml's macos job and ci.yml's rust-macos-client also run on macos-15.
+  # mac-dev.yml stays on macos-latest as the newer-macOS signal instead (§2 rule 8).
   dev-macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 90
     defaults:
       run:

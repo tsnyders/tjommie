@@ -72,6 +72,7 @@ impl Render for RoomsList {
         let scroll = scroll_handle("rooms.scroll", window, cx);
         let theme = theme(cx);
         let colors = palette(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let summary = rooms_summary(state.rooms.len());
         div()
             .flex_1()
@@ -87,7 +88,8 @@ impl Render for RoomsList {
                     .items_end()
                     .gap(r(theme.space.s16))
                     .child(
-                        div()
+                        // plan 0.7.K0.4: the title column moves the window on a Mac; New room stays a sibling.
+                        crate::ui::shell::drags_the_window(div(), chrome, "rooms.drag")
                             .flex_1()
                             .min_w_0()
                             .child(

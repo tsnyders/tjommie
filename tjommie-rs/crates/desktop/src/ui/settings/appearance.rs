@@ -1,16 +1,25 @@
 //! Appearance in Settings (Phase 3 plan T5.5; `settings/appearance-section.tsx`): the theme, the text size and the
 //! spacing, shown at once and saved on this device (`desktop-ui.json`). The phone's style and Reduce effects are
-//! Android's.
+//! Android's. A Mac also chooses between the Aegis and Kiln themes on two cards (plan Track K, TK.5); Windows keeps Aegis.
 
 use std::sync::Arc;
 
-use desktop_host::device_settings::{Density, TextSize, Theme as Mode};
-use gpui::{AnyElement, App, AppContext as _, Global, IntoElement, ParentElement as _, Window};
+use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Div, Global, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, svg,
+};
 
 use crate::guard::guarded_async;
+use crate::semantic::SemanticExt as _;
+use crate::theme::Palette;
 use crate::ui::fields::{Look, RadioGroup, problem};
 use crate::ui::primitives::settings_row::SettingsRow;
-use crate::ui::style::{Appearance, appearance, show_appearance};
+use crate::ui::style::{
+    Appearance, TypeExt as _, appearance, hsla, less_transparency, palette, preview, r,
+    show_appearance, theme,
+};
 
 const MODES: [(Mode, &str, &str); 3] = [
     (Mode::Dark, "dark", "Dark"),
@@ -25,6 +34,21 @@ const TEXT: [(TextSize, &str, &str); 3] = [
 const SPACING: [(Density, &str, &str); 2] = [
     (Density::Comfortable, "comfortable", "Comfortable"),
     (Density::Compact, "compact", "Compact"),
+];
+/// The themes a Mac shows: Aegis, the default, and Kiln's glass. The owner keeps every new theme to macOS.
+const SKINS: [(ThemeSkin, &str, &str, &str); 2] = [
+    (
+        ThemeSkin::Aegis,
+        "aegis",
+        "Aegis",
+        "Solid stone and paper. The default.",
+    ),
+    (
+        ThemeSkin::Kiln,
+        "kiln",
+        "Kiln",
+        "Glass: the desktop shows through the window.",
+    ),
 ];
 
 /// Whether the last choice couldn't be written to this device (M5 review Minor 19).
@@ -41,6 +65,7 @@ fn choose(next: Appearance, cx: &mut App) {
         let write = cx.background_spawn(async move {
             file.try_update(|stored| {
                 stored.theme = next.mode;
+                stored.theme_skin = next.skin;
                 stored.text_size = next.text;
                 stored.density = next.density;
             })
@@ -78,6 +103,165 @@ fn group<V: Copy + PartialEq + 'static>(
         .into_any_element()
 }
 
+/// A small window in a theme's colours: its frame with the sidebar's rows, and a panel with a message box.
+fn picture(colours: &Palette, cx: &App) -> Div {
+    let radius = &theme(cx).radius;
+    let line = |width| {
+        div()
+            .h(px(4.))
+            .w(r(width))
+            .rounded_full()
+            .bg(hsla(colours.line.field))
+    };
+    div()
+        .h(r(96.))
+        .flex()
+        .gap(r(6.))
+        .p(r(6.))
+        .rounded(r(radius.md))
+        .bg(hsla(colours.surface.frame))
+        .child(
+            div()
+                .w(r(56.))
+                .pt(r(10.))
+                .px(r(4.))
+                .flex()
+                .flex_col()
+                .gap(r(6.))
+                .children([line(44.), line(44.), line(30.)]),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .p(r(6.))
+                .rounded(r(radius.sm))
+                .bg(hsla(colours.surface.panel))
+                .child(
+                    div()
+                        .h(r(14.))
+                        .rounded(r(radius.sm))
+                        .bg(hsla(colours.surface.raised)),
+                ),
+        )
+}
+
+/// One theme's card: its picture, its name with a check while it is chosen, and what it is.
+fn skin_card(
+    on: bool,
+    name: &'static str,
+    about: &'static str,
+    colours: &Palette,
+    cx: &App,
+) -> AnyElement {
+    let theme = theme(cx);
+    let colors = palette(cx);
+    div()
+        .w(r(224.))
+        .flex()
+        .flex_col()
+        .gap(r(theme.space.s8))
+        .p(r(theme.space.s8))
+        .rounded(r(theme.radius.card))
+        .bg(hsla(colors.surface.raised))
+        .border(px(if on { 2. } else { 1. }))
+        .border_color(hsla(if on {
+            colors.text.primary
+        } else {
+            colors.line.base
+        }))
+        .child(picture(colours, cx))
+        .child(
+            div()
+                .px(r(theme.space.s4))
+                .flex()
+                .items_center()
+                .justify_between()
+                .type_style(&theme.typography.desktop.ui_strong)
+                .text_color(hsla(colors.text.primary))
+                .child(name)
+                .when(on, |row| {
+                    row.child(
+                        svg()
+                            .path("icons/i/220/check.svg")
+                            .size(r(14.))
+                            .flex_none()
+                            .text_color(hsla(colors.text.primary)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .px(r(theme.space.s4))
+                .pb(r(theme.space.s4))
+                .type_style(&theme.typography.desktop.small)
+                .text_color(hsla(colors.text.secondary))
+                .child(about),
+        )
+        .into_any_element()
+}
+
+/// The theme cards (TK.5), with a note on what Kiln does, or why it shows solid colours now.
+fn skins(now: Appearance, cx: &mut App) -> AnyElement {
+    let pictures = SKINS.map(|(skin, ..)| preview(skin, cx));
+    let note = if now.skin == ThemeSkin::Kiln && less_transparency(cx) {
+        "Reduce transparency or Increase contrast is on in System Settings, so Kiln shows solid colours."
+    } else {
+        "Kiln blurs the desktop behind the window and warms it. Aegis stays solid."
+    };
+    let cards = SKINS
+        .into_iter()
+        .zip(pictures)
+        .fold(
+            RadioGroup::new("settings.appearance.skin", "Theme", now.skin).look(Look::Cards),
+            |group, ((skin, key, name, about), colours)| {
+                group.drawn(skin, key, name, move |on, cx| {
+                    skin_card(on, name, about, &colours, cx)
+                })
+            },
+        )
+        .on_choose(|skin, _, cx| {
+            choose(
+                Appearance {
+                    skin,
+                    ..appearance(cx)
+                },
+                cx,
+            )
+        });
+    let theme = theme(cx);
+    let colors = palette(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(r(theme.space.s10))
+        .py(r(theme.space.s14))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(r(theme.space.s2))
+                .child(
+                    div()
+                        .type_style(&theme.typography.desktop.ui_strong)
+                        .text_color(hsla(colors.text.primary))
+                        .child("Theme"),
+                )
+                .child(
+                    div()
+                        .semantic("settings.appearance.skin.note", Role::Label)
+                        .aria_label(note)
+                        .type_style(&theme.typography.desktop.small)
+                        .text_color(hsla(colors.text.secondary))
+                        .child(note),
+                ),
+        )
+        .child(cards)
+        .into_any_element()
+}
+
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let _ = window;
     let now = appearance(cx);
@@ -91,6 +275,23 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                 cx,
             )
         });
+    // A Mac chooses its theme first; its light and dark then have a row of their own. Windows keeps its one Theme row.
+    let mac = cfg!(target_os = "macos");
+    let label = if mac { "Light and dark" } else { "Theme" };
+    let mode = SettingsRow::new(label).control(group(
+        "settings.appearance.theme",
+        label,
+        now.mode,
+        &MODES,
+        |shown, mode| Appearance { mode, ..shown },
+    ));
+    let mode = if mac { mode.ruled() } else { mode };
+    let card = super::card(cx);
+    let card = if mac {
+        card.child(skins(now, cx))
+    } else {
+        card
+    };
     super::frame(
         "appearance",
         "Appearance",
@@ -98,14 +299,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
         cx,
     )
     .child(
-        super::card(cx)
-            .child(SettingsRow::new("Theme").control(group(
-                "settings.appearance.theme",
-                "Theme",
-                now.mode,
-                &MODES,
-                |shown, mode| Appearance { mode, ..shown },
-            )))
+        card.child(mode)
             .child(
                 SettingsRow::new("Text size")
                     .description(
@@ -141,8 +335,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Density, TextSize, Theme as Mode};
-    use gpui::TestAppContext;
+    use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
+    use gpui::{TestAppContext, WindowBackgroundAppearance};
+
+    use crate::theme::Theme;
 
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::route::{Route, Section};
@@ -178,6 +374,62 @@ mod tests {
             text("settings.appearance.problem"),
             "This device could not save the appearance choice."
         );
+    }
+
+    /// Plan Track K, TK.5: a Mac chooses its theme on two cards, Aegis until Kiln is chosen. Kiln shows at once and is
+    /// saved, says when Reduce transparency keeps it solid, and Aegis comes back the same way. Windows shows no cards: the
+    /// owner keeps Kiln to macOS.
+    #[gpui::test]
+    fn a_mac_chooses_between_aegis_and_kiln_and_the_choice_is_saved(cx: &mut TestAppContext) {
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Appearance),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.update(|_, cx| {
+            cx.set_global(crate::ui::style::LessTransparency(false));
+            cx.set_global(crate::live::DeviceFile(std::sync::Arc::new(
+                crate::live::LocalSettings::load(root.path()),
+            )));
+        });
+        crate::ui::testing::draw(cx);
+        if !cfg!(target_os = "macos") {
+            assert!(node("settings.appearance.skin").is_none(), "no theme cards");
+            assert!(node("settings.appearance.theme.dark").is_some());
+            return;
+        }
+        assert!(node("settings.appearance.skin.aegis").unwrap().toggled);
+        let saved = || desktop_host::device_settings::load_or_import(root.path()).theme_skin;
+        let frame = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| palette(cx).surface.frame);
+        // What the window was given (review I2).
+        let given = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.try_global::<crate::ui::style::GivenBackdrop>()
+                    .map(|given| given.0)
+            })
+        };
+        click(cx, "settings.appearance.skin.kiln");
+        assert!(node("settings.appearance.skin.kiln").unwrap().toggled);
+        assert_eq!(frame(cx), Theme::kiln().unwrap().color.dark.surface.frame);
+        cx.run_until_parked();
+        assert_eq!(saved(), ThemeSkin::Kiln);
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Blurred));
+        cx.update(|_, cx| crate::ui::style::set_less_transparency(true, cx));
+        crate::ui::testing::draw(cx);
+        assert_eq!(
+            text("settings.appearance.skin.note"),
+            "Reduce transparency or Increase contrast is on in System Settings, so Kiln shows solid colours."
+        );
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Opaque));
+        cx.update(|_, cx| crate::ui::style::set_less_transparency(false, cx));
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Blurred));
+        click(cx, "settings.appearance.skin.aegis");
+        assert_eq!(frame(cx), Theme::aegis().unwrap().color.dark.surface.frame);
+        cx.run_until_parked();
+        assert_eq!(saved(), ThemeSkin::Aegis);
+        assert_eq!(given(cx), Some(WindowBackgroundAppearance::Opaque));
     }
 
     #[gpui::test]

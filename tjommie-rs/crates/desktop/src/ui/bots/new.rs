@@ -39,6 +39,20 @@ pub fn screen(window: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// plan 0.7.K0.4: on a Mac, wrap the plain-text chip we pass the shared `bots::header` so the empty header space
+/// around it moves the window. Windows passes the chip through untouched, keeping its layout byte-identical.
+fn draggable_chip(chip: AnyElement, chrome: crate::ui::shell::Chrome) -> AnyElement {
+    if chrome != crate::ui::shell::Chrome::Mac {
+        return chip;
+    }
+    crate::ui::shell::drags_the_window(div(), chrome, "new_bot.drag")
+        .flex_1()
+        .flex()
+        .justify_center()
+        .child(chip)
+        .into_any_element()
+}
+
 pub struct NewBot {
     form: Entity<FormState>,
     routines: Vec<RoutineDraft>,
@@ -211,6 +225,7 @@ fn edit_draft(screen: &Entity<NewBot>, at: Option<usize>, window: &mut Window, c
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bots = store::state(cx).bots.clone();
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let screen = cx.entity();
         let form = self.form.read(cx).form.clone();
         let name_error = (self.touched && !self.busy && self.created.is_none())
@@ -286,15 +301,18 @@ impl Render for NewBot {
             &scroll,
             header(
                 "new_bot.back",
-                chip(
-                    BotAvatar::new(form.color, form.shape, 24.).into_any_element(),
-                    div()
-                        .semantic("screen.new", Role::Heading)
-                        .aria_label("New agent")
-                        .child("New agent")
-                        .into_any_element(),
-                    None,
-                    cx,
+                draggable_chip(
+                    chip(
+                        BotAvatar::new(form.color, form.shape, 24.).into_any_element(),
+                        div()
+                            .semantic("screen.new", Role::Heading)
+                            .aria_label("New agent")
+                            .child("New agent")
+                            .into_any_element(),
+                        None,
+                        cx,
+                    ),
+                    chrome,
                 ),
                 window,
                 cx,

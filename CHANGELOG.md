@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.
+- On a Mac, Kiln's glass warms the window's frame while an agent needs you, dims it while Tjommie isn't the front window, and lights the selected sidebar row and the needs-you dot.
+- On a Mac, dragging the empty top of most screens, including the browser panel's header, moves the window.
+- On a Mac in full screen, the sidebar no longer keeps an empty gap where the window buttons were.
+- Icon buttons now show their name when you hover over them.
+- On a Mac, closing the window now keeps Tjommie running, with its icon in the menu bar and the Dock, so notifications keep arriving; a macOS notification tells you so once, when notifications are on. Click the Dock icon, or choose Open Tjommie from the menu bar icon, to bring the window back, or press Command-Q to quit. A full-screen window leaves full screen before it hides. In Settings, General you can make closing the window quit instead.
+- On a Mac, Settings, General can start Tjommie when you log in. If macOS asks you to approve it, or turns it off after an update, the row says so and opens Login Items in System Settings.
+- On a Mac, Tjommie checks GitHub for a newer version. When one is out, Settings, General and the menu bar icon offer it with a Download button; install it by replacing Tjommie in Applications.
+- On a Mac, Settings, Notifications shows whether macOS lets Tjommie notify you, opens System Settings, and lets you turn notifications, their sound, and each kind (approvals, limits, routine failures, finished replies, failed turns) on or off. Muting routine failures on the Mac doesn't mark them as seen on your PC or phone.
+- On a Mac, Tjommie uses text sizes and spacing made for macOS: a line under the chat header, more room between messages and turns, narrower bubbles for your messages, routine labels kept with their run, and a Compact spacing that now tightens the chat, the composer, the sidebar and Settings.
+
 ## 0.7.0 — 2026-11-30
 
 - Tjommie now runs on a Mac with Apple silicon and macOS 15 or later, as a remote for Tjommie on your Windows PC: pair it with your PC, then chat with the PC's agents, send them files, approve or deny what they ask, stop a turn, watch or take over their browsers, and open PDFs. Download the disk image from the release and drag Tjommie into Applications. It isn't signed with an Apple Developer ID, so macOS blocks each new version once until you choose Open Anyway under Privacy & Security in System Settings, and then asks to let it use each key it saved: choose Always Allow. It doesn't update itself yet: a new version is a new disk image.

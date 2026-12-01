@@ -667,6 +667,7 @@ impl BrowserPanel {
     /// The head: the Details | Browser switch, then Expand (in the browser), the bot's settings and Hide.
     fn head(&self, bot: &Bot, pane: Pane, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = theme(cx);
+        let chrome = crate::ui::shell::Chrome::of(cx);
         let entity = cx.entity();
         let switch = bot.browser.then(|| {
             let choose = |key: Pane| {
@@ -738,7 +739,13 @@ impl BrowserPanel {
             .pl(r(theme.space.s16))
             .pr(r(theme.space.s12))
             .children(switch)
-            .child(div().flex_1())
+            // plan 0.7.K0.3: on a Mac the empty middle of the 60 pt header moves the window. `h_full` gives the
+            // empty spacer the header's height; it sits between the switch and the buttons, so none is wrapped.
+            .child(crate::ui::shell::drags_the_window(
+                div().flex_1().h_full(),
+                chrome,
+                "browser.panel.drag",
+            ))
             .children(expand)
             .child(settings)
             .child(hide)

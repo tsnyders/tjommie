@@ -17,6 +17,7 @@
 //! GitHub account and TLS) are what the checksum in link 3 rests on, exactly as with electron-updater.
 
 mod feed;
+mod github;
 mod http;
 mod quit;
 mod state;
@@ -38,6 +39,7 @@ use crate::identity::{Identity, Kind};
 use crate::spawn;
 
 pub use feed::{MAX_FEED_BYTES, MAX_INSTALLER_BYTES, Release};
+pub use github::{ReleaseChecker, ReleaseHttp, ReleaseResponse, ReqwestReleaseHttp, parse_latest};
 pub use http::{Http, Policy, Progress, ReqwestHttp, is_model_host};
 pub use quit::{DaemonStop, QuitHost, QuitOutcome, run_quit};
 pub use state::{SHUTDOWN_FAILURE, UpdateState};
@@ -111,6 +113,60 @@ pub fn resolve_feed(identity: &Identity, env: &UpdateEnv<'_>) -> Result<Option<U
         }
         Kind::Dev | Kind::E2e => Ok(None),
     }
+}
+
+/// What a Mac production build needs for the GitHub release check (plan 0.7.U1). Built by `resolve_release_check`;
+/// passed to `Updater::release_check`. A separate type, so `UpdaterConfig`/`UpdaterDeps` keep the exact shape the
+/// settings-tray wiring already constructs with struct literals.
+pub struct ReleaseCheckConfig {
+    /// The running app's version: only a strictly newer release is offered.
+    pub current: Version,
+    /// The GitHub Releases API `releases/latest` address.
+    pub api_url: Url,
+    /// A `.dmg`'s `browser_download_url` must start with this to be trusted.
+    pub download_prefix: String,
+}
+
+/// Whether an update check answers to the user (manual "Check now") or runs quietly in the background. A scheduled
+/// failure is silent so a transient rate limit never replaces a known "Update available".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckKind {
+    Manual,
+    Scheduled,
+}
+
+/// The Mac's decision to check GitHub Releases (plan 0.7.U1): `Some` only on macOS, for a production build, when
+/// `TJOMMIE_UPDATES` isn't `off` and the run has no `TJOMMIE_USER_DATA` (a smoke run beside a real install). Windows
+/// keeps its `latest.yml` updater untouched.
+pub fn resolve_release_check(
+    identity: &Identity,
+    env: &UpdateEnv<'_>,
+) -> Option<ReleaseCheckConfig> {
+    resolve_release_check_on(identity, env, cfg!(target_os = "macos"))
+}
+
+/// The OS is a parameter so tests pin it explicitly rather than assuming the runner's OS (plan §2 rule 8).
+fn resolve_release_check_on(
+    identity: &Identity,
+    env: &UpdateEnv<'_>,
+    is_mac: bool,
+) -> Option<ReleaseCheckConfig> {
+    if !is_mac {
+        return None;
+    }
+    // `release_api` returns the endpoints only for Kind::Production (and none in a dev/e2e run).
+    let (api, prefix) = identity.release_api()?;
+    if env.updates == Some("off") {
+        return None;
+    }
+    if env.user_data.is_some_and(|dir| !dir.is_empty()) {
+        return None;
+    }
+    Some(ReleaseCheckConfig {
+        current: this_version(),
+        api_url: Url::parse(api).ok()?,
+        download_prefix: prefix.to_owned(),
+    })
 }
 
 /// Reads the `AppId` an installer carries.
@@ -193,16 +249,55 @@ struct Core {
     launched: bool,
     listeners: Vec<(u64, Listener)>,
     next_listener: u64,
+    /// Release-engine check state and notification sequence (never touched by `Engine::Feed`).
+    release_checking: Option<CheckKind>,
+    release_seq: u64,
+}
+
+/// Which updater an `Updater` wraps (plan 0.7.U1). The feed engine is the Windows `latest.yml` installer path; the
+/// release engine is the Mac's check-only GitHub Releases path. Both drive the same `Core`/listener machinery, so the
+/// settings screen and the tray need nothing new.
+enum Engine {
+    Feed {
+        config: UpdaterConfig,
+        deps: UpdaterDeps,
+    },
+    Release {
+        config: ReleaseCheckConfig,
+        http: Arc<dyn ReleaseHttp>,
+        cache: Mutex<ReleaseChecker>,
+    },
 }
 
 struct Inner {
-    config: UpdaterConfig,
-    deps: UpdaterDeps,
+    engine: Engine,
     handle: Handle,
     active: bool,
     core: Mutex<Core>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     stopped: AtomicBool,
+}
+
+struct ReleaseCheckGuard<'a> {
+    updater: &'a Updater,
+    active: bool,
+}
+
+impl ReleaseCheckGuard<'_> {
+    /// Clears `release_checking` under an already-held `Core` lock and disarms the drop guard so ending a release
+    /// check and recording its outcome happen atomically against a concurrent manual promotion.
+    fn release_locked(&mut self, core: &mut Core) -> Option<CheckKind> {
+        self.active = false;
+        core.release_checking.take()
+    }
+}
+
+impl Drop for ReleaseCheckGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.updater.core().release_checking = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -268,13 +363,50 @@ impl Updater {
             launched: false,
             listeners: Vec::new(),
             next_listener: 0,
+            release_checking: None,
+            release_seq: 0,
         };
         Updater {
             inner: Arc::new(Inner {
-                config,
-                deps,
+                engine: Engine::Feed { config, deps },
                 handle,
                 active,
+                core: Mutex::new(core),
+                tasks: Mutex::new(Vec::new()),
+                stopped: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// The Mac's check-only updater (plan 0.7.U1): it reports through the same `UpdateState`/`on_state` machinery but
+    /// never downloads or installs anything. `start()` schedules checks; `check_now()` (or `check()`) runs a manual
+    /// one. `restart()`/`install_on_quit()` do nothing here.
+    pub fn release_check(
+        config: ReleaseCheckConfig,
+        http: Arc<dyn ReleaseHttp>,
+        handle: Handle,
+    ) -> Updater {
+        let core = Core {
+            state: UpdateState::Idle,
+            restart_requested: false,
+            auto_install: false,
+            ready: None,
+            checking: false,
+            launched: false,
+            listeners: Vec::new(),
+            next_listener: 0,
+            release_checking: None,
+            release_seq: 0,
+        };
+        Updater {
+            inner: Arc::new(Inner {
+                engine: Engine::Release {
+                    config,
+                    http,
+                    cache: Mutex::new(ReleaseChecker::new()),
+                },
+                handle,
+                active: true,
                 core: Mutex::new(core),
                 tasks: Mutex::new(Vec::new()),
                 stopped: AtomicBool::new(false),
@@ -298,7 +430,7 @@ impl Updater {
             let updater = self.clone();
             self.inner.handle.spawn(async move {
                 tokio::time::sleep(FIRST_CHECK).await;
-                updater.check().await;
+                updater.run_check(CheckKind::Scheduled).await;
             })
         };
         let repeat = {
@@ -310,7 +442,7 @@ impl Updater {
                 );
                 loop {
                     every.tick().await;
-                    updater.check().await;
+                    updater.run_check(CheckKind::Scheduled).await;
                 }
             })
         };
@@ -393,36 +525,202 @@ impl Updater {
         );
     }
 
-    /// Asks the feed whether there is a newer version, and downloads and checks it if so. Never panics and never
-    /// returns an error: what went wrong becomes the state.
+    /// A manual "Check now". In feed mode it downloads and checks a newer installer; in release-check mode it asks
+    /// GitHub and reports `Available`/`None`/`Error`. Never panics: what goes wrong becomes the state.
     pub async fn check(&self) {
-        let Some(feed) = self.inner.config.feed.clone() else {
-            return;
-        };
-        {
-            let mut core = self.core();
-            if core.checking || core.launched {
-                return;
+        self.run_check(CheckKind::Manual).await;
+    }
+
+    /// The explicit manual-check entry point (plan 0.7.U1). Same path as `check()`; the next worker wires the
+    /// settings screen's "Check now" to this name.
+    pub async fn check_now(&self) {
+        self.run_check(CheckKind::Manual).await;
+    }
+
+    /// One check, dispatched to the active engine, guarded so overlapping checks (a timer and the button) are one.
+    async fn run_check(&self, kind: CheckKind) {
+        match &self.inner.engine {
+            Engine::Feed { config, deps } => {
+                let Some(feed) = config.feed.clone() else {
+                    return;
+                };
+                {
+                    let mut core = self.core();
+                    if core.checking || core.launched {
+                        return;
+                    }
+                    core.checking = true;
+                }
+                let outcome = self.check_feed(config, deps, &feed).await;
+                self.core().checking = false;
+                if let Err(message) = outcome {
+                    self.fail(&message);
+                }
             }
-            core.checking = true;
-        }
-        let outcome = self.check_feed(&feed).await;
-        self.core().checking = false;
-        if let Err(message) = outcome {
-            self.fail(&message);
+            Engine::Release {
+                config,
+                http,
+                cache,
+            } => {
+                let Some(mut guard) = self.begin_release_check(kind) else {
+                    return;
+                };
+                self.check_release(config, http, cache, kind, &mut guard)
+                    .await;
+            }
         }
     }
 
-    async fn check_feed(&self, feed: &Url) -> Result<(), String> {
+    fn set_release_state(core: &mut Core, state: UpdateState) -> (u64, UpdateState, Vec<Listener>) {
+        core.release_seq = core.release_seq.wrapping_add(1);
+        core.state = state.clone();
+        let listeners = core
+            .listeners
+            .iter()
+            .map(|(_, listener)| Arc::clone(listener))
+            .collect();
+        (core.release_seq, state, listeners)
+    }
+
+    fn change_release(&self, state: UpdateState) {
+        let (seq, state, listeners) = {
+            let mut core = self.core();
+            Self::set_release_state(&mut core, state)
+        };
+        self.notify_release(seq, state, listeners);
+    }
+
+    fn notify_release(&self, mut seq: u64, mut state: UpdateState, mut listeners: Vec<Listener>) {
+        loop {
+            if self.core().release_seq != seq {
+                return;
+            }
+            for listener in &listeners {
+                listener(&state);
+            }
+            let next = {
+                let core = self.core();
+                if core.release_seq == seq {
+                    return;
+                }
+                let listeners = core
+                    .listeners
+                    .iter()
+                    .map(|(_, listener)| Arc::clone(listener))
+                    .collect();
+                (core.release_seq, core.state.clone(), listeners)
+            };
+            (seq, state, listeners) = next;
+        }
+    }
+
+    fn begin_release_check(&self, kind: CheckKind) -> Option<ReleaseCheckGuard<'_>> {
+        let promotion = {
+            let mut core = self.core();
+            if core.launched {
+                return None;
+            }
+            if let Some(active) = core.release_checking {
+                if active == CheckKind::Scheduled && kind == CheckKind::Manual {
+                    core.release_checking = Some(CheckKind::Manual);
+                    Some(Self::set_release_state(&mut core, UpdateState::Checking))
+                } else {
+                    return None;
+                }
+            } else {
+                core.release_checking = Some(kind);
+                return Some(ReleaseCheckGuard {
+                    updater: self,
+                    active: true,
+                });
+            }
+        };
+        if let Some((seq, state, listeners)) = promotion {
+            self.notify_release(seq, state, listeners);
+        }
+        None
+    }
+
+    /// The Mac release check (plan 0.7.U1): ask GitHub, then set `Checking` -> `Available`/`None` on a manual check.
+    /// A scheduled check stays quiet: failures keep the prior state and only log a warning, so a transient rate limit
+    /// never hides a known update.
+    async fn check_release(
+        &self,
+        config: &ReleaseCheckConfig,
+        http: &Arc<dyn ReleaseHttp>,
+        cache: &Mutex<ReleaseChecker>,
+        kind: CheckKind,
+        guard: &mut ReleaseCheckGuard<'_>,
+    ) {
+        if kind == CheckKind::Manual {
+            self.change_release(UpdateState::Checking);
+        }
+        let etag = cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .etag()
+            .map(String::from);
+        let response = http.latest(&config.api_url, etag.as_deref()).await;
+        let answer = match response {
+            Ok(response) => cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .process(response, &config.current, &config.download_prefix),
+            Err(message) => Err(message),
+        };
+        let (delivery, quiet_error) = {
+            let mut core = self.core();
+            let manual = guard.release_locked(&mut core) == Some(CheckKind::Manual);
+            match answer {
+                Ok(result) => {
+                    let state = match result {
+                        Some((version, download_url)) => UpdateState::Available {
+                            version,
+                            download_url,
+                        },
+                        None => UpdateState::None,
+                    };
+                    (Some(Self::set_release_state(&mut core, state)), None)
+                }
+                Err(message) => {
+                    if manual {
+                        (
+                            Some(Self::set_release_state(
+                                &mut core,
+                                UpdateState::Error { message },
+                            )),
+                            None,
+                        )
+                    } else {
+                        (None, Some(message))
+                    }
+                }
+            }
+        };
+        if let Some((seq, state, listeners)) = delivery {
+            self.notify_release(seq, state, listeners);
+        } else if let Some(message) = quiet_error {
+            // Keep the prior state; we never set `Checking` on a scheduled check.
+            log::warn!("Scheduled update check failed: {message}");
+        }
+    }
+
+    async fn check_feed(
+        &self,
+        config: &UpdaterConfig,
+        deps: &UpdaterDeps,
+        feed: &Url,
+    ) -> Result<(), String> {
         self.change(UpdateState::Checking, false);
         let policy = Policy::for_feed(feed)?;
         policy.check(feed)?;
-        let text = self.inner.deps.http.get_text(feed, MAX_FEED_BYTES).await?;
+        let text = deps.http.get_text(feed, MAX_FEED_BYTES).await?;
         let release = feed::parse(&text)?;
-        let newest_known = self.core().ready.as_ref().map_or_else(
-            || self.inner.config.current.clone(),
-            |ready| ready.version.clone(),
-        );
+        let newest_known = self
+            .core()
+            .ready
+            .as_ref()
+            .map_or_else(|| config.current.clone(), |ready| ready.version.clone());
         if release.version <= newest_known {
             self.change(UpdateState::None, false);
             return Ok(());
@@ -432,9 +730,7 @@ impl Updater {
             .map_err(|_| "The release feed names an installer that has no address.".to_string())?;
         policy.check(&installer_url)?;
 
-        let folder = self
-            .inner
-            .config
+        let folder = config
             .download_root
             .join(format!("tjommie-update-{}", release.version));
         let file = folder.join(&release.file_name);
@@ -446,7 +742,8 @@ impl Updater {
         // A copy from an earlier run that is still whole needs no second download.
         let already = sha512_of(&file).is_ok_and(|sha| sha == release.sha512);
         if !already {
-            self.download(&installer_url, &partial, &release).await?;
+            self.download(deps, &installer_url, &partial, &release)
+                .await?;
             let _ = std::fs::remove_file(&file);
             let verified = Self::checksum_matches(&partial, &release);
             if !verified {
@@ -456,8 +753,8 @@ impl Updater {
             std::fs::rename(&partial, &file)
                 .map_err(|_| "The update could not be saved.".to_string())?;
         }
-        match self.inner.deps.inspector.app_id(&file) {
-            Ok(id) if id == self.inner.config.app_id => {}
+        match deps.inspector.app_id(&file) {
+            Ok(id) if id == config.app_id => {}
             _ => {
                 let _ = std::fs::remove_file(&file);
                 return Err(FOREIGN_APP.into());
@@ -484,7 +781,13 @@ impl Updater {
         size_ok && sha512_of(path).is_ok_and(|sha| sha == release.sha512)
     }
 
-    async fn download(&self, url: &Url, partial: &Path, release: &Release) -> Result<(), String> {
+    async fn download(
+        &self,
+        deps: &UpdaterDeps,
+        url: &Url,
+        partial: &Path,
+        release: &Release,
+    ) -> Result<(), String> {
         self.change(UpdateState::Downloading { percent: 0.0 }, false);
         let last = std::sync::atomic::AtomicU64::new(0);
         let updater = self.clone();
@@ -504,12 +807,7 @@ impl Updater {
             }
         };
         let limit = release.size.unwrap_or(MAX_INSTALLER_BYTES);
-        let result = self
-            .inner
-            .deps
-            .http
-            .download(url, partial, limit, &report)
-            .await;
+        let result = deps.http.download(url, partial, limit, &report).await;
         if result.is_err() {
             let _ = std::fs::remove_file(partial);
         }
@@ -519,6 +817,10 @@ impl Updater {
     /// Restart to update: the user chose it from the tray or the settings. Waits for `before_restart` (at most
     /// `BEFORE_RESTART`), then quits once; the installer starts from the quit path.
     pub fn restart(&self) {
+        // The release-check mode downloads and installs nothing (plan 0.7.U1): Restart has no meaning there.
+        let Engine::Feed { deps, .. } = &self.inner.engine else {
+            return;
+        };
         {
             let mut core = self.core();
             if !matches!(core.state, UpdateState::Ready { .. }) || core.restart_requested {
@@ -527,8 +829,8 @@ impl Updater {
             core.restart_requested = true;
             core.auto_install = true;
         }
-        let quit = Arc::clone(&self.inner.deps.quit);
-        let Some(before) = self.inner.deps.before_restart.clone() else {
+        let quit = Arc::clone(&deps.quit);
+        let Some(before) = deps.before_restart.clone() else {
             quit();
             return;
         };
@@ -547,6 +849,10 @@ impl Updater {
     /// started; `Ok(false)` when nothing is pending or it already was. A file that no longer matches its checksum is
     /// not run.
     pub fn install_on_quit(&self) -> Result<bool, String> {
+        // Release-check mode has nothing to install (plan 0.7.U1).
+        let Engine::Feed { deps, .. } = &self.inner.engine else {
+            return Ok(false);
+        };
         let (ready, force_run) = {
             let mut core = self.core();
             let pending = core.restart_requested
@@ -575,7 +881,7 @@ impl Updater {
         if force_run {
             args.push("--force-run");
         }
-        let launched = self.inner.deps.launcher.launch(&ready.path, &args);
+        let launched = deps.launcher.launch(&ready.path, &args);
         drop(held); // only now: the installer has started, and may replace its own files
         launched?;
         self.core().launched = true;
@@ -584,6 +890,10 @@ impl Updater {
 
     /// The daemon wouldn't stop, so the update must not install: the app stays, and says so.
     pub fn shutdown_failed(&self) {
+        // Release-check mode never has an installer pending; this path is feed-only (plan 0.7.U1).
+        let Engine::Feed { .. } = &self.inner.engine else {
+            return;
+        };
         {
             let mut core = self.core();
             core.restart_requested = false;

@@ -135,15 +135,24 @@ pub struct ReqwestHttp {
     policy: Policy,
 }
 
+/// The one TLS/client setup both updater clients use (plan 0.7.U1): no automatic redirects (every hop is checked), a
+/// connection timeout, and the caller's `User-Agent`. The feed check and the GitHub release check differ only in the
+/// address they ask and the headers they send, not in how the client is built.
+pub(crate) fn build_client(user_agent: &str) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent(user_agent)
+        .build()
+        .map_err(|_| "The update check could not start.".to_string())
+}
+
 impl ReqwestHttp {
     pub fn new(policy: Policy) -> Result<ReqwestHttp, String> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .user_agent("Tjommie-updater")
-            .build()
-            .map_err(|_| "The update check could not start.".to_string())?;
-        Ok(ReqwestHttp { client, policy })
+        Ok(ReqwestHttp {
+            client: build_client("Tjommie-updater")?,
+            policy,
+        })
     }
 
     /// Asks for `url`, following redirects only to addresses the policy allows.

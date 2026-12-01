@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, svg,
 };
 use jiff::tz::TimeZone;
 use protocol::model::{Bot, BotState};
@@ -23,7 +24,7 @@ use crate::ui::primitives::button::{Handler, IconButton, IconVariant};
 use crate::ui::primitives::menu::{Menu, MenuItem};
 use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store;
-use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
+use crate::ui::style::{TypeExt as _, hsla, palette, r, spacing, theme, type_scale};
 
 /// What the header's buttons do that only the chat knows: the panel, and the browser pane in it.
 #[derive(Clone)]
@@ -56,7 +57,7 @@ fn state_pill(bot: &Bot, cx: &App) -> Option<AnyElement> {
         .items_center()
         .gap(r(theme.space.s6))
         .rounded_full()
-        .type_style(&theme.typography.desktop.label);
+        .type_style(&type_scale(cx).label);
     let pill = match bot.state {
         BotState::Waiting | BotState::NeedsSetup => pill
             .px(r(theme.space.s10))
@@ -111,6 +112,7 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     // The name's column moves the window on a Mac: the toolbar's empty middle (M2.M2 review I1); the buttons stay apart.
     let chrome = crate::ui::shell::Chrome::of(cx);
     let theme = theme(cx);
+    let spacing = spacing(cx);
     let colors = palette(cx);
     let id = bot.id.clone();
     let name = SharedString::from(bot.name.clone());
@@ -257,12 +259,25 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     div()
         .relative()
         .flex_none()
-        .h(r(52.))
+        .h(r(spacing.header_height))
+        // A Mac's hairline under the header (plan §5): its own element along the bottom edge, so a test can find it.
+        .when(spacing.header_hairline > 0., |header| {
+            header.child(
+                div()
+                    .debug_selector(|| "chat.header.hairline".to_owned())
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(gpui::px(spacing.header_hairline))
+                    .bg(hsla(colors.line.base)),
+            )
+        })
         .flex()
         .items_center()
         .gap(r(theme.space.s12))
         .pl(r(theme.space.s24))
-        .pr(r(theme.space.s16))
+        .pr(r(spacing.header_pr))
         // The end a flying avatar lands on (motion.html "shared elements"): hidden while it flies here.
         .child(
             div()
@@ -295,7 +310,7 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
                                 .aria_label(name.clone())
                                 .min_w_0()
                                 .truncate()
-                                .type_style(&theme.typography.desktop.display_s)
+                                .type_style(&type_scale(cx).display_s)
                                 .text_color(hsla(colors.text.primary))
                                 .child(name),
                         )
@@ -319,7 +334,7 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .type_style(&theme.typography.desktop.meta)
+                                .type_style(&type_scale(cx).meta)
                                 .text_color(hsla(colors.text.tertiary))
                                 .child(model),
                         )
@@ -341,7 +356,7 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
                     .py(r(theme.space.s6))
                     .rounded_full()
                     .bg(hsla(colors.surface.raised))
-                    .type_style(&theme.typography.desktop.small)
+                    .type_style(&type_scale(cx).small)
                     .text_color(hsla(theme.color.bot.red))
                     .child(problem),
             )
@@ -372,4 +387,85 @@ fn run<T: 'static>(
         .await;
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use desktop_host::device_settings::Density;
+    use gpui::TestAppContext;
+    use protocol::model::{BotState, Message, MessageKind, MessageStatus};
+
+    use crate::model::state::{Conversation, ConversationStatus};
+    use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
+    use crate::ui::shell::route::Route;
+    use crate::ui::style::Appearance;
+    use crate::ui::testing::{app, bot, node, state};
+
+    fn chat_state() -> crate::model::state::AppState {
+        let mut s = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        s.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages: vec![Message {
+                    id: "m1".into(),
+                    conversation_id: "b1".into(),
+                    author: "you".into(),
+                    kind: MessageKind::Text,
+                    body: "Hello".into(),
+                    data: None,
+                    status: MessageStatus::Done,
+                    created_at: "2026-11-15T08:00:00.000Z".into(),
+                }],
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        s
+    }
+
+    fn measure_header(cx: &mut TestAppContext, chrome: Chrome, density: Density) -> (f32, f32) {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let (_, _) = app(cx, Route::Chat("b1".into()), chat_state(), FakeRpc::new());
+        let screen = node("screen.chat").expect("chat screen").bounds;
+        let thread = node("chat.thread").expect("chat thread").bounds;
+        let panel = node("chat.b1.panel").expect("panel button").bounds;
+        let height = thread.y - screen.y;
+        let pr = (screen.x + screen.width) - (panel.x + panel.width);
+        (height, pr)
+    }
+
+    #[gpui::test]
+    fn windows_header_keeps_070_geometry(cx: &mut TestAppContext) {
+        let (height, pr) = measure_header(cx, Chrome::Windows, Density::Comfortable);
+        assert!(
+            (height - 52.).abs() < 0.5,
+            "Windows header height: {height}"
+        );
+        assert!((pr - 16.).abs() < 0.5, "Windows header pr: {pr}");
+    }
+
+    #[gpui::test]
+    fn mac_comfortable_header_matches_spacing_spec(cx: &mut TestAppContext) {
+        let (height, pr) = measure_header(cx, Chrome::Mac, Density::Comfortable);
+        assert!(
+            (height - 52.).abs() < 0.5,
+            "Mac Comfortable height: {height}"
+        );
+        assert!((pr - 18.).abs() < 0.5, "Mac Comfortable pr: {pr}");
+    }
+
+    #[gpui::test]
+    fn mac_compact_header_matches_spacing_spec(cx: &mut TestAppContext) {
+        let (height, pr) = measure_header(cx, Chrome::Mac, Density::Compact);
+        assert!((height - 52.).abs() < 0.5, "Mac Compact height: {height}");
+        assert!((pr - 16.).abs() < 0.5, "Mac Compact pr: {pr}");
+    }
 }

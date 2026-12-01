@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, svg,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, svg,
 };
 use jiff::tz::TimeZone;
 use protocol::model::{
@@ -19,7 +20,7 @@ use crate::model::labels::DELETED_BOT;
 use crate::model::state::AppState;
 use crate::ui::files::card::FileFacts;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
-use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
+use crate::ui::style::{TypeExt as _, hsla, palette, r, spacing, theme};
 
 /// Opens an exchange beside the chat.
 pub type OpenExchange = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -61,8 +62,8 @@ pub fn row(
 ) -> AnyElement {
     let you = message.author == "you";
     let system = message.author == "system";
-    let theme = theme(cx);
-    let gap = theme.space.s6;
+    let spacing = spacing(cx);
+    let gap = spacing.meta_gap;
     // A queued message says so on its own meta line.
     let meta = (!system && (starts_turn || message.status == MessageStatus::Queued))
         .then(|| meta(message, context, cx));
@@ -89,7 +90,9 @@ fn meta(message: &Message, context: &MessageContext, cx: &App) -> AnyElement {
             .text_color(hsla(colors.text.primary))
             .child(name)
     };
+    let selector = format!("meta.{}", message.id);
     let line = div()
+        .debug_selector(move || selector)
         .flex()
         .items_center()
         .gap(r(theme.space.s8))
@@ -235,5 +238,129 @@ mod tests {
         assert_eq!(ids, ["m2", "m3", "m4"]);
         let kept: Vec<Message> = [blank].into_iter().filter(shown).collect();
         assert!(timeline(&kept, &jiff::Zoned::now()).is_empty());
+    }
+
+    use desktop_host::device_settings::Density;
+    use gpui::{TestAppContext, px, size};
+
+    use crate::model::testing::FakeRpc;
+    use crate::ui::chat::tests::chat;
+    use crate::ui::shell::Chrome;
+    use crate::ui::shell::route::Route;
+    use crate::ui::style::Appearance;
+    use crate::ui::testing::{app, draw, node};
+
+    #[gpui::test]
+    fn windows_name_line_gap_stays_unchanged(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            cx.set_global(Appearance::default());
+        });
+        let s = cx.update(|cx| spacing(cx));
+        assert_eq!(s.meta_gap, 6.0);
+
+        let messages = vec![message(
+            "m0",
+            MessageKind::Text,
+            "you",
+            "Hi",
+            MessageStatus::Done,
+        )];
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(messages, false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let b0 = node("bubble.m0").expect("bubble.m0");
+        let meta = cx.debug_bounds("meta.m0").expect("meta.m0");
+        // The name line's bottom to the bubble's top is the spacing's meta_gap (plan §5 "Name line to message").
+        let gap = b0.bounds.y - f32::from(meta.origin.y + meta.size.height);
+        assert!(
+            (gap - s.meta_gap).abs() <= 0.5,
+            "Windows name line to bubble is {}: {gap}",
+            s.meta_gap
+        );
+    }
+
+    #[gpui::test]
+    fn mac_name_line_gap_comfortable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance {
+                density: Density::Comfortable,
+                ..Default::default()
+            });
+        });
+        let s = cx.update(|cx| spacing(cx));
+        assert_eq!(s.meta_gap, 8.0);
+
+        let messages = vec![message(
+            "m0",
+            MessageKind::Text,
+            "you",
+            "Hi",
+            MessageStatus::Done,
+        )];
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(messages, false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let b0 = node("bubble.m0").expect("bubble.m0");
+        let meta = cx.debug_bounds("meta.m0").expect("meta.m0");
+        // The name line's bottom to the bubble's top is the spacing's meta_gap (plan §5 "Name line to message").
+        let gap = b0.bounds.y - f32::from(meta.origin.y + meta.size.height);
+        assert!(
+            (gap - s.meta_gap).abs() <= 0.5,
+            "Mac comfortable name line to bubble is {}: {gap}",
+            s.meta_gap
+        );
+    }
+
+    #[gpui::test]
+    fn mac_name_line_gap_compact(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance {
+                density: Density::Compact,
+                ..Default::default()
+            });
+        });
+        let s = cx.update(|cx| spacing(cx));
+        assert_eq!(s.meta_gap, 6.0);
+
+        let messages = vec![message(
+            "m0",
+            MessageKind::Text,
+            "you",
+            "Hi",
+            MessageStatus::Done,
+        )];
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(messages, false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let b0 = node("bubble.m0").expect("bubble.m0");
+        let meta = cx.debug_bounds("meta.m0").expect("meta.m0");
+        // The name line's bottom to the bubble's top is the spacing's meta_gap (plan §5 "Name line to message").
+        let gap = b0.bounds.y - f32::from(meta.origin.y + meta.size.height);
+        assert!(
+            (gap - s.meta_gap).abs() <= 0.5,
+            "Mac compact name line to bubble is {}: {gap}",
+            s.meta_gap
+        );
     }
 }

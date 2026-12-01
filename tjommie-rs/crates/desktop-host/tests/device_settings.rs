@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 
 use desktop_host::device_settings::{
-    Density, DeviceSettings, MAX_HOSTS, RemoteHost, TextSize, Theme, export_file, load_or_import,
-    save, settings_file,
+    CloseBehavior, Density, DeviceSettings, MAX_HOSTS, NotificationPrefs, RemoteHost, TextSize,
+    Theme, ThemeSkin, export_file, load_or_import, save, settings_file,
 };
 use serde_json::{Value, json};
 
@@ -409,6 +409,47 @@ fn an_unreadable_settings_file_is_left_as_it_is_and_the_defaults_are_used_for_th
     }
 }
 
+/// Plan Track K: which theme a Mac shows sits beside the mode. A file from before it reads as Aegis, and Aegis isn't
+/// written, so a Windows PC's file stays exactly as it was; Kiln is written and reads back.
+#[test]
+fn the_theme_skin_is_aegis_unless_kiln_is_chosen_and_aegis_is_never_written() {
+    let root = root();
+    let file = settings_file(root.path());
+    write(file.clone(), r#"{"version":1,"theme":"light"}"#);
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.theme_skin, ThemeSkin::Aegis);
+    save(root.path(), &settings).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved.get("themeSkin").is_none(), "{saved}");
+    let kiln = DeviceSettings {
+        theme_skin: ThemeSkin::Kiln,
+        ..settings
+    };
+    save(root.path(), &kiln).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["themeSkin"], json!("kiln"));
+    assert_eq!(load_or_import(root.path()), kiln);
+}
+
+/// Track K review I3: a theme a later build added reads as Aegis here, and the rest of the file, its paired PCs among
+/// them, still reads: a file a newer build wrote must read after a downgrade.
+#[test]
+fn a_theme_this_build_does_not_know_reads_as_aegis_and_the_rest_still_reads() {
+    let root = root();
+    for skin in [json!("aurora"), json!(7)] {
+        let file = json!({ "version": 1, "theme": "light", "themeSkin": skin, "hosts": [host(1, json!({}))] });
+        write(settings_file(root.path()), &file.to_string());
+        let settings = load_or_import(root.path());
+        assert_eq!(settings.theme_skin, ThemeSkin::Aegis, "{skin}");
+        assert_eq!(settings.theme, Theme::Light);
+        assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    }
+    assert!(
+        copies(root.path()).is_empty(),
+        "never kept aside as unreadable"
+    );
+}
+
 #[test]
 fn a_settings_file_with_more_fields_than_this_build_knows_still_reads() {
     // A newer build wrote a field this one has never heard of; going back to this build must not lose the paired PCs.
@@ -438,4 +479,149 @@ fn starting_again_does_not_pile_up_copies_of_the_same_unreadable_file() {
     write(settings_file(root.path()), "{ still nope");
     load_or_import(root.path());
     assert_eq!(copies(root.path()).len(), 2);
+}
+
+#[test]
+fn a_mac_keeps_running_with_every_notification_on_until_it_chooses_otherwise() {
+    // Plan 0.7.C1 and 0.7.N1: a file from 0.7.0 has neither field; it reads as Keep running, every notice on with sound,
+    // and no start-at-login choice yet.
+    let root = root();
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "theme": "light", "hosts": [host(1, json!({}))] }).to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.close_behavior, CloseBehavior::KeepRunning);
+    assert_eq!(settings.notifications, NotificationPrefs::default());
+    let all_on = settings.notifications;
+    assert!(
+        all_on.enabled
+            && all_on.sound
+            && all_on.approval
+            && all_on.limit
+            && all_on.routine_failed
+            && all_on.done
+            && all_on.failed
+    );
+    assert_eq!(settings.start_at_login, None);
+    assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+}
+
+#[test]
+fn the_close_notification_and_login_choices_round_trip() {
+    let root = root();
+    let settings = DeviceSettings {
+        close_behavior: CloseBehavior::Quit,
+        notifications: NotificationPrefs {
+            sound: false,
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        },
+        start_at_login: Some(true),
+        ..DeviceSettings::default()
+    };
+    save(root.path(), &settings).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["closeBehavior"], json!("quit"));
+    assert_eq!(saved["notifications"]["sound"], json!(false));
+    assert_eq!(saved["notifications"]["routineFailed"], json!(false));
+    assert_eq!(saved["startAtLogin"], json!(true));
+    assert_eq!(load_or_import(root.path()), settings);
+    let unset = DeviceSettings::default();
+    save(root.path(), &unset).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert!(saved.get("closeBehavior").is_none(), "{saved}");
+    assert!(saved.get("notifications").is_none(), "{saved}");
+    assert!(saved.get("startAtLogin").is_none(), "{saved}");
+}
+
+#[test]
+fn a_070_settings_file_round_trips_with_no_key_added_or_changed() {
+    let host_key = key(1);
+    let v070_with_host = format!(
+        "{{\n  \"version\": 1,\n  \"theme\": \"light\",\n  \"textSize\": \"large\",\n  \"density\": \"compact\",\n  \"zoomPercent\": 110,\n  \"hosts\": [\n    {{\n      \"id\": \"5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c01\",\n      \"name\": \"Studio PC\",\n      \"deviceId\": \"8d1f4c1e-2b7a-4e0b-b1d3-0a6c5e9f7a22\",\n      \"hostKey\": \"{host_key}\",\n      \"lan\": [\n        {{\n          \"host\": \"192.168.1.20\",\n          \"port\": 47101\n        }}\n      ],\n      \"relay\": \"https://relay.example.workers.dev\"\n    }}\n  ],\n  \"pending\": [],\n  \"trayHintShown\": true\n}}\n"
+    );
+    let v070_defaults = "{\n  \"version\": 1,\n  \"theme\": \"dark\",\n  \"textSize\": \"system\",\n  \"density\": \"comfortable\",\n  \"zoomPercent\": 100,\n  \"hosts\": [],\n  \"pending\": [],\n  \"trayHintShown\": false\n}\n";
+
+    for (name, v070_text) in [
+        ("with_host", v070_with_host.as_str()),
+        ("defaults", v070_defaults),
+    ] {
+        let root = root();
+        let file = settings_file(root.path());
+        write(file.clone(), v070_text);
+        let loaded = load_or_import(root.path());
+        save(root.path(), &loaded).unwrap();
+        let saved_text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            saved_text, v070_text,
+            "{name}: 0.7.0 file must round-trip with no key added or changed"
+        );
+        let saved: Value = serde_json::from_str(&saved_text).unwrap();
+        assert!(saved.get("closeBehavior").is_none(), "{name}: {saved}");
+        assert!(saved.get("notifications").is_none(), "{name}: {saved}");
+        assert!(saved.get("themeSkin").is_none(), "{name}: {saved}");
+        assert!(saved.get("startAtLogin").is_none(), "{name}: {saved}");
+
+        // Non-default closeBehavior and notifications are written and read back.
+        let customized = DeviceSettings {
+            close_behavior: CloseBehavior::Quit,
+            notifications: NotificationPrefs {
+                enabled: false,
+                ..NotificationPrefs::default()
+            },
+            ..loaded.clone()
+        };
+        save(root.path(), &customized).unwrap();
+        let customized_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(customized_val["closeBehavior"], json!("quit"));
+        assert_eq!(customized_val["notifications"]["enabled"], json!(false));
+        assert_eq!(load_or_import(root.path()), customized);
+
+        // Returning to defaults omits them again cleanly.
+        save(root.path(), &loaded).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), v070_text);
+    }
+}
+
+#[test]
+fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_the_rest_still_reads()
+ {
+    let root = root();
+    write(
+        settings_file(root.path()),
+        &json!({
+            "version": 1,
+            "theme": "light",
+            "closeBehavior": "minimize",
+            "notifications": { "sound": "loud", "done": false },
+            "startAtLogin": "yes",
+            "hosts": [host(1, json!({}))]
+        })
+        .to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert_eq!(settings.close_behavior, CloseBehavior::KeepRunning);
+    assert_eq!(settings.notifications, NotificationPrefs::default());
+    assert_eq!(settings.start_at_login, None);
+    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(names(&settings.hosts), ["Synthetic PC 1"]);
+    assert!(
+        copies(root.path()).is_empty(),
+        "never kept aside as unreadable"
+    );
+
+    // One field of the notifications missing is on; the others are read.
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "notifications": { "done": false } }).to_string(),
+    );
+    let settings = load_or_import(root.path());
+    assert!(!settings.notifications.done);
+    assert!(settings.notifications.failed && settings.notifications.enabled);
 }

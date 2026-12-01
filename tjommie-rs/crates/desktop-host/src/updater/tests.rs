@@ -1221,3 +1221,840 @@ async fn an_update_flows_through_the_real_client_to_ready() {
     updater.check().await;
     assert_eq!(updater.state(), ready("0.7.0"));
 }
+
+// ---- the Mac release-check mode (plan 0.7.U1) ------------------------------------------------------------------
+//
+// These tests never reach a server: `MockReleaseHttp` hands the state machine canned GitHub answers. The OS/capability
+// is pinned through `resolve_release_check_on`'s `is_mac` argument (plan §2 rule 8), so the matrix holds on every CI
+// runner.
+
+const RELEASE_API: &str = "https://api.github.com/example/app/releases/latest";
+const DOWNLOAD_PREFIX: &str = "https://github.com/example/app/releases/download/";
+
+fn dmg_url(tag: &str) -> String {
+    format!("{DOWNLOAD_PREFIX}{tag}/Tjommie-{tag}.dmg")
+}
+
+/// The shape of GitHub's `releases/latest` answer: a tag, its flags, and named assets with download addresses.
+fn release_json(tag: &str, draft: bool, prerelease: bool, assets: &[(&str, &str)]) -> String {
+    let list: Vec<serde_json::Value> = assets
+        .iter()
+        .map(|(name, url)| serde_json::json!({ "name": name, "browser_download_url": url }))
+        .collect();
+    serde_json::json!({
+        "tag_name": tag,
+        "draft": draft,
+        "prerelease": prerelease,
+        "assets": list,
+    })
+    .to_string()
+}
+
+fn ok_response(etag: &str, body: String) -> ReleaseResponse {
+    ReleaseResponse {
+        status: 200,
+        etag: Some(etag.into()),
+        body,
+    }
+}
+
+fn release_config(current: &str) -> ReleaseCheckConfig {
+    ReleaseCheckConfig {
+        current: Version::parse(current).unwrap(),
+        api_url: Url::parse(RELEASE_API).unwrap(),
+        download_prefix: DOWNLOAD_PREFIX.to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct MockReleaseHttp {
+    answers: Mutex<VecDeque<Result<ReleaseResponse, String>>>,
+    etags: Mutex<Vec<Option<String>>>,
+    urls: Mutex<Vec<String>>,
+}
+
+impl MockReleaseHttp {
+    fn new(answers: Vec<Result<ReleaseResponse, String>>) -> Arc<MockReleaseHttp> {
+        Arc::new(MockReleaseHttp {
+            answers: Mutex::new(answers.into()),
+            ..Default::default()
+        })
+    }
+    fn etags(&self) -> Vec<Option<String>> {
+        self.etags.lock().unwrap().clone()
+    }
+    fn urls(&self) -> Vec<String> {
+        self.urls.lock().unwrap().clone()
+    }
+}
+
+impl ReleaseHttp for MockReleaseHttp {
+    fn latest<'a>(
+        &'a self,
+        url: &'a Url,
+        etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ReleaseResponse, String>> {
+        self.etags.lock().unwrap().push(etag.map(String::from));
+        self.urls.lock().unwrap().push(url.to_string());
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("the mock ran out of answers".into()));
+        async move {
+            tokio::task::yield_now().await;
+            answer
+        }
+        .boxed()
+    }
+}
+
+fn release_updater(http: Arc<MockReleaseHttp>, current: &str) -> Updater {
+    Updater::release_check(release_config(current), http, Handle::current())
+}
+
+#[tokio::test]
+async fn a_newer_release_with_a_dmg_reports_available() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[
+            ("Tjommie-0.7.1.dmg", dmg.as_str()),
+            (
+                "Tjommie-Setup-0.7.1.exe",
+                &format!("{DOWNLOAD_PREFIX}v0.7.1/Setup.exe"),
+            ),
+        ],
+    );
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _stop = updater.on_state(move |s| sink.lock().unwrap().push(s.clone()));
+
+    assert_eq!(updater.state(), UpdateState::Idle);
+    updater.check_now().await;
+    let available = UpdateState::Available {
+        version: "0.7.1".into(),
+        download_url: dmg,
+    };
+    assert_eq!(updater.state(), available);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [UpdateState::Checking, available],
+        "a manual check shows Checking, then the result"
+    );
+    assert_eq!(
+        http.etags(),
+        vec![None],
+        "the first check sends no If-None-Match"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_release_with_only_an_exe_reports_none() {
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[
+            (
+                "Tjommie-Setup-0.7.1.exe",
+                &format!("{DOWNLOAD_PREFIX}v0.7.1/Setup.exe"),
+            ),
+            ("latest.yml", &format!("{DOWNLOAD_PREFIX}v0.7.1/latest.yml")),
+        ],
+    );
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    assert_eq!(
+        updater.state(),
+        UpdateState::None,
+        "no .dmg means nothing to offer"
+    );
+}
+
+#[tokio::test]
+async fn same_and_older_releases_report_none() {
+    for tag in ["v0.7.0", "v0.6.9"] {
+        let dmg = dmg_url(tag);
+        let body = release_json(tag, false, false, &[("Tjommie.dmg", dmg.as_str())]);
+        let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+        let updater = release_updater(http, "0.7.0");
+        updater.check_now().await;
+        assert_eq!(updater.state(), UpdateState::None, "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_download_url_is_rejected() {
+    let body = release_json(
+        "v0.7.1",
+        false,
+        false,
+        &[(
+            "Tjommie-0.7.1.dmg",
+            "https://evil.example/Tjommie-0.7.1.dmg",
+        )],
+    );
+    // The parser refuses an address off the repository's download prefix.
+    assert!(parse_latest(&body, &Version::new(0, 7, 0), DOWNLOAD_PREFIX).is_err());
+    // A manual check surfaces that refusal as a clean error, never an Available.
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    assert!(matches!(updater.state(), UpdateState::Error { .. }));
+}
+
+#[tokio::test]
+async fn http_304_keeps_the_prior_state_and_sends_if_none_match() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = MockReleaseHttp::new(vec![
+        Ok(ok_response("etag-1", body)),
+        Ok(ReleaseResponse {
+            status: 304,
+            etag: Some("etag-1".into()),
+            body: String::new(),
+        }),
+    ]);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+    updater.check_now().await;
+    let available = UpdateState::Available {
+        version: "0.7.1".into(),
+        download_url: dmg,
+    };
+    assert_eq!(updater.state(), available);
+    updater.check_now().await;
+    assert_eq!(updater.state(), available, "a 304 keeps the prior state");
+    assert_eq!(
+        http.etags(),
+        vec![None, Some("etag-1".into())],
+        "the second check sends If-None-Match"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_a_clean_error_manually_and_silent_when_scheduled() {
+    for status in [403u16, 429] {
+        let limited = ReleaseResponse {
+            status,
+            etag: None,
+            body: String::new(),
+        };
+        // A manual "Check now" tells the user, in plain words.
+        let http = MockReleaseHttp::new(vec![Ok(limited.clone())]);
+        let updater = release_updater(http, "0.7.0");
+        updater.check_now().await;
+        assert_eq!(
+            updater.state(),
+            UpdateState::Error {
+                message: "GitHub is limiting update checks; try again later.".into()
+            },
+            "manual {status}"
+        );
+        // A scheduled check stays quiet: no error replaces the prior state.
+        let http = MockReleaseHttp::new(vec![Ok(limited.clone())]);
+        let updater = release_updater(http, "0.7.0");
+        updater.run_check(CheckKind::Scheduled).await;
+        assert_eq!(
+            updater.state(),
+            UpdateState::Idle,
+            "scheduled {status} is silent"
+        );
+    }
+    // And a scheduled failure must not replace an already-known Available.
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = MockReleaseHttp::new(vec![
+        Ok(ok_response("etag-1", body)),
+        Ok(ReleaseResponse {
+            status: 429,
+            etag: None,
+            body: String::new(),
+        }),
+    ]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    let available = updater.state();
+    updater.run_check(CheckKind::Scheduled).await;
+    assert_eq!(
+        updater.state(),
+        available,
+        "a scheduled failure keeps Available"
+    );
+}
+
+#[test]
+fn resolve_release_check_depends_on_kind_env_and_os() {
+    let production = crate::identity::PRODUCTION;
+    let none = UpdateEnv::default();
+
+    // The public resolver pins the OS to the build it ships on.
+    assert_eq!(
+        resolve_release_check(&production, &none).is_some(),
+        cfg!(target_os = "macos")
+    );
+
+    // macOS + Production + a normal run gives the compiled-in endpoints.
+    let config = resolve_release_check_on(&production, &none, true)
+        .expect("a production Mac checks releases");
+    assert_eq!(
+        config.api_url.as_str(),
+        crate::identity::PRODUCTION_RELEASES
+    );
+    assert_eq!(
+        config.download_prefix,
+        crate::identity::PRODUCTION_DOWNLOAD_PREFIX
+    );
+    assert_eq!(config.current, this_version());
+
+    // Not macOS (Windows and everything else): nothing to check.
+    assert!(resolve_release_check_on(&production, &none, false).is_none());
+    // Dev, e2e and update-test builds never check.
+    for identity in [
+        crate::identity::DEV,
+        crate::identity::UPDATE_TEST,
+        crate::identity::E2E,
+    ] {
+        assert!(
+            resolve_release_check_on(&identity, &none, true).is_none(),
+            "{}",
+            identity.name
+        );
+    }
+    // TJOMMIE_UPDATES=off turns it off; any other value leaves it on.
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                updates: Some("off"),
+                ..none
+            },
+            true,
+        )
+        .is_none()
+    );
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                updates: Some("on"),
+                ..none
+            },
+            true,
+        )
+        .is_some()
+    );
+    // A smoke run with its own user-data folder never checks; an empty value doesn't count as set.
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                user_data: Some("/tmp/smoke"),
+                ..none
+            },
+            true,
+        )
+        .is_none()
+    );
+    assert!(
+        resolve_release_check_on(
+            &production,
+            &UpdateEnv {
+                user_data: Some(""),
+                ..none
+            },
+            true,
+        )
+        .is_some()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn release_check_start_checks_after_the_first_delay_then_every_six_hours() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let answers = (0..3)
+        .map(|_| Ok(ok_response("etag-1", body.clone())))
+        .collect();
+    let http = MockReleaseHttp::new(answers);
+    let updater = release_updater(Arc::clone(&http), "0.7.0");
+
+    updater.start();
+    tokio::task::yield_now().await; // the timers register their sleeps now, not after the clock moves
+    tokio::time::advance(Duration::from_secs(59)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 0, "no check before 60 s");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 1, "the first check ran at 60 s");
+    assert_eq!(
+        updater.state(),
+        UpdateState::Available {
+            version: "0.7.1".into(),
+            download_url: dmg
+        }
+    );
+    // The six-hourly check is six hours after start, not six after the first.
+    tokio::time::advance(CHECK_EVERY - FIRST_CHECK).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(http.urls().len(), 2, "the six-hourly check ran");
+    updater.stop();
+}
+
+#[tokio::test]
+async fn release_check_restart_and_install_on_quit_do_nothing() {
+    let http = MockReleaseHttp::new(vec![]);
+    let updater = release_updater(http, "0.7.0");
+    updater.restart();
+    assert_eq!(updater.install_on_quit(), Ok(false));
+    assert!(!updater.installation_pending());
+    updater.shutdown_failed();
+    assert_eq!(
+        updater.state(),
+        UpdateState::Idle,
+        "nothing is downloaded or installed"
+    );
+}
+
+#[derive(Default)]
+struct HeldReleaseHttp {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    answers: Mutex<VecDeque<Result<ReleaseResponse, String>>>,
+    calls: AtomicUsize,
+}
+
+impl HeldReleaseHttp {
+    fn new(answers: Vec<Result<ReleaseResponse, String>>) -> Arc<HeldReleaseHttp> {
+        Arc::new(HeldReleaseHttp {
+            answers: Mutex::new(answers.into()),
+            ..Default::default()
+        })
+    }
+}
+
+impl ReleaseHttp for HeldReleaseHttp {
+    fn latest<'a>(
+        &'a self,
+        _url: &'a Url,
+        _etag: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<ReleaseResponse, String>> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err("the mock ran out of answers".into()));
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        async move {
+            if call == 0 {
+                entered.notify_one();
+                release.notified().await;
+            }
+            answer
+        }
+        .boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_manual_check_during_a_scheduled_check_shows_checking_and_reports_the_error() {
+    let http = HeldReleaseHttp::new(vec![Ok(ReleaseResponse {
+        status: 429,
+        etag: None,
+        body: String::new(),
+    })]);
+    let updater = Updater::release_check(
+        release_config("0.7.0"),
+        Arc::clone(&http) as Arc<dyn ReleaseHttp>,
+        Handle::current(),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _stop = updater.on_state(move |s| sink.lock().unwrap().push(s.clone()));
+
+    let scheduled = {
+        let updater = updater.clone();
+        tokio::spawn(async move {
+            updater.run_check(CheckKind::Scheduled).await;
+        })
+    };
+    http.entered.notified().await;
+    assert_eq!(updater.state(), UpdateState::Idle);
+    assert!(seen.lock().unwrap().is_empty());
+
+    updater.check_now().await;
+    assert_eq!(updater.state(), UpdateState::Checking);
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+
+    // Pressing Check now again while already promoted does not duplicate Checking or start a second request.
+    updater.check_now().await;
+    assert_eq!(*seen.lock().unwrap(), [UpdateState::Checking]);
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+
+    http.release.notify_one();
+    scheduled.await.unwrap();
+
+    let expected = UpdateState::Error {
+        message: "GitHub is limiting update checks; try again later.".into(),
+    };
+    assert_eq!(updater.state(), expected);
+    assert_eq!(*seen.lock().unwrap(), [UpdateState::Checking, expected]);
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_manual_check_during_a_scheduled_check_shows_available_when_it_succeeds() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = HeldReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = Updater::release_check(
+        release_config("0.7.0"),
+        Arc::clone(&http) as Arc<dyn ReleaseHttp>,
+        Handle::current(),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _stop = updater.on_state(move |s| sink.lock().unwrap().push(s.clone()));
+
+    let scheduled = {
+        let updater = updater.clone();
+        tokio::spawn(async move {
+            updater.run_check(CheckKind::Scheduled).await;
+        })
+    };
+    http.entered.notified().await;
+    updater.check_now().await;
+    assert_eq!(updater.state(), UpdateState::Checking);
+
+    http.release.notify_one();
+    scheduled.await.unwrap();
+
+    let expected = UpdateState::Available {
+        version: "0.7.1".into(),
+        download_url: dmg,
+    };
+    assert_eq!(updater.state(), expected);
+    assert_eq!(*seen.lock().unwrap(), [UpdateState::Checking, expected]);
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_dropped_check_future_does_not_block_the_next() {
+    let dmg = dmg_url("v0.7.1");
+    let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+    let http = HeldReleaseHttp::new(vec![
+        Err("cancelled before answering".into()),
+        Ok(ok_response("etag-1", body)),
+    ]);
+    let updater = Updater::release_check(
+        release_config("0.7.0"),
+        Arc::clone(&http) as Arc<dyn ReleaseHttp>,
+        Handle::current(),
+    );
+    {
+        let mut pending = std::pin::pin!(updater.check_now());
+        tokio::select! {
+            _ = &mut pending => panic!("the first check should be held open"),
+            _ = http.entered.notified() => {}
+        }
+    }
+    assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+    updater.check_now().await;
+    assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        updater.state(),
+        UpdateState::Available {
+            version: "0.7.1".into(),
+            download_url: dmg,
+        }
+    );
+}
+
+fn run_with_timeout(
+    name: &'static str,
+    body: impl FnOnce(&tokio::runtime::Handle) -> Result<(), String> + Send + 'static,
+) {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(rt.handle())));
+        let result = match outcome {
+            Ok(inner) => inner,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panic inside test body".to_string());
+                Err(msg)
+            }
+        };
+        let ok = result.is_ok();
+        let _ = done_tx.send(result);
+        if !ok {
+            // A deadlocked worker thread keeps Tokio Runtime::drop from returning; forget it on failure so the test
+            // fails at once rather than hanging.
+            std::mem::forget(rt);
+        }
+    });
+    match done_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => panic!("{name}: {err}"),
+        Err(_) => panic!("{name}: timed out after 5s (deadlock)"),
+    }
+}
+
+#[test]
+fn a_release_listener_can_reenter_the_updater_without_deadlocking() {
+    use std::sync::atomic::AtomicBool;
+    run_with_timeout(
+        "a_release_listener_can_reenter_the_updater_without_deadlocking",
+        |handle| {
+            let dmg = dmg_url("v0.7.1");
+            let body = release_json("v0.7.1", false, false, &[("Tjommie.dmg", dmg.as_str())]);
+            let http = MockReleaseHttp::new(vec![
+                Ok(ReleaseResponse {
+                    status: 429,
+                    etag: None,
+                    body: String::new(),
+                }),
+                Ok(ok_response("etag-2", body)),
+            ]);
+            let updater = Updater::release_check(
+                release_config("0.7.0"),
+                Arc::clone(&http) as Arc<dyn ReleaseHttp>,
+                handle.clone(),
+            );
+            let checked_on_checking = Arc::new(AtomicBool::new(false));
+            let checked_on_error = Arc::new(AtomicBool::new(false));
+            let listener_updater = updater.clone();
+            let listener_handle = handle.clone();
+            let _stop = updater.on_state(move |state| {
+                let _ = listener_updater.state();
+                match state {
+                    UpdateState::Checking if !checked_on_checking.swap(true, Ordering::SeqCst) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let u = listener_updater.clone();
+                        listener_handle.spawn(async move {
+                            u.check_now().await;
+                            let _ = tx.send(());
+                        });
+                        assert!(
+                            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                            "re-entrant check_now during Checking deadlocked"
+                        );
+                    }
+                    UpdateState::Error { .. } if !checked_on_error.swap(true, Ordering::SeqCst) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let u = listener_updater.clone();
+                        listener_handle.spawn(async move {
+                            u.check_now().await;
+                            let _ = tx.send(());
+                        });
+                        assert!(
+                            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                            "re-entrant check_now during Error deadlocked"
+                        );
+                    }
+                    _ => {}
+                }
+            });
+
+            handle.block_on(updater.check_now());
+            assert_eq!(http.urls().len(), 2);
+            assert_eq!(
+                updater.state(),
+                UpdateState::Available {
+                    version: "0.7.1".into(),
+                    download_url: dmg,
+                }
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn a_feed_listener_can_reenter_the_updater_without_deadlocking() {
+    use std::sync::atomic::AtomicBool;
+    run_with_timeout(
+        "a_feed_listener_can_reenter_the_updater_without_deadlocking",
+        |handle| {
+            let http = Arc::new(FakeHttp::default());
+            *http.feed.lock().unwrap() = Some(Err("offline".into()));
+            let root = tempfile::tempdir().unwrap();
+            let updater = Updater::new(
+                UpdaterConfig {
+                    app_id: APP_ID.into(),
+                    current: Version::new(0, 5, 0),
+                    feed: Some(feed_url()),
+                    download_root: root.path().to_path_buf(),
+                },
+                UpdaterDeps {
+                    http: Arc::clone(&http) as Arc<dyn Http>,
+                    inspector: Arc::new(FakeInspector(Ok(APP_ID.into()))),
+                    launcher: Arc::new(FakeLauncher::default()),
+                    quit: Arc::new(|| {}),
+                    before_restart: None,
+                },
+                handle.clone(),
+            );
+            let checked_on_checking = Arc::new(AtomicBool::new(false));
+            let checked_on_error = Arc::new(AtomicBool::new(false));
+            let listener_updater = updater.clone();
+            let listener_http = Arc::clone(&http);
+            let listener_handle = handle.clone();
+            let _stop = updater.on_state(move |state| {
+                let _ = listener_updater.state();
+                match state {
+                    UpdateState::Checking if !checked_on_checking.swap(true, Ordering::SeqCst) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let u = listener_updater.clone();
+                        listener_handle.spawn(async move {
+                            u.check().await;
+                            let _ = tx.send(());
+                        });
+                        assert!(
+                            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                            "re-entrant feed check during Checking deadlocked"
+                        );
+                    }
+                    UpdateState::Error { .. } if !checked_on_error.swap(true, Ordering::SeqCst) => {
+                        *listener_http.feed.lock().unwrap() =
+                            Some(Ok(feed_for("0.5.0", INSTALLER, &installer_bytes())));
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let u = listener_updater.clone();
+                        listener_handle.spawn(async move {
+                            u.check().await;
+                            let _ = tx.send(());
+                        });
+                        assert!(
+                            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                            "re-entrant feed check during Error deadlocked"
+                        );
+                    }
+                    _ => {}
+                }
+            });
+
+            handle.block_on(updater.check());
+            assert_eq!(http.texts.load(Ordering::SeqCst), 2);
+            assert_eq!(updater.state(), UpdateState::None);
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn a_stale_state_is_never_the_last_one_a_listener_sees() {
+    use std::sync::atomic::AtomicBool;
+    run_with_timeout(
+        "a_stale_state_is_never_the_last_one_a_listener_sees",
+        |handle| {
+            let http = HeldReleaseHttp::new(vec![Ok(ReleaseResponse {
+                status: 429,
+                etag: None,
+                body: String::new(),
+            })]);
+            let expected = UpdateState::Error {
+                message: "GitHub is limiting update checks; try again later.".into(),
+            };
+            let updater = Updater::release_check(
+                release_config("0.7.0"),
+                Arc::clone(&http) as Arc<dyn ReleaseHttp>,
+                handle.clone(),
+            );
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let terminal_signal = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+
+            let hit_checking = Arc::new(AtomicBool::new(false));
+            let release_http = Arc::clone(&http.release);
+            let signal_a = Arc::clone(&terminal_signal);
+            let _stop_a = updater.on_state(move |state| {
+                if matches!(state, UpdateState::Checking)
+                    && !hit_checking.swap(true, Ordering::SeqCst)
+                {
+                    release_http.notify_one();
+                    let (lock, cvar) = &*signal_a;
+                    let guard = lock.lock().unwrap();
+                    let (guard, _) = cvar
+                        .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                        .unwrap();
+                    assert!(
+                        *guard,
+                        "concurrent release completion blocked while a listener ran"
+                    );
+                }
+            });
+            let sink = Arc::clone(&seen);
+            let signal_b = Arc::clone(&terminal_signal);
+            let _stop_b = updater.on_state(move |state| {
+                sink.lock().unwrap().push(state.clone());
+                if matches!(state, UpdateState::Error { .. }) {
+                    let (lock, cvar) = &*signal_b;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                }
+            });
+
+            handle.block_on(async {
+                let scheduled = {
+                    let updater = updater.clone();
+                    handle.spawn(async move {
+                        updater.run_check(CheckKind::Scheduled).await;
+                    })
+                };
+                http.entered.notified().await;
+                updater.check_now().await;
+                scheduled.await.unwrap();
+            });
+
+            assert_eq!(updater.state(), expected);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.first(), Some(&expected));
+            assert!(seen.contains(&UpdateState::Checking), "{seen:?}");
+            assert_eq!(seen.last(), Some(&expected), "{seen:?}");
+            Ok(())
+        },
+    );
+}
+
+#[tokio::test]
+async fn a_stale_notification_is_dropped_before_notifying() {
+    let body = release_json("v0.7.0", false, false, &[]);
+    let http = MockReleaseHttp::new(vec![Ok(ok_response("etag-1", body))]);
+    let updater = release_updater(http, "0.7.0");
+    updater.check_now().await;
+    assert_eq!(updater.state(), UpdateState::None);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let _stop = updater.on_state(move |state| sink.lock().unwrap().push(state.clone()));
+    let listeners = updater
+        .core()
+        .listeners
+        .iter()
+        .map(|(_, listener)| Arc::clone(listener))
+        .collect();
+    updater.notify_release(0, UpdateState::Checking, listeners);
+    assert!(seen.lock().unwrap().is_empty());
+}
