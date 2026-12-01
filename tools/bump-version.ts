@@ -31,6 +31,8 @@ function bumpVersion(args: string[]): string {
   const version = positionals[0] ?? "";
   // Each part has to fit a signed 32-bit integer.
   if (!/^\d+\.\d+\.\d+$/.test(version) || version.split(".").some((part) => Number(part) > 2_147_483_647)) throw new Error(`The version must be x.y.z, not '${version}'.`);
+  // An empty value (an unset variable, say) would resolve to the current folder, which may be the real tree.
+  if (values.root === "") throw new Error("--root needs a folder.");
   const root = resolve(values.root ?? resolve(import.meta.dirname, ".."));
   const mustExist = (path: string): void => {
     if (!existsSync(path)) throw new Error(`Cannot find path '${path}' because it does not exist.`);

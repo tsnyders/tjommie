@@ -132,6 +132,30 @@ describe("the version bump", () => {
     expect(snapshot(root)).toEqual(done);
   });
 
+  it("compares versions as numbers, part by part, not as text", () => {
+    const root = copyOfRepo();
+    // As text "9.9.9" comes after "9.9.10"; as a version it comes before.
+    const up = bump(root, "9.9.10");
+    expect(up.status, up.output).toBe(0);
+    const done = snapshot(root);
+    const down = bump(root, "9.9.9");
+    expect(down.status, down.output).not.toBe(0);
+    expect(down.output).toMatch(/lower\s+than\s+the\s+current/);
+    expect(snapshot(root)).toEqual(done);
+  });
+
+  it("refuses an empty --root rather than taking it for the current folder", () => {
+    // Run from inside a copy, so that a script that does take it for the current folder changes the copy and never the repository.
+    const root = copyOfRepo();
+    const before = snapshot(root);
+    for (const args of [["--root", ""], ["--root="]]) {
+      const run = spawnSync(process.execPath, [script, TARGET, ...args], { cwd: root, encoding: "utf8", windowsHide: true });
+      expect(run.status, `${run.stdout}${run.stderr}`).not.toBe(0);
+      expect(run.stderr).toContain("--root needs a folder.");
+      expect(snapshot(root)).toEqual(before);
+    }
+  });
+
   it("writes nothing at all when a file has changed shape, so a half-bumped tree is never left behind", () => {
     const root = copyOfRepo();
     writeFileSync(join(root, "packages/mobile/scripts/apply-native.mjs"), text(root, "packages/mobile/scripts/apply-native.mjs").replace(/const versionCodes = new Map\(/, "const codes = new Map("));
