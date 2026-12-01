@@ -600,11 +600,22 @@ fn kilns_meter_tells_near_full_from_normal() {
                 for layers in WHERE_A_METER_SITS {
                     let mut on = layers.to_vec();
                     on[0] = frame;
-                    for (backdrop, wallpaper) in [(WHITE, "white"), (BLACK, "black")] {
-                        let track = on.iter().fold(backdrop, |under, layer| {
+                    let tracks = [WHITE, BLACK].map(|backdrop| {
+                        on.iter().fold(backdrop, |under, layer| {
                             over(role(palette, layer).unwrap(), under)
-                        });
-                        for (bar, fill_of) in [(near, "near-full"), (normal, "normal")] {
+                        })
+                    });
+                    for (bar, fill_of) in [(near, "near-full"), (normal, "normal")] {
+                        // The two ends bound every wallpaper only while the bar is lighter, or darker, than the track
+                        // over both (as `worst` holds for text): a bar between them could vanish on a mid-grey one.
+                        let [over_white, over_black] =
+                            tracks.map(|track| luminance(bar) > luminance(track));
+                        if over_white != over_black {
+                            under.push(format!(
+                                "{mode} {fill}, on {on:?}: the {fill_of} bar sits between its track's white and black ends"
+                            ));
+                        }
+                        for (track, wallpaper) in tracks.into_iter().zip(["white", "black"]) {
                             let ratio = contrast(bar, track);
                             if ratio < 3. {
                                 under.push(format!(
