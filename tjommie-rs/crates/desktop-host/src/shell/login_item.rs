@@ -107,7 +107,7 @@ pub fn drifted(desired: Option<bool>, status: &LoginItemStatus) -> bool {
 /// Applications first; a bare executable not inside `*.app/Contents/MacOS/` is not an installed app. Pure
 /// so every OS tests it, with no personal paths.
 fn mac_refusal(exe: &Path) -> Option<String> {
-    if exe.to_string_lossy().starts_with("/Volumes") {
+    if exe.starts_with("/Volumes") {
         return Some("Move Tjommie to Applications first, then turn this on.".to_owned());
     }
     fn name(path: &Path) -> Option<&str> {
@@ -381,6 +381,9 @@ impl LoginItem {
         }
         // A Mac follows only the person's choice: on registers, off unregisters, nothing else.
         if on {
+            if let Some(reason) = mac_refusal(&self.config.exe) {
+                return Err(reason);
+            }
             launch.register()
         } else {
             launch.unregister()
@@ -720,6 +723,45 @@ mod tests {
             "the mounted-disk-image words are shown"
         );
         assert!(launch.calls().is_empty());
+    }
+
+    /// Plan 0.7.L1: enabling from a mounted disk image returns the refusal without registering;
+    /// turning it off stays allowed.
+    #[test]
+    fn mac_set_refuses_enabling_from_a_dmg_but_allows_turning_off() {
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(
+            &launch,
+            true,
+            PathBuf::from("/Volumes/Tjommie/Tjommie.app/Contents/MacOS/Tjommie"),
+        );
+        assert_eq!(
+            item.set(true),
+            Err("Move Tjommie to Applications first, then turn this on.".to_owned()),
+            "enabling from /Volumes must return the mac_refusal message"
+        );
+        assert!(
+            launch.calls().is_empty(),
+            "enabling from /Volumes must not call register"
+        );
+        assert_eq!(item.set(false), Ok(()), "turning off stays allowed");
+        assert_eq!(launch.calls(), vec!["unregister"]);
+    }
+
+    /// Plan 0.7.L1: `mac_refusal` compares whole path components, so `/VolumesExtra/...` is allowed.
+    #[test]
+    fn mac_refusal_compares_whole_path_components_so_volumes_extra_is_allowed() {
+        let exe = PathBuf::from("/VolumesExtra/Tjommie.app/Contents/MacOS/Tjommie");
+        assert_eq!(
+            mac_refusal(&exe),
+            None,
+            "/VolumesExtra is not the /Volumes mount root"
+        );
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(&launch, true, exe);
+        assert_eq!(item.status(), LoginItemStatus::Disabled);
+        assert_eq!(item.set(true), Ok(()));
+        assert_eq!(launch.calls(), vec!["register"]);
     }
 
     /// Plan 0.7.L1, §8 (ad-hoc CDHash drift): the post-update "Open Login Items" rule.
