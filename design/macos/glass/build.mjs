@@ -213,6 +213,10 @@ const d1 = (mode, scene, pc = false) => {
 
 // Kiln's colours, [hex, alpha]: one source for the CSS, the contrast check and kiln-tokens.json.
 // Role names match tjommie-rs/design/themes/aegis.json; `glass` holds the roles only Kiln has.
+// The warmed frame keeps its colour and is as opaque as the inactive frame (0.86, not the resting frame's 0.78): the
+// app draws the Recents label, a PC's via line, hovered rows and the needs-you dot straight on it, and at 0.78 a
+// black or white wallpaper pulled them under AA (0.7.1, K0.2). Dark selection is 0.1 so the dot clears 3:1 on a
+// selected row.
 const K = {
   light: {
     surface: { background: ['#EDE2CD', 0.78], paper: ['#FCF9F3', 0.8], card: ['#FFFFFF', 0.96], raisedClear: ['#FFFFFF', 0], frame: ['#EDE2CD', 0.78], panel: ['#FCF9F3', 0.8], raised: ['#FFFFFF', 0.96], sunk: ['#5A4628', 0.08] },
@@ -228,7 +232,7 @@ const K = {
     icon: { base: '#4A4339', muted: '#6B6357' },
     action: { primary: '#191A1C' },
     danger: { text: '#A62B25' },
-    glass: { frameNeed: ['#F0CF96', 0.78], frameInactive: ['#EDE2CD', 0.86], selection: ['#FFFFFF', 0.8], edge: ['#FFFFFF', 0.95], needGlow: ['#B57A1F', 0.55] },
+    glass: { frameNeed: ['#F0CF96', 0.86], frameInactive: ['#EDE2CD', 0.86], selection: ['#FFFFFF', 0.8], edge: ['#FFFFFF', 0.95], needGlow: ['#B57A1F', 0.55] },
   },
   dark: {
     surface: { background: ['#1C160E', 0.78], paper: ['#2A241B', 0.74], card: ['#3A3227', 0.96], raisedClear: ['#3A3227', 0], frame: ['#1C160E', 0.78], panel: ['#2A241B', 0.74], raised: ['#3A3227', 0.96], sunk: ['#000000', 0.22] },
@@ -244,7 +248,7 @@ const K = {
     icon: { base: '#D3CABC', muted: '#A89E90' },
     action: { primary: '#F2EDE4' },
     danger: { text: '#E8807C' },
-    glass: { frameNeed: ['#3A270D', 0.78], frameInactive: ['#1C160E', 0.86], selection: ['#FFF0D7', 0.12], edge: ['#FFF0D7', 0.16], needGlow: ['#DDA351', 0.38] },
+    glass: { frameNeed: ['#3A270D', 0.86], frameInactive: ['#1C160E', 0.86], selection: ['#FFF0D7', 0.1], edge: ['#FFF0D7', 0.16], needGlow: ['#DDA351', 0.38] },
   },
 };
 // The first Kiln, for the before-and-after: its frame, warmed frame and the grey it used for labels on the frame.
@@ -308,6 +312,21 @@ const CHECKS = [
   ['Address bar, command field', 'text.secondary', ['surface.frame', 'surface.paper', 'surface.sunk'], 4.5],
   ['Notes on cards and the composer', 'text.tertiary', ['surface.frame', 'surface.paper', 'surface.raised'], 4.5],
   ['Needs you chip', 'accent.text', ['surface.frame', 'surface.paper', 'accent.tint'], 4.5],
+  // 0.7.1, K0.2: what the app draws straight on the warmed frame, on the inactive frame and on the selected row.
+  ['Recents label and the via line, warmed frame', 'text.tertiary', ['glass.frameNeed'], 4.5],
+  ['The via line, hovered, warmed frame', 'text.tertiary', ['glass.frameNeed', 'state.hover'], 4.5],
+  ['View all, hovered, warmed frame', 'text.secondary', ['glass.frameNeed', 'state.hover'], 4.5],
+  ['Sidebar icons, hovered, warmed frame', 'icon.base', ['glass.frameNeed', 'state.hover'], 3],
+  ['Needs-you dot, warmed frame', 'accent.marker', ['glass.frameNeed'], 3],
+  ['Needs-you dot on a hovered row, warmed frame', 'accent.marker', ['glass.frameNeed', 'state.hover'], 3],
+  ['Needs-you dot on the selected row, warmed frame', 'accent.marker', ['glass.frameNeed', 'glass.selection'], 3],
+  ['A mention in your own post, warmed frame', 'accent.text', ['glass.frameNeed', 'surface.panel', 'surface.sunk'], 4.5],
+  ['Needs-you dot on the selected row', 'accent.marker', ['surface.frame', 'glass.selection'], 3],
+  ['Recents label and the via line, inactive window', 'text.tertiary', ['glass.frameInactive'], 4.5],
+  ['View all, hovered, inactive window', 'text.secondary', ['glass.frameInactive', 'state.hover'], 4.5],
+  ['Sidebar icons, inactive window', 'icon.base', ['glass.frameInactive'], 3],
+  ['Needs-you dot, inactive window', 'accent.marker', ['glass.frameInactive'], 3],
+  ['Needs-you dot on the selected row, inactive window', 'accent.marker', ['glass.frameInactive', 'glass.selection'], 3],
 ];
 const CONTRAST = CHECKS.map(([label, text, stack, min]) => {
   const v = (mode, solid) => worstOn(cv(resolve(mode, text, solid))[0], stack.map((p) => resolve(mode, p, solid)));
@@ -1123,7 +1142,7 @@ const DIRS = [
         mac: [
           `Frame: ${pct(K.light.surface.frame)} light (was ${pct(K_BEFORE.light.frame)}), ${pct(K.dark.surface.frame)} dark (was ${pct(K_BEFORE.dark.frame)}).`,
           `Warmed frame: ${pct(K.light.glass.frameNeed)} light (was ${pct(K_BEFORE.light.frameNeed)}), ${pct(K.dark.glass.frameNeed)} dark (was ${pct(K_BEFORE.dark.frameNeed)}).`,
-          `Inactive frame: ${pct(K.light.glass.frameInactive)} in both modes.`,
+          `Inactive frame: ${pct(K.light.glass.frameInactive)} in both modes. The warmed frame matches it: the app draws labels, hovered rows and the needs-you dot straight on the warmed frame, and at the resting frame's ${pct(K.light.surface.frame)} they fell under AA.`,
           `Panels: ${pct(K.light.surface.paper)} light, ${pct(K.dark.surface.paper)} dark (unchanged). They pass because they sit on the frame.`,
           `Cards and the composer: ${pct(K.light.surface.raised)}. Selection on the frame: white at ${pct(K.light.glass.selection)} in light, warm white at ${pct(K.dark.glass.selection)} in dark.`,
           'Two ink changes, no new fill: frame text uses only the primary and secondary inks (the secondary darkened in light and lightened in dark), and the tertiary grey moved off the frame.',
