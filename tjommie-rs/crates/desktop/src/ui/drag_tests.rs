@@ -2,20 +2,21 @@
 //! handles exists, so the caption bar keeps its own drag strip. The global `window.drag.top` strip is not a screen
 //! handle and cannot stand in for a missing one.
 
-use gpui::{TestAppContext, px, size};
+use gpui::{Pixels, ScrollDelta, ScrollEvent, Size, TestAppContext, point, px, size};
 use protocol::model::BotState;
 
 use crate::model::state::AppState;
 use crate::model::testing::FakeRpc;
 use crate::motion::keyboard::Trigger;
+use crate::test_driver::UiNode;
 use crate::ui::browser::panel::BrowserPanel;
 use crate::ui::shell::Chrome;
 use crate::ui::shell::data::{Connection, SavedHost, ShellData};
 use crate::ui::shell::pair_pc::Pairing;
-use crate::ui::shell::route::{AccountAction, Navigate as _, Route, Section};
+use crate::ui::shell::route::{self, AccountAction, Navigate as _, Route, Section};
 use crate::ui::testing::{
     app, app_with_panel, bot, click, drag_areas, drag_areas_in_sheet_top_band,
-    drag_areas_in_top_band, draw, larger_text_and_zoom, node, room, state,
+    drag_areas_in_top_band, draw, larger_text_and_zoom, next_frame, node, room, state,
 };
 
 /// Every `<screen>.drag` name a screen or side panel may expose. The chat header (owned by the Chat lane) is here so
@@ -314,6 +315,16 @@ fn connection_cases() -> Vec<ConnectionCase> {
             problem: None,
         },
         ConnectionCase {
+            label: "failed_long",
+            connection: Connection::Failed {
+                reason: "Can't reach Studio PC over the local network or the relay after several tries. Check that Studio PC is awake, connected to the internet, and has Tjommie open before trying again.".into(),
+            },
+            remote_only: true,
+            host: Some("h1"),
+            saved: saved.clone(),
+            problem: None,
+        },
+        ConnectionCase {
             label: "update",
             connection: Connection::Update,
             remote_only: false,
@@ -358,6 +369,97 @@ fn set_connection(cx: &mut gpui::VisualTestContext, case: &ConnectionCase) {
     draw(cx);
 }
 
+/// The one control that may be cut at the side: at 386 pt wide under Larger text + 125% zoom the pairing form's button
+/// is wider than its card, as in 0.7.0 (`pair_pc`'s layout). Scrolling must still show all of its height.
+const WIDER_THAN_ITS_CARD: (&str, &str) = ("zoomed pairing at 386x600", "pair_pc.submit");
+
+fn is_whole_in_view(node: &UiNode, viewport: Size<Pixels>) -> bool {
+    let b = &node.bounds;
+    let vw = f32::from(viewport.width);
+    let vh = f32::from(viewport.height);
+    if b.x < -0.5 || b.y < -0.5 || b.x + b.width > vw + 0.5 || b.y + b.height > vh + 0.5 {
+        return false;
+    }
+    node.visible.is_some_and(|v| {
+        (v.x - b.x).abs() <= 0.5
+            && (v.y - b.y).abs() <= 0.5
+            && (v.width - b.width).abs() <= 0.5
+            && (v.height - b.height).abs() <= 0.5
+    })
+}
+
+fn scroll_connection(cx: &mut gpui::VisualTestContext, delta_y: f32) {
+    let main = node("main").expect("main pane");
+    let pos = point(
+        px(main.bounds.x + main.bounds.width / 2.),
+        px(main.bounds.y + 60. + (main.bounds.height - 60.).max(20.) / 2.),
+    );
+    cx.simulate_event(ScrollEvent {
+        position: pos,
+        delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+        ..Default::default()
+    });
+    draw(cx);
+}
+
+/// Every point of the control's height is on screen (and, unless `any_width`, of its width).
+fn is_in_view(node: &UiNode, viewport: Size<Pixels>, any_width: bool) -> bool {
+    if !any_width {
+        return is_whole_in_view(node, viewport);
+    }
+    let b = &node.bounds;
+    b.y >= -0.5
+        && b.y + b.height <= f32::from(viewport.height) + 0.5
+        && node.visible.is_some_and(|v| {
+            v.width > 0. && (v.y - b.y).abs() <= 0.5 && (v.height - b.height).abs() <= 0.5
+        })
+}
+
+fn assert_control_reachable(cx: &mut gpui::VisualTestContext, id: &str, context: &str) {
+    let any_width = (context, id) == WIDER_THAN_ITS_CARD;
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let (areas, _) = drag_areas_in_top_band(cx, &["connection.drag"]);
+    assert_eq!(areas.len(), 1, "{context}: connection.drag in top band");
+    let drag_bottom = f32::from(areas[0].origin.y) + f32::from(areas[0].size.height);
+
+    let mut control = node(id).unwrap_or_else(|| panic!("{context}: {id} exists"));
+    for _ in 0..24 {
+        if is_in_view(&control, viewport, any_width) {
+            break;
+        }
+        scroll_connection(cx, -100.);
+        control = node(id).unwrap_or_else(|| panic!("{context}: {id} exists after scroll"));
+    }
+    assert!(
+        is_in_view(&control, viewport, any_width),
+        "{context}: {id} is whole in view ({:?}, visible={:?}, viewport={viewport:?})",
+        control.bounds,
+        control.visible
+    );
+    assert!(
+        control.bounds.y >= drag_bottom - 0.5,
+        "{context}: {id} ({:?}) stays below connection.drag (bottom {drag_bottom})",
+        control.bounds
+    );
+    scroll_connection(cx, 3000.);
+}
+
+fn assert_connection_controls_reachable(
+    cx: &mut gpui::VisualTestContext,
+    label: &str,
+    context: &str,
+) {
+    match label {
+        "pairing" => assert_control_reachable(cx, "pair_pc.submit", context),
+        "failed" | "failed_long" => assert_control_reachable(cx, "connection.retry", context),
+        "removed" => {
+            assert_control_reachable(cx, "connection.pair", context);
+            assert_control_reachable(cx, "connection.forget", context);
+        }
+        _ => {}
+    }
+}
+
 fn assert_connection_drag_clear(cx: &mut gpui::VisualTestContext, context: &str) {
     let title =
         node("connection.title").unwrap_or_else(|| panic!("{context}: connection.title shows"));
@@ -394,7 +496,8 @@ fn assert_members_drag_between_controls(drag: gpui::Bounds<gpui::Pixels>, contex
 }
 
 /// K0.4: every blocking connection screen on a Mac (pairing, connecting, failed, update, removed, outside) exposes
-/// `connection.drag` in its top band without overlapping any control or shifting the centred content at normal heights.
+/// `connection.drag` in its top band without overlapping any control or moving the centred content from where 0.7.0
+/// had it when it fits.
 #[gpui::test]
 fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Mac));
@@ -413,9 +516,10 @@ fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut T
                         "pairing shows submit button"
                     );
                 }
-                "failed" => assert!(
+                "failed" | "failed_long" => assert!(
                     node("connection.retry").is_some(),
-                    "failed shows retry button"
+                    "{} shows retry button",
+                    case.label
                 ),
                 "removed" => {
                     assert!(
@@ -434,7 +538,7 @@ fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut T
                     let submit = node("pair_pc.submit").expect("submit");
                     submit.bounds.y + submit.bounds.height + 20.
                 }
-                "failed" => {
+                "failed" | "failed_long" => {
                     let retry = node("connection.retry").expect("retry");
                     retry.bounds.y + retry.bounds.height
                 }
@@ -455,6 +559,7 @@ fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut T
                 title.bounds.y
             };
             let top_gap = content_top - main.bounds.y;
+            // 0.7.0's centre: `main` less the 32 pt it pads below the content.
             let bottom_gap = (main.bounds.y + main.bounds.height - 32.) - content_bottom;
             assert!(
                 (top_gap - bottom_gap).abs() <= 2.0,
@@ -465,8 +570,9 @@ fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut T
     }
 }
 
-/// K0.4: even in a short window (and on the tall pairing form under Larger text + 125% zoom), `connection.drag` stays
-/// non-zero in the top band and no input, button or link sits under or inside it.
+/// K0.4: in a short window (and on the tall pairing form with error / long failed reason under Larger text + 125% zoom),
+/// `connection.drag` stays non-zero in the top band and every action button stays visible or reachable by scrolling or
+/// keyboard focus without intersecting `connection.drag`.
 #[gpui::test]
 fn on_a_mac_a_short_connection_screen_keeps_controls_clear_of_the_drag_handle(
     cx: &mut TestAppContext,
@@ -478,15 +584,92 @@ fn on_a_mac_a_short_connection_screen_keeps_controls_clear_of_the_drag_handle(
         cx.simulate_resize(size(px(width), px(height)));
         for case in &cases {
             set_connection(cx, case);
-            assert_connection_drag_clear(cx, &format!("{} at {width}x{height}", case.label));
+            let ctx = format!("{} at {width}x{height}", case.label);
+            assert_connection_drag_clear(cx, &ctx);
+            assert_connection_controls_reachable(cx, case.label, &ctx);
         }
     }
 
-    // Tallest form (pairing) at minimum window height (600) with Larger text + 125% zoom.
+    // Tallest cases at minimum window height (600) with Larger text + 125% zoom.
+    larger_text_and_zoom(cx, true);
+    for (width, height) in [(1000., 600.), (386., 600.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for case in &cases {
+            set_connection(cx, case);
+            let ctx = format!("zoomed {} at {width}x{height}", case.label);
+            assert_connection_drag_clear(cx, &ctx);
+            assert_connection_controls_reachable(cx, case.label, &ctx);
+        }
+    }
+
+    // Pairing with validation error shown: check short heights, zoomed 600 height, and keyboard follow_focus.
+    larger_text_and_zoom(cx, false);
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    set_connection(cx, &cases[0]);
+    click(cx, "pair_pc.submit");
+    assert!(
+        node("pair_pc.problem").is_some(),
+        "empty submit raises pairing validation error"
+    );
+    for (width, height) in [(1000., 400.), (386., 420.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let ctx = format!("pairing-with-error at {width}x{height}");
+        assert_connection_drag_clear(cx, &ctx);
+        assert!(
+            node("pair_pc.problem").is_some(),
+            "{ctx}: problem stays shown"
+        );
+        assert_control_reachable(cx, "pair_pc.submit", &ctx);
+    }
+
+    // Tab to the clipped submit button: the scroll area brings it into view.
+    cx.simulate_resize(size(px(1000.), px(400.)));
+    draw(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let submit = node("pair_pc.submit").expect("pair_pc.submit");
+    assert!(
+        !is_whole_in_view(&submit, viewport),
+        "pair_pc.submit starts out of view at 1000x400: {:?}",
+        submit.bounds
+    );
+    for _ in 0..12 {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        next_frame(cx);
+        if node("pair_pc.submit").is_some_and(|node| node.focused) {
+            break;
+        }
+    }
+    let submit = node("pair_pc.submit").expect("pair_pc.submit after Tab");
+    assert!(submit.focused, "Tab reaches pair_pc.submit");
+    assert!(
+        is_whole_in_view(&submit, viewport),
+        "Tab brings pair_pc.submit whole into view: {:?}, visible={:?}",
+        submit.bounds,
+        submit.visible
+    );
+    let (areas, _) = drag_areas_in_top_band(cx, &["connection.drag"]);
+    let drag_bottom = f32::from(areas[0].origin.y) + f32::from(areas[0].size.height);
+    assert!(
+        submit.bounds.y >= drag_bottom - 0.5,
+        "Tab keeps pair_pc.submit below connection.drag (bottom {drag_bottom})"
+    );
+    scroll_connection(cx, 3000.);
+
     larger_text_and_zoom(cx, true);
     cx.simulate_resize(size(px(1000.), px(600.)));
-    set_connection(cx, &cases[0]);
-    assert_connection_drag_clear(cx, "zoomed pairing at 1000x600");
+    draw(cx);
+    assert_connection_drag_clear(cx, "zoomed pairing-with-error at 1000x600");
+    assert!(
+        node("pair_pc.problem").is_some(),
+        "zoomed pairing-with-error shows problem"
+    );
+    assert_control_reachable(
+        cx,
+        "pair_pc.submit",
+        "zoomed pairing-with-error at 1000x600",
+    );
     larger_text_and_zoom(cx, false);
 }
 
@@ -537,7 +720,8 @@ fn a_mac_members_panel_bar_moves_the_window_beside_the_room(cx: &mut TestAppCont
 }
 
 /// K0.4: when the members panel opens as a narrow full-pane sheet covering `room.drag`, its own 56 pt bar exposes
-/// `room.members.drag` in the top band (both normal and short heights) with zero interactive controls inside.
+/// `room.members.drag` in the top band (both normal and short heights) with zero interactive controls inside, really
+/// occludes the room header controls behind it, and keeps its own settings and hide controls clickable.
 #[gpui::test]
 fn a_mac_narrow_members_sheet_has_a_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Mac));
@@ -548,6 +732,10 @@ fn a_mac_narrow_members_sheet_has_a_drag_handle_in_its_top_band(cx: &mut TestApp
         node("room.members").is_none(),
         "narrow sheet stays closed until asked for"
     );
+    let panel_pos = cx
+        .debug_bounds("room.panel")
+        .expect("room.panel trigger")
+        .center();
     click(cx, "room.panel");
     draw(cx);
     for (width, height) in [(386., 600.), (386., 420.)] {
@@ -575,6 +763,115 @@ fn a_mac_narrow_members_sheet_has_a_drag_handle_in_its_top_band(cx: &mut TestApp
         );
         assert_members_drag_between_controls(areas[0], &format!("{width}x{height} sheet"));
     }
+
+    // Prove the sheet really occludes `room.panel` behind it while its own Hide and Agents settings still work.
+    cx.simulate_resize(size(px(386.), px(600.)));
+    draw(cx);
+    let sheet = node("room.members").expect("the members sheet").bounds;
+    let (x, y) = (f32::from(panel_pos.x), f32::from(panel_pos.y));
+    assert!(
+        x >= sheet.x && x <= sheet.x + sheet.width && y >= sheet.y && y <= sheet.y + sheet.height,
+        "room.panel ({panel_pos:?}) lies behind the sheet ({sheet:?})"
+    );
+    cx.simulate_click(panel_pos, gpui::Modifiers::none());
+    draw(cx);
+    assert!(
+        node("room.members").is_some(),
+        "clicking where room.panel sits behind the sheet does not toggle the sheet closed"
+    );
+    assert_eq!(
+        cx.update(|_, cx| route::current(cx)),
+        Route::Room("r1".into()),
+        "clicking behind the sheet keeps the room route"
+    );
+
+    click(cx, "room.members.hide");
+    draw(cx);
+    assert!(
+        node("room.members").is_none(),
+        "room.members.hide still closes the sheet"
+    );
+
+    click(cx, "room.panel");
+    draw(cx);
+    assert!(node("room.members").is_some(), "reopened the members sheet");
+    click(cx, "room.members.settings");
+    draw(cx);
+    assert_eq!(
+        cx.update(|_, cx| route::current(cx)),
+        Route::Settings(Section::Bots),
+        "room.members.settings still opens Settings -> Agents"
+    );
+}
+
+/// K0.4: at the 386 pt minimum width under 150% zoom or Larger text + 125% zoom, `room.members.drag` has zero margin
+/// so it never pushes `room.members.hide` further right than 0.7.0.
+#[gpui::test]
+fn a_mac_zoomed_narrow_members_sheet_adds_no_margin_pushing_hide(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(cx, Route::Room("r1".into()), world(), FakeRpc::new());
+    cx.simulate_resize(size(px(386.), px(600.)));
+    draw(cx);
+    click(cx, "room.panel");
+    draw(cx);
+
+    type Scale = fn(&mut gpui::VisualTestContext);
+    let cases: [(&str, Scale); 2] = [
+        ("150% zoom", |cx| {
+            use desktop_host::device_settings::TextSize;
+            cx.update(|_, cx| {
+                cx.set_global(crate::ui::style::Appearance {
+                    text: TextSize::System,
+                    ..crate::ui::style::appearance(cx)
+                });
+                let zoom = crate::zoom::Zoom::default().zoom_in().zoom_in().zoom_in();
+                crate::ui::shell::set_rem(zoom, cx);
+                cx.refresh_windows();
+            });
+            draw(cx);
+        }),
+        ("Larger + 125% zoom", |cx| {
+            larger_text_and_zoom(cx, true);
+            cx.update(|_, cx| cx.refresh_windows());
+            draw(cx);
+        }),
+    ];
+
+    for (label, apply) in cases {
+        apply(cx);
+        let sheet = node("room.members").expect("the members sheet");
+        let settings = node("room.members.settings").expect("Agents settings link");
+        let hide = node("room.members.hide").expect("hide button");
+        let drag = cx
+            .debug_bounds("room.members.drag")
+            .expect("room.members.drag exists on Mac");
+        let drag_left = f32::from(drag.origin.x);
+        let drag_width = f32::from(drag.size.width);
+        assert!(
+            (drag_left - (settings.bounds.x + settings.bounds.width)).abs() <= 1.0,
+            "{label}: no margin before room.members.drag (drag_left={drag_left}, settings_right={}, sheet={:?})",
+            settings.bounds.x + settings.bounds.width,
+            sheet.bounds
+        );
+        assert!(
+            (hide.bounds.x - (drag_left + drag_width)).abs() <= 1.0,
+            "{label}: no margin after room.members.drag (hide_x={}, drag_right={}, drag_width={drag_width}, hide={:?}, sheet={:?})",
+            hide.bounds.x,
+            drag_left + drag_width,
+            hide.bounds,
+            sheet.bounds
+        );
+        let (areas, inside) =
+            drag_areas_in_sheet_top_band(cx, "room.members", &["room.members.drag"]);
+        assert!(
+            inside.is_empty(),
+            "{label}: no control inside room.members.drag: {inside:?}"
+        );
+        if drag_width > 0. {
+            assert_eq!(areas.len(), 1, "{label}: positive handle is in top band");
+        }
+    }
+    larger_text_and_zoom(cx, false);
 }
 
 /// K0.4, Windows: the members panel bar has no drag handle beside the room or as a narrow sheet.

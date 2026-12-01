@@ -15,6 +15,7 @@ use crate::guard::guarded;
 use crate::motion::{clock, reduced};
 use crate::semantic::SemanticExt as _;
 use crate::ui::primitives::button::{Pill, PillVariant};
+use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
 
 /// What the connection screen says and offers.
@@ -167,9 +168,12 @@ pub(super) fn screen(
             .shadow(shadows(&theme.shadow.light.card))
             .child(pair_pc::screen_form(window, cx))
     });
+    let chrome = crate::ui::shell::Chrome::of(cx);
+    // Only a Mac's screen scrolls (below).
+    let scroll =
+        (chrome == crate::ui::shell::Chrome::Mac).then(|| scroll_handle("connection", window, cx));
     let theme = theme(cx);
     let colors = palette(cx);
-    let chrome = crate::ui::shell::Chrome::of(cx);
     let problem = (data.connection == Connection::Removed)
         .then(|| data.problem.clone())
         .flatten();
@@ -217,23 +221,26 @@ pub(super) fn screen(
                 )
             })
             .when(!words.offers.is_empty(), |screen| {
-                screen.child(div().flex().gap(r(theme.space.s8)).children(
-                    words.offers.into_iter().map(|offer| {
-                        let command = offer.command;
-                        Pill::new(offer.id, offer.label)
-                            .variant(if offer.primary {
-                                PillVariant::Primary
-                            } else {
-                                PillVariant::Grey
-                            })
-                            .on_press(move |window, cx| {
-                                ShellData::command(command.clone(), window, cx)
-                            })
-                    }),
-                ))
+                let row = div()
+                    .flex()
+                    .gap(r(theme.space.s8))
+                    // On a Mac at its narrowest and largest, "Forget" goes under "Pair again" and neither is cut.
+                    .when(chrome == crate::ui::shell::Chrome::Mac, |row| {
+                        row.max_w_full().flex_wrap().justify_center()
+                    });
+                screen.child(row.children(words.offers.into_iter().map(|offer| {
+                    let command = offer.command;
+                    Pill::new(offer.id, offer.label)
+                        .variant(if offer.primary {
+                            PillVariant::Primary
+                        } else {
+                            PillVariant::Grey
+                        })
+                        .on_press(move |window, cx| ShellData::command(command.clone(), window, cx))
+                })))
             })
     };
-    if chrome != crate::ui::shell::Chrome::Mac {
+    let Some(scroll) = scroll else {
         return fill(
             div()
                 .flex_1()
@@ -241,30 +248,40 @@ pub(super) fn screen(
                 .pb(r(theme.size.titlebar_height)),
         )
         .into_any_element();
-    }
-    // plan 0.7.K0.4: on a Mac the connection screen's top band moves the window. Two equal `flex_1` spacers above
-    // and below keep the content centred at normal heights, while the top spacer's 52 pt floor pushes tall or zoomed
-    // content down in a short window so no input, link or button ever sits under or inside `connection.drag`.
+    };
+    // plan 0.7.K0.4: on a Mac the connection screen's top band moves the window. The band is a strip of its own and the
+    // content scrolls below it, so no input, link or button ever sits under or inside it, and a short or zoomed window
+    // cuts nothing off for good. Content that fits stays where 0.7.0 centred it: the 52 pt under it balances the strip.
     div()
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
-        .items_center()
-        .pb(r(theme.size.titlebar_height))
-        .child(
+        .child(crate::ui::shell::drags_the_window(
+            div().w_full().h(px(52.)).flex_none(),
+            chrome,
+            "connection.drag",
+        ))
+        .child(follow_focus(
+            &scroll,
             div()
-                .w_full()
+                .id("connection.scroll")
+                .track_scroll(&scroll)
                 .flex_1()
-                .min_h(px(52.))
-                .child(crate::ui::shell::drags_the_window(
-                    div().w_full().h(px(52.)),
-                    chrome,
-                    "connection.drag",
-                )),
-        )
-        .child(fill(div().w_full().flex_none()))
-        .child(div().w_full().flex_1().min_h_0())
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .min_h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .pb(px(52.))
+                        .child(fill(
+                            div().w_full().flex_none().pb(r(theme.size.titlebar_height)),
+                        )),
+                ),
+        ))
         .into_any_element()
 }
 

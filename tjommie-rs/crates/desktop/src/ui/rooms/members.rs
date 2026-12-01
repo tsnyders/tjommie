@@ -113,7 +113,7 @@ pub fn panel(
         // opens as a narrow full-pane sheet covering `room.drag`); Windows adds no element at all.
         .when(chrome == crate::ui::shell::Chrome::Mac, |bar| {
             bar.child(crate::ui::shell::drags_the_window(
-                div().flex_1().min_w_0().h_full().mx(r(theme(cx).space.s4)),
+                div().flex_1().min_w_0().h_full(),
                 chrome,
                 "room.members.drag",
             ))

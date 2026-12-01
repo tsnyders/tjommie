@@ -343,7 +343,8 @@ pub fn drag_areas_in_top_band(
 
 /// Like [`drag_areas_in_top_band`], for an occluding sheet `sheet_id` layered over `main`: interactive controls drawn
 /// earlier inside `sheet_id`'s bounds are covered by the sheet and excluded, while the sheet's own controls remain
-/// checked for intersection with `names`.
+/// checked for intersection with `names`. Every area in `names` must lie inside the sheet, or it panics: a handle
+/// outside it is not the sheet's. That the sheet really occludes what is behind it is for the caller to prove by a click.
 pub fn drag_areas_in_sheet_top_band(
     cx: &mut VisualTestContext,
     sheet_id: &str,
@@ -367,6 +368,19 @@ fn drag_areas_in_band(
             .map(|(index, node)| (index, node.bounds))
             .unwrap_or_else(|| panic!("{sheet_id} is not on screen"))
     });
+    if let (Some(sheet_id), Some((_, s))) = (occluded_by, sheet) {
+        for area in &areas {
+            let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+            let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+            assert!(
+                x >= s.x - 0.5
+                    && y >= s.y - 0.5
+                    && x + w <= s.x + s.width + 0.5
+                    && y + h <= s.y + s.height + 0.5,
+                "drag area {area:?} must lie inside sheet {sheet_id} ({s:?})"
+            );
+        }
+    }
     let main_top = nodes
         .iter()
         .find(|node| node.id == "main")
@@ -419,5 +433,41 @@ mod tests {
         draw(cx);
         let pill = node("test.pill").expect("the pill is in the tree");
         assert_eq!((pill.role.as_str(), pill.text.as_str()), ("Button", "Save"));
+    }
+
+    #[gpui::test]
+    #[should_panic(expected = "must lie inside sheet")]
+    fn drag_areas_in_sheet_top_band_rejects_a_handle_outside_the_sheet(cx: &mut TestAppContext) {
+        use crate::semantic::SemanticExt as _;
+        use gpui::{InteractiveElement as _, ParentElement as _, Role, Styled as _, div, px};
+        let cx = test_window(cx, |_, _| {
+            div()
+                .semantic("main", Role::Main)
+                .w(px(600.))
+                .h(px(400.))
+                .relative()
+                .child(
+                    div()
+                        .debug_selector(|| "outside.drag".to_owned())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(100.))
+                        .h(px(50.)),
+                )
+                .child(Pill::new("behind", "Behind"))
+                .child(
+                    div()
+                        .semantic("sheet", Role::Complementary)
+                        .absolute()
+                        .top_0()
+                        .left(px(300.))
+                        .w(px(300.))
+                        .h(px(400.)),
+                )
+                .into_any_element()
+        });
+        draw(cx);
+        drag_areas_in_sheet_top_band(cx, "sheet", &["outside.drag"]);
     }
 }
