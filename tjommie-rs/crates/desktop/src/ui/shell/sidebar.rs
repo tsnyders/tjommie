@@ -318,6 +318,7 @@ pub(super) fn sidebar(
         )
         .child(
             div()
+                .debug_selector(|| "sidebar.divider".to_owned())
                 .mx(r(theme.space.s12))
                 .my(r(spacing.sidebar_divider_my))
                 .h(px(1.))
@@ -355,6 +356,7 @@ pub(super) fn sidebar(
         .child(view_all)
         .child(
             div()
+                .debug_selector(|| "sidebar.foot".to_owned())
                 .mt_auto()
                 .flex()
                 .items_center()
@@ -1735,6 +1737,27 @@ mod tests {
             (footer_gap - want.footer_gap).abs() <= 0.5,
             "{chrome:?} {density:?} footer gap: expected {}, got {footer_gap}",
             want.footer_gap
+        );
+
+        // The rule sits its margin under the last section.
+        let settings = node("sidebar.nav.settings")
+            .expect("sidebar.nav.settings")
+            .bounds;
+        let divider = cx.debug_bounds("sidebar.divider").expect("the rule");
+        let divider_my = f32::from(divider.origin.y) - (settings.y + settings.height);
+        assert!(
+            (divider_my - want.divider_my).abs() <= 0.5,
+            "{chrome:?} {density:?} divider margin: expected {}, got {divider_my}",
+            want.divider_my
+        );
+
+        // The foot's top padding, over its taller button.
+        let foot = cx.debug_bounds("sidebar.foot").expect("the foot");
+        let footer_top = host.y.min(new.y) - f32::from(foot.origin.y);
+        assert!(
+            (footer_top - want.footer_top).abs() <= 0.5,
+            "{chrome:?} {density:?} footer top: expected {}, got {footer_top}",
+            want.footer_top
         );
 
         let win_h = cx.update(|window, _| f32::from(window.viewport_size().height));

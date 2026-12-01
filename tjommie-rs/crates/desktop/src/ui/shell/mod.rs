@@ -48,6 +48,13 @@ enum DragAction {
     Zoom,
 }
 
+// What the last press on a drag handle did, for a test: the test window can't be moved, so the press's decision is
+// what there is to see.
+#[cfg(test)]
+thread_local! {
+    static LAST_DRAG: std::cell::Cell<Option<DragAction>> = const { std::cell::Cell::new(None) };
+}
+
 fn drag_action(fullscreen: bool, click_count: usize) -> DragAction {
     if fullscreen {
         return DragAction::Nothing;
@@ -178,7 +185,10 @@ pub(crate) fn drags_the_window<E: InteractiveElement>(element: E, chrome: Chrome
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             guarded("move the window", || {
                 // plan 0.7.K0.5: in full-screen macOS hides the title bar, so a press here must not move/zoom it.
-                match drag_action(window.is_fullscreen(), event.click_count) {
+                let action = drag_action(window.is_fullscreen(), event.click_count);
+                #[cfg(test)]
+                LAST_DRAG.with(|last| last.set(Some(action)));
+                match action {
                     DragAction::Nothing => {}
                     DragAction::Zoom => window.titlebar_double_click(),
                     DragAction::Move => window.start_window_move(),
@@ -1042,6 +1052,16 @@ mod tests {
                     "inactive takes precedence over frame_need"
                 );
                 assert_eq!(edge_color(&palette), palette.glass.edge);
+                // Kiln's edge is the colour of its `overlay.highlight`, so a lit edge of its own tells the two apart.
+                let mut lit = palette.clone();
+                lit.glass.edge = gpui::Rgba {
+                    r: 0.1,
+                    g: 0.2,
+                    b: 0.3,
+                    a: 1.,
+                };
+                assert_ne!(lit.glass.edge, lit.overlay.highlight);
+                assert_eq!(edge_color(&lit), lit.glass.edge);
                 assert_eq!(sidebar::selection_fill(&palette), palette.glass.selection);
                 let glow = sidebar::need_glow_shadow(&palette).expect("Kiln draws need_glow");
                 assert_eq!(glow.color, hsla(palette.glass.need_glow));
@@ -1242,6 +1262,22 @@ mod tests {
         let (restored_drags, _) =
             crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
         assert_eq!(restored_drags.len(), 2);
+    }
+
+    /// plan 0.7.K0.5: a drag handle that stays on screen in full-screen (a chat header's name column, a screen's top
+    /// band) asks the window whether it is full-screen, and does nothing there.
+    #[gpui::test]
+    fn a_press_on_a_drag_handle_in_full_screen_does_nothing(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, Styled as _};
+        let cx = crate::ui::primitives::test_window(cx, |_, _| {
+            drags_the_window(div().size(px(40.)), Chrome::Mac, "test.drag").into_any_element()
+        });
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let handle = cx.debug_bounds("test.drag").expect("the handle");
+        LAST_DRAG.with(|last| last.set(None));
+        cx.simulate_mouse_down(handle.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(LAST_DRAG.with(|last| last.get()), Some(DragAction::Nothing));
     }
 
     /// plan 0.7.K0.5: Windows ignores `window.is_fullscreen()` in both wide and narrow layouts.

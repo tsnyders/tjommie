@@ -2881,7 +2881,9 @@ mod tests {
                 card_bottom: (card_y + card_h) - (round.y + round.height),
                 total_side_inset: attach.x - screen.x,
                 total_bottom_inset: (screen.y + screen.height) - (round.y + round.height),
-                text_to_buttons: s.composer_text_to_buttons,
+                // The empty field is one line of body under its 6 px top padding; what is left of its height is the gap
+                // to the buttons.
+                text_to_buttons: field.height - 6. - s.body_line_height,
             }
         }
 
@@ -2928,7 +2930,11 @@ mod tests {
                 "Windows total bottom inset: {}",
                 m.total_bottom_inset
             );
-            assert_eq!(m.text_to_buttons, 10.);
+            assert!(
+                (m.text_to_buttons - 10.).abs() < 0.5,
+                "text to buttons: {}",
+                m.text_to_buttons
+            );
         }
 
         #[gpui::test]
@@ -2964,7 +2970,11 @@ mod tests {
                 "Windows compact card bottom: {}",
                 m.card_bottom
             );
-            assert_eq!(m.text_to_buttons, 10.);
+            assert!(
+                (m.text_to_buttons - 10.).abs() < 0.5,
+                "text to buttons: {}",
+                m.text_to_buttons
+            );
         }
 
         #[gpui::test]
@@ -3010,7 +3020,11 @@ mod tests {
                 "Mac Comf total bottom inset: {}",
                 m.total_bottom_inset
             );
-            assert_eq!(m.text_to_buttons, 10.);
+            assert!(
+                (m.text_to_buttons - 10.).abs() < 0.5,
+                "text to buttons: {}",
+                m.text_to_buttons
+            );
         }
 
         #[gpui::test]
@@ -3056,7 +3070,11 @@ mod tests {
                 "Mac Comp total bottom inset: {}",
                 m.total_bottom_inset
             );
-            assert_eq!(m.text_to_buttons, 8.);
+            assert!(
+                (m.text_to_buttons - 8.).abs() < 0.5,
+                "text to buttons: {}",
+                m.text_to_buttons
+            );
         }
     }
 
