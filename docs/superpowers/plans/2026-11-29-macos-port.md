@@ -996,6 +996,18 @@ Milestone M4 — Mac Worker Isolation:
 
 All local-daemon, local-browser, media, speech, login-item, updater, public-release, and worker-isolation work from the original plan is preserved in full here and executes once the Mac remote client (M1) and native feel (M2) are live.
 
+> **Owner decisions for M3 (2026-12-01):**
+> - **Order:** M3 starts after `0.7.2`.
+> - **Why M3:** the owner wants the Mac independent of the Windows PC, which is sometimes off.
+> - **Ships in two steps:**
+>   1. Mac-local agents first, **without** the agent browser (M3.1–M3.4 plus the setup choice below).
+>   2. The browser (`M3.5`) right after.
+> - **New task, `M3.0` — set up the Mac's own agents.** When the Mac's daemon first starts, the user chooses one of:
+>   - **start fresh**, or
+>   - **import agents from another Tjommie daemon** (for example, the paired Windows PC). The import covers agents and
+>     their settings, routines and chat history. Accounts and saved logins are signed in again on the Mac and never
+>     copied. A planning pass fills in the protocol and tasks before M3 begins.
+
 ### Milestone M3a: `daemon` Crate on macOS & Full Workspace CI
 
 - **`M3.1` — Target-gate `daemon/Cargo.toml` + `daemon/src/spawn.rs` & Restore Unconditional `daemon` Dev-Dependencies**
