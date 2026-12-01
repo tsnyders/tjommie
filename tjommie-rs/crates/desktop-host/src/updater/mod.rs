@@ -245,10 +245,13 @@ struct Core {
     /// Whether a ready update installs when the app quits (electron-updater's `autoInstallOnAppQuit`).
     auto_install: bool,
     ready: Option<Ready>,
-    checking: Option<CheckKind>,
+    checking: bool,
     launched: bool,
     listeners: Vec<(u64, Listener)>,
     next_listener: u64,
+    /// Release-engine check state and notification sequence (never touched by `Engine::Feed`).
+    release_checking: Option<CheckKind>,
+    release_seq: u64,
 }
 
 /// Which updater an `Updater` wraps (plan 0.7.U1). The feed engine is the Windows `latest.yml` installer path; the
@@ -271,30 +274,28 @@ struct Inner {
     handle: Handle,
     active: bool,
     core: Mutex<Core>,
-    /// Serialises release-check transitions and their listener callbacks (always locked before `core`).
-    notify: Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     stopped: AtomicBool,
 }
 
-struct CheckGuard<'a> {
+struct ReleaseCheckGuard<'a> {
     updater: &'a Updater,
     active: bool,
 }
 
-impl CheckGuard<'_> {
-    /// Clears `checking` under an already-held `Core` lock and disarms the drop guard so ending a check and
-    /// publishing its outcome happen atomically against a concurrent manual promotion.
+impl ReleaseCheckGuard<'_> {
+    /// Clears `release_checking` under an already-held `Core` lock and disarms the drop guard so ending a release
+    /// check and recording its outcome happen atomically against a concurrent manual promotion.
     fn release_locked(&mut self, core: &mut Core) -> Option<CheckKind> {
         self.active = false;
-        core.checking.take()
+        core.release_checking.take()
     }
 }
 
-impl Drop for CheckGuard<'_> {
+impl Drop for ReleaseCheckGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            self.updater.core().checking = None;
+            self.updater.core().release_checking = None;
         }
     }
 }
@@ -358,10 +359,12 @@ impl Updater {
             restart_requested: false,
             auto_install: active,
             ready: None,
-            checking: None,
+            checking: false,
             launched: false,
             listeners: Vec::new(),
             next_listener: 0,
+            release_checking: None,
+            release_seq: 0,
         };
         Updater {
             inner: Arc::new(Inner {
@@ -369,7 +372,6 @@ impl Updater {
                 handle,
                 active,
                 core: Mutex::new(core),
-                notify: Mutex::new(()),
                 tasks: Mutex::new(Vec::new()),
                 stopped: AtomicBool::new(false),
             }),
@@ -389,10 +391,12 @@ impl Updater {
             restart_requested: false,
             auto_install: false,
             ready: None,
-            checking: None,
+            checking: false,
             launched: false,
             listeners: Vec::new(),
             next_listener: 0,
+            release_checking: None,
+            release_seq: 0,
         };
         Updater {
             inner: Arc::new(Inner {
@@ -404,7 +408,6 @@ impl Updater {
                 handle,
                 active: true,
                 core: Mutex::new(core),
-                notify: Mutex::new(()),
                 tasks: Mutex::new(Vec::new()),
                 stopped: AtomicBool::new(false),
             }),
@@ -492,34 +495,21 @@ impl Updater {
         move || updater.core().listeners.retain(|(other, _)| *other != id)
     }
 
-    fn set_state(core: &mut Core, state: &UpdateState, forced: bool) -> Option<Vec<Listener>> {
-        if !forced
-            && matches!(core.state, UpdateState::Ready { .. })
-            && !matches!(state, UpdateState::Ready { .. })
-        {
-            return None;
-        }
-        core.state = state.clone();
-        Some(
+    /// A ready update is never replaced by a later "checking", "none" or error; only `forced` changes can.
+    fn change(&self, state: UpdateState, forced: bool) {
+        let listeners: Vec<Listener> = {
+            let mut core = self.core();
+            if !forced
+                && matches!(core.state, UpdateState::Ready { .. })
+                && !matches!(state, UpdateState::Ready { .. })
+            {
+                return;
+            }
+            core.state = state.clone();
             core.listeners
                 .iter()
                 .map(|(_, listener)| Arc::clone(listener))
-                .collect(),
-        )
-    }
-
-    /// A ready update is never replaced by a later "checking", "none" or error; only `forced` changes can.
-    fn change(&self, state: UpdateState, forced: bool) {
-        let _notify = self
-            .inner
-            .notify
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(listeners) = ({
-            let mut core = self.core();
-            Self::set_state(&mut core, &state, forced)
-        }) else {
-            return;
+                .collect()
         };
         for listener in listeners {
             listener(&state);
@@ -549,18 +539,22 @@ impl Updater {
 
     /// One check, dispatched to the active engine, guarded so overlapping checks (a timer and the button) are one.
     async fn run_check(&self, kind: CheckKind) {
-        let Some(mut guard) = self.begin_check(kind) else {
-            return;
-        };
         match &self.inner.engine {
             Engine::Feed { config, deps } => {
-                if let Some(feed) = config.feed.clone() {
-                    // Feed-mode failures have always become an Error state; `kind` never changes that (Windows stays
-                    // byte-identical). Only the release engine is silent on a scheduled failure.
-                    let outcome = self.check_feed(config, deps, &feed).await;
-                    if let Err(message) = outcome {
-                        self.fail(&message);
+                let Some(feed) = config.feed.clone() else {
+                    return;
+                };
+                {
+                    let mut core = self.core();
+                    if core.checking || core.launched {
+                        return;
                     }
+                    core.checking = true;
+                }
+                let outcome = self.check_feed(config, deps, &feed).await;
+                self.core().checking = false;
+                if let Err(message) = outcome {
+                    self.fail(&message);
                 }
             }
             Engine::Release {
@@ -568,45 +562,81 @@ impl Updater {
                 http,
                 cache,
             } => {
+                let Some(mut guard) = self.begin_release_check(kind) else {
+                    return;
+                };
                 self.check_release(config, http, cache, kind, &mut guard)
                     .await;
             }
         }
     }
 
-    fn begin_check(&self, kind: CheckKind) -> Option<CheckGuard<'_>> {
-        let is_release_manual =
-            matches!(self.inner.engine, Engine::Release { .. }) && kind == CheckKind::Manual;
-        let _notify = is_release_manual.then(|| {
-            self.inner
-                .notify
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-        });
-        let promote_listeners = {
+    fn set_release_state(core: &mut Core, state: UpdateState) -> (u64, UpdateState, Vec<Listener>) {
+        core.release_seq = core.release_seq.wrapping_add(1);
+        core.state = state.clone();
+        let listeners = core
+            .listeners
+            .iter()
+            .map(|(_, listener)| Arc::clone(listener))
+            .collect();
+        (core.release_seq, state, listeners)
+    }
+
+    fn change_release(&self, state: UpdateState) {
+        let (seq, state, listeners) = {
+            let mut core = self.core();
+            Self::set_release_state(&mut core, state)
+        };
+        self.notify_release(seq, state, listeners);
+    }
+
+    fn notify_release(&self, mut seq: u64, mut state: UpdateState, mut listeners: Vec<Listener>) {
+        loop {
+            if self.core().release_seq != seq {
+                return;
+            }
+            for listener in &listeners {
+                listener(&state);
+            }
+            let next = {
+                let core = self.core();
+                if core.release_seq == seq {
+                    return;
+                }
+                let listeners = core
+                    .listeners
+                    .iter()
+                    .map(|(_, listener)| Arc::clone(listener))
+                    .collect();
+                (core.release_seq, core.state.clone(), listeners)
+            };
+            (seq, state, listeners) = next;
+        }
+    }
+
+    fn begin_release_check(&self, kind: CheckKind) -> Option<ReleaseCheckGuard<'_>> {
+        let promotion = {
             let mut core = self.core();
             if core.launched {
                 return None;
             }
-            if let Some(active) = core.checking {
-                if is_release_manual && active == CheckKind::Scheduled {
-                    core.checking = Some(CheckKind::Manual);
-                    Self::set_state(&mut core, &UpdateState::Checking, false)
+            if let Some(active) = core.release_checking {
+                if active == CheckKind::Scheduled && kind == CheckKind::Manual {
+                    core.release_checking = Some(CheckKind::Manual);
+                    Some(Self::set_release_state(&mut core, UpdateState::Checking))
                 } else {
                     return None;
                 }
             } else {
-                core.checking = Some(kind);
-                return Some(CheckGuard {
+                core.release_checking = Some(kind);
+                return Some(ReleaseCheckGuard {
                     updater: self,
                     active: true,
                 });
             }
         };
-        if let Some(listeners) = promote_listeners {
-            for listener in listeners {
-                listener(&UpdateState::Checking);
-            }
+        if let Some((seq, state, listeners)) = promotion {
+            self.notify_release(seq, state, listeners);
         }
         None
     }
@@ -620,10 +650,10 @@ impl Updater {
         http: &Arc<dyn ReleaseHttp>,
         cache: &Mutex<ReleaseChecker>,
         kind: CheckKind,
-        guard: &mut CheckGuard<'_>,
+        guard: &mut ReleaseCheckGuard<'_>,
     ) {
         if kind == CheckKind::Manual {
-            self.change(UpdateState::Checking, false);
+            self.change_release(UpdateState::Checking);
         }
         let etag = cache
             .lock()
@@ -638,12 +668,7 @@ impl Updater {
                 .process(response, &config.current, &config.download_prefix),
             Err(message) => Err(message),
         };
-        let _notify = self
-            .inner
-            .notify
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (published, quiet_error) = {
+        let (delivery, quiet_error) = {
             let mut core = self.core();
             let manual = guard.release_locked(&mut core) == Some(CheckKind::Manual);
             match answer {
@@ -655,24 +680,25 @@ impl Updater {
                         },
                         None => UpdateState::None,
                     };
-                    let listeners = Self::set_state(&mut core, &state, false);
-                    (listeners.map(|listeners| (state, listeners)), None)
+                    (Some(Self::set_release_state(&mut core, state)), None)
                 }
                 Err(message) => {
                     if manual {
-                        let state = UpdateState::Error { message };
-                        let listeners = Self::set_state(&mut core, &state, false);
-                        (listeners.map(|listeners| (state, listeners)), None)
+                        (
+                            Some(Self::set_release_state(
+                                &mut core,
+                                UpdateState::Error { message },
+                            )),
+                            None,
+                        )
                     } else {
                         (None, Some(message))
                     }
                 }
             }
         };
-        if let Some((state, listeners)) = published {
-            for listener in listeners {
-                listener(&state);
-            }
+        if let Some((seq, state, listeners)) = delivery {
+            self.notify_release(seq, state, listeners);
         } else if let Some(message) = quiet_error {
             // Keep the prior state; we never set `Checking` on a scheduled check.
             log::warn!("Scheduled update check failed: {message}");
