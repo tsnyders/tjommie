@@ -90,6 +90,11 @@ pub struct Spacing {
     pub tool_row_gap: f32,
     pub tool_block_inset: f32,
     pub md_paragraph_gap: f32,
+    /// Between a Markdown list's items. Not drawn yet: gpui-kit sets that gap itself, a quarter of the body size (3.5 pt
+    /// on a Mac, 3.625 px on Windows), and its `TextViewStyle` has no setting for it (`render_list_item`:
+    /// https://github.com/longbridge/gpui-kit/blob/39ab849a93b5f15507b969164d49891db8d5b470/crates/base/src/text/node.rs#L3982).
+    /// A Mac's 6 / 4 are the owner's approved values and apply once gpui-kit has one. Windows' is what 0.7.0 draws,
+    /// 0.25 x its 14.5 px body exactly (the plan rounds it to 3.6), so applying the field can't move Windows.
     pub md_list_gap: f32,
     pub body_line_height: f32,
     pub composer_outer: Insets3,
@@ -138,7 +143,7 @@ impl Spacing {
             tool_row_gap: 0.,
             tool_block_inset: 0.,
             md_paragraph_gap: 12.,
-            md_list_gap: 3.6,
+            md_list_gap: 3.625,
             body_line_height: 22.,
             composer_outer: Insets3 {
                 sides: 16.,
@@ -826,7 +831,7 @@ mod tests {
                 tool_row_gap: 0.,
                 tool_block_inset: 0.,
                 md_paragraph_gap: 12.,
-                md_list_gap: 3.6,
+                md_list_gap: 3.625,
                 body_line_height: 22.,
                 composer_outer: Insets3 {
                     sides: 16.,
@@ -881,7 +886,7 @@ mod tests {
                 tool_row_gap: 0.,
                 tool_block_inset: 0.,
                 md_paragraph_gap: 12.,
-                md_list_gap: 3.6,
+                md_list_gap: 3.625,
                 body_line_height: 22.,
                 composer_outer: Insets3 {
                     sides: 16.,
