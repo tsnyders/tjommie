@@ -3,6 +3,10 @@
 ## Unreleased
 
 - On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.
+- On a Mac, Kiln's glass warms the window's frame while an agent needs you, dims it while Tjommie isn't the front window, and lights the selected sidebar row and the needs-you dot.
+- On a Mac, dragging the empty top of any screen, including the browser panel's header, moves the window.
+- On a Mac in full screen, the sidebar no longer keeps an empty gap where the window buttons were.
+- Icon buttons now show their name when you hover over them.
 
 ## 0.7.0 — 2026-11-30
 

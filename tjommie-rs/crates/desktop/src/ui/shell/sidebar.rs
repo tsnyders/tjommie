@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, svg,
+    AnyElement, App, BoxShadow, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Rgba, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, px, svg,
 };
 use protocol::model::BotState;
 
@@ -24,6 +24,7 @@ use crate::motion::flip::{self, Flip};
 use crate::motion::spring::Spring;
 use crate::motion::{clock, reduced};
 use crate::semantic::{Semantic, SemanticExt as _};
+use crate::theme::Palette;
 use crate::ui::fields::arrows;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
 use crate::ui::primitives::button::{Handler, Pill, PillVariant, pressable};
@@ -131,6 +132,11 @@ pub(super) fn compact(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    #[cfg(test)]
+    super::paint_glass(|paint| {
+        paint.selection = Rgba::default();
+        paint.need_glow = None;
+    });
     let links: Vec<AnyElement> = sections()
         .into_iter()
         .map(|(key, icon, label, to)| {
@@ -172,17 +178,18 @@ pub(super) fn compact(
         pair_pc::remote_only(cx),
     );
     let chrome = super::Chrome::of(cx);
+    let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
     div()
         .semantic("sidebar.compact", Role::Navigation)
         .aria_label("Tjommie")
-        .w(chrome.rail(theme))
+        .w(chrome.rail(theme, fullscreen))
         .h_full()
         .flex_none()
         .flex()
         .flex_col()
         .items_center()
-        .pt(chrome.rail_top(theme))
+        .pt(chrome.rail_top(theme, fullscreen))
         .pb(r(theme.space.s16))
         .child(
             arrows(div(), &list)
@@ -211,6 +218,11 @@ pub(super) fn sidebar(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    #[cfg(test)]
+    super::paint_glass(|paint| {
+        paint.selection = Rgba::default();
+        paint.need_glow = None;
+    });
     let sections = sections();
     let nav: Vec<AnyElement> = sections
         .into_iter()
@@ -267,6 +279,7 @@ pub(super) fn sidebar(
         .clone();
     let recents_scroll = scroll_handle("sidebar.recents", window, cx);
     let chrome = super::Chrome::of(cx);
+    let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
     let colors = palette(cx);
     let wordmark = &theme.typography.desktop.wordmark;
@@ -276,7 +289,7 @@ pub(super) fn sidebar(
         .flex_none()
         .flex()
         .flex_col()
-        .pt(chrome.sidebar_top(theme))
+        .pt(chrome.sidebar_top(theme, fullscreen))
         .px(r(theme.space.s16))
         .pb(r(theme.space.s16))
         .child(
@@ -363,8 +376,27 @@ fn section_selected(to: &Route, route: &Route) -> bool {
     }
 }
 
+/// plan 0.7.K0.2: fill for the selected sidebar nav and Recents row. Aegis passes `surface.raised` through
+/// `glass.selection` (light `#FFFFFF`, dark `#272724`), so Aegis is unchanged while Kiln paints its translucent
+/// selection highlight.
+pub(super) fn selection_fill(palette: &Palette) -> Rgba {
+    palette.glass.selection
+}
+
+/// plan 0.7.K0.2: subtle glow behind the needing-attention dot in the sidebar when the theme's `glass.need_glow` has
+/// alpha (Kiln); `None` in Aegis, where `need_glow` is fully transparent, so Aegis draws nothing.
+pub(super) fn need_glow_shadow(palette: &Palette) -> Option<BoxShadow> {
+    (palette.glass.need_glow.a > 0.).then(|| BoxShadow {
+        color: hsla(palette.glass.need_glow),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(8.),
+        spread_radius: px(2.),
+        inset: false,
+    })
+}
+
 /// A sidebar row that goes somewhere: a link and a tab stop, followed by a click, Enter or Space. The selected row sits
-/// on a raised card.
+/// on a raised card (or Kiln's `glass.selection` fill, plan 0.7.K0.2).
 fn link_row(
     id: SharedString,
     label: SharedString,
@@ -395,7 +427,10 @@ fn link_row(
         .text_color(hsla(colors.text.primary))
         .map(|row| {
             if selected {
-                row.bg(hsla(colors.surface.raised))
+                let fill = selection_fill(colors);
+                #[cfg(test)]
+                super::paint_glass(|paint| paint.selection = fill);
+                row.bg(hsla(fill))
                     .shadow(shadows(&theme.shadow.light.card))
                     .font_weight(FontWeight::SEMIBOLD)
             } else {
@@ -458,6 +493,23 @@ pub(super) fn mark(kind: &RecentKind) -> (Option<Mark>, Option<&'static str>) {
         RecentKind::Room { unread: true } => (Some(Mark::Dot), Some("Unread")),
         RecentKind::Room { unread: false } => (None, None),
     }
+}
+
+/// Whether `kind` is an agent waiting on the person (`Waiting` or `NeedsSetup`, the two bot states that [`mark`] gives
+/// a dot; plan 0.7.K0.2). Shared with the shell's `glass.frame_need` fill so the sidebar and shell never disagree.
+pub(super) fn bot_needs_you(kind: &RecentKind) -> bool {
+    matches!(
+        kind,
+        RecentKind::Bot {
+            state: BotState::Waiting | BotState::NeedsSetup,
+            ..
+        }
+    )
+}
+
+/// Whether any agent in `recents` is waiting on the person (plan 0.7.K0.2).
+pub(super) fn any_needs_you(recents: &[Recent]) -> bool {
+    recents.iter().any(|recent| bot_needs_you(&recent.kind))
 }
 
 fn recent_row(recent: &Recent, route: &Route, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -523,12 +575,20 @@ fn recent_row(recent: &Recent, route: &Route, window: &mut Window, cx: &mut App)
         )
         .when_some(mark, |row, mark| {
             row.child(match mark {
-                Mark::Dot => div()
-                    .size(px(8.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(hsla(colors.accent.marker))
-                    .into_any_element(),
+                Mark::Dot => {
+                    let glow = need_glow_shadow(colors);
+                    #[cfg(test)]
+                    if glow.is_some() {
+                        super::paint_glass(|paint| paint.need_glow = Some(colors.glass.need_glow));
+                    }
+                    div()
+                        .size(px(8.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(hsla(colors.accent.marker))
+                        .when_some(glow, |dot, shadow| dot.shadow(vec![shadow]))
+                        .into_any_element()
+                }
                 Mark::Icon(icon) => svg()
                     .path(format!("icons/i/175/{icon}.svg"))
                     .size(r(15.))
@@ -1376,5 +1436,108 @@ mod tests {
             (Some(Mark::Dot), Some("Unread"))
         );
         assert_eq!(mark(&RecentKind::Room { unread: false }), (None, None));
+    }
+
+    #[test]
+    fn any_needs_you_matches_waiting_and_needs_setup_agents_only() {
+        let bot = |id: &str, state| Recent {
+            id: id.to_owned().into(),
+            name: id.to_owned().into(),
+            kind: RecentKind::Bot {
+                color: BotColor::Blue,
+                shape: BotShape::Hexagon,
+                state,
+            },
+        };
+        let unread_room = Recent {
+            id: "launch".into(),
+            name: "Launch".into(),
+            kind: RecentKind::Room { unread: true },
+        };
+        assert!(!any_needs_you(&[]));
+        assert!(any_needs_you(&[bot("forge", BotState::Waiting)]));
+        assert!(any_needs_you(&[bot("setup", BotState::NeedsSetup)]));
+        assert!(any_needs_you(&[
+            bot("idle", BotState::Idle),
+            bot("forge", BotState::Waiting),
+        ]));
+        assert!(!any_needs_you(&[
+            bot("idle", BotState::Idle),
+            bot("work", BotState::Working),
+            bot("limit", BotState::Limited),
+            bot("pause", BotState::Paused),
+            unread_room,
+            room("quiet"),
+        ]));
+    }
+
+    #[test]
+    fn glass_selection_and_need_glow_follow_the_theme() {
+        let aegis = crate::theme::Theme::aegis().unwrap();
+        for palette in [&aegis.color.light, &aegis.color.dark] {
+            assert_eq!(selection_fill(palette), palette.surface.raised);
+            assert!(need_glow_shadow(palette).is_none());
+        }
+        let kiln = crate::theme::Theme::kiln().unwrap();
+        for palette in [&kiln.color.light, &kiln.color.dark] {
+            assert_eq!(selection_fill(palette), palette.glass.selection);
+            let glow = need_glow_shadow(palette).expect("Kiln draws need_glow");
+            assert_eq!(glow.color, hsla(palette.glass.need_glow));
+        }
+    }
+
+    /// plan 0.7.K0.2: selected sidebar nav and Recents rows paint `glass.selection` and the needing-attention dot
+    /// paints `glass.need_glow` in Kiln, while Aegis keeps its exact 0.7.0 colours and draws no glow.
+    #[gpui::test]
+    fn selected_sidebar_row_and_need_dot_paint_kiln_glass_and_leave_aegis_unchanged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::testing::draw;
+        let waiting = Recent {
+            id: "bot-1".into(),
+            name: "Forge".into(),
+            kind: RecentKind::Bot {
+                color: BotColor::Blue,
+                shape: BotShape::Hexagon,
+                state: BotState::Waiting,
+            },
+        };
+        let kiln = crate::theme::Theme::kiln().unwrap();
+        let aegis = crate::theme::Theme::aegis().unwrap();
+        cx.update(|cx| {
+            cx.set_global(super::super::Chrome::Mac);
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                recents: vec![waiting],
+                ..ShellData::default()
+            });
+            cx.navigate(Route::Agents);
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            let route = super::super::route::current(cx);
+            sidebar(&route, &data, window, cx)
+        });
+
+        // Kiln with selected nav row (Agents) and a Waiting bot.
+        cx.update(|_, cx| cx.set_global(kiln.clone()));
+        draw(cx);
+        let paint = super::super::glass_paint();
+        assert_eq!(paint.selection, kiln.color.light.glass.selection);
+        assert_eq!(paint.need_glow, Some(kiln.color.light.glass.need_glow));
+
+        // Kiln with selected Recents row (Forge's chat).
+        cx.update(|_, cx| cx.navigate(Route::Chat("bot-1".into())));
+        draw(cx);
+        let paint = super::super::glass_paint();
+        assert_eq!(paint.selection, kiln.color.light.glass.selection);
+        assert_eq!(paint.need_glow, Some(kiln.color.light.glass.need_glow));
+
+        // Aegis resolves to exact 0.7.0 colours (surface.raised and no glow).
+        cx.update(|_, cx| cx.set_global(aegis.clone()));
+        draw(cx);
+        let paint = super::super::glass_paint();
+        assert_eq!(paint.selection, aegis.color.light.surface.raised);
+        assert_eq!(paint.need_glow, None);
     }
 }

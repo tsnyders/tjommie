@@ -9,8 +9,8 @@ use crate::model::state::AppState;
 use crate::model::testing::FakeRpc;
 use crate::motion::keyboard::Trigger;
 use crate::ui::browser::panel::BrowserPanel;
-use crate::ui::shell::route::{AccountAction, Navigate as _, Route, Section};
 use crate::ui::shell::Chrome;
+use crate::ui::shell::route::{AccountAction, Navigate as _, Route, Section};
 use crate::ui::testing::{
     app, app_with_panel, bot, drag_areas, drag_areas_in_top_band, draw, room, state,
 };
@@ -19,7 +19,7 @@ use crate::ui::testing::{
 /// the Chat route is covered; the browser panel and the exchange are side panels rather than routes, but their names
 /// are here too so the Windows "none of these" check covers them as well. The global `window.drag.*` strips are
 /// deliberately absent: a screen must have a handle of its own.
-const SCREEN_DRAGS: &[&'static str] = &[
+const SCREEN_DRAGS: &[&str] = &[
     "agents.drag",
     "projects.drag",
     "routines.drag",

@@ -62,11 +62,7 @@ fn drag_action(fullscreen: bool, click_count: usize) -> DragAction {
 /// The Mac's narrow rail width in points: 88 to clear the traffic lights, 56 in full-screen where macOS hides them
 /// (plan 0.7.K0.5). Points, not rems: the lights don't follow the zoom.
 fn mac_rail(fullscreen: bool) -> f32 {
-    if fullscreen {
-        56.
-    } else {
-        MAC_RAIL
-    }
+    if fullscreen { 56. } else { MAC_RAIL }
 }
 
 /// plan 0.7.K0.2: the shell's outer frame fill. An inactive window uses `glass.frame_inactive`, which wins over an
@@ -104,12 +100,18 @@ pub(crate) struct GlassPaint {
     pub frame: Rgba,
     pub edge: Rgba,
     pub selection: Rgba,
+    pub need_glow: Option<Rgba>,
 }
 
 #[cfg(test)]
 thread_local! {
     static GLASS_PAINT: std::cell::Cell<GlassPaint> =
         std::cell::Cell::new(GlassPaint::default());
+}
+
+#[cfg(test)]
+pub(crate) fn reset_glass_paint() {
+    GLASS_PAINT.with(|cell| cell.set(GlassPaint::default()));
 }
 
 #[cfg(test)]
@@ -370,11 +372,14 @@ impl Shell {
             guarded("hold focus", || this.focus.focus(window, cx));
         });
         // Dictation that has heard something stops when the window loses focus, as 0.5.x's did (M4 re-review R2).
+        // Repaint on activation change so Kiln switches between `glass.frame_inactive` and the active frame at once
+        // (plan 0.7.K0.2).
         let blur = cx.observe_window_activation(window, |_, window, cx| {
             guarded("stop dictation behind another window", || {
                 if !window.is_window_active() {
                     crate::ui::chat::voice::blur(cx);
                 }
+                cx.notify();
             });
         });
         Self {
@@ -403,6 +408,8 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(test, feature = "test-driver"))]
         crate::test_driver::begin_frame();
+        #[cfg(test)]
+        reset_glass_paint();
         crate::motion::clock::begin_frame(cx);
         let route = route::current(cx);
         // An avatar flying into a chat header, over everything (motion.html "shared elements").
@@ -440,10 +447,10 @@ impl Render for Shell {
         let panel_over = crate::ui::browser::panel::BrowserPanel::over_chat(window, cx);
         let chrome = Chrome::of(cx);
         let theme = cx.global::<Theme>();
-        let colors = &theme.color.light;
-        // plan 0.7.K0.2: `colors` is `style::palette(cx)`. Reuse the sidebar's own "needs you" rule, and read the
-        // window's active state, to pick the frame's Glass role; the lit edge is chosen the same way. Read every frame,
-        // so leaving full-screen or refocusing restores at once (plan 0.7.K0.5).
+        let colors = crate::ui::style::palette(cx);
+        // plan 0.7.K0.2: reuse the sidebar's own "needs you" rule, and read the window's active state, to pick the
+        // frame's Glass role; the lit edge is chosen the same way. Read every frame, so leaving full-screen or
+        // refocusing restores at once (plan 0.7.K0.5).
         let fullscreen = window.is_fullscreen();
         let active = window.is_window_active();
         let needs_you = sidebar::any_needs_you(&data.recents);
@@ -519,12 +526,19 @@ impl Render for Shell {
                     }),
             )
             // On a Mac, macOS draws the traffic lights, and the window moves from the top's empty parts: the sidebar above
-            // the wordmark (or the rail above its links) and the 6 pt over the panes. Nothing in them is a button.
-            .when(chrome == Chrome::Mac, |shell| {
+            // the wordmark (or the rail above its links) and the 6 pt over the panes. Nothing in them is a button. In
+            // full-screen macOS hides the title bar, so no drag strips are added (plan 0.7.K0.5).
+            .when(chrome == Chrome::Mac && !fullscreen, |shell| {
                 let (width, height) = if narrow {
-                    (chrome.rail(theme), chrome.rail_top(theme))
+                    (
+                        chrome.rail(theme, fullscreen),
+                        chrome.rail_top(theme, fullscreen),
+                    )
                 } else {
-                    (r(chrome.sidebar(theme)).into(), chrome.sidebar_top(theme))
+                    (
+                        r(chrome.sidebar(theme)).into(),
+                        chrome.sidebar_top(theme, fullscreen),
+                    )
                 };
                 shell
                     .child(drags_the_window(
@@ -1000,5 +1014,262 @@ mod tests {
             cx.debug_bounds("shell.status").is_some(),
             "under the status pill"
         );
+    }
+
+    /// plan 0.7.K0.2: every field of `theme::Glass` (`frame_need`, `frame_inactive`, `selection`, `edge`, `need_glow`)
+    /// is read by its role helper, Kiln activates each role (translucent and under Reduce transparency), and Aegis
+    /// resolves to its exact 0.7.0 colours.
+    #[test]
+    fn glass_roles_resolve_every_field_for_kiln_and_keep_aegis_unchanged() {
+        let kiln = Theme::kiln().unwrap();
+        for dark in [false, true] {
+            for solid in [false, true] {
+                let palette = crate::ui::style::shown_palette(&kiln, dark, solid);
+                assert_eq!(frame_fill(&palette, false, true), palette.surface.frame);
+                assert_eq!(frame_fill(&palette, true, true), palette.glass.frame_need);
+                assert_ne!(
+                    frame_fill(&palette, true, true),
+                    palette.surface.frame,
+                    "Kiln warms the active frame when an agent needs you (dark={dark}, solid={solid})"
+                );
+                assert_eq!(
+                    frame_fill(&palette, false, false),
+                    palette.glass.frame_inactive
+                );
+                assert_eq!(
+                    frame_fill(&palette, true, false),
+                    palette.glass.frame_inactive,
+                    "inactive takes precedence over frame_need"
+                );
+                assert_eq!(edge_color(&palette), palette.glass.edge);
+                assert_eq!(sidebar::selection_fill(&palette), palette.glass.selection);
+                let glow = sidebar::need_glow_shadow(&palette).expect("Kiln draws need_glow");
+                assert_eq!(glow.color, hsla(palette.glass.need_glow));
+            }
+        }
+
+        let aegis = Theme::aegis().unwrap();
+        for palette in [&aegis.color.light, &aegis.color.dark] {
+            for needs_you in [false, true] {
+                for active in [false, true] {
+                    assert_eq!(
+                        frame_fill(palette, needs_you, active),
+                        palette.surface.frame,
+                        "Aegis keeps surface.frame in every state"
+                    );
+                }
+            }
+            assert_eq!(
+                edge_color(palette),
+                palette.overlay.highlight,
+                "Aegis keeps overlay.highlight where glass.edge is transparent"
+            );
+            assert_eq!(
+                sidebar::selection_fill(palette),
+                palette.surface.raised,
+                "Aegis keeps surface.raised on selected sidebar rows"
+            );
+            assert!(
+                sidebar::need_glow_shadow(palette).is_none(),
+                "Aegis draws no need_glow"
+            );
+        }
+    }
+
+    /// plan 0.7.K0.2: in a live Shell view with Kiln on `Chrome::Mac`, an inactive window uses `frame_inactive`,
+    /// an active window with a Waiting agent uses `frame_need`, an active window with no waiting agent uses
+    /// `surface.frame`, the main pane uses `glass.edge`, the selected sidebar row uses `glass.selection`, and the
+    /// needing-attention dot paints `glass.need_glow`; under Aegis every surface keeps its exact 0.7.0 colour.
+    #[gpui::test]
+    fn kiln_shell_paints_frame_need_frame_inactive_edge_selection_and_glow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let kiln = Theme::kiln().unwrap();
+        let aegis = Theme::aegis().unwrap();
+        cx.update(|cx| cx.set_global(Chrome::Mac));
+        let cx = shell_window(
+            cx,
+            ShellData {
+                connection: Connection::Ready,
+                recents: vec![forge()],
+                ..ShellData::default()
+            },
+        );
+        cx.update(|_, cx| cx.set_global(kiln.clone()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // TestWindow starts inactive: frame_inactive wins over the Waiting bot.
+        let inactive = glass_paint();
+        assert_eq!(inactive.frame, kiln.color.light.glass.frame_inactive);
+        assert_eq!(inactive.edge, kiln.color.light.glass.edge);
+        assert_eq!(inactive.selection, kiln.color.light.glass.selection);
+        assert_eq!(inactive.need_glow, Some(kiln.color.light.glass.need_glow));
+
+        // Activate the window: Waiting bot warms the frame with frame_need.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let active_need = glass_paint();
+        assert_eq!(active_need.frame, kiln.color.light.glass.frame_need);
+        assert_eq!(active_need.edge, kiln.color.light.glass.edge);
+        assert_eq!(active_need.selection, kiln.color.light.glass.selection);
+        assert_eq!(
+            active_need.need_glow,
+            Some(kiln.color.light.glass.need_glow)
+        );
+
+        // No agent waiting: frame returns to surface.frame and no glow is drawn.
+        let idle = Recent {
+            id: "bot-1".into(),
+            name: "Forge".into(),
+            kind: RecentKind::Bot {
+                color: BotColor::Blue,
+                shape: BotShape::Hexagon,
+                state: BotState::Idle,
+            },
+        };
+        cx.update(|_, cx| cx.global_mut::<ShellData>().recents = vec![idle]);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let active_idle = glass_paint();
+        assert_eq!(active_idle.frame, kiln.color.light.surface.frame);
+        assert_eq!(active_idle.need_glow, None);
+
+        // Switch to Aegis with a Waiting bot: exact 0.7.0 colours and no glow.
+        cx.update(|_, cx| {
+            cx.set_global(aegis.clone());
+            cx.global_mut::<ShellData>().recents = vec![forge()];
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let aegis_paint = glass_paint();
+        assert_eq!(aegis_paint.frame, aegis.color.light.surface.frame);
+        assert_eq!(aegis_paint.edge, aegis.color.light.overlay.highlight);
+        assert_eq!(aegis_paint.selection, aegis.color.light.surface.raised);
+        assert_eq!(aegis_paint.need_glow, None);
+    }
+
+    /// plan 0.7.K0.5: on `Chrome::Mac`, full-screen collapses traffic-light clearance (`sidebar_top` 64 → 16,
+    /// `rail_top` 52 → 16, rail width 88 → 56) and suppresses drag/double-click actions; `Chrome::Windows` ignores
+    /// `fullscreen` completely.
+    #[test]
+    fn chrome_fullscreen_helpers_collapse_mac_clearance_and_ignore_windows() {
+        let theme = Theme::aegis().unwrap();
+
+        assert_eq!(Chrome::Mac.sidebar_top(&theme, false), px(64.).into());
+        assert_eq!(Chrome::Mac.sidebar_top(&theme, true), px(16.).into());
+        assert_eq!(Chrome::Mac.rail_top(&theme, false), px(52.).into());
+        assert_eq!(Chrome::Mac.rail_top(&theme, true), px(16.).into());
+        assert_eq!(Chrome::Mac.rail(&theme, false), px(MAC_RAIL).into());
+        assert_eq!(Chrome::Mac.rail(&theme, true), px(56.).into());
+        assert_eq!(mac_rail(false), 88.);
+        assert_eq!(mac_rail(true), 56.);
+
+        assert_eq!(
+            Chrome::Windows.sidebar_top(&theme, false),
+            Chrome::Windows.sidebar_top(&theme, true)
+        );
+        assert_eq!(
+            Chrome::Windows.rail_top(&theme, false),
+            Chrome::Windows.rail_top(&theme, true)
+        );
+        assert_eq!(
+            Chrome::Windows.rail(&theme, false),
+            Chrome::Windows.rail(&theme, true)
+        );
+        assert_eq!(
+            Chrome::Windows.sidebar_top(&theme, true),
+            r(theme.space.s24).into()
+        );
+        assert_eq!(
+            Chrome::Windows.rail_top(&theme, true),
+            r(theme.size.titlebar_height + theme.space.s8).into()
+        );
+        assert_eq!(
+            Chrome::Windows.rail(&theme, true),
+            r(theme.space.s56).into()
+        );
+
+        assert_eq!(drag_action(false, 1), DragAction::Move);
+        assert_eq!(drag_action(false, 2), DragAction::Zoom);
+        assert_eq!(drag_action(true, 1), DragAction::Nothing);
+        assert_eq!(drag_action(true, 2), DragAction::Nothing);
+    }
+
+    /// plan 0.7.K0.5: entering full-screen on `Chrome::Mac` collapses the wordmark clearance and narrow rail width
+    /// and removes the Mac drag strips; leaving full-screen restores them on the next frame.
+    #[gpui::test]
+    fn mac_fullscreen_collapses_traffic_light_clearance_and_hides_drag_strips(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (cx, (_, _, wordmark, _)) = frame_window(cx, Chrome::Mac, 1440.);
+        assert_eq!(wordmark, Some(64.));
+        let (windowed_drags, _) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
+        assert_eq!(windowed_drags.len(), 2);
+
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fs_wordmark = crate::ui::testing::node("sidebar.wordmark")
+            .expect("wordmark in full-screen")
+            .bounds
+            .y;
+        assert_eq!(fs_wordmark, 16.);
+        let (fs_drags, _) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
+        assert!(fs_drags.is_empty(), "no Mac drag strips in full-screen");
+
+        // Narrow window in full-screen: rail narrows from 88 to 56 and room() grows to match.
+        cx.simulate_resize(gpui::size(px(500.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let fs_rail = crate::ui::testing::node("sidebar.compact")
+            .expect("compact rail in full-screen")
+            .bounds
+            .width;
+        assert_eq!(fs_rail, 56.);
+        assert_eq!(cx.update(|window, cx| room(window, cx)), 500. - 56. - 6.);
+
+        // Leaving full-screen restores immediately on the next frame.
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let restored_rail = crate::ui::testing::node("sidebar.compact")
+            .expect("compact rail restored")
+            .bounds
+            .width;
+        assert_eq!(restored_rail, MAC_RAIL);
+        assert_eq!(
+            cx.update(|window, cx| room(window, cx)),
+            500. - MAC_RAIL - 6.
+        );
+        let (restored_drags, _) =
+            crate::ui::testing::drag_areas(cx, &["window.drag.sidebar", "window.drag.top"]);
+        assert_eq!(restored_drags.len(), 2);
+    }
+
+    /// plan 0.7.K0.5: Windows ignores `window.is_fullscreen()` in both wide and narrow layouts.
+    #[gpui::test]
+    fn windows_fullscreen_leaves_layout_unchanged(cx: &mut gpui::TestAppContext) {
+        let (cx, (_, main_before, wordmark_before, _)) = frame_window(cx, Chrome::Windows, 1440.);
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let main_after = crate::ui::testing::node("main").expect("main").bounds;
+        let wordmark_after = crate::ui::testing::node("sidebar.wordmark").map(|n| n.bounds.y);
+        assert_eq!((main_after.x, main_after.y), main_before);
+        assert_eq!(wordmark_after, wordmark_before);
+
+        cx.simulate_resize(gpui::size(px(500.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rail_fs = crate::ui::testing::node("sidebar.compact")
+            .expect("Windows compact rail")
+            .bounds
+            .width;
+        let room_fs = cx.update(|window, cx| room(window, cx));
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let rail_win = crate::ui::testing::node("sidebar.compact")
+            .expect("Windows compact rail")
+            .bounds
+            .width;
+        let room_win = cx.update(|window, cx| room(window, cx));
+        assert_eq!(rail_fs, rail_win);
+        assert_eq!(room_fs, room_win);
     }
 }
