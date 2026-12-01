@@ -344,15 +344,9 @@ impl Notifier {
     /// and phone still get it).
     pub fn show_notice(&self, notice: &Notify) -> bool {
         let prefs = (self.prefs)();
-        // While the window is up front the notice is already in the app's history, so no banner, and it counts as seen,
-        // as before 0.7.N1 — unless this Mac muted its kind: a muted routine failure must never be acknowledged, or the
-        // PC and phone would lose it (Truthsayer finding 2). Windows' prefs are all on, so it is unchanged.
-        if self.window.visible_and_focused() {
-            return notice_allowed(notice, &prefs);
-        }
-        // A routine failure is the only notice with an acknowledgement identity (`run_id`). When local prefs mute it,
-        // remember the id for the session: the daemon will replay the still-pending failure, and that replay must be
-        // skipped silently (plan 0.7.N1, §8 risk) rather than shown after a later settings change or logged again.
+        // A routine failure is the only notice with an acknowledgement identity (`run_id`). Check the muted-run memory
+        // before the "window in front" early return, so a failure muted earlier is never acknowledged by a replay after
+        // it is unmuted (plan 0.7.N1). Windows' prefs are all on, so it is unchanged.
         if let Notify::RoutineFailed {
             run_id: Some(run_id),
             ..
@@ -372,6 +366,11 @@ impl Notifier {
         } else if !notice_allowed(notice, &prefs) {
             return false;
         }
+        // While the window is up front the notice is already in the app's history, so no banner, and an allowed notice
+        // counts as seen, as before 0.7.N1.
+        if self.window.visible_and_focused() {
+            return true;
+        }
         let parts = parts(notice);
         self.show(&Toast {
             title: parts.title.into(),
@@ -381,27 +380,35 @@ impl Notifier {
         })
     }
 
-    /// A toast that only informs, such as the first-close "Tjommie is still running". True when the OS took it. It is
-    /// not a daemon notice, so it always shows, but it honours the live sound choice (plan 0.7.N1).
+    /// A toast that only informs, such as the first-close "Tjommie is still running". True when the OS took it.
+    /// Returns false without showing when the master `enabled` switch is off (plan 0.7.N1), and honours the live
+    /// sound choice. Windows uses all-on prefs, so it is unchanged.
     pub fn show_plain(&self, title: &str, body: &str) -> bool {
-        let sound = (self.prefs)().sound;
+        let prefs = (self.prefs)();
+        if !prefs.enabled {
+            return false;
+        }
         self.show(&Toast {
             title: title.into(),
             body: body.into(),
             route: None,
-            sound,
+            sound: prefs.sound,
         })
     }
 
     /// A toast that informs and, clicked, brings the window up: its route names no page, so the app only shows itself.
-    /// It honours the live sound choice (plan 0.7.N1).
+    /// Returns false without showing when the master `enabled` switch is off (plan 0.7.N1), and honours the live
+    /// sound choice.
     pub fn show_opening(&self, title: &str, body: &str) -> bool {
-        let sound = (self.prefs)().sound;
+        let prefs = (self.prefs)();
+        if !prefs.enabled {
+            return false;
+        }
         self.show(&Toast {
             title: title.into(),
             body: body.into(),
             route: Some("/".into()),
-            sound,
+            sound: prefs.sound,
         })
     }
 
@@ -725,6 +732,14 @@ mod mac {
             .map_err(|_| ToastError::Failed("macOS did not answer in time".into()))
     }
 
+    /// Whether `UNUserNotificationCenter`'s authorization status permits notifications: `Authorized`, `Provisional`,
+    /// and `Ephemeral` all count as authorized, shared by `authorization_status` and `MacNotifications::show`.
+    fn is_authorized(status: UNAuthorizationStatus) -> bool {
+        status == UNAuthorizationStatus::Authorized
+            || status == UNAuthorizationStatus::Provisional
+            || status == UNAuthorizationStatus::Ephemeral
+    }
+
     /// Queries the center's permission for the settings readout (plan 0.7.N1). BLOCKS on `answer`, so the app calls it
     /// off the main thread; a process that isn't an app bundle has no settings to query. `Provisional` and `Ephemeral`
     /// count as `Authorized`.
@@ -741,16 +756,18 @@ mod mac {
             center.getNotificationSettingsWithCompletionHandler(&block);
         });
         match status {
-            Ok(status)
-                if status == UNAuthorizationStatus::Authorized
-                    || status == UNAuthorizationStatus::Provisional
-                    || status == UNAuthorizationStatus::Ephemeral =>
-            {
-                Authorization::Authorized
-            }
+            Ok(status) if is_authorized(status) => Authorization::Authorized,
             Ok(status) if status == UNAuthorizationStatus::Denied => Authorization::Denied,
             // NotDetermined, a timeout, or an unexpected future value: the app can still ask for permission.
             _ => Authorization::NotDetermined,
+        }
+    }
+
+    fn require_authorized(status: UNAuthorizationStatus) -> Result<(), ToastError> {
+        if is_authorized(status) {
+            Ok(())
+        } else {
+            Err(ToastError::Disabled(format!("{status:?}")))
         }
     }
 
@@ -777,11 +794,7 @@ mod mac {
                 });
                 center.getNotificationSettingsWithCompletionHandler(&block);
             })?;
-            if status != UNAuthorizationStatus::Authorized
-                && status != UNAuthorizationStatus::Provisional
-            {
-                return Err(ToastError::Disabled(format!("{status:?}")));
-            }
+            require_authorized(status)?;
             let content = UNMutableNotificationContent::new();
             content.setTitle(&NSString::from_str(&toast.title));
             content.setBody(&NSString::from_str(&toast.body));
@@ -954,6 +967,31 @@ mod mac {
             for options in [loud, silent] {
                 assert!(options.contains(UNNotificationPresentationOptions::Banner));
                 assert!(options.contains(UNNotificationPresentationOptions::List));
+            }
+        }
+
+        /// Plan 0.7.C1: MacNotifications::show permits Authorized, Provisional, and Ephemeral (matching
+        /// `authorization_status`) and refuses Denied or NotDetermined so first-close notice callers get false and can
+        /// try again once allowed.
+        #[test]
+        fn only_authorized_status_allows_showing() {
+            for allowed in [
+                UNAuthorizationStatus::Authorized,
+                UNAuthorizationStatus::Provisional,
+                UNAuthorizationStatus::Ephemeral,
+            ] {
+                assert!(is_authorized(allowed), "{allowed:?} is authorized");
+                assert_eq!(require_authorized(allowed), Ok(()));
+            }
+            for blocked in [
+                UNAuthorizationStatus::Denied,
+                UNAuthorizationStatus::NotDetermined,
+            ] {
+                assert!(!is_authorized(blocked), "{blocked:?} is not authorized");
+                assert!(matches!(
+                    require_authorized(blocked),
+                    Err(ToastError::Disabled(_))
+                ));
             }
         }
     }
@@ -1184,6 +1222,13 @@ mod tests {
     impl WindowState for Window {
         fn visible_and_focused(&self) -> bool {
             self.0
+        }
+    }
+
+    struct LiveWindow(Arc<std::sync::atomic::AtomicBool>);
+    impl WindowState for LiveWindow {
+        fn visible_and_focused(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
         }
     }
 
@@ -1465,6 +1510,164 @@ mod tests {
             backend.shown.lock().unwrap().is_empty(),
             "no banner while in front"
         );
+    }
+
+    #[test]
+    fn show_plain_and_show_opening_do_nothing_when_master_switch_is_off() {
+        let off = NotificationPrefs {
+            enabled: false,
+            ..NotificationPrefs::default()
+        };
+        let backend = Backend::new(Ok(()));
+        let notifier = notifier_with_prefs(&backend, false, fixed_prefs(off));
+        assert!(
+            !notifier.show_plain("Tjommie is still running", "Body"),
+            "show_plain must return false when enabled is false"
+        );
+        assert!(
+            !notifier.show_opening("Tjommie closed unexpectedly", "Body"),
+            "show_opening must return false when enabled is false"
+        );
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "master off must show nothing"
+        );
+
+        let kinds_off = NotificationPrefs {
+            enabled: true,
+            sound: false,
+            approval: false,
+            limit: false,
+            routine_failed: false,
+            done: false,
+            failed: false,
+        };
+        let backend = Backend::new(Ok(()));
+        let notifier = notifier_with_prefs(&backend, false, fixed_prefs(kinds_off));
+        assert!(notifier.show_plain("Tjommie is still running", "Body"));
+        assert!(notifier.show_opening("Tjommie closed unexpectedly", "Body"));
+        let shown = backend.shown.lock().unwrap();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|toast| !toast.sound));
+
+        // Windows keeps all-on defaults via Notifier::new.
+        let win_backend = Backend::new(Ok(()));
+        let win = Notifier::new(
+            Arc::clone(&win_backend) as Arc<dyn ToastBackend>,
+            Arc::new(Window(false)),
+        );
+        assert!(win.show_plain("Tjommie is still running", "Body"));
+        assert!(win.show_opening("Tjommie closed unexpectedly", "Body"));
+        let win_shown = win_backend.shown.lock().unwrap();
+        assert_eq!(win_shown.len(), 2);
+        assert!(win_shown.iter().all(|toast| toast.sound));
+    }
+
+    #[tokio::test]
+    async fn a_muted_routine_failure_unmuted_and_replayed_with_window_in_front_is_not_acknowledged()
+    {
+        let backend = Backend::new(Ok(()));
+        let focused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (current, prefs) = live_prefs(NotificationPrefs {
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        });
+        let notifier = Arc::new(
+            Notifier::new(
+                Arc::clone(&backend) as Arc<dyn ToastBackend>,
+                Arc::new(LiveWindow(Arc::clone(&focused))),
+            )
+            .with_prefs(prefs),
+        );
+        let notifications = Notifications::new(notifier);
+        let acked = counter();
+        let acknowledge = ack_counter(&acked);
+
+        // 1. Muted routine failure arrives while the window is away.
+        notifications
+            .deliver(routine("run"), Arc::clone(&acknowledge))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 0);
+        assert!(backend.shown.lock().unwrap().is_empty());
+
+        // 2. Unmute routine failures and replay while still unfocused, then again with the window in front.
+        current.lock().unwrap().routine_failed = true;
+        let pending = |id: &str| {
+            vec![PendingNotification::RoutineFailed {
+                bot_id: "bot".into(),
+                routine_id: "routine".into(),
+                run_id: id.into(),
+                title: "Routine failed".into(),
+                body: "Failure".into(),
+            }]
+        };
+        notifications
+            .replay(pending("run"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "muted routine failure must not be acknowledged on replay after unmuting while unfocused"
+        );
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "muted routine failure must not show a banner on replay after unmuting while unfocused"
+        );
+
+        focused.store(true, Ordering::SeqCst);
+        notifications
+            .replay(pending("run"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "muted routine failure must not be acknowledged on replay after unmuting with window in front"
+        );
+        assert!(backend.shown.lock().unwrap().is_empty());
+
+        // 3. Same if the routine failure originally arrived while the window was already in front.
+        current.lock().unwrap().routine_failed = false;
+        notifications
+            .deliver(routine("run-front"), Arc::clone(&acknowledge))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 0);
+        current.lock().unwrap().routine_failed = true;
+        focused.store(false, Ordering::SeqCst);
+        notifications
+            .replay(pending("run-front"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "routine failure muted while in front must not be acknowledged on replay after unmuting while unfocused"
+        );
+        assert!(
+            backend.shown.lock().unwrap().is_empty(),
+            "routine failure muted while in front must not show a banner on replay after unmuting while unfocused"
+        );
+        focused.store(true, Ordering::SeqCst);
+        notifications
+            .replay(pending("run-front"), &acknowledge)
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "routine failure muted while in front must not be acknowledged on replay after unmuting"
+        );
+
+        // 4. A fresh routine failure arriving while unmuted and in front is acknowledged (without a banner).
+        notifications
+            .deliver(routine("run-2"), Arc::clone(&acknowledge))
+            .await
+            .unwrap();
+        assert_eq!(acked.load(Ordering::SeqCst), 1);
+        assert!(backend.shown.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

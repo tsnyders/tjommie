@@ -52,6 +52,10 @@ fn is_aegis(skin: &ThemeSkin) -> bool {
     *skin == ThemeSkin::Aegis
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// The value, or its default when this build can't read it (a later build's choice, or the wrong type): one setting
 /// never makes the whole file unreadable.
 fn or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
@@ -261,12 +265,14 @@ pub struct DeviceSettings {
     pub pending: Vec<RemoteHost>,
     /// The "Tjommie is still running in the tray" notice has been shown once.
     pub tray_hint_shown: bool,
-    /// A Mac's choice for closing the window (plan 0.7.C1). A value this build doesn't know reads as the default, so the
-    /// rest of the file (the paired PCs) still reads, as `theme_skin` does.
-    #[serde(deserialize_with = "or_default")]
+    /// A Mac's choice for closing the window (plan 0.7.C1). Omitted when at its default (`KeepRunning`) so Windows'
+    /// file stays unchanged from 0.7.0. A value this build doesn't know reads as the default, so the rest of the file
+    /// (the paired PCs) still reads, as `theme_skin` does.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub close_behavior: CloseBehavior,
-    /// A Mac's notification choices (plan 0.7.N1); unreadable, all on.
-    #[serde(deserialize_with = "or_default")]
+    /// A Mac's notification choices (plan 0.7.N1); omitted when all on (default) so Windows' file stays unchanged from
+    /// 0.7.0; unreadable, all on.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub notifications: NotificationPrefs,
     /// Whether this Mac's person wants Tjommie to start at login (plan 0.7.L1): kept so a launch after an update can see
     /// that macOS dropped the login item (an ad-hoc build's code hash changes with each version). `None` until chosen.
