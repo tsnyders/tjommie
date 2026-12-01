@@ -14,7 +14,7 @@
       },
       "ink": {
         "base": "#1F1B15",
-        "mid": "#40392F",
+        "mid": "#2A251D",
         "muted": "#5C5449",
         "hover": "#2E2820"
       },
@@ -27,7 +27,8 @@
         "base": "#B57A1F",
         "text": "#895709",
         "tint": "#F5E8D2",
-        "marker": "#774D13"
+        "marker": "#774D13",
+        "meter": "#A0691A"
       },
       "text": {
         "tertiary": "#443D34",
@@ -70,7 +71,7 @@
         "text": "#A62B25"
       },
       "glass": {
-        "frameNeed": "#F0CF96C7",
+        "frameNeed": "#F0CF96DB",
         "frameInactive": "#EDE2CDDB",
         "selection": "#FFFFFFCC",
         "edge": "#FFFFFFF2",
@@ -103,7 +104,8 @@
         "base": "#DDA351",
         "text": "#DDA351",
         "tint": "#3B2C17",
-        "marker": "#DDA351"
+        "marker": "#DDA351",
+        "meter": "#A0691A"
       },
       "text": {
         "tertiary": "#CFC7BA",
@@ -146,9 +148,9 @@
         "text": "#E8807C"
       },
       "glass": {
-        "frameNeed": "#3A270DC7",
+        "frameNeed": "#3A270DDB",
         "frameInactive": "#1C160EDB",
-        "selection": "#FFF0D71F",
+        "selection": "#FFF0D71A",
         "edge": "#FFF0D729",
         "needGlow": "#DDA35161"
       }
@@ -178,7 +180,7 @@
         "raised": "#FFFFFF"
       },
       "glass": {
-        "frameNeed": "#EFD3A2",
+        "frameNeed": "#F0D29E",
         "frameInactive": "#EDE2CD"
       }
     },
@@ -192,7 +194,7 @@
         "raised": "#3A3227"
       },
       "glass": {
-        "frameNeed": "#33230D",
+        "frameNeed": "#36250D",
         "frameInactive": "#1C160E"
       }
     }
@@ -264,9 +266,9 @@
         ],
         "min": 4.5,
         "light": 14.95,
-        "dark": 5.56,
+        "dark": 5.86,
         "lightSolid": 16.32,
-        "darkSolid": 11.14
+        "darkSolid": 11.85
       },
       {
         "label": "Sidebar labels, warmed frame",
@@ -275,10 +277,10 @@
           "glass.frameNeed"
         ],
         "min": 4.5,
-        "light": 4.61,
-        "dark": 4.69,
-        "lightSolid": 7.87,
-        "darkSolid": 10.1
+        "light": 5.6,
+        "dark": 6.12,
+        "lightSolid": 7.82,
+        "darkSolid": 9.81
       },
       {
         "label": "Sidebar icons, warmed frame",
@@ -287,10 +289,10 @@
           "glass.frameNeed"
         ],
         "min": 3,
-        "light": 3.95,
-        "dark": 4.34,
-        "lightSolid": 6.74,
-        "darkSolid": 9.33
+        "light": 4.79,
+        "dark": 5.65,
+        "lightSolid": 6.7,
+        "darkSolid": 9.07
       },
       {
         "label": "Messages on a panel",
@@ -339,8 +341,8 @@
           "surface.paper"
         ],
         "min": 4.5,
-        "light": 8.75,
-        "dark": 7.62,
+        "light": 9.02,
+        "dark": 8.12,
         "lightSolid": 10.18,
         "darkSolid": 9.17
       },
@@ -425,6 +427,238 @@
         "dark": 6.05,
         "lightSolid": 5.06,
         "darkSolid": 6.05
+      },
+      {
+        "label": "Recents label and the via line, warmed frame",
+        "text": "text.tertiary",
+        "on": [
+          "glass.frameNeed"
+        ],
+        "min": 4.5,
+        "light": 5.26,
+        "dark": 5.47,
+        "lightSolid": 7.35,
+        "darkSolid": 8.78
+      },
+      {
+        "label": "The via line, hovered, warmed frame",
+        "text": "text.tertiary",
+        "on": [
+          "glass.frameNeed",
+          "state.hover"
+        ],
+        "min": 4.5,
+        "light": 4.82,
+        "dark": 4.69,
+        "lightSolid": 6.69,
+        "darkSolid": 7.46
+      },
+      {
+        "label": "View all, hovered, warmed frame",
+        "text": "text.secondary",
+        "on": [
+          "glass.frameNeed",
+          "state.hover"
+        ],
+        "min": 4.5,
+        "light": 5.13,
+        "dark": 5.24,
+        "lightSolid": 7.12,
+        "darkSolid": 8.33
+      },
+      {
+        "label": "Sidebar icons, hovered, warmed frame",
+        "text": "icon.base",
+        "on": [
+          "glass.frameNeed",
+          "state.hover"
+        ],
+        "min": 3,
+        "light": 4.4,
+        "dark": 4.84,
+        "lightSolid": 6.1,
+        "darkSolid": 7.7
+      },
+      {
+        "label": "Needs-you dot, warmed frame",
+        "text": "accent.marker",
+        "on": [
+          "glass.frameNeed"
+        ],
+        "min": 3,
+        "light": 3.62,
+        "dark": 4.12,
+        "lightSolid": 5.05,
+        "darkSolid": 6.61
+      },
+      {
+        "label": "Needs-you dot on a hovered row, warmed frame",
+        "text": "accent.marker",
+        "on": [
+          "glass.frameNeed",
+          "state.hover"
+        ],
+        "min": 3,
+        "light": 3.31,
+        "dark": 3.53,
+        "lightSolid": 4.6,
+        "darkSolid": 5.61
+      },
+      {
+        "label": "Needs-you dot on the selected row, warmed frame",
+        "text": "accent.marker",
+        "on": [
+          "glass.frameNeed",
+          "glass.selection"
+        ],
+        "min": 3,
+        "light": 6.46,
+        "dark": 3.16,
+        "lightSolid": 6.84,
+        "darkSolid": 4.95
+      },
+      {
+        "label": "A mention in your own post, warmed frame",
+        "text": "accent.text",
+        "on": [
+          "glass.frameNeed",
+          "surface.panel",
+          "surface.sunk"
+        ],
+        "min": 4.5,
+        "light": 4.57,
+        "dark": 6.99,
+        "lightSolid": 5.14,
+        "darkSolid": 7.6
+      },
+      {
+        "label": "Needs-you dot on the selected row",
+        "text": "accent.marker",
+        "on": [
+          "surface.frame",
+          "glass.selection"
+        ],
+        "min": 3,
+        "light": 6.42,
+        "dark": 3.07,
+        "lightSolid": 7.01,
+        "darkSolid": 6.21
+      },
+      {
+        "label": "Recents label and the via line, inactive window",
+        "text": "text.tertiary",
+        "on": [
+          "glass.frameInactive"
+        ],
+        "min": 4.5,
+        "light": 6.08,
+        "dark": 7.07,
+        "lightSolid": 8.34,
+        "darkSolid": 10.71
+      },
+      {
+        "label": "View all, hovered, inactive window",
+        "text": "text.secondary",
+        "on": [
+          "glass.frameInactive",
+          "state.hover"
+        ],
+        "min": 4.5,
+        "light": 5.92,
+        "dark": 6.68,
+        "lightSolid": 8.07,
+        "darkSolid": 10.39
+      },
+      {
+        "label": "Sidebar icons, inactive window",
+        "text": "icon.base",
+        "on": [
+          "glass.frameInactive"
+        ],
+        "min": 3,
+        "light": 5.55,
+        "dark": 7.3,
+        "lightSolid": 7.6,
+        "darkSolid": 11.06
+      },
+      {
+        "label": "Needs-you dot, inactive window",
+        "text": "accent.marker",
+        "on": [
+          "glass.frameInactive"
+        ],
+        "min": 3,
+        "light": 4.18,
+        "dark": 5.32,
+        "lightSolid": 5.73,
+        "darkSolid": 8.06
+      },
+      {
+        "label": "Needs-you dot on the selected row, inactive window",
+        "text": "accent.marker",
+        "on": [
+          "glass.frameInactive",
+          "glass.selection"
+        ],
+        "min": 3,
+        "light": 6.63,
+        "dark": 3.98,
+        "lightSolid": 7.01,
+        "darkSolid": 6.21
+      },
+      {
+        "label": "Near-full meter on its track, on a card",
+        "text": "accent.meter",
+        "on": [
+          "surface.frame",
+          "surface.paper",
+          "surface.raised",
+          "surface.sunk"
+        ],
+        "min": 3,
+        "light": 4.05,
+        "dark": 3.19,
+        "lightSolid": 4.08,
+        "darkSolid": 3.19
+      },
+      {
+        "label": "Meter on its track, on a card",
+        "text": "ink.mid",
+        "on": [
+          "surface.frame",
+          "surface.paper",
+          "surface.raised",
+          "surface.sunk"
+        ],
+        "min": 3,
+        "light": 13.3,
+        "dark": 9.87,
+        "lightSolid": 13.39,
+        "darkSolid": 9.85
+      },
+      {
+        "label": "Near-full meter on its track, on the panel",
+        "text": "accent.meter",
+        "on": [
+          "surface.frame",
+          "surface.paper",
+          "surface.sunk"
+        ],
+        "min": 3,
+        "light": 3.44,
+        "dark": 3.34,
+        "lightSolid": 3.89,
+        "darkSolid": 3.65
+      }
+    ],
+    "pairs": [
+      {
+        "label": "Near-full meter against a normal one",
+        "a": "accent.meter",
+        "b": "ink.mid",
+        "min": 3,
+        "light": 3.28,
+        "dark": 3.09
       }
     ]
   }

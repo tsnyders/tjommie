@@ -52,7 +52,7 @@ it("makes Kiln from its own colours and Aegis's everything else", () => {
   expect(leaves(kiln).sort()).toEqual(leaves(aegis).sort());
   expect(at(kiln, "color.light.surface.paper")).toBe("#FCF9F3CC");
   expect(at(kiln, "color.dark.glass.needGlow")).toBe("#DDA35161");
-  expect(at(kiln, "reduceTransparency.dark.glass.frameNeed")).toBe("#33230D");
+  expect(at(kiln, "reduceTransparency.dark.glass.frameNeed")).toBe("#36250D");
   expect(at(kiln, "font")).toEqual(at(aegis, "font"));
   expect(at(kiln, "motion")).toEqual(at(aegis, "motion"));
 });
@@ -62,6 +62,12 @@ it("gives Aegis the glass roles and solid fills from colours it already has, so 
   for (const mode of ["light", "dark"]) {
     expect(at(aegis, `color.${mode}.glass.selection`)).toBe(at(aegis, `color.${mode}.surface.raised`));
     expect(at(aegis, `color.${mode}.glass.frameNeed`)).toBe(at(aegis, `color.${mode}.surface.frame`));
+    // A meter near full: Aegis keeps its marker. Kiln's comes from its own tokens, not through Aegis's pass, and is
+    // not its marker (the colours' contrast is theme_keys.rs's to hold).
+    const kiln = themes(tokens, kilnTokens).kiln;
+    expect(at(aegis, `color.${mode}.accent.meter`)).toBe(at(aegis, `color.${mode}.accent.marker`));
+    expect(at(kiln, `color.${mode}.accent.meter`)).toBe(at(kilnTokens, `color.${mode}.accent.meter`));
+    expect(at(kiln, `color.${mode}.accent.meter`)).not.toBe(at(kiln, `color.${mode}.accent.marker`));
     expect(at(aegis, `color.${mode}.glass.edge`)).toBe(at(aegis, `color.${mode}.surface.raisedClear`));
     for (const role of ["background", "paper", "card", "frame", "panel", "raised"]) {
       expect(at(aegis, `reduceTransparency.${mode}.surface.${role}`)).toBe(at(aegis, `color.${mode}.surface.${role}`));

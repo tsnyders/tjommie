@@ -156,6 +156,8 @@ mod tests {
         assert!(compact >= 44., "at least 44 px: {compact}");
     }
 
+    /// 0.7.0's rows on Windows: 14 px above and below (8 px, and at least 44 px tall, in compact spacing), a 20 px
+    /// label, and 2 px between it and an 18 px description. The 2 px is `theme.space.s2`, as 0.7.0 wrote it.
     #[gpui::test]
     fn windows_settings_row_keeps_070_geometry(cx: &mut gpui::TestAppContext) {
         let (single_comf, desc_comf) = measure_row(cx, Chrome::Windows, Density::Comfortable);
@@ -165,7 +167,7 @@ mod tests {
             "Windows comfortable single row: {single_comf}"
         );
         assert!(
-            (desc_comf - 66.).abs() < 0.5,
+            (desc_comf - 68.).abs() < 0.5,
             "Windows comfortable row with desc: {desc_comf}"
         );
         assert!(
@@ -173,7 +175,7 @@ mod tests {
             "Windows compact single row (min 44): {single_comp}"
         );
         assert!(
-            (desc_comp - 54.).abs() < 0.5,
+            (desc_comp - 56.).abs() < 0.5,
             "Windows compact row with desc: {desc_comp}"
         );
     }

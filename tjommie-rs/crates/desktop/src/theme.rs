@@ -97,7 +97,8 @@ tokens! {
     IconColors { base: Rgba, muted: Rgba }
     Lines { base: Rgba, soft: Rgba, field: Rgba }
     /// The ochre: something is waiting for you.
-    Accent { base: Rgba, text: Rgba, tint: Rgba, marker: Rgba }
+    /// `meter`: a meter's fill once it is near full. Aegis's is its `marker`; Kiln's is its own, 3:1 from `ink.mid`.
+    Accent { base: Rgba, text: Rgba, tint: Rgba, marker: Rgba, meter: Rgba }
     Action { primary: Rgba }
     /// Text and icons drawn on a fill.
     On { primary: Rgba, ink: Rgba, accent: Rgba }

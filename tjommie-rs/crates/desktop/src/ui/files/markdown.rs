@@ -606,8 +606,9 @@ fn text_view_style(cx: &App) -> TextViewStyle {
         .with_code_background(hsla(colors.surface.sunk))
         .with_border(hsla(colors.line.base))
         // Paragraph / block gap (plan 0.7.P2): Windows keeps 12 px (`rems(0.75)`, gpui-kit's default); a Mac uses
-        // 14 px Comfortable / 8 px Compact. gpui-kit has no TextViewStyle knob for `md_list_gap` (`render_list_item`
-        // hardcodes `pt(body * 0.25)`), so intra-list item gaps keep gpui-kit's default.
+        // 14 px Comfortable / 8 px Compact. The gap between a list's items is gpui-kit's own, a quarter of the body
+        // size, and `TextViewStyle` has no setting for it yet (`Spacing::md_list_gap` links the function). So a Mac
+        // draws 3.5 pt there, not `md_list_gap`'s 6 / 4; 0.7.1 ships so by the owner's word.
         .with_paragraph_gap(r(spacing(cx).md_paragraph_gap))
         .with_code_block(block)
         .with_inline_code_style(inline)
@@ -1102,9 +1103,12 @@ mod tests {
             "Windows gap after a list is 12 px: {}",
             comfortable.after_list_gap
         );
+        // The field nothing draws with yet holds what Windows draws, exactly: applying it later can't move a list.
+        assert_eq!(cx.update(|_, cx| spacing(cx).md_list_gap), 3.625);
+        assert_eq!(comfortable.body_size * 0.25, 3.625);
         assert!(
             (comfortable.list_item_gap - 3.625).abs() <= 0.5,
-            "Windows list item gap is unchanged (~3.6 px): {}",
+            "Windows list item gap is unchanged (3.625 px): {}",
             comfortable.list_item_gap
         );
 
@@ -1141,9 +1145,13 @@ mod tests {
             "Mac Comfortable gap after a list is 14 pt: {}",
             measured.after_list_gap
         );
+        // Not `md_list_gap` yet: gpui-kit draws a quarter of the 14 pt body between a list's items and has no setting
+        // for it. Once it has one and the app applies the approved value, this is 6.
+        assert_eq!(cx.update(|_, cx| spacing(cx).md_list_gap), 6.);
+        assert_eq!(measured.body_size * 0.25, 3.5);
         assert!(
-            (measured.list_item_gap - measured.body_size * 0.25).abs() <= 0.6,
-            "Mac Comfortable intra-list gap follows gpui-kit's body * 0.25: {}",
+            (measured.list_item_gap - 3.5).abs() <= 0.6,
+            "Mac Comfortable draws gpui-kit's 3.5 pt between list items today: {}",
             measured.list_item_gap
         );
     }
@@ -1168,9 +1176,12 @@ mod tests {
             "Mac Compact gap after a list is 8 pt: {}",
             measured.after_list_gap
         );
+        // Not `md_list_gap` yet, as in Comfortable: gpui-kit's quarter of the body. Once applied, this is 4.
+        assert_eq!(cx.update(|_, cx| spacing(cx).md_list_gap), 4.);
+        assert_eq!(measured.body_size * 0.25, 3.5);
         assert!(
-            (measured.list_item_gap - measured.body_size * 0.25).abs() <= 0.6,
-            "Mac Compact intra-list gap follows gpui-kit's body * 0.25: {}",
+            (measured.list_item_gap - 3.5).abs() <= 0.6,
+            "Mac Compact draws gpui-kit's 3.5 pt between list items today: {}",
             measured.list_item_gap
         );
     }

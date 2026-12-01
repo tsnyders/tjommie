@@ -37,6 +37,10 @@ const AEGIS_GLASS: Record<string, string> = {
   frameNeed: "surface.frame", frameInactive: "surface.frame", selection: "surface.raised",
   edge: "surface.raisedClear", needGlow: "surface.raisedClear",
 };
+// A role Kiln colours apart from the one Aegis draws with. Aegis passes its own through, so it looks the same: a meter
+// near full keeps the marker's colour. (In Kiln the needs-you dot must be dark to show on the frame, and a bar that dark
+// is 1.55:1 from a normal one; plan 0.7.1.)
+const AEGIS_PASSED: Record<string, string> = { "accent.meter": "accent.marker" };
 // The fills that turn solid when macOS asks for less transparency (Reduce transparency or Increase contrast). Kiln gives
 // each a solid colour; Aegis's are solid already, so it passes its own through.
 const SOLID_ROLES = ["surface.background", "surface.paper", "surface.card", "surface.frame", "surface.panel", "surface.raised", "glass.frameNeed", "glass.frameInactive"];
@@ -191,6 +195,7 @@ export function themes(aegisTokens: unknown, kilnTokens: unknown, macTokens: unk
   type.mac = macTypeScale(macTokens, desktop);
   for (const mode of MODES) {
     for (const [name, from] of Object.entries(AEGIS_GLASS)) set(aegis, `color.${mode}.glass.${name}`, role(aegis, mode, from));
+    for (const [name, from] of Object.entries(AEGIS_PASSED)) set(aegis, `color.${mode}.${name}`, role(aegis, mode, from));
     for (const name of SOLID_ROLES) set(aegis, `reduceTransparency.${mode}.${name}`, role(aegis, mode, name));
   }
   const kiln: JsonObject = structuredClone(aegis);

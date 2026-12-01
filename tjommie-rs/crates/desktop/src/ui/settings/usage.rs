@@ -217,6 +217,18 @@ fn refresh_button(
         .into_any_element()
 }
 
+/// The fill of a meter's used share: the body's ink, and the accent once it is near full. `accent.meter`, not the
+/// needs-you dot's `accent.marker`: Aegis's two are one colour (the marker, not the accent's base, which is under 3:1 on
+/// the track in light mode), but Kiln's dot is dark to show on the glass frame, and a bar that dark can't be told from a
+/// normal one.
+fn meter_fill(colors: &crate::theme::Palette, near: bool) -> gpui::Rgba {
+    if near {
+        colors.accent.meter
+    } else {
+        colors.ink.mid
+    }
+}
+
 /// A bar for something that fills up (`Meter`): a track, with the share used in the body colour and in the accent once
 /// it's near full (never red: a limit is a pause, not an error). No reading is an empty track with no value. Usage's
 /// healthy fill is `bg-working` in the TypeScript; Aegis gives working no colour of its own, so it's the body's here too.
@@ -246,12 +258,7 @@ pub(super) fn meter(
                 .h_full()
                 .w(relative(percent.unwrap_or(0.0) as f32 / 100.0))
                 .rounded_full()
-                // The accent's marker, not its base: the base on the track is under 3:1 in light mode.
-                .bg(hsla(if near {
-                    colors.accent.marker
-                } else {
-                    colors.ink.mid
-                })),
+                .bg(hsla(meter_fill(colors, near))),
         );
     let track = match percent {
         Some(percent) => track.aria_numeric_value(percent),
@@ -926,6 +933,24 @@ mod tests {
     use crate::model::usage::REFETCH_MS;
     use crate::ui::shell::route::{Route, Section};
     use crate::ui::testing::{app, bot, click, draw, ids, node, state, text};
+
+    /// A meter near full fills with `accent.meter`, not the needs-you dot's `accent.marker`: in Kiln the two differ
+    /// (the dot is dark for the glass frame; the bar is 3:1 from a normal one). A normal meter fills with `ink.mid`.
+    /// Aegis's `accent.meter` is its marker, so it draws the bar 0.7.0 drew.
+    #[test]
+    fn a_meter_near_full_fills_with_accent_meter() {
+        let kiln = crate::theme::Theme::kiln().unwrap();
+        for palette in [&kiln.color.light, &kiln.color.dark] {
+            assert_ne!(palette.accent.meter, palette.accent.marker);
+            assert_eq!(super::meter_fill(palette, true), palette.accent.meter);
+            assert_eq!(super::meter_fill(palette, false), palette.ink.mid);
+        }
+        let aegis = crate::theme::Theme::aegis().unwrap();
+        for palette in [&aegis.color.light, &aegis.color.dark] {
+            assert_eq!(super::meter_fill(palette, true), palette.accent.marker);
+            assert_eq!(super::meter_fill(palette, false), palette.ink.mid);
+        }
+    }
 
     /// `{ ...base, ...patch }`: the patch's keys replace the base's.
     fn with(mut base: Value, patch: Value) -> Value {

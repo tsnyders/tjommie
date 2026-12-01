@@ -90,6 +90,11 @@ pub struct Spacing {
     pub tool_row_gap: f32,
     pub tool_block_inset: f32,
     pub md_paragraph_gap: f32,
+    /// Between a Markdown list's items. Not drawn yet: gpui-kit sets that gap itself, a quarter of the body size (3.5 pt
+    /// on a Mac, 3.625 px on Windows), and its `TextViewStyle` has no setting for it (`render_list_item`:
+    /// https://github.com/longbridge/gpui-kit/blob/39ab849a93b5f15507b969164d49891db8d5b470/crates/base/src/text/node.rs#L3982).
+    /// A Mac's 6 / 4 are the owner's approved values and apply once gpui-kit has one. Windows' is what 0.7.0 draws,
+    /// 0.25 x its 14.5 px body exactly (the plan rounds it to 3.6), so applying the field can't move Windows.
     pub md_list_gap: f32,
     pub body_line_height: f32,
     pub composer_outer: Insets3,
@@ -106,12 +111,16 @@ pub struct Spacing {
     pub settings_row_py: f32,
     pub settings_row_min_h: Option<f32>,
     pub settings_row_gap: f32,
+    /// Between the cards of a grid (Agents, Rooms).
     pub card_gap: f32,
+    /// Above a settings card.
+    pub settings_card_gap: f32,
 }
 
 impl Spacing {
     /// Windows 0.7.0's exact layout constants, each verified against the §5 call sites. Only the settings row's
-    /// padding/min height and the card grid gap differ in compact spacing.
+    /// padding/min height and the card grid gap differ in compact spacing: a settings card keeps 16 px above it in
+    /// both, and a row's label sits 2 px over its description (`theme.space.s2`).
     pub fn windows(compact: bool) -> Spacing {
         Spacing {
             header_height: 52.,
@@ -134,7 +143,7 @@ impl Spacing {
             tool_row_gap: 0.,
             tool_block_inset: 0.,
             md_paragraph_gap: 12.,
-            md_list_gap: 3.6,
+            md_list_gap: 3.625,
             body_line_height: 22.,
             composer_outer: Insets3 {
                 sides: 16.,
@@ -157,8 +166,9 @@ impl Spacing {
             sidebar_footer_bottom: 16.,
             settings_row_py: if compact { 8. } else { 14. },
             settings_row_min_h: if compact { Some(44.) } else { None },
-            settings_row_gap: 0.,
+            settings_row_gap: 2.,
             card_gap: if compact { 8. } else { 16. },
+            settings_card_gap: 16.,
         }
     }
 
@@ -211,6 +221,7 @@ impl Spacing {
                 settings_row_min_h: Some(44.),
                 settings_row_gap: 2.,
                 card_gap: 10.,
+                settings_card_gap: 10.,
             }
         } else {
             Spacing {
@@ -259,6 +270,7 @@ impl Spacing {
                 settings_row_min_h: None,
                 settings_row_gap: 4.,
                 card_gap: 20.,
+                settings_card_gap: 20.,
             }
         }
     }
@@ -626,7 +638,7 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Density, Theme as Mode, ThemeSkin};
+    use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
@@ -819,7 +831,7 @@ mod tests {
                 tool_row_gap: 0.,
                 tool_block_inset: 0.,
                 md_paragraph_gap: 12.,
-                md_list_gap: 3.6,
+                md_list_gap: 3.625,
                 body_line_height: 22.,
                 composer_outer: Insets3 {
                     sides: 16.,
@@ -842,8 +854,9 @@ mod tests {
                 sidebar_footer_bottom: 16.,
                 settings_row_py: 14.,
                 settings_row_min_h: None,
-                settings_row_gap: 0.,
+                settings_row_gap: 2.,
                 card_gap: 16.,
+                settings_card_gap: 16.,
             }
         );
     }
@@ -873,7 +886,7 @@ mod tests {
                 tool_row_gap: 0.,
                 tool_block_inset: 0.,
                 md_paragraph_gap: 12.,
-                md_list_gap: 3.6,
+                md_list_gap: 3.625,
                 body_line_height: 22.,
                 composer_outer: Insets3 {
                     sides: 16.,
@@ -896,8 +909,9 @@ mod tests {
                 sidebar_footer_bottom: 16.,
                 settings_row_py: 8.,
                 settings_row_min_h: Some(44.),
-                settings_row_gap: 0.,
+                settings_row_gap: 2.,
                 card_gap: 8.,
+                settings_card_gap: 16.,
             },
             "compact changes only the settings row and the card gap"
         );
@@ -953,6 +967,7 @@ mod tests {
                 settings_row_min_h: None,
                 settings_row_gap: 4.,
                 card_gap: 20.,
+                settings_card_gap: 20.,
             }
         );
     }
@@ -1007,6 +1022,7 @@ mod tests {
                 settings_row_min_h: Some(44.),
                 settings_row_gap: 2.,
                 card_gap: 10.,
+                settings_card_gap: 10.,
             }
         );
     }
@@ -1144,5 +1160,138 @@ mod tests {
             assert_eq!(theme(cx).typography.desktop, loaded.typography.desktop);
             assert_eq!(type_scale(cx), loaded.typography.desktop);
         });
+    }
+
+    /// Every appearance a person can choose: both spacings, the three text sizes, both modes and both themes.
+    fn every_appearance() -> Vec<Appearance> {
+        let mut all = Vec::new();
+        for density in [Density::Comfortable, Density::Compact] {
+            for text in [TextSize::System, TextSize::Large, TextSize::Larger] {
+                for mode in [Mode::Light, Mode::Dark] {
+                    for skin in [ThemeSkin::Aegis, ThemeSkin::Kiln] {
+                        all.push(Appearance {
+                            mode,
+                            skin,
+                            text,
+                            density,
+                        });
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// The type scale's mechanism on Windows (0.7.P2 writes a Mac's scale over the shown theme's `typography.desktop`
+    /// instead of changing every reader): whatever is chosen, one choice after another, all three scales stay exactly
+    /// as the theme file holds them, so Windows draws 0.7.0's type.
+    #[gpui::test]
+    fn windows_typography_is_the_theme_files_in_every_appearance(cx: &mut TestAppContext) {
+        let loaded = Theme::aegis().unwrap();
+        assert_eq!(
+            Theme::kiln().unwrap().typography,
+            loaded.typography,
+            "Kiln changes colours only"
+        );
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            for chosen in every_appearance() {
+                show_appearance(chosen, cx);
+                assert_eq!(theme(cx).typography, loaded.typography, "{chosen:?}");
+                assert_eq!(type_scale(cx), loaded.typography.desktop, "{chosen:?}");
+            }
+        });
+    }
+
+    /// The same on a Mac: `typography.desktop` is the Mac scale with the spacing's body line height (22 Comfortable,
+    /// 20 Compact) after every choice, never a scale left from the choice before, and the phone's scale and the Mac's
+    /// own stay as loaded (a second pass would otherwise compound).
+    #[gpui::test]
+    fn a_mac_shows_its_type_scale_in_every_appearance(cx: &mut TestAppContext) {
+        let loaded = Theme::aegis().unwrap();
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            for chosen in every_appearance() {
+                show_appearance(chosen, cx);
+                let mut mac = loaded.typography.mac.clone();
+                let line_height = if chosen.compact() { 20. } else { 22. };
+                mac.body.line_height = line_height;
+                mac.body_strong.line_height = line_height;
+                let shown = &theme(cx).typography;
+                assert_eq!(shown.desktop, mac, "{chosen:?}");
+                assert_eq!(shown.mac, loaded.typography.mac, "{chosen:?}");
+                assert_eq!(shown.phone, loaded.typography.phone, "{chosen:?}");
+                assert_eq!(type_scale(cx), mac, "{chosen:?}");
+            }
+        });
+    }
+
+    /// The theme is one for the whole app, so a window opened after the appearance is shown (the main window at
+    /// start, the Logins window later, any other) draws its first frame with the scale shown, and a window already
+    /// open draws its next frame with a new choice.
+    #[gpui::test]
+    fn every_window_draws_with_the_type_scale_shown(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// Notes the body type it drew with, as any view reads it.
+        struct Reads(Rc<RefCell<Vec<(f32, f32)>>>);
+        impl gpui::Render for Reads {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let body = &theme(cx).typography.desktop.body;
+                self.0.borrow_mut().push((body.size, body.line_height));
+                gpui::div()
+            }
+        }
+
+        start(false, cx);
+        let compact = Appearance {
+            mode: Mode::Light,
+            density: Density::Compact,
+            ..Appearance::default()
+        };
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            show_appearance(compact, cx);
+        });
+        let (first, second) = (Rc::default(), Rc::default());
+        let drawn = |cx: &mut TestAppContext, read: &Rc<RefCell<Vec<(f32, f32)>>>| {
+            let read = Rc::clone(read);
+            let (_, cx) = cx.add_window_view(move |_, _| Reads(read));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        drawn(cx, &first);
+        drawn(cx, &second);
+        assert_eq!(first.borrow().first(), Some(&(14., 20.)), "its first frame");
+        assert_eq!(
+            second.borrow().first(),
+            Some(&(14., 20.)),
+            "its first frame"
+        );
+
+        // A choice made while both are open reaches both on their next frame.
+        cx.update(|cx| {
+            show_appearance(
+                Appearance {
+                    density: Density::Comfortable,
+                    ..compact
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        assert_eq!(first.borrow().last(), Some(&(14., 22.)));
+        assert_eq!(second.borrow().last(), Some(&(14., 22.)));
     }
 }
