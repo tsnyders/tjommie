@@ -22,6 +22,7 @@
 //! On macOS (plan M1.6) the toasts are `UNUserNotificationCenter`'s (`MacNotifications`; a click shows the window and goes
 //! to the notice's chat or room, as on Windows), the window is shown and hidden through GPUI (`activate_window`,
 //! `App::activate`, `App::hide`), and there is no registry: the login item is off until M3 and its stand-in reads nothing.
+//! A full-screen window closed with Keep running leaves full screen before the app hides.
 //! Every notification is shown off the UI thread: `MacNotifications` waits for the notification center's answers.
 
 use std::cell::RefCell;
@@ -171,6 +172,7 @@ fn system_toasts(
 /// Shows the window and gives it the keyboard (`showWindow`): a hidden one comes back, a minimized one is restored. Asked
 /// from anywhere, even inside an update of the window itself, so it is done once that update has finished.
 pub fn show_window(window: AnyWindowHandle, cx: &mut App) {
+    forget_pending_hide(cx);
     cx.defer(move |cx| {
         guarded("show the window", || {
             let _ = window.update(cx, |_, window, cx| show_command(window, cx));
@@ -558,7 +560,7 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
             own.set_focused(window.is_window_active());
             // `hosts::watch_window` hands the close button to the services only where there are local hosts; a
             // remote-only Mac has none, so its close comes here too (Truthsayer finding 1, plan 0.7.C1).
-            // unguarded: guarded() wraps the whole body; a panic in it answers "close", which is the way out of a stuck quit
+            // unguarded: guarded() wraps the whole body; `on_close_requested` answers its own panics (a Mac quits)
             window.on_window_should_close(cx, move |window, cx| {
                 guarded("close the app", || on_close_requested(window, cx)).unwrap_or(true)
             });
@@ -812,21 +814,52 @@ pub fn tray_event(event: TrayEvent, cx: &mut App) {
     }
 }
 
+/// How often a window leaving full screen is looked at.
+const FULL_SCREEN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// How many looks (5 s) before it is taken that the window will not leave.
+const FULL_SCREEN_POLLS: u32 = 50;
+/// GPUI says when the window's full-screen style is gone, not when AppKit's animation has ended, so this passes between
+/// that and the hide.
+const FULL_SCREEN_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A closed Mac window on its way out of full screen (plan 0.7.C1). While this is set, one task waits for it.
+struct LeavingFullScreen {
+    /// Off once the window is asked for again, or the app starts to quit.
+    then_hide: bool,
+}
+
+impl Global for LeavingFullScreen {}
+
+/// A hide still waiting for full screen to be left is no longer wanted.
+fn forget_pending_hide(cx: &mut App) {
+    if cx.has_global::<LeavingFullScreen>() {
+        cx.global_mut::<LeavingFullScreen>().then_hide = false;
+    }
+}
+
 /// What closing the window should do (plan 0.7.C1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloseAction {
     Hide,
+    LeaveFullScreenThenHide,
     Quit,
 }
 
 /// Decides whether closing the window hides it or quits the app (plan 0.7.C1).
 /// - On a Mac (`chrome_is_mac`), follows `CloseBehavior` (`KeepRunning` hides even if the menu bar icon failed,
-///   because the Dock icon always reopens the app; `Quit` quits).
+///   because the Dock icon always reopens the app; `Quit` quits). A `full_screen` window leaves full screen before it
+///   hides: hiding the app there may do nothing, or leave an empty black Space.
 /// - On Windows, byte-identical to 0.7.0: hides when a tray icon can bring it back, quits without one, whatever
-///   `choice` says.
-fn close_action(chrome_is_mac: bool, choice: CloseBehavior, has_tray: bool) -> CloseAction {
+///   `choice` and `full_screen` say.
+fn close_action(
+    chrome_is_mac: bool,
+    choice: CloseBehavior,
+    has_tray: bool,
+    full_screen: bool,
+) -> CloseAction {
     if chrome_is_mac {
         match choice {
+            CloseBehavior::KeepRunning if full_screen => CloseAction::LeaveFullScreenThenHide,
             CloseBehavior::KeepRunning => CloseAction::Hide,
             CloseBehavior::Quit => CloseAction::Quit,
         }
@@ -842,13 +875,83 @@ fn close_action(chrome_is_mac: bool, choice: CloseBehavior, has_tray: bool) -> C
 /// icon to bring it back it only hides, and without one it quits. The app's own graceful quit is what finally lets it
 /// close.
 pub fn on_close_requested(window: &mut Window, cx: &mut App) -> bool {
-    on_close_requested_with(window, cx, hide_command)
+    answer_close(window, cx, |window, cx| {
+        on_close_requested_with(window, cx, hide_command)
+    })
+}
+
+/// The close hook's answer, even when `close` panics. On Windows that answer is "close". A Mac app whose window closes
+/// runs on with nothing to bring one back, so there a panic quits it.
+fn answer_close(
+    window: &mut Window,
+    cx: &mut App,
+    close: impl FnOnce(&mut Window, &mut App) -> bool,
+) -> bool {
+    if let Some(answer) = guarded("close the app", || close(window, cx)) {
+        return answer;
+    }
+    guarded("quit after the close failed", || {
+        if crate::ui::shell::Chrome::of(cx) != crate::ui::shell::Chrome::Mac {
+            return true;
+        }
+        // The graceful quit, unless the panic was inside one: that one will never finish.
+        if !cx.has_global::<Quit>()
+            && guarded("quit after the close failed", || begin_quit(cx)).is_some()
+        {
+            return false;
+        }
+        quit_now(cx, App::quit);
+        true
+    })
+    .unwrap_or(true)
+}
+
+/// Asks the window to leave full screen and hides it once it has (plan 0.7.C1). GPUI's `toggle_fullscreen` only queues
+/// AppKit's animated `toggleFullScreen:`, so the window is looked at until it is out. A window that stays in full screen
+/// is left in view, and the next close tries again.
+fn leave_full_screen_then_hide(
+    window: &mut Window,
+    cx: &mut App,
+    hide: impl FnOnce(&Window, &mut App) + 'static,
+) {
+    cx.set_global(LeavingFullScreen { then_hide: true });
+    window.toggle_fullscreen();
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        guarded_async("hide after leaving full screen", async move {
+            for _ in 0..FULL_SCREEN_POLLS {
+                cx.background_executor().timer(FULL_SCREEN_POLL).await;
+                let full_screen =
+                    cx.update(|cx| handle.update(cx, |_, window, _| window.is_fullscreen()));
+                if !matches!(full_screen, Ok(true)) {
+                    cx.background_executor().timer(FULL_SCREEN_SETTLE).await;
+                    break;
+                }
+            }
+            cx.update(|cx| {
+                let wanted = cx.has_global::<LeavingFullScreen>()
+                    && cx.remove_global::<LeavingFullScreen>().then_hide;
+                if !wanted || cx.has_global::<Quit>() {
+                    return;
+                }
+                let _ = handle.update(cx, |_, window, cx| {
+                    if window.is_fullscreen() {
+                        log::warn!("The window did not leave full screen, so it was not hidden.");
+                    } else {
+                        hide(window, cx);
+                    }
+                });
+            });
+        })
+        .await;
+    })
+    .detach();
 }
 
 fn on_close_requested_with(
     window: &mut Window,
     cx: &mut App,
-    hide: impl FnOnce(&Window, &mut App),
+    hide: impl FnOnce(&Window, &mut App) + 'static,
 ) -> bool {
     if let Some(quit) = cx.try_global::<Quit>() {
         return quit.done;
@@ -864,12 +967,23 @@ fn on_close_requested_with(
         .try_global::<crate::live::DeviceFile>()
         .map(|file| file.0.read().close_behavior)
         .unwrap_or_default();
-    if close_action(chrome_is_mac, choice, services.has_tray()) == CloseAction::Quit {
+    let full_screen = chrome_is_mac && window.is_fullscreen();
+    let action = close_action(chrome_is_mac, choice, services.has_tray(), full_screen);
+    if action == CloseAction::Quit {
         begin_quit(cx);
         return false;
     }
+    // Already on its way out of full screen for an earlier close, which showed the notice: that one's wait hides it.
+    if cx.has_global::<LeavingFullScreen>() {
+        cx.global_mut::<LeavingFullScreen>().then_hide = true;
+        return false;
+    }
     // The window is being updated now (this is its close hook), so it is hidden through the handle we were given.
-    hide(window, cx);
+    if action == CloseAction::LeaveFullScreenThenHide {
+        leave_full_screen_then_hide(window, cx, hide);
+    } else {
+        hide(window, cx);
+    }
     // The marker's write and the toast are OS calls the close hook (inside the window's WM_CLOSE and its update) must not
     // make, and showing a toast can wait (macOS waits on the notification center), so both run off the UI thread.
     if let Some(user_data) = services.user_data.clone() {
@@ -996,6 +1110,7 @@ pub fn begin_quit(cx: &mut App) {
     if cx.has_global::<Quit>() {
         return;
     }
+    forget_pending_hide(cx);
     // The quit needs the clients' control, the daemon's owner and an updater to ask whether an update waits: not the services
     // as a whole. Without them (a part that failed to start) it still stops everything, with a no-feed updater; only a
     // view test with no hosts at all just quits.
@@ -1500,9 +1615,11 @@ mod tests {
     use desktop_host::daemon_process::DaemonError;
     use desktop_host::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};
     use desktop_host::shell::registry::Hive;
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     /// A registry in memory that counts its writes.
     #[derive(Default)]
@@ -2032,34 +2149,44 @@ mod tests {
         }
     }
 
-    /// Plan 0.7.C1: pure close decision across every `(chrome_is_mac, choice, has_tray)` combination.
-    /// Windows stays byte-identical to 0.7.0 (tray hides, no tray quits) whatever `choice` says;
-    /// a Mac follows `choice` and hides on `KeepRunning` even when the menu bar icon failed (the Dock reopens it).
+    /// Plan 0.7.C1: pure close decision across every `(chrome_is_mac, choice, has_tray, full_screen)` combination.
+    /// Windows stays byte-identical to 0.7.0 (tray hides, no tray quits) whatever `choice` and `full_screen` say; a Mac
+    /// follows `choice`, hides on `KeepRunning` even when the menu bar icon failed (the Dock reopens it), and leaves
+    /// full screen before it hides.
     #[test]
     fn close_action_follows_mac_choice_and_keeps_windows_tray_rule() {
         for choice in [CloseBehavior::KeepRunning, CloseBehavior::Quit] {
-            assert_eq!(
-                close_action(false, choice, true),
-                CloseAction::Hide,
-                "Windows with tray hides regardless of {choice:?}"
-            );
-            assert_eq!(
-                close_action(false, choice, false),
-                CloseAction::Quit,
-                "Windows without tray quits regardless of {choice:?}"
-            );
+            for full_screen in [true, false] {
+                assert_eq!(
+                    close_action(false, choice, true, full_screen),
+                    CloseAction::Hide,
+                    "Windows with tray hides regardless of {choice:?}, full_screen={full_screen}"
+                );
+                assert_eq!(
+                    close_action(false, choice, false, full_screen),
+                    CloseAction::Quit,
+                    "Windows without tray quits regardless of {choice:?}, full_screen={full_screen}"
+                );
+            }
         }
         for has_tray in [true, false] {
             assert_eq!(
-                close_action(true, CloseBehavior::KeepRunning, has_tray),
+                close_action(true, CloseBehavior::KeepRunning, has_tray, false),
                 CloseAction::Hide,
-                "Mac KeepRunning hides even when has_tray={has_tray}"
+                "Mac KeepRunning, windowed, hides (has_tray={has_tray})"
             );
             assert_eq!(
-                close_action(true, CloseBehavior::Quit, has_tray),
-                CloseAction::Quit,
-                "Mac Quit quits even when has_tray={has_tray}"
+                close_action(true, CloseBehavior::KeepRunning, has_tray, true),
+                CloseAction::LeaveFullScreenThenHide,
+                "Mac KeepRunning, full screen, leaves it before hiding (has_tray={has_tray})"
             );
+            for full_screen in [true, false] {
+                assert_eq!(
+                    close_action(true, CloseBehavior::Quit, has_tray, full_screen),
+                    CloseAction::Quit,
+                    "Mac Quit quits (has_tray={has_tray}, full_screen={full_screen})"
+                );
+            }
         }
     }
 
@@ -2108,14 +2235,13 @@ mod tests {
         });
 
         // 1. No DeviceFile: defaults to KeepRunning, hides (even with no tray), shows the hint once.
-        let mut hid = false;
-        let closed = window
-            .update(cx, |_, window, cx| {
-                on_close_requested_with(window, cx, |_, _| hid = true)
-            })
-            .unwrap();
-        assert!(!closed);
-        assert!(hid, "no settings file defaults to KeepRunning and hides");
+        let hides = Rc::new(Cell::new(0));
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            1,
+            "no settings file defaults to KeepRunning and hides"
+        );
         assert!(!cx.update(|cx| cx.has_global::<Quit>()));
         runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
         {
@@ -2127,14 +2253,12 @@ mod tests {
 
         // 2. Second close with DeviceFile set to KeepRunning: hides again, no second hint.
         cx.update(|cx| cx.set_global(crate::live::DeviceFile(settings.clone())));
-        let mut hid = false;
-        let closed = window
-            .update(cx, |_, window, cx| {
-                on_close_requested_with(window, cx, |_, _| hid = true)
-            })
-            .unwrap();
-        assert!(!closed);
-        assert!(hid, "KeepRunning hides even without a menu bar icon");
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            2,
+            "KeepRunning hides even without a menu bar icon"
+        );
         assert!(!cx.update(|cx| cx.has_global::<Quit>()));
         runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
         assert_eq!(
@@ -2147,19 +2271,315 @@ mod tests {
         settings
             .try_update(|s| s.close_behavior = CloseBehavior::Quit)
             .unwrap();
-        let mut hid = false;
-        let closed = window
-            .update(cx, |_, window, cx| {
-                on_close_requested_with(window, cx, |_, _| hid = true)
-            })
-            .unwrap();
-        assert!(!closed);
-        assert!(!hid, "Quit does not take the keep-running hide path");
+        assert!(!close_counting(window, cx, &hides));
+        assert_eq!(
+            hides.get(),
+            2,
+            "Quit does not take the keep-running hide path"
+        );
         cx.run_until_parked();
         assert_eq!(owner.stops.load(Ordering::SeqCst), 1);
         assert!(app.control.quitting());
         cx.update(|cx| assert!(cx.global::<Quit>().done));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Presses the close button, with a hide that only counts.
+    fn close_counting(
+        window: gpui::WindowHandle<Blank>,
+        cx: &mut gpui::TestAppContext,
+        hides: &Rc<Cell<usize>>,
+    ) -> bool {
+        let hides = hides.clone();
+        window
+            .update(cx, |_, window, cx| {
+                on_close_requested_with(window, cx, move |_, _| hides.set(hides.get() + 1))
+            })
+            .unwrap()
+    }
+
+    /// The services, hosts and a window for a close: `chrome` pinned, no settings file (so `KeepRunning`).
+    struct Closing {
+        window: gpui::WindowHandle<Blank>,
+        toasts: Arc<fakes::FakeToasts>,
+        runtime: tokio::runtime::Runtime,
+        owner: Arc<Owner>,
+        app: AppHosts,
+        root: PathBuf,
+        _folder: Folder,
+    }
+
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Closing {
+        fn new(
+            cx: &mut gpui::TestAppContext,
+            name: &str,
+            chrome: crate::ui::shell::Chrome,
+        ) -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(1)
+                .build()
+                .unwrap();
+            let folder = Folder::new(name);
+            let owner = Arc::new(Owner::default());
+            let (app, root) = quitting_app(cx, &runtime, &format!("{name}-hosts"), &owner);
+            let window = cx.add_window(|_, _| Blank);
+            let handle = window
+                .update(cx, |_, window, _| window.window_handle())
+                .unwrap();
+            let toasts = Arc::new(fakes::FakeToasts::default());
+            let facts = Facts::Own(Arc::new(desktop_host::hosts::WindowFacts::default()));
+            let notifier = Arc::new(Notifier::new(toasts.clone(), Arc::new(Up(facts.clone()))));
+            let services = Services {
+                window: handle,
+                facts,
+                user_data: Some(folder.0.join("user-data")),
+                notifier: notifier.clone(),
+                notifications: Arc::new(Notifications::new(notifier)),
+                updater: no_feed_updater(runtime.handle()),
+                login_item: Arc::new(disallowed_login_item(
+                    &PRODUCTION,
+                    Arc::new(Counting::default()),
+                )),
+                // Windows hides only to a tray: the fakes stand in for one.
+                tray: None,
+                runtime: runtime.handle().clone(),
+                client: Rc::default(),
+                fakes: (chrome != crate::ui::shell::Chrome::Mac)
+                    .then(|| Arc::new(fakes::Fakes::default())),
+            };
+            cx.update(|cx| {
+                cx.set_global(chrome);
+                cx.set_global(services);
+            });
+            Closing {
+                window,
+                toasts,
+                runtime,
+                owner,
+                app,
+                root,
+                _folder: folder,
+            }
+        }
+
+        fn full_screen(&self, cx: &mut gpui::TestAppContext) -> bool {
+            self.window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .unwrap()
+        }
+
+        /// The test window's full screen flips at once. A Mac's takes a while: flipping it back says "still on the way
+        /// out", and flipping it again says "out".
+        fn flip_full_screen(&self, cx: &mut gpui::TestAppContext) {
+            self.window
+                .update(cx, |_, window, _| window.toggle_fullscreen())
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        /// The hint is shown off the UI thread, on the one blocking thread: wait for it.
+        fn hints(&self) -> usize {
+            self.runtime
+                .block_on(self.runtime.spawn_blocking(|| ()))
+                .unwrap();
+            self.toasts.shown.lock().unwrap().len()
+        }
+    }
+
+    fn pass(cx: &mut gpui::TestAppContext, time: Duration) {
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    }
+
+    /// Longer than any wait for full screen to be left.
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// Plan 0.7.C1: on a Mac, closing a full-screen window with Keep running leaves full screen and hides only once that
+    /// is over. A second close meanwhile neither toggles full screen again nor hides early; the notice is shown once.
+    #[gpui::test]
+    fn a_full_screen_close_hides_only_once_full_screen_is_left(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "full-screen", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(!it.full_screen(cx), "the close asks to leave full screen");
+        assert_eq!(hides.get(), 0, "nothing hides on the close itself");
+        // AppKit is still animating.
+        it.flip_full_screen(cx);
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(
+            it.full_screen(cx),
+            "a second close toggled full screen again"
+        );
+        pass(cx, Duration::from_secs(1));
+        assert_eq!(hides.get(), 0, "hidden while still full screen");
+
+        // Out of full screen: a moment to settle, then the window hides.
+        it.flip_full_screen(cx);
+        pass(cx, FULL_SCREEN_POLL);
+        assert_eq!(hides.get(), 0, "hidden with no moment to settle");
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 0, "a close while settling hid early");
+        pass(cx, FULL_SCREEN_SETTLE);
+        assert_eq!(hides.get(), 1);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1, "it hides once");
+        assert_eq!(it.hints(), 1, "the notice is shown once");
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+
+        // Windowed now: the next close hides at once.
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 2);
+    }
+
+    /// Plan 0.7.C1: the window asked for again (Dock, menu bar, a notification) while it is leaving full screen is not
+    /// hidden afterwards; closing it once more is.
+    #[gpui::test]
+    fn a_window_asked_for_while_leaving_full_screen_is_not_hidden(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "asked-again", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        cx.update(|cx| show_window(it.window.into(), cx));
+        cx.run_until_parked();
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "the window asked for was hidden");
+
+        // Asked for, then closed again, all while on the way out: the last word is the close.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        cx.update(|cx| show_window(it.window.into(), cx));
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(it.full_screen(cx), "full screen was toggled again");
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1);
+    }
+
+    /// Plan 0.7.C1: a quit while the window is leaving full screen runs as ever, and the waiting hide does nothing, even
+    /// when that quit is given up (an update not installed) and the app comes back.
+    #[gpui::test]
+    fn a_quit_while_leaving_full_screen_drops_the_waiting_hide(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "quit-leaving", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+
+        cx.update(begin_quit);
+        cx.run_until_parked();
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 1);
+        assert!(it.app.control.quitting());
+        cx.update(|cx| {
+            assert!(cx.global::<Quit>().done);
+            // The quit given up.
+            cx.remove_global::<Quit>();
+        });
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "the app that came back was hidden");
+    }
+
+    /// Plan 0.7.C1: a window that never leaves full screen (AppKit failed to) is left in view, and the next close tries
+    /// again.
+    #[gpui::test]
+    fn a_window_stuck_in_full_screen_stays_and_the_next_close_tries_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let it = Closing::new(cx, "stuck", crate::ui::shell::Chrome::Mac);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "a full-screen window was hidden");
+        assert!(it.full_screen(cx));
+
+        assert!(!close_counting(it.window, cx, &hides));
+        assert!(!it.full_screen(cx), "the next close did not try again");
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1);
+    }
+
+    /// Windows unchanged: a full-screen window with a tray hides at once and stays full screen.
+    #[gpui::test]
+    fn a_windows_close_ignores_full_screen(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "windows-full-screen", crate::ui::shell::Chrome::Windows);
+        let hides = Rc::new(Cell::new(0));
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        assert_eq!(hides.get(), 1);
+        assert!(it.full_screen(cx));
+    }
+
+    /// Plan 0.7.C1: on a Mac a close hook that panics quits the app (answering "close" would leave it running with no
+    /// window and no way back), gracefully.
+    #[gpui::test]
+    fn a_panic_in_a_macs_close_hook_quits_the_app(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-mac", crate::ui::shell::Chrome::Mac);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, _| {
+                    panic!("a planted panic in the close hook")
+                })
+            })
+            .unwrap();
+        assert!(!closes, "the window closed before the app quit");
+        cx.run_until_parked();
+        assert_eq!(
+            it.owner.stops.load(Ordering::SeqCst),
+            1,
+            "the daemon was not stopped"
+        );
+        cx.update(|cx| assert!(cx.global::<Quit>().done, "the app did not quit"));
+    }
+
+    /// A panic part way through the quit leaves nothing that would finish it: a Mac quits at once and the window goes.
+    #[gpui::test]
+    fn a_panic_part_way_through_a_macs_quit_quits_at_once(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-quit", crate::ui::shell::Chrome::Mac);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, cx| {
+                    cx.set_global(Quit { done: false });
+                    panic!("a planted panic in the quit")
+                })
+            })
+            .unwrap();
+        assert!(closes);
+        cx.update(|cx| assert!(cx.global::<Quit>().done, "the app did not quit"));
+    }
+
+    /// Windows unchanged: a panic in the close hook answers "close", and nothing else is done.
+    #[gpui::test]
+    fn a_panic_in_the_windows_close_hook_answers_close(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "panic-windows", crate::ui::shell::Chrome::Windows);
+        let closes = it
+            .window
+            .update(cx, |_, window, cx| {
+                answer_close(window, cx, |_, _| {
+                    panic!("a planted panic in the close hook")
+                })
+            })
+            .unwrap();
+        assert!(closes);
+        cx.run_until_parked();
+        assert_eq!(it.owner.stops.load(Ordering::SeqCst), 0);
+        cx.update(|cx| assert!(!cx.has_global::<Quit>()));
     }
 
     /// Plan 0.7.N1: the Mac `Notifier` reads `LocalSettings::notifications` live on every notice; muting a kind via
