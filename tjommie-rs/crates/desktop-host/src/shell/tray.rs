@@ -193,21 +193,41 @@ pub const HINT_BODY: &str = HINT_BODY_WINDOWS;
 #[cfg(target_os = "macos")]
 pub const HINT_BODY: &str = HINT_BODY_MAC;
 
-/// Closing the window only hides it. The first time, says that Tjommie keeps running in the tray. `show` shows the
-/// toast and says whether it could. True if the hint was shown now. Unlike the TypeScript, which would throw out of
-/// its close handler, a marker that can't be written means no hint: better silent than repeated on every close.
+/// Closing the window only hides it. The first time, says that Tjommie keeps running. `show` shows the notice and
+/// says whether it could. True if the notice was shown now.
+///
+/// On Windows, the marker is written before showing (0.7.0 behaviour, matching `hintTray`: even a refused toast is
+/// never repeated), and a marker that can't be written means no notice. On a Mac (plan 0.7.C1), when notifications
+/// are denied or not yet allowed (`show` returns false), the marker is not written so the next close tries again; we
+/// still check the marker folder can be made before showing so an unwritable folder never repeats forever.
 pub fn hint_once(user_data: &Path, show: impl FnOnce(&str, &str) -> bool) -> bool {
+    hint_once_for(user_data, cfg!(target_os = "macos"), show)
+}
+
+fn hint_once_for(user_data: &Path, is_mac: bool, show: impl FnOnce(&str, &str) -> bool) -> bool {
     let marker = user_data.join(HINT_MARKER);
     if marker.exists() {
         return false;
     }
-    if std::fs::create_dir_all(user_data)
-        .and_then(|()| std::fs::write(&marker, b""))
-        .is_err()
-    {
+    if std::fs::create_dir_all(user_data).is_err() {
         return false;
     }
-    show(HINT_TITLE, HINT_BODY)
+    if !is_mac {
+        if std::fs::write(&marker, b"").is_err() {
+            return false;
+        }
+        return show(HINT_TITLE, HINT_BODY_WINDOWS);
+    }
+    if !show(HINT_TITLE, HINT_BODY_MAC) {
+        return false;
+    }
+    if let Err(error) = std::fs::write(&marker, b"") {
+        log::warn!(
+            "Could not write the first-close notice marker {}: {error}",
+            marker.display()
+        );
+    }
+    true
 }
 
 pub struct TrayConfig {
@@ -1214,10 +1234,87 @@ mod tests {
         assert!(!hint_once(&blocked.join("sub"), |_, _| panic!(
             "must not show"
         )));
-        // A refused toast still counts as shown once: the marker was written first, as in `hintTray`.
+    }
+
+    /// Plan 0.7.C1: on a Mac, a first-close notice that failed or was denied (show returned false) must not write the
+    /// marker, so the next close tries again; once accepted (show returns true), the marker is written and it never
+    /// repeats. A folder that cannot be created never shows or loops.
+    #[test]
+    fn mac_still_running_hint_writes_marker_only_after_showing() {
+        let user_data = tempfile::tempdir().unwrap();
+        let marker = user_data.path().join(HINT_MARKER);
+        let refused = hint_once_for(user_data.path(), true, |title, body| {
+            assert_eq!(title, HINT_TITLE);
+            assert_eq!(body, HINT_BODY_MAC);
+            assert!(
+                !marker.exists(),
+                "marker must not be written before showing on a Mac"
+            );
+            false
+        });
+        assert!(!refused);
+        assert!(
+            !marker.exists(),
+            "refused notice must not write marker on a Mac"
+        );
+
+        let shown = hint_once_for(user_data.path(), true, |title, body| {
+            assert_eq!(title, HINT_TITLE);
+            assert_eq!(body, HINT_BODY_MAC);
+            assert!(
+                !marker.exists(),
+                "marker is written only after show returns true"
+            );
+            true
+        });
+        assert!(shown);
+        assert!(marker.exists(), "accepted notice writes marker on a Mac");
+        assert!(!hint_once_for(user_data.path(), true, |_, _| panic!(
+            "must not show again"
+        )));
+
+        let blocked = user_data.path().join("blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        assert!(!hint_once_for(&blocked.join("sub"), true, |_, _| panic!(
+            "must not show when marker folder cannot be created"
+        )));
+    }
+
+    /// Windows 0.7.0 rule: the marker is written before showing, so even a refused toast is never repeated.
+    #[test]
+    fn windows_still_running_hint_writes_marker_even_when_show_fails() {
         let refused = tempfile::tempdir().unwrap();
-        assert!(!hint_once(refused.path(), |_, _| false));
-        assert!(refused.path().join("tray-hint-shown").exists());
+        let refused_marker = refused.path().join(HINT_MARKER);
+        assert!(!hint_once_for(refused.path(), false, |title, body| {
+            assert_eq!(title, HINT_TITLE);
+            assert_eq!(body, HINT_BODY_WINDOWS);
+            assert!(
+                refused_marker.exists(),
+                "Windows writes the marker before showing"
+            );
+            false
+        }));
+        assert!(refused_marker.exists());
+        assert!(!hint_once_for(refused.path(), false, |_, _| panic!(
+            "must not show again"
+        )));
+
+        let accepted = tempfile::tempdir().unwrap();
+        assert!(hint_once_for(accepted.path(), false, |title, body| {
+            assert_eq!(title, HINT_TITLE);
+            assert_eq!(body, HINT_BODY_WINDOWS);
+            true
+        }));
+        assert!(accepted.path().join(HINT_MARKER).exists());
+        assert!(!hint_once_for(accepted.path(), false, |_, _| panic!(
+            "must not show again"
+        )));
+
+        let blocked = accepted.path().join("blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        assert!(!hint_once_for(&blocked.join("sub"), false, |_, _| panic!(
+            "must not show when marker cannot be written"
+        )));
     }
 
     /// Plan 0.7.C1: the Mac still-running notice names the Dock, menu bar and Command-Q; Windows keeps its 0.7.0 words.

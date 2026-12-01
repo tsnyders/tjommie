@@ -534,7 +534,59 @@ fn the_close_notification_and_login_choices_round_trip() {
     let saved: Value =
         serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
             .unwrap();
+    assert!(saved.get("closeBehavior").is_none(), "{saved}");
+    assert!(saved.get("notifications").is_none(), "{saved}");
     assert!(saved.get("startAtLogin").is_none(), "{saved}");
+}
+
+#[test]
+fn a_070_settings_file_round_trips_with_no_key_added_or_changed() {
+    let host_key = key(1);
+    let v070_with_host = format!(
+        "{{\n  \"version\": 1,\n  \"theme\": \"light\",\n  \"textSize\": \"large\",\n  \"density\": \"compact\",\n  \"zoomPercent\": 110,\n  \"hosts\": [\n    {{\n      \"id\": \"5b0e2c8e-6f1a-4c55-9a43-2f0d7b1e9c01\",\n      \"name\": \"Studio PC\",\n      \"deviceId\": \"8d1f4c1e-2b7a-4e0b-b1d3-0a6c5e9f7a22\",\n      \"hostKey\": \"{host_key}\",\n      \"lan\": [\n        {{\n          \"host\": \"192.168.1.20\",\n          \"port\": 47101\n        }}\n      ],\n      \"relay\": \"https://relay.example.workers.dev\"\n    }}\n  ],\n  \"pending\": [],\n  \"trayHintShown\": true\n}}\n"
+    );
+    let v070_defaults = "{\n  \"version\": 1,\n  \"theme\": \"dark\",\n  \"textSize\": \"system\",\n  \"density\": \"comfortable\",\n  \"zoomPercent\": 100,\n  \"hosts\": [],\n  \"pending\": [],\n  \"trayHintShown\": false\n}\n";
+
+    for (name, v070_text) in [
+        ("with_host", v070_with_host.as_str()),
+        ("defaults", v070_defaults),
+    ] {
+        let root = root();
+        let file = settings_file(root.path());
+        write(file.clone(), v070_text);
+        let loaded = load_or_import(root.path());
+        save(root.path(), &loaded).unwrap();
+        let saved_text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            saved_text, v070_text,
+            "{name}: 0.7.0 file must round-trip with no key added or changed"
+        );
+        let saved: Value = serde_json::from_str(&saved_text).unwrap();
+        assert!(saved.get("closeBehavior").is_none(), "{name}: {saved}");
+        assert!(saved.get("notifications").is_none(), "{name}: {saved}");
+        assert!(saved.get("themeSkin").is_none(), "{name}: {saved}");
+        assert!(saved.get("startAtLogin").is_none(), "{name}: {saved}");
+
+        // Non-default closeBehavior and notifications are written and read back.
+        let customized = DeviceSettings {
+            close_behavior: CloseBehavior::Quit,
+            notifications: NotificationPrefs {
+                enabled: false,
+                ..NotificationPrefs::default()
+            },
+            ..loaded.clone()
+        };
+        save(root.path(), &customized).unwrap();
+        let customized_val: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(customized_val["closeBehavior"], json!("quit"));
+        assert_eq!(customized_val["notifications"]["enabled"], json!(false));
+        assert_eq!(load_or_import(root.path()), customized);
+
+        // Returning to defaults omits them again cleanly.
+        save(root.path(), &loaded).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), v070_text);
+    }
 }
 
 #[test]

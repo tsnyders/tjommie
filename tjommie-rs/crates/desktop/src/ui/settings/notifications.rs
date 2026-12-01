@@ -393,18 +393,29 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     .into_any_element()
 }
 
+/// The non-Mac (Windows) Notifications section copy, preserved unchanged from v0.7.0 (`2b6db08`).
+#[cfg(any(not(target_os = "macos"), test))]
+const WINDOWS_TITLE: &str = "Notifications";
+#[cfg(any(not(target_os = "macos"), test))]
+const WINDOWS_DESCRIPTION: &str = "Notification choices belong to this device. Approval requests remain available inside Tjommie.";
+#[cfg(any(not(target_os = "macos"), test))]
+const WINDOWS_ROW_LABEL: &str = "Desktop notifications";
+#[cfg(any(not(target_os = "macos"), test))]
+const WINDOWS_ROW_DESCRIPTION: &str = "Windows controls desktop notification permission and sound. Tjommie shows notifications when its window is not focused.";
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn windows_section(cx: &App) -> AnyElement {
+    super::frame("notifications", WINDOWS_TITLE, WINDOWS_DESCRIPTION, cx)
+        .child(
+            super::card(cx)
+                .child(SettingsRow::new(WINDOWS_ROW_LABEL).description(WINDOWS_ROW_DESCRIPTION)),
+        )
+        .into_any_element()
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn section(_window: &mut Window, cx: &mut App) -> AnyElement {
-    super::frame(
-        "notifications",
-        "Notifications",
-        "Notification choices belong to this device. Approval requests remain available inside Tjommie.",
-        cx,
-    )
-    .child(super::card(cx).child(SettingsRow::new("Desktop notifications").description(
-        "Windows controls desktop notification permission and sound. Tjommie shows notifications when its window is not focused.",
-    )))
-    .into_any_element()
+    windows_section(cx)
 }
 
 #[cfg(test)]
@@ -418,11 +429,13 @@ mod tests {
     use desktop_host::shell::notify::Authorization;
     use gpui::TestAppContext;
 
-    use crate::model::testing::FakeRpc;
-    use crate::ui::shell::route::{Route, Section};
-    use crate::ui::testing::{app, draw, node, state};
     #[cfg(target_os = "macos")]
-    use crate::ui::testing::{click, text};
+    use crate::model::testing::FakeRpc;
+    #[cfg(target_os = "macos")]
+    use crate::ui::shell::route::{Route, Section};
+    #[cfg(target_os = "macos")]
+    use crate::ui::testing::{app, click, state, text};
+    use crate::ui::testing::{draw, ids, node};
 
     #[cfg(target_os = "macos")]
     use super::{PermissionQuery, permission_words};
@@ -609,26 +622,35 @@ mod tests {
         );
     }
 
-    /// Plan 0.7.N1: Windows (`cfg(not(target_os = "macos"))`) keeps its exact unchanged Notifications section and copy.
-    #[cfg(not(target_os = "macos"))]
+    /// Plan 0.7.N1: Windows (`cfg(not(target_os = "macos"))`) keeps its exact unchanged Notifications section, copy,
+    /// and semantic tree from v0.7.0 (`2b6db08`). Runs on every platform by rendering `windows_section` under
+    /// `Chrome::Windows`.
     #[gpui::test]
     fn windows_notifications_section_is_unchanged(cx: &mut TestAppContext) {
-        use gpui::IntoElement as _;
-        let (cx, _) = app(
-            cx,
-            Route::Settings(Section::Notifications),
-            state(vec![], vec![], vec![]),
-            FakeRpc::new(),
+        assert_eq!(super::WINDOWS_TITLE, "Notifications");
+        assert_eq!(
+            super::WINDOWS_DESCRIPTION,
+            "Notification choices belong to this device. Approval requests remain available inside Tjommie."
         );
+        assert_eq!(super::WINDOWS_ROW_LABEL, "Desktop notifications");
+        assert_eq!(
+            super::WINDOWS_ROW_DESCRIPTION,
+            "Windows controls desktop notification permission and sound. Tjommie shows notifications when its window is not focused."
+        );
+
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
+        let cx = crate::ui::primitives::test_window(cx, |_, cx| super::windows_section(cx));
         draw(cx);
+
+        assert_eq!(
+            ids("settings.notifications."),
+            vec!["settings.notifications.title".to_owned()]
+        );
         assert_eq!(
             node("settings.notifications.title").unwrap().text,
             "Notifications"
         );
         assert!(node("settings.notifications.enabled").is_none());
         assert!(node("settings.notifications.permission").is_none());
-        // Render the section directly and check the exact Windows row copy is preserved.
-        let rendered = cx.update(|window, cx| super::section(window, cx).into_any_element());
-        let _ = rendered;
     }
 }
