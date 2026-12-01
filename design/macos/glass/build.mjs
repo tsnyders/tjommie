@@ -217,12 +217,15 @@ const d1 = (mode, scene, pc = false) => {
 // app draws the Recents label, a PC's via line, hovered rows and the needs-you dot straight on it, and at 0.78 a
 // black or white wallpaper pulled them under AA (0.7.1, K0.2). Dark selection is 0.1 so the dot clears 3:1 on a
 // selected row.
+// A meter (a usage or spending bar) fills with `ink.mid`, which nothing else draws with, and with `accent.meter` once
+// it is near full. The needs-you dot's `accent.marker` could not do both: in light the dot must be dark to show on the
+// frame, and a bar that dark is 1.55:1 from a normal one. The two fills are 3:1 apart and 3:1 from the track (0.7.1).
 const K = {
   light: {
     surface: { background: ['#EDE2CD', 0.78], paper: ['#FCF9F3', 0.8], card: ['#FFFFFF', 0.96], raisedClear: ['#FFFFFF', 0], frame: ['#EDE2CD', 0.78], panel: ['#FCF9F3', 0.8], raised: ['#FFFFFF', 0.96], sunk: ['#5A4628', 0.08] },
-    ink: { base: '#1F1B15', mid: '#40392F', muted: '#5C5449', hover: '#2E2820' },
+    ink: { base: '#1F1B15', mid: '#2A251D', muted: '#5C5449', hover: '#2E2820' },
     line: { base: ['#46321A', 0.14], soft: ['#46321A', 0.22], field: '#857C70' },
-    accent: { base: '#B57A1F', text: '#895709', tint: '#F5E8D2', marker: '#774D13' },
+    accent: { base: '#B57A1F', text: '#895709', tint: '#F5E8D2', marker: '#774D13', meter: '#A0691A' },
     text: { tertiary: '#443D34', primary: '#1F1B15', secondary: '#40392F' },
     on: { ink: '#F2F2EF', accent: '#FFFFFF', primary: '#F2F2EF' },
     state: { hover: ['#1F1B15', 0.05], sunkHover: ['#5A4628', 0.12], panelHover: ['#FFFFFF', 0.5], pressed: ['#1F1B15', 0.09], focus: '#1F1B15' },
@@ -238,7 +241,7 @@ const K = {
     surface: { background: ['#1C160E', 0.78], paper: ['#2A241B', 0.74], card: ['#3A3227', 0.96], raisedClear: ['#3A3227', 0], frame: ['#1C160E', 0.78], panel: ['#2A241B', 0.74], raised: ['#3A3227', 0.96], sunk: ['#000000', 0.22] },
     ink: { base: '#F2EDE4', mid: '#DAD2C5', muted: '#B5AB9C', hover: '#E2DBD0' },
     line: { base: ['#FFECC8', 0.1], soft: ['#FFECC8', 0.16], field: '#8A8175' },
-    accent: { base: '#DDA351', text: '#DDA351', tint: '#3B2C17', marker: '#DDA351' },
+    accent: { base: '#DDA351', text: '#DDA351', tint: '#3B2C17', marker: '#DDA351', meter: '#A0691A' },
     text: { tertiary: '#CFC7BA', primary: '#F2EDE4', secondary: '#DAD2C5' },
     on: { ink: '#141412', accent: '#141412', primary: '#141412' },
     state: { hover: ['#F2EDE4', 0.06], sunkHover: ['#000000', 0.3], panelHover: ['#FFF0D7', 0.06], pressed: ['#F2EDE4', 0.1], focus: '#F2EDE4' },
@@ -327,6 +330,10 @@ const CHECKS = [
   ['Sidebar icons, inactive window', 'icon.base', ['glass.frameInactive'], 3],
   ['Needs-you dot, inactive window', 'accent.marker', ['glass.frameInactive'], 3],
   ['Needs-you dot on the selected row, inactive window', 'accent.marker', ['glass.frameInactive', 'glass.selection'], 3],
+  // 0.7.1: a meter's two fills on its track, on a card and on the panel.
+  ['Near-full meter on its track, on a card', 'accent.meter', ['surface.frame', 'surface.paper', 'surface.raised', 'surface.sunk'], 3],
+  ['Meter on its track, on a card', 'ink.mid', ['surface.frame', 'surface.paper', 'surface.raised', 'surface.sunk'], 3],
+  ['Near-full meter on its track, on the panel', 'accent.meter', ['surface.frame', 'surface.paper', 'surface.sunk'], 3],
 ];
 const CONTRAST = CHECKS.map(([label, text, stack, min]) => {
   const v = (mode, solid) => worstOn(cv(resolve(mode, text, solid))[0], stack.map((p) => resolve(mode, p, solid)));
@@ -335,6 +342,13 @@ const CONTRAST = CHECKS.map(([label, text, stack, min]) => {
 // The one check this file keeps: a Kiln colour that falls below AA stops the build.
 const FAILS = CONTRAST.filter((r) => Math.min(r.light, r.dark, r.lightSolid, r.darkSolid) < r.min);
 if (FAILS.length) throw new Error(`Kiln fails WCAG AA: ${FAILS.map((r) => r.label).join('; ')}`);
+// Two fills that must tell apart, opaque both: a near-full meter beside a normal one.
+const PAIRS = [['Near-full meter against a normal one', 'accent.meter', 'ink.mid', 3]].map(([label, a, b, min]) => {
+  const v = (mode) => ratio(hx(cv(resolve(mode, a))[0]), hx(cv(resolve(mode, b))[0]));
+  return { label, a, b, min, light: v('light'), dark: v('dark') };
+});
+const PAIR_FAILS = PAIRS.filter((r) => Math.min(r.light, r.dark) < r.min);
+if (PAIR_FAILS.length) throw new Error(`Kiln's fills are too alike: ${PAIR_FAILS.map((r) => r.label).join('; ')}`);
 const BEFORE = {
   light: worstOn(K_BEFORE.light.label, [K_BEFORE.light.frame]),
   dark: worstOn(K_BEFORE.dark.label, [K_BEFORE.dark.frame]),
@@ -603,6 +617,7 @@ const kilnTokens = () => {
     contrast: {
       $description: 'WCAG 2 contrast of each text role on its fills, worst case over a pure black and a pure white backdrop (every blurred wallpaper lies between them), sRGB blending. glass = translucent fills; solid = reduceTransparency.',
       rows: CONTRAST.map((r) => ({ label: r.label, text: r.text, on: r.on, min: r.min, light: +r.light.toFixed(2), dark: +r.dark.toFixed(2), lightSolid: +r.lightSolid.toFixed(2), darkSolid: +r.darkSolid.toFixed(2) })),
+      pairs: PAIRS.map((r) => ({ label: r.label, a: r.a, b: r.b, min: r.min, light: +r.light.toFixed(2), dark: +r.dark.toFixed(2) })),
     },
   };
 };
