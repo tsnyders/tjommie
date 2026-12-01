@@ -1,6 +1,15 @@
 # macOS Port Implementation Plan: Tjommie Rust Desktop App & Daemon
 
 - **Status:** Approved by the owner, 2026-11-29 (re-ordered to Mac remote client first and updated with M1 implementation decisions, 2026-11-30).
+- **Progress (2026-12-01):**
+  - **M1 is RELEASED** in `v0.7.0` (2026-11-30): the Mac remote client, with uploads (`v0.6.1`), Pair with your PC, notifications, the native Mac window chrome and the ad-hoc signed `.dmg`.
+  - **`v0.7.1` is RELEASED** (2026-12-01, tag on `main` `c29756e`). It brings forward from **M2**:
+    - Kiln (frosted, Track K);
+    - the Mac type scale and spacing (`M2.M1`);
+    - the menu-bar icon (`M2.S1`, as part of close-window behaviour);
+    - full-screen handling.
+  - M2's other tasks (real macOS menus `M2.M3`, the `⌘,` Settings window `M2.M4`, the Dock badge `M2.M5`, the Notch `M2.N0`–`M2.N5`) are still to do.
+  - Next is `0.7.2` (`docs/superpowers/plans/2026-11-30-mac-0.7.x.md`), then **M3**.
 - **Scope:** Port Tjommie's Rust workspace in `tjommie-rs/` (`protocol`, `transport`, `client`, `credman`, `daemon`, `desktop-host`, `desktop`, Rust edition `2024`, toolchain **`1.98.1`** pinned in `tjommie-rs/rust-toolchain.toml` — bumped from `1.97.1` on `mac/m1` because GPUI's macOS half requires 1.98) to **macOS 15 (Sequoia) and later** (`MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion` `15.0`), starting with the **Mac app as the everyday remote client for the Windows PC's bots** (shipping publicly in **`0.7.0`** as an ad-hoc signed `.dmg`), followed by native Mac polish + macOS-only **Kiln** (Glass) theme + Notch, then Mac-local bots + Mac auto-updater, and finally Mac worker isolation.
 - **Out of scope:** The Android companion app (`packages/mobile`) and iOS companion app, except verifying in Milestone M3 that the existing Android companion pairs with and connects to a macOS Tjommie host over LAN and relay without protocol changes.
 - **Workspace rules (`AGENTS.md`):** No `any` in TypeScript; every user-visible change adds a plain-English entry under `## Unreleased` in `CHANGELOG.md` in the same PR; release and distributable builds run on GitHub Actions only (never packaged locally for release); run `cargo` from inside `tjommie-rs/` so `rust-toolchain.toml` applies.
@@ -196,7 +205,7 @@ Classification legend:
 
 ---
 
-## 5. Milestone M1: Mac Remote Client (Full Detail — First Mac Deliverable)
+## 5. Milestone M1: Mac Remote Client (Full Detail — First Mac Deliverable) — ✅ RELEASED in `v0.7.0` (2026-11-30)
 
 **M1 Goal:**
 1. The owner installs the production ad-hoc signed `Tjommie-0.7.0-arm64.dmg` built by `.github/workflows/release.yml` on **GitHub Actions** (`macos-15`, `MACOSX_DEPLOYMENT_TARGET=15.0`, `LSMinimumSystemVersion = 15.0`, bundle ID `dev.tjommie.app`), opens it once via **System Settings → Privacy & Security → Open Anyway**, and pairs the MacBook with their Windows PC (already updated to **`v0.6.1`** with the upload path) using a new Mac-side **"Pair with your PC"** UI.
@@ -1152,7 +1161,7 @@ Spikes are ordered by which milestone they unblock: **M1 runs `S1` (done), `S2`,
 
 - **Done:** Tag `v0.6.1` on commit `1f106cb` (PR #44, #45) shipped the attachment upload protocol and Windows daemon endpoint (`M1.U1` + `M1.U2`) only, so the owner's Windows PC is already ready for Mac remote file attachments.
 
-### Stage 2 (`0.7.0`, Next Public Release — Ad-Hoc Signed Mac Remote Client `.dmg`)
+### Stage 2 (`0.7.0`, Released 2026-11-30 — Ad-Hoc Signed Mac Remote Client `.dmg`)
 
 Per owner decision (2026-11-30), the **Mac app ships publicly in `0.7.0`** as a production `"Tjommie"` ad-hoc signed **`Tjommie-<version>-arm64.dmg`** built by a new `macos` job in `.github/workflows/release.yml` and attached to the GitHub release (**no Apple Developer Program for now**, and **no Mac auto-update / `latest-mac.yml` until M3**).
 
