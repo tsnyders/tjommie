@@ -492,7 +492,7 @@ pub fn watch_window(app: &AppHosts, window: &mut Window, cx: &mut App) {
             });
         })
         .detach();
-    // unguarded: guarded() wraps the whole body; a panic in it answers "close", which is the way out of a stuck quit
+    // unguarded: guarded() wraps the whole body; `on_close_requested` answers its own panics (a Mac quits)
     window.on_window_should_close(cx, move |window, cx| {
         guarded("close the app", || {
             crate::services::on_close_requested(window, cx)
