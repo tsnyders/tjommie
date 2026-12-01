@@ -20,9 +20,9 @@ pub trait DesktopApp: Send + Sync {
     fn check_for_updates(&self);
     /// Restarts to install the ready update (`updates.restart`).
     fn restart_to_update(&self);
-    /// The login item's state now (plan 0.7.L1), read each time General draws so a change in System Settings shows at
-    /// once. An app that knows only on or off reports Enabled or Disabled; a Mac's also says when macOS wants approval or
-    /// why it can't have one.
+    /// The login item's state now (plan 0.7.L1). General caches it on a Mac and reads it off the UI thread when
+    /// General first draws, when the window regains focus, and after each toggle. An app that knows only on or off
+    /// reports Enabled or Disabled; a Mac's also says when macOS wants approval or why it can't have one.
     fn login_item_status(&self) -> LoginItemStatus {
         if self.login_item() {
             LoginItemStatus::Enabled

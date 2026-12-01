@@ -13,8 +13,8 @@ use desktop_host::links::SettingsPane;
 use desktop_host::shell::login_item::{LoginItemStatus, drifted};
 use desktop_host::updater::UpdateState;
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 
 use crate::app_controls::{self, DesktopApp};
@@ -94,13 +94,184 @@ struct CloseState {
     unsaved: bool,
 }
 
-/// The start-at-sign-in switch's line that says why the last change failed, plus the most recent Mac choice so the
-/// drift notice reacts at once while the settings file writes in the background. The switch itself is read from the app
-/// each time General draws, so an external change (Task Manager or System Settings) shows without a restart.
+/// The start-at-sign-in switch's line that says why the last change failed (Windows). The switch itself is read from
+/// the app each time General draws, so a change made outside the app (Task Manager's Startup tab) shows without a
+/// restart.
 #[derive(Default)]
 struct LoginState {
     problem: Option<SharedString>,
+}
+
+/// App-level Mac start-at-login state (plan 0.7.L1): kept in a GPUI global so leaving Settings → General
+/// mid-toggle keeps the pending guard, cached status, desired choice, and problem line alive across navigation.
+struct MacLoginGlobal(Entity<MacLoginState>);
+
+impl gpui::Global for MacLoginGlobal {}
+
+fn mac_login_state(cx: &mut App) -> Entity<MacLoginState> {
+    if let Some(global) = cx.try_global::<MacLoginGlobal>() {
+        return global.0.clone();
+    }
+    let entity = cx.new(|_| MacLoginState::default());
+    cx.set_global(MacLoginGlobal(entity.clone()));
+    entity
+}
+
+/// What lasts only while a window shows General: it refreshes the app-level state when General is opened and when
+/// the window regains focus (after a trip to System Settings → Login Items), and redraws General when that state
+/// changes.
+struct MacLoginWindow {
+    was_active: bool,
+    _activation: Subscription,
+    _changes: Subscription,
+}
+
+impl MacLoginWindow {
+    fn new(
+        login: Entity<MacLoginState>,
+        app: Arc<dyn DesktopApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        login.update(cx, |state, cx| state.refresh(app, cx));
+        let refresh_login = login.clone();
+        let activation = cx.observe_window_activation(window, move |this, window, cx| {
+            guarded("refresh macOS login item status on focus", || {
+                let active = window.is_window_active();
+                if active
+                    && !this.was_active
+                    && is_mac(cx)
+                    && let Some(app) = app_controls::controls(cx)
+                {
+                    refresh_login.update(cx, |state, cx| state.refresh(app, cx));
+                }
+                this.was_active = active;
+            });
+        });
+        let changes = cx.observe(&login, |_, _, cx| {
+            guarded("redraw macOS login item", || cx.notify());
+        });
+        Self {
+            was_active: window.is_window_active(),
+            _activation: activation,
+            _changes: changes,
+        }
+    }
+}
+
+/// Cached Mac start-at-login state (plan 0.7.L1): read off the UI thread when General is opened, again when the
+/// window regains focus (after a trip to System Settings → Login Items), and after each toggle. `set_login_item`
+/// runs off the UI thread while `pending` keeps the switch and drift retry non-pressable.
+#[derive(Default)]
+struct MacLoginState {
+    status: Option<LoginItemStatus>,
+    problem: Option<SharedString>,
     desired: Option<bool>,
+    pending: bool,
+    reads: u64,
+}
+
+impl MacLoginState {
+    /// Reads the status again, unless a toggle is running: the toggle reads it itself when it finishes.
+    fn refresh(&mut self, app: Arc<dyn DesktopApp>, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.reads += 1;
+        let read = self.reads;
+        let answer = cx.background_spawn(async move {
+            guarded("read macOS login item status", move || {
+                app.login_item_status()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            guarded_async("read macOS login item status", async move {
+                let Some(status) = answer.fallible().await.flatten() else {
+                    return;
+                };
+                let mut changed = false;
+                let _ = this.update(cx, |this, cx| {
+                    if this.reads == read {
+                        changed = this.status.as_ref() != Some(&status);
+                        this.status = Some(status);
+                        if changed {
+                            cx.notify();
+                        }
+                    }
+                });
+                if changed {
+                    cx.update(|cx| cx.refresh_windows());
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, app: Arc<dyn DesktopApp>, on: bool, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        // A read started before this toggle would answer with the old status: discard it.
+        self.reads += 1;
+        cx.notify();
+        let file = cx
+            .try_global::<crate::live::DeviceFile>()
+            .map(|file| Arc::clone(&file.0));
+        let work = cx.background_spawn(async move {
+            guarded("change macOS login item", move || {
+                let outcome = app.set_login_item(on);
+                let save_outcome = if outcome.is_ok() {
+                    file.map(|file| {
+                        file.try_update(|stored| {
+                            stored.start_at_login = Some(on);
+                        })
+                        .map_err(|error| error.to_string())
+                    })
+                } else {
+                    None
+                };
+                let refreshed = app.login_item_status();
+                (outcome, save_outcome, refreshed)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            guarded_async("change macOS login item", async move {
+                let result = work.fallible().await.flatten();
+                let mut status_changed = false;
+                let _ = this.update(cx, |this, cx| {
+                    this.pending = false;
+                    if let Some((outcome, save_outcome, refreshed)) = result {
+                        status_changed = this.status.as_ref() != Some(&refreshed);
+                        this.status = Some(refreshed);
+                        match outcome {
+                            Ok(()) => {
+                                this.desired = Some(on);
+                                this.problem = match save_outcome {
+                                    Some(Err(error)) => Some(SharedString::from(format!(
+                                        "Couldn't change this setting: {error}"
+                                    ))),
+                                    _ => None,
+                                };
+                            }
+                            Err(text) => {
+                                this.problem = Some(SharedString::from(format!(
+                                    "Couldn't change this setting: {text}"
+                                )));
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                if status_changed {
+                    cx.update(|cx| cx.refresh_windows());
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
 }
 
 /// Why opening the update download link failed, if the last press of Download returned an error (plan 0.7.U1).
@@ -140,10 +311,8 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
 /// to `desktop-ui.json` off the UI thread (plan 0.7.C1).
 fn closing_row(window: &mut Window, mac: bool, cx: &mut App) -> AnyElement {
     if !mac {
-        return div()
-            .semantic("settings.general.closing", Role::Group)
-            .aria_label(CLOSING_WINDOWS)
-            .child(SettingsRow::new("Closing the desktop window").description(CLOSING_WINDOWS))
+        return SettingsRow::new("Closing the desktop window")
+            .description(CLOSING_WINDOWS)
             .into_any_element();
     }
     let state = window.use_keyed_state("settings.general.close_behavior", cx, |_, _| {
@@ -232,28 +401,25 @@ fn unavailable() -> AnyElement {
         .into_any_element()
 }
 
-/// Start at sign-in. Windows keeps its on/off switch; a Mac reads the live `SMAppService` status every draw, offers
-/// Open Login Items when approval is needed, disables the switch when unavailable, stores `start_at_login`, and shows
-/// the post-update drift notice (plan 0.7.L1).
+/// Start at sign-in. Windows keeps its synchronous 0.7.0 on/off switch; a Mac caches the `SMAppService` status off the
+/// UI thread, refreshes when General is opened, on focus and after each toggle, runs register/unregister off the UI thread with a pending row,
+/// offers Open Login Items when approval is needed, disables the switch when unavailable, stores `start_at_login`, and
+/// shows the post-update drift notice (plan 0.7.L1).
 fn login_item(
     window: &mut Window,
     app: Arc<dyn DesktopApp>,
     mac: bool,
     cx: &mut App,
 ) -> AnyElement {
-    let login = window.use_keyed_state("settings.general.login", cx, |_, _| LoginState::default());
     if !mac {
-        return login_item_windows(login, app, cx);
+        return login_item_windows(window, app, cx);
     }
-    login_item_mac(login, app, cx)
+    login_item_mac(window, app, cx)
 }
 
 /// Windows' start-at-sign-in row, byte-identical to 0.7.0.
-fn login_item_windows(
-    login: Entity<LoginState>,
-    app: Arc<dyn DesktopApp>,
-    cx: &mut App,
-) -> AnyElement {
+fn login_item_windows(window: &mut Window, app: Arc<dyn DesktopApp>, cx: &mut App) -> AnyElement {
+    let login = window.use_keyed_state("settings.general.login", cx, |_, _| LoginState::default());
     let on = app.login_item();
     let said = login.read(cx).problem.clone();
     let change = login.clone();
@@ -273,24 +439,34 @@ fn login_item_windows(
 }
 
 /// Mac's start-at-login row (plan 0.7.L1).
-fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut App) -> AnyElement {
-    let status = app.login_item_status();
+fn login_item_mac(window: &mut Window, app: Arc<dyn DesktopApp>, cx: &mut App) -> AnyElement {
+    let login = mac_login_state(cx);
+    window.use_keyed_state("settings.general.login_mac_window", cx, {
+        let login = login.clone();
+        let app = Arc::clone(&app);
+        move |window, cx| MacLoginWindow::new(login, app, window, cx)
+    });
     let stored = cx
         .try_global::<crate::live::DeviceFile>()
         .map(|file| file.0.read().start_at_login)
         .unwrap_or(None);
-    let desired = login.read(cx).desired.or(stored);
-    let said = login.read(cx).problem.clone();
+    let state = login.read(cx);
+    let status = state.status.clone();
+    let pending = state.pending;
+    let desired = state.desired.or(stored);
+    let said = state.problem.clone();
 
-    let (on, disabled, description, needs_approval) = match &status {
-        LoginItemStatus::Enabled => (true, false, None, false),
-        LoginItemStatus::Disabled => (false, false, None, false),
+    let (on, unavailable, description, needs_approval) = match &status {
+        Some(LoginItemStatus::Enabled) => (true, false, None, false),
+        Some(LoginItemStatus::Disabled) => (false, false, None, false),
         // Registered, waiting for macOS's approval: on, so it can be turned off again (Truthsayer finding 5).
-        LoginItemStatus::RequiresApproval => {
+        Some(LoginItemStatus::RequiresApproval) => {
             (true, false, Some(REQUIRES_APPROVAL.to_owned()), true)
         }
-        LoginItemStatus::Unavailable(reason) => (false, true, Some(reason.clone()), false),
+        Some(LoginItemStatus::Unavailable(reason)) => (false, true, Some(reason.clone()), false),
+        None => (false, true, None, false),
     };
+    let disabled = pending || unavailable;
 
     let toggle = Toggle::new("settings.general.login_item", LOGIN_MAC, on);
     let switch: AnyElement = if disabled {
@@ -302,7 +478,7 @@ fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut 
         toggle
             .on_toggle(move |next, _, cx| {
                 guarded("change starting at login", || {
-                    set_login_mac(&change, app_toggle.as_ref(), next, cx);
+                    set_login_mac(&change, Arc::clone(&app_toggle), next, cx);
                 });
             })
             .into_any_element()
@@ -339,8 +515,12 @@ fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut 
 
     // Waiting for approval has its own Open Login Items in the row; the notice is for a login item macOS dropped
     // (an update changes an ad-hoc build's code hash), not for one it hasn't approved yet (Truthsayer finding 5).
-    let drift =
-        (drifted(desired, &status) && status != LoginItemStatus::RequiresApproval).then(|| {
+    let drift = status
+        .as_ref()
+        .is_some_and(|status| {
+            drifted(desired, status) && *status != LoginItemStatus::RequiresApproval
+        })
+        .then(|| {
             let retry_state = login.clone();
             let retry_app = Arc::clone(&app);
             let open_state = login.clone();
@@ -369,9 +549,15 @@ fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut 
                             Pill::new("settings.general.login_drift.turn_on", "Turn on again")
                                 .small()
                                 .variant(PillVariant::Primary)
+                                .disabled(pending)
                                 .on_press(move |_, cx| {
                                     guarded("turn start at login on again", || {
-                                        set_login_mac(&retry_state, retry_app.as_ref(), true, cx);
+                                        set_login_mac(
+                                            &retry_state,
+                                            Arc::clone(&retry_app),
+                                            true,
+                                            cx,
+                                        );
                                     });
                                 }),
                         )
@@ -413,33 +599,14 @@ fn set_login(login: &Entity<LoginState>, app: &dyn DesktopApp, on: bool, cx: &mu
     });
 }
 
-/// Turns starting at login on or off on a Mac and saves `start_at_login: Some(on)` to `desktop-ui.json` off the UI
-/// thread when the change succeeds (plan 0.7.L1).
-fn set_login_mac(login: &Entity<LoginState>, app: &dyn DesktopApp, on: bool, cx: &mut App) {
-    let outcome = app.set_login_item(on);
-    let succeeded = outcome.is_ok();
-    login.update(cx, |login, cx| {
-        if succeeded {
-            login.desired = Some(on);
-        }
-        login.problem = outcome
-            .err()
-            .map(|text| SharedString::from(format!("Couldn't change this setting: {text}")));
-        cx.notify();
-    });
-    if succeeded && let Some(file) = cx.try_global::<crate::live::DeviceFile>() {
-        let file = Arc::clone(&file.0);
-        cx.background_spawn(async move {
-            file.update(|stored| {
-                stored.start_at_login = Some(on);
-            });
-        })
-        .detach();
-    }
+/// Turns starting at login on or off on a Mac off the UI thread, saves `start_at_login: Some(on)` on success via
+/// `try_update`, and refreshes the cached status when done (plan 0.7.L1).
+fn set_login_mac(login: &Entity<MacLoginState>, app: Arc<dyn DesktopApp>, on: bool, cx: &mut App) {
+    login.update(cx, |login, cx| login.toggle(app, on, cx));
 }
 
 /// Opens macOS System Settings → Login Items; any refusal shows under the Start at login row (plan 0.7.L1).
-fn open_login_items(login: &Entity<LoginState>, cx: &mut App) {
+fn open_login_items(login: &Entity<MacLoginState>, cx: &mut App) {
     let outcome = open_pane(SettingsPane::LoginItems, cx);
     login.update(cx, |login, cx| {
         login.problem = outcome
@@ -453,6 +620,49 @@ fn open_login_items(login: &Entity<LoginState>, cx: &mut App) {
 /// and the control it offers: Restart once a Windows update is ready, Download when a Mac release `.dmg` is available
 /// (plan 0.7.U1), Check now otherwise, none where the build can't update itself.
 fn updates(window: &mut Window, app: Arc<dyn DesktopApp>, mac: bool, cx: &mut App) -> AnyElement {
+    if !mac {
+        return updates_windows(app);
+    }
+    updates_mac(window, app, cx)
+}
+
+/// Windows' updates row, byte-identical to 0.7.0 (no outer wrapper div and no Mac-only children).
+fn updates_windows(app: Arc<dyn DesktopApp>) -> AnyElement {
+    let update = app.update_state();
+    let text = update_text(&update);
+    let busy = matches!(
+        update,
+        UpdateState::Checking | UpdateState::Downloading { .. }
+    );
+    let row = SettingsRow::new("Updates")
+        .description(text.clone())
+        .ruled();
+    let row = match update {
+        UpdateState::Ready { .. } => row.control(
+            Pill::new("settings.general.restart", "Restart")
+                .variant(PillVariant::Primary)
+                .on_press(move |_, _| {
+                    guarded("restart to update", || app.restart_to_update());
+                }),
+        ),
+        UpdateState::Unsupported => row,
+        _ => row.control(
+            Pill::new("settings.general.check", "Check now")
+                .disabled(busy)
+                .on_press(move |_, _| {
+                    guarded("check for updates", || app.check_for_updates());
+                }),
+        ),
+    };
+    div()
+        .semantic("settings.general.update_status", Role::Group)
+        .aria_label(text)
+        .child(row)
+        .into_any_element()
+}
+
+/// Mac's updates row with Download pill, ad-hoc signing note, and link-opener problem line (plan 0.7.U1).
+fn updates_mac(window: &mut Window, app: Arc<dyn DesktopApp>, cx: &mut App) -> AnyElement {
     let problem_state = window.use_keyed_state("settings.general.update_problem", cx, |_, _| {
         UpdateProblemState::default()
     });
@@ -504,7 +714,7 @@ fn updates(window: &mut Window, app: Arc<dyn DesktopApp>, mac: bool, cx: &mut Ap
     };
     let theme = theme(cx);
     let colors = palette(cx);
-    let mac_note = (mac && is_available).then(|| {
+    let mac_note = is_available.then(|| {
         div()
             .semantic("settings.general.update_note", Role::Label)
             .aria_label(MAC_UPDATE_NOTE)
@@ -563,13 +773,13 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::{
-        CLOSING_WINDOWS, DRIFT_NOTICE, LOGIN_MAC, LOGIN_WINDOWS, MAC_UPDATE_NOTE,
+        CLOSING_WINDOWS, DRIFT_NOTICE, LOGIN_MAC, MAC_UPDATE_NOTE, MacLoginGlobal,
         REQUIRES_APPROVAL, TestOpeners,
     };
     use crate::app_controls::{AppControls, DesktopApp};
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::Chrome;
-    use crate::ui::shell::route::{Route, Section};
+    use crate::ui::shell::route::{Navigate as _, Route, Section};
     use crate::ui::testing::{app, click, draw, ids, node, state, text};
 
     const CLOSING: &str = "settings.general.closing";
@@ -604,7 +814,11 @@ mod tests {
     struct FakeApp {
         login: Mutex<bool>,
         login_status: Mutex<Option<LoginItemStatus>>,
+        status_queries: Mutex<usize>,
         refuses: Mutex<Option<String>>,
+        panic_on_set: Mutex<bool>,
+        /// How many times General has drawn its updates row, which asks for the updater's state once a draw.
+        draws: Mutex<usize>,
         update: Mutex<UpdateState>,
         calls: Mutex<Vec<Call>>,
     }
@@ -614,7 +828,10 @@ mod tests {
             Arc::new(Self {
                 login: Mutex::new(login),
                 login_status: Mutex::new(None),
+                status_queries: Mutex::new(0),
                 refuses: Mutex::new(None),
+                panic_on_set: Mutex::new(false),
+                draws: Mutex::new(0),
                 update: Mutex::new(update),
                 calls: Mutex::new(Vec::new()),
             })
@@ -622,6 +839,18 @@ mod tests {
 
         fn set_status(&self, status: LoginItemStatus) {
             *self.login_status.lock().unwrap() = Some(status);
+        }
+
+        fn set_panic_on_set(&self, panic: bool) {
+            *self.panic_on_set.lock().unwrap() = panic;
+        }
+
+        fn draws(&self) -> usize {
+            *self.draws.lock().unwrap()
+        }
+
+        fn status_queries(&self) -> usize {
+            *self.status_queries.lock().unwrap()
         }
 
         fn calls(&self) -> Vec<Call> {
@@ -640,6 +869,9 @@ mod tests {
 
         fn set_login_item(&self, on: bool) -> Result<(), String> {
             self.record(Call::SetLoginItem(on));
+            if *self.panic_on_set.lock().unwrap() {
+                panic!("simulated login item panic");
+            }
             if let Some(refusal) = self.refuses.lock().unwrap().clone() {
                 return Err(refusal);
             }
@@ -656,6 +888,7 @@ mod tests {
         }
 
         fn login_item_status(&self) -> LoginItemStatus {
+            *self.status_queries.lock().unwrap() += 1;
             if let Some(status) = self.login_status.lock().unwrap().clone() {
                 return status;
             }
@@ -667,6 +900,7 @@ mod tests {
         }
 
         fn update_state(&self) -> UpdateState {
+            *self.draws.lock().unwrap() += 1;
             self.update.lock().unwrap().clone()
         }
 
@@ -677,6 +911,16 @@ mod tests {
         fn restart_to_update(&self) {
             self.record(Call::RestartToUpdate);
         }
+    }
+
+    /// General in the app's window with `chrome` pinned before the first draw.
+    fn general_with_chrome(
+        cx: &mut TestAppContext,
+        desktop: Option<Arc<FakeApp>>,
+        chrome: Chrome,
+    ) -> &mut VisualTestContext {
+        cx.update(|cx| cx.set_global(chrome));
+        general(cx, desktop)
     }
 
     /// General in the app's window, with `desktop` as the app's controls (none when `None`).
@@ -700,6 +944,53 @@ mod tests {
             cx.refresh_windows();
         });
         draw(cx);
+    }
+
+    /// Simulates returning to the window from another app (such as System Settings → Login Items).
+    fn refocus(cx: &mut VisualTestContext) {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+    }
+
+    /// Dispatches a click directly on the UI thread without running background tasks, so tests can
+    /// verify synchronous vs background execution and inspect pending UI state before completion.
+    fn click_on_ui_thread(cx: &mut VisualTestContext, id: &'static str) {
+        let position = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} is not on screen"))
+            .center();
+        cx.update(|window, cx| {
+            let modifiers = gpui::Modifiers::default();
+            let button = gpui::MouseButton::Left;
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
     }
 
     /// What the fake openers recorded: the web addresses and the System Settings panes.
@@ -749,18 +1040,13 @@ mod tests {
         assert!(node(STATUS).is_none());
     }
 
-    /// The switch shows the app's value when General opens, and each flip goes through the app.
+    /// The switch shows the app's value when General opens on Windows, and each flip goes through the app synchronously.
     #[gpui::test]
     fn the_switch_shows_the_app_value_and_flips_it_through_the_app(cx: &mut TestAppContext) {
         let desktop = FakeApp::new(true, UpdateState::Idle);
-        let cx = general(cx, Some(Arc::clone(&desktop)));
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Windows);
         let switch = node(SWITCH).expect("the switch is on screen");
-        let expected_label = if cfg!(target_os = "macos") {
-            LOGIN_MAC
-        } else {
-            LOGIN_WINDOWS
-        };
-        assert_eq!(switch.text, expected_label);
+        assert_eq!(switch.text, "Start Tjommie when you sign in to Windows");
         assert!(switch.toggled, "on, as the app says");
         click(cx, SWITCH);
         assert_eq!(desktop.calls(), [Call::SetLoginItem(false)]);
@@ -773,11 +1059,12 @@ mod tests {
         assert!(node(SWITCH).unwrap().toggled);
     }
 
-    /// Re-review Nit 4: a change made outside the app (Task Manager's Startup tab) shows the next time General draws.
+    /// Re-review Nit 4: a change made outside the app (Task Manager's Startup tab on Windows) shows the next time
+    /// General draws.
     #[gpui::test]
     fn the_switch_follows_a_change_made_outside_the_app(cx: &mut TestAppContext) {
         let desktop = FakeApp::new(true, UpdateState::Idle);
-        let cx = general(cx, Some(Arc::clone(&desktop)));
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Windows);
         assert!(node(SWITCH).unwrap().toggled);
         *desktop.login.lock().unwrap() = false;
         cx.update(|_, cx| cx.refresh_windows());
@@ -796,7 +1083,7 @@ mod tests {
     ) {
         let desktop = FakeApp::new(true, UpdateState::Idle);
         *desktop.refuses.lock().unwrap() = Some("Access is denied.".to_owned());
-        let cx = general(cx, Some(Arc::clone(&desktop)));
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Windows);
         click(cx, SWITCH);
         assert_eq!(
             text(PROBLEM),
@@ -973,7 +1260,14 @@ mod tests {
 
         set_chrome(cx, Chrome::Windows);
         assert!(node(CLOSE_GROUP).is_none(), "Windows has no radio group");
-        assert_eq!(text(CLOSING), CLOSING_WINDOWS);
+        assert!(
+            node(CLOSING).is_none(),
+            "Windows has no settings.general.closing group"
+        );
+        assert_eq!(
+            CLOSING_WINDOWS,
+            "Tjommie keeps running in this device's tray. Choose Quit from the tray to stop it."
+        );
     }
 
     /// Plan 0.7.C1: a close-window choice that can't be written to disk still shows for this run and says so.
@@ -1007,20 +1301,18 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let desktop = FakeApp::new(false, UpdateState::Idle);
-        let cx = general(cx, Some(Arc::clone(&desktop)));
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
         let (_urls, panes) = install_openers(cx, Ok(()), Ok(()));
-        set_chrome(cx, Chrome::Mac);
+        draw(cx);
 
         desktop.set_status(LoginItemStatus::Enabled);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert!(node(SWITCH).unwrap().toggled);
         assert_eq!(text(LOGIN_STATUS), LOGIN_MAC);
         assert!(node(OPEN_LOGIN_ITEMS).is_none());
 
         desktop.set_status(LoginItemStatus::Disabled);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert!(!node(SWITCH).unwrap().toggled);
         assert_eq!(text(LOGIN_STATUS), LOGIN_MAC);
         assert!(node(OPEN_LOGIN_ITEMS).is_none());
@@ -1028,8 +1320,7 @@ mod tests {
         // Registered and waiting for macOS's approval: the switch is on, so the person can turn it off again
         // (Truthsayer finding 5).
         desktop.set_status(LoginItemStatus::RequiresApproval);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert!(node(SWITCH).unwrap().toggled);
         assert_eq!(text(LOGIN_STATUS), REQUIRES_APPROVAL);
         assert!(node(OPEN_LOGIN_ITEMS).is_some());
@@ -1038,8 +1329,7 @@ mod tests {
 
         let reason = "Move Tjommie to Applications first, then turn this on.";
         desktop.set_status(LoginItemStatus::Unavailable(reason.to_owned()));
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert!(!node(SWITCH).unwrap().toggled);
         assert_eq!(text(LOGIN_STATUS), reason);
         assert!(node(OPEN_LOGIN_ITEMS).is_none());
@@ -1059,14 +1349,14 @@ mod tests {
     ) {
         let root = desktop_host::owner_safety::test_root().unwrap();
         let desktop = FakeApp::new(false, UpdateState::Idle);
-        let cx = general(cx, Some(Arc::clone(&desktop)));
-        let (_urls, panes) = install_openers(cx, Ok(()), Ok(()));
-        cx.update(|_, cx| {
+        cx.update(|cx| {
             cx.set_global(crate::live::DeviceFile(Arc::new(
                 crate::live::LocalSettings::load(root.path()),
             )));
         });
-        set_chrome(cx, Chrome::Mac);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        let (_urls, panes) = install_openers(cx, Ok(()), Ok(()));
+        draw(cx);
 
         // No stored preference yet -> no drift notice.
         assert!(node(DRIFT).is_none());
@@ -1083,8 +1373,7 @@ mod tests {
 
         // macOS drops the registration after an update -> drift notice appears with both pills.
         desktop.set_status(LoginItemStatus::Disabled);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert_eq!(text(DRIFT), DRIFT_NOTICE);
         assert!(node(DRIFT_TURN_ON).is_some());
         assert!(node(DRIFT_OPEN).is_some());
@@ -1104,15 +1393,13 @@ mod tests {
         // Turned on in this session and macOS asks for approval: the row's own Open Login Items says so, with no
         // "after this update" notice and no second button (Truthsayer finding 5).
         desktop.set_status(LoginItemStatus::RequiresApproval);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         assert!(node(DRIFT).is_none(), "approval is not drift");
         assert_eq!(ids("settings.general.open_login_items").len(), 1);
 
         // Toggling off stores `Some(false)` and never shows the drift notice.
         desktop.set_status(LoginItemStatus::Enabled);
-        cx.update(|_, cx| cx.refresh_windows());
-        draw(cx);
+        refocus(cx);
         click(cx, SWITCH);
         cx.run_until_parked();
         assert_eq!(
@@ -1178,5 +1465,376 @@ mod tests {
         );
         assert!(node(RESTART).is_some());
         assert!(node(UPDATE_NOTE).is_none());
+    }
+
+    /// Plan 0.7.L1: Mac login status is cached in view state; drawing General several times queries it once,
+    /// and regaining window focus queries it again.
+    #[gpui::test]
+    fn mac_login_status_is_cached_across_draws_and_refreshes_on_focus(cx: &mut TestAppContext) {
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert_eq!(
+            desktop.status_queries(),
+            1,
+            "first draw of General queries status once"
+        );
+        assert!(!node(SWITCH).unwrap().toggled);
+
+        for _ in 0..3 {
+            cx.update(|_, cx| cx.refresh_windows());
+            draw(cx);
+        }
+        assert_eq!(
+            desktop.status_queries(),
+            1,
+            "drawing General again must not query the status"
+        );
+
+        // External change (e.g. System Settings) is not polled on redraw, only on focus regain.
+        desktop.set_status(LoginItemStatus::Enabled);
+        cx.update(|_, cx| cx.refresh_windows());
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 1);
+        assert!(!node(SWITCH).unwrap().toggled);
+
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        assert_eq!(
+            desktop.status_queries(),
+            2,
+            "regaining window focus queries the status again"
+        );
+        assert!(node(SWITCH).unwrap().toggled);
+
+        // Losing focus does not query; regaining focus again does.
+        cx.deactivate_window();
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 2);
+
+        desktop.set_status(LoginItemStatus::Disabled);
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 3);
+        assert!(!node(SWITCH).unwrap().toggled);
+    }
+
+    /// Plan 0.7.L1: Mac toggle and drift retry run `set_login_item` off the UI thread, disable the switch
+    /// and "Turn on again" while pending, refresh the cached status afterward, and save `start_at_login`
+    /// only on success.
+    #[gpui::test]
+    fn mac_login_toggle_runs_off_ui_thread_disables_controls_while_pending_and_refreshes_status(
+        cx: &mut TestAppContext,
+    ) {
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        cx.update(|cx| {
+            cx.set_global(crate::live::DeviceFile(Arc::new(
+                crate::live::LocalSettings::load(root.path()),
+            )));
+        });
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 1);
+
+        // Toggle on: must not call set_login_item synchronously on the UI thread.
+        click_on_ui_thread(cx, SWITCH);
+        assert!(
+            desktop.calls().is_empty(),
+            "set_login_item must not run on the UI thread"
+        );
+        // Redraw while pending (without running background tasks): a second click does nothing.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        click_on_ui_thread(cx, SWITCH);
+
+        // Settle the background task: only one call ran, status was refreshed, and preference saved.
+        draw(cx);
+        assert_eq!(desktop.calls(), [Call::SetLoginItem(true)]);
+        assert_eq!(
+            desktop.status_queries(),
+            2,
+            "status is read again after toggle finishes"
+        );
+        assert!(node(SWITCH).unwrap().toggled);
+        assert_eq!(
+            desktop_host::device_settings::load_or_import(root.path()).start_at_login,
+            Some(true)
+        );
+
+        // Simulate drift -> refocus -> drift card appears.
+        desktop.set_status(LoginItemStatus::Disabled);
+        refocus(cx);
+        assert_eq!(desktop.status_queries(), 3);
+        assert!(node(DRIFT_TURN_ON).unwrap().enabled);
+
+        // Press "Turn on again" without running background tasks.
+        click_on_ui_thread(cx, DRIFT_TURN_ON);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(true)],
+            "drift retry must not run on the UI thread"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !node(DRIFT_TURN_ON).unwrap().enabled,
+            "Turn on again is disabled while pending"
+        );
+        // Neither Turn on again nor the switch can start a second call while pending.
+        click_on_ui_thread(cx, DRIFT_TURN_ON);
+        click_on_ui_thread(cx, SWITCH);
+
+        draw(cx);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(true), Call::SetLoginItem(true)]
+        );
+        assert_eq!(desktop.status_queries(), 4);
+        assert!(node(DRIFT).is_none());
+
+        // A failed toggle shows the error, refreshes status, and does NOT overwrite start_at_login.
+        *desktop.refuses.lock().unwrap() = Some("Permission denied.".to_owned());
+        click(cx, SWITCH);
+        assert_eq!(
+            text(PROBLEM),
+            "Couldn't change this setting: Permission denied."
+        );
+        assert_eq!(
+            desktop_host::device_settings::load_or_import(root.path()).start_at_login,
+            Some(true),
+            "start_at_login is saved only on success"
+        );
+        assert_eq!(desktop.status_queries(), 5);
+    }
+
+    /// Plan 0.7.L1: a failed save of `start_at_login` is shown through the login problem line.
+    #[gpui::test]
+    fn mac_login_failed_save_shows_problem_line(cx: &mut TestAppContext) {
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let blocked = root.path().join("not-a-folder");
+        std::fs::write(&blocked, b"").unwrap();
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        cx.update(|cx| {
+            cx.set_global(crate::live::DeviceFile(Arc::new(
+                crate::live::LocalSettings::load(&blocked),
+            )));
+        });
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert!(node(PROBLEM).is_none());
+
+        click(cx, SWITCH);
+        let problem_text = node(PROBLEM)
+            .expect("failed save of start_at_login must show the problem line")
+            .text;
+        assert!(
+            problem_text.starts_with("Couldn't change this setting: "),
+            "unexpected problem text: {problem_text}"
+        );
+    }
+
+    /// Windows keeps v0.7.0's General section: no `settings.general.closing` group, 0.7.0 copy literals,
+    /// and a synchronous login switch.
+    #[gpui::test]
+    fn windows_general_matches_070_with_no_closing_group_and_synchronous_login(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = FakeApp::new(true, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Windows);
+        assert!(
+            node(CLOSING).is_none(),
+            "Windows has no settings.general.closing accessibility group"
+        );
+        assert!(node(CLOSE_GROUP).is_none());
+        assert_eq!(
+            CLOSING_WINDOWS,
+            "Tjommie keeps running in this device's tray. Choose Quit from the tray to stop it."
+        );
+        assert_eq!(
+            node(SWITCH).unwrap().text,
+            "Start Tjommie when you sign in to Windows"
+        );
+        assert!(node(STATUS).is_some());
+        assert!(node(UPDATE_NOTE).is_none());
+        assert!(node(UPDATE_PROBLEM).is_none());
+
+        // Windows login row stays synchronous as in 0.7.0.
+        click_on_ui_thread(cx, SWITCH);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(false)],
+            "Windows login switch runs synchronously"
+        );
+    }
+
+    /// Plan 0.7.L1: leaving General mid-toggle and returning keeps pending state (preventing a second
+    /// concurrent call) and preserves the updated status when the toggle finishes while away.
+    #[gpui::test]
+    fn mac_login_leaving_and_returning_to_general_mid_toggle_keeps_pending_and_status(
+        cx: &mut TestAppContext,
+    ) {
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let file = crate::live::LocalSettings::load(root.path());
+        file.try_update(|stored| stored.start_at_login = Some(true))
+            .unwrap();
+        cx.update(|cx| cx.set_global(crate::live::DeviceFile(Arc::new(file))));
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 1);
+
+        // Start a toggle from the drift card without running background tasks.
+        click_on_ui_thread(cx, DRIFT_TURN_ON);
+
+        // Leave General and come back while the toggle is still pending.
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::Appearance)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::General)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(desktop.calls().is_empty(), "the toggle has not run yet");
+
+        // The first frame back still has the status and still holds the pending toggle.
+        assert!(
+            !node(DRIFT_TURN_ON)
+                .expect("the cached status must survive leaving General")
+                .enabled,
+            "Turn on again stays disabled while the toggle is pending"
+        );
+        click_on_ui_thread(cx, DRIFT_TURN_ON);
+        click_on_ui_thread(cx, SWITCH);
+
+        // Settle background work: only one call ran, no read for coming back mid-toggle, status is now on.
+        draw(cx);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(true)],
+            "returning to General mid-toggle must not allow a second concurrent call"
+        );
+        assert_eq!(
+            desktop.status_queries(),
+            2,
+            "coming back mid-toggle must not read: the toggle reads when it finishes"
+        );
+        assert!(node(SWITCH).unwrap().toggled);
+
+        // Toggle off, leave General, let the background toggle finish while away, then return.
+        click_on_ui_thread(cx, SWITCH);
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::Appearance)));
+        draw(cx);
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::General)));
+        draw(cx);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(true), Call::SetLoginItem(false)]
+        );
+        assert_eq!(
+            desktop.status_queries(),
+            4,
+            "the toggle's read, then one when General is opened again"
+        );
+        assert!(
+            !node(SWITCH).unwrap().toggled,
+            "returning after a toggle finished while away must show the updated status"
+        );
+    }
+
+    /// Plan 0.7.L1: a read still in flight when a toggle starts must not overwrite the cached status.
+    #[gpui::test]
+    fn mac_login_in_flight_refresh_does_not_overwrite_status_after_toggle_starts(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 1);
+
+        // A read whose answer would show RequiresApproval, queued and not yet run. It is queued directly: the test
+        // window delivers its activation only once tasks run, which is after the toggle has started.
+        desktop.set_status(LoginItemStatus::RequiresApproval);
+        let login = cx.update(|_, cx| cx.global::<MacLoginGlobal>().0.clone());
+        let app: Arc<dyn DesktopApp> = desktop.clone();
+        login.update(cx, |state, cx| state.refresh(app, cx));
+        assert_eq!(desktop.status_queries(), 1, "the read has not run yet");
+
+        // The toggle panics, so it brings no status of its own and only the older read could change it.
+        desktop.set_panic_on_set(true);
+        click_on_ui_thread(cx, SWITCH);
+        draw(cx);
+
+        assert_eq!(desktop.status_queries(), 2, "the older read did run");
+        assert_eq!(
+            text(LOGIN_STATUS),
+            LOGIN_MAC,
+            "a read started before a toggle must be discarded"
+        );
+        assert!(!node(SWITCH).unwrap().toggled);
+    }
+
+    /// Plan 0.7.L1: if the background toggle task panics, `pending` clears so the switch can be used again.
+    #[gpui::test]
+    fn mac_login_pending_clears_when_background_toggle_panics(cx: &mut TestAppContext) {
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+
+        desktop.set_panic_on_set(true);
+        click_on_ui_thread(cx, SWITCH);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        assert_eq!(desktop.calls(), [Call::SetLoginItem(true)]);
+        assert!(!node(SWITCH).unwrap().toggled);
+
+        // Pending must have cleared: a subsequent toggle succeeds normally.
+        desktop.set_panic_on_set(false);
+        click(cx, SWITCH);
+        assert_eq!(
+            desktop.calls(),
+            [Call::SetLoginItem(true), Call::SetLoginItem(true)],
+            "pending must clear after a panicking background toggle so the switch works again"
+        );
+        assert!(node(SWITCH).unwrap().toggled);
+    }
+
+    /// Plan 0.7.L1: opening General again reads the status again, so a change made in System Settings while another
+    /// section was shown (no General to see the window regain focus) is not left stale.
+    #[gpui::test]
+    fn mac_login_status_is_read_again_when_general_is_opened_again(cx: &mut TestAppContext) {
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        assert_eq!(desktop.status_queries(), 1);
+
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::Appearance)));
+        draw(cx);
+        desktop.set_status(LoginItemStatus::Enabled);
+        cx.update(|_, cx| cx.navigate(Route::Settings(Section::General)));
+        draw(cx);
+        draw(cx);
+
+        assert_eq!(desktop.status_queries(), 2);
+        assert!(node(SWITCH).unwrap().toggled);
+    }
+
+    /// Plan 0.7.L1: a read that finds the same status redraws nothing; one that finds a change redraws General.
+    #[gpui::test]
+    fn mac_login_read_redraws_only_when_the_status_changed(cx: &mut TestAppContext) {
+        let desktop = FakeApp::new(false, UpdateState::Idle);
+        let cx = general_with_chrome(cx, Some(Arc::clone(&desktop)), Chrome::Mac);
+        draw(cx);
+        let login = cx.update(|_, cx| cx.global::<MacLoginGlobal>().0.clone());
+        let read = |cx: &mut VisualTestContext| {
+            let app: Arc<dyn DesktopApp> = desktop.clone();
+            login.update(cx, |state, cx| state.refresh(app, cx));
+            cx.run_until_parked();
+        };
+
+        let drawn = desktop.draws();
+        read(cx);
+        assert_eq!(desktop.status_queries(), 2);
+        assert_eq!(desktop.draws(), drawn, "an unchanged status draws nothing");
+
+        desktop.set_status(LoginItemStatus::Enabled);
+        read(cx);
+        assert!(desktop.draws() > drawn, "a changed status draws General");
+        assert!(node(SWITCH).unwrap().toggled);
     }
 }

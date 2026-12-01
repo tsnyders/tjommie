@@ -56,8 +56,9 @@ pub struct LoginItemConfig {
 
 impl LoginItemConfig {
     /// The config for this run, all from the identity. Windows' rule is byte-identical to 0.7.0. On a Mac
-    /// (plan 0.7.L1) a production run is allowed only from an installed `.app` bundle that is not on a
-    /// mounted disk image. `user_data` is `AppDirs::user_data`, already through `owner_safety`.
+    /// (plan 0.7.L1) a production run inside a `.app` bundle is allowed so `/Volumes/...` runs reach
+    /// `mac_status` and `mac_set`'s disk-image refusal (while still allowing turning off); bare binaries and
+    /// non-production runs stay not allowed. `user_data` is `AppDirs::user_data`, already through `owner_safety`.
     pub fn for_this_run(
         identity: &Identity,
         user_data: &Path,
@@ -67,9 +68,7 @@ impl LoginItemConfig {
         let permitted = if cfg!(windows) {
             allowed(identity.login_item, own_user_data_env)
         } else if cfg!(target_os = "macos") {
-            allowed(identity.login_item, own_user_data_env)
-                && identity.kind == Kind::Production
-                && mac_refusal(&exe).is_none()
+            mac_allowed(identity, own_user_data_env, &exe)
         } else {
             false
         };
@@ -80,6 +79,15 @@ impl LoginItemConfig {
             user_data: user_data.to_path_buf(),
         })
     }
+}
+
+/// Pure `allowed` decision for a Mac run (plan 0.7.L1): production identity, no own `TJOMMIE_USER_DATA`,
+/// and running from inside a `.app` bundle. A mounted `/Volumes/...` `.app` bundle remains allowed so
+/// `mac_status` and `mac_set(true)` return the disk-image refusal while `mac_set(false)` stays allowed.
+fn mac_allowed(identity: &Identity, own_user_data_env: Option<&str>, exe: &Path) -> bool {
+    allowed(identity.login_item, own_user_data_env)
+        && identity.kind == Kind::Production
+        && in_mac_app_bundle(exe)
 }
 
 /// Plan 0.7.L1: what Settings → General shows for start at login.
@@ -102,24 +110,27 @@ pub fn drifted(desired: Option<bool>, status: &LoginItemStatus) -> bool {
         )
 }
 
-/// Plan 0.7.L1: the pure path decision for a Mac run — why it cannot register a login item from where it
-/// is running, or `None` when it may. A mounted disk image (under `/Volumes/`) must be copied to
-/// Applications first; a bare executable not inside `*.app/Contents/MacOS/` is not an installed app. Pure
-/// so every OS tests it, with no personal paths.
-fn mac_refusal(exe: &Path) -> Option<String> {
-    if exe.to_string_lossy().starts_with("/Volumes") {
-        return Some("Move Tjommie to Applications first, then turn this on.".to_owned());
-    }
+fn in_mac_app_bundle(exe: &Path) -> bool {
     fn name(path: &Path) -> Option<&str> {
         path.file_name().and_then(|part| part.to_str())
     }
     let macos = exe.parent();
     let contents = macos.and_then(|p| p.parent());
     let app = contents.and_then(|p| p.parent());
-    let in_bundle = macos.is_some_and(|p| name(p) == Some("MacOS"))
+    macos.is_some_and(|p| name(p) == Some("MacOS"))
         && contents.is_some_and(|p| name(p) == Some("Contents"))
-        && app.is_some_and(|p| name(p).is_some_and(|n| n.ends_with(".app")));
-    if in_bundle {
+        && app.is_some_and(|p| name(p).is_some_and(|n| n.ends_with(".app")))
+}
+
+/// Plan 0.7.L1: the pure path decision for a Mac run — why it cannot register a login item from where it
+/// is running, or `None` when it may. A mounted disk image (under `/Volumes/`) must be copied to
+/// Applications first; a bare executable not inside `*.app/Contents/MacOS/` is not an installed app. Pure
+/// so every OS tests it, with no personal paths.
+fn mac_refusal(exe: &Path) -> Option<String> {
+    if exe.starts_with("/Volumes") {
+        return Some("Move Tjommie to Applications first, then turn this on.".to_owned());
+    }
+    if in_mac_app_bundle(exe) {
         None
     } else {
         Some(
@@ -381,6 +392,9 @@ impl LoginItem {
         }
         // A Mac follows only the person's choice: on registers, off unregisters, nothing else.
         if on {
+            if let Some(reason) = mac_refusal(&self.config.exe) {
+                return Err(reason);
+            }
             launch.register()
         } else {
             launch.unregister()
@@ -720,6 +734,95 @@ mod tests {
             "the mounted-disk-image words are shown"
         );
         assert!(launch.calls().is_empty());
+    }
+
+    /// Plan 0.7.L1: enabling from a mounted disk image returns the refusal without registering;
+    /// turning it off stays allowed.
+    #[test]
+    fn mac_set_refuses_enabling_from_a_dmg_but_allows_turning_off() {
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(
+            &launch,
+            true,
+            PathBuf::from("/Volumes/Tjommie/Tjommie.app/Contents/MacOS/Tjommie"),
+        );
+        assert_eq!(
+            item.set(true),
+            Err("Move Tjommie to Applications first, then turn this on.".to_owned()),
+            "enabling from /Volumes must return the mac_refusal message"
+        );
+        assert!(
+            launch.calls().is_empty(),
+            "enabling from /Volumes must not call register"
+        );
+        assert_eq!(item.set(false), Ok(()), "turning off stays allowed");
+        assert_eq!(launch.calls(), vec!["unregister"]);
+    }
+
+    /// Plan 0.7.L1: `mac_refusal` compares whole path components, so `/VolumesExtra/...` is allowed.
+    #[test]
+    fn mac_refusal_compares_whole_path_components_so_volumes_extra_is_allowed() {
+        let exe = PathBuf::from("/VolumesExtra/Tjommie.app/Contents/MacOS/Tjommie");
+        assert_eq!(
+            mac_refusal(&exe),
+            None,
+            "/VolumesExtra is not the /Volumes mount root"
+        );
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(&launch, true, exe);
+        assert_eq!(item.status(), LoginItemStatus::Disabled);
+        assert_eq!(item.set(true), Ok(()));
+        assert_eq!(launch.calls(), vec!["register"]);
+    }
+
+    /// Plan 0.7.L1: `for_this_run`'s Mac `allowed` check gates on production + `.app` bundle, not
+    /// `mac_refusal`, so a production `.app` mounted under `/Volumes` reaches `mac_status` and
+    /// `mac_set`'s disk-image refusal (while allowing turning off) instead of failing with `MAC_NOT_YET`.
+    #[test]
+    fn mac_allowed_permits_a_dmg_app_bundle_so_mac_status_and_mac_set_reach_the_dmg_refusal() {
+        use crate::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};
+        let dmg_exe = PathBuf::from("/Volumes/Tjommie/Tjommie.app/Contents/MacOS/Tjommie");
+        assert!(
+            mac_allowed(&PRODUCTION, None, &dmg_exe),
+            "production .app under /Volumes must be allowed so mac_set reaches mac_refusal"
+        );
+        assert!(mac_allowed(&PRODUCTION, None, &bundle_exe()));
+        assert!(
+            !mac_allowed(&PRODUCTION, None, Path::new("/opt/tjommie/tjommie-desktop")),
+            "bare binary stays not allowed"
+        );
+        assert!(
+            !mac_allowed(&PRODUCTION, Some("/tmp/smoke"), &dmg_exe),
+            "own user data stays not allowed"
+        );
+        for identity in [DEV, E2E, UPDATE_TEST] {
+            assert!(
+                !mac_allowed(&identity, None, &dmg_exe),
+                "non-production {} stays not allowed",
+                identity.name
+            );
+            assert!(
+                !mac_allowed(&identity, None, &bundle_exe()),
+                "non-production {} stays not allowed in Applications",
+                identity.name
+            );
+        }
+
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(&launch, mac_allowed(&PRODUCTION, None, &dmg_exe), dmg_exe);
+        assert_eq!(
+            item.status(),
+            LoginItemStatus::Unavailable(
+                "Move Tjommie to Applications first, then turn this on.".to_owned()
+            )
+        );
+        assert_eq!(
+            item.set(true),
+            Err("Move Tjommie to Applications first, then turn this on.".to_owned())
+        );
+        assert!(launch.calls().is_empty());
+        assert_eq!(item.set(false), Ok(()));
+        assert_eq!(launch.calls(), vec!["unregister"]);
     }
 
     /// Plan 0.7.L1, §8 (ad-hoc CDHash drift): the post-update "Open Login Items" rule.
