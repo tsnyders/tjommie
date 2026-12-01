@@ -52,7 +52,7 @@ it("makes Kiln from its own colours and Aegis's everything else", () => {
   expect(leaves(kiln).sort()).toEqual(leaves(aegis).sort());
   expect(at(kiln, "color.light.surface.paper")).toBe("#FCF9F3CC");
   expect(at(kiln, "color.dark.glass.needGlow")).toBe("#DDA35161");
-  expect(at(kiln, "reduceTransparency.dark.glass.frameNeed")).toBe("#33230D");
+  expect(at(kiln, "reduceTransparency.dark.glass.frameNeed")).toBe("#36250D");
   expect(at(kiln, "font")).toEqual(at(aegis, "font"));
   expect(at(kiln, "motion")).toEqual(at(aegis, "motion"));
 });

@@ -69,7 +69,7 @@
         "text": "#A62B25"
       },
       "glass": {
-        "frameNeed": "#F0CF96C7",
+        "frameNeed": "#F0CF96DB",
         "frameInactive": "#EDE2CDDB",
         "selection": "#FFFFFFCC",
         "edge": "#FFFFFFF2",
@@ -145,9 +145,9 @@
         "text": "#E8807C"
       },
       "glass": {
-        "frameNeed": "#3A270DC7",
+        "frameNeed": "#3A270DDB",
         "frameInactive": "#1C160EDB",
-        "selection": "#FFF0D71F",
+        "selection": "#FFF0D71A",
         "edge": "#FFF0D729",
         "needGlow": "#DDA35161"
       }
@@ -872,7 +872,7 @@
         "raised": "#FFFFFF"
       },
       "glass": {
-        "frameNeed": "#EFD3A2",
+        "frameNeed": "#F0D29E",
         "frameInactive": "#EDE2CD"
       }
     },
@@ -886,7 +886,7 @@
         "raised": "#3A3227"
       },
       "glass": {
-        "frameNeed": "#33230D",
+        "frameNeed": "#36250D",
         "frameInactive": "#1C160E"
       }
     }

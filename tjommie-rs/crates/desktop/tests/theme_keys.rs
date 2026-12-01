@@ -259,6 +259,7 @@ fn role(palette: &Palette, path: &str) -> Option<gpui::Rgba> {
         "danger.text" => palette.danger.text,
         "glass.selection" => palette.glass.selection,
         "glass.frameNeed" => palette.glass.frame_need,
+        "glass.frameInactive" => palette.glass.frame_inactive,
         _ => return None,
     })
 }
@@ -304,8 +305,10 @@ fn worst(palette: &Palette, text: &str, layers: &[&str]) -> f32 {
 /// on the panel (the connection screen's, the composer's and the file previews' errors), on an agent card and on the
 /// Danger pill; the sidebar straight on the frame, hovered (and the PC switcher while its menu is open) and selected;
 /// rows, buttons, menu items and cards on the panel, hovered; the composer's chip; and the Logins window, its paper on
-/// the frame. Text needs 4.5:1, icons and the Recents rows' marks 3:1.
-const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 24] = [
+/// the frame. Text needs 4.5:1, icons and the Recents rows' marks 3:1. Every row starts on the frame: the test lays it
+/// on each of [`FRAMES`]. A selected sidebar row is filled with `glass.selection` (plan 0.7.K0.2; Aegis's is its
+/// `surface.raised`); the PC's initial keeps its raised face.
+const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 25] = [
     (
         "Errors on the panel",
         "danger.text",
@@ -355,7 +358,13 @@ const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 24] = [
         4.5,
     ),
     (
-        "The selected sidebar row, the PC's initial",
+        "The selected sidebar row",
+        "text.primary",
+        &["surface.frame", "glass.selection"],
+        4.5,
+    ),
+    (
+        "The PC's initial on its face",
         "text.primary",
         &["surface.frame", "surface.raised"],
         4.5,
@@ -369,7 +378,7 @@ const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 24] = [
     (
         "A sidebar row's icon, selected",
         "icon.base",
-        &["surface.frame", "surface.raised"],
+        &["surface.frame", "glass.selection"],
         3.,
     ),
     (
@@ -381,7 +390,7 @@ const WHERE_TEXT_SITS: [(&str, &str, &[&str], f32); 24] = [
     (
         "A Recents row's mark, selected",
         "text.tertiary",
-        &["surface.frame", "surface.raised"],
+        &["surface.frame", "glass.selection"],
         3.,
     ),
     (
@@ -491,15 +500,21 @@ const WHERE_KILNS_DOT_SITS: [(&str, &str, &[&str], f32); 3] = [
     (
         "The needs-you dot on the selected row",
         "accent.marker",
-        &["surface.frame", "surface.raised"],
+        &["surface.frame", "glass.selection"],
         3.,
     ),
 ];
 
-/// Track K reviews I1 and N1, re-review 2 I1: in every theme, light and dark, on glass and on the solid fills, the text
-/// the app draws clears AA over any wallpaper, and so does Kiln's needs-you dot.
+/// The frames the shell paints under everything (plan 0.7.K0.2): the resting frame, the frame warmed while an agent
+/// needs you, and an inactive window's. Aegis passes its one frame through all three.
+const FRAMES: [&str; 3] = ["surface.frame", "glass.frameNeed", "glass.frameInactive"];
+
+/// Track K reviews I1 and N1, re-review 2 I1, and plan 0.7.K0.2's must-do: in every theme, light and dark, on glass and
+/// on the solid fills, on each frame the shell paints, the text the app draws clears AA over any wallpaper, and so does
+/// Kiln's needs-you dot. Every row under its minimum is named, not only the first.
 #[test]
 fn every_theme_clears_aa_where_the_app_draws_text() {
+    let mut under = Vec::new();
     for (name, theme) in [
         ("aegis", Theme::aegis().unwrap()),
         ("kiln", Theme::kiln().unwrap()),
@@ -516,16 +531,28 @@ fn every_theme_clears_aa_where_the_app_draws_text() {
             let dots = WHERE_KILNS_DOT_SITS.iter().filter(|_| name == "kiln");
             let rows: Vec<_> = WHERE_TEXT_SITS.iter().chain(dots).collect();
             for (fill, palette) in [("glass", colours), ("solid", &solid)] {
-                for &&(label, text, layers, min) in &rows {
-                    let ratio = worst(palette, text, layers);
-                    assert!(
-                        ratio >= min,
-                        "{name} {mode} {fill}: {label} is {ratio:.2}:1, under {min}:1"
-                    );
+                for frame in FRAMES {
+                    for &&(label, text, layers, min) in &rows {
+                        assert_eq!(layers[0], "surface.frame", "{label} starts on the frame");
+                        let mut on = layers.to_vec();
+                        on[0] = frame;
+                        let ratio = worst(palette, text, &on);
+                        if ratio < min {
+                            under.push(format!(
+                                "{name} {mode} {fill}, on {frame}: {label} is {ratio:.2}:1, under {min}:1"
+                            ));
+                        }
+                    }
                 }
             }
         }
     }
+    assert!(
+        under.is_empty(),
+        "{} drawn rows are under AA:\n{}",
+        under.len(),
+        under.join("\n")
+    );
 }
 
 /// Plan Track K, TK.4: every contrast row of `design/macos/glass/kiln-tokens.json` holds in Kiln as the app draws it, in
@@ -540,7 +567,7 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
     let tokens: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(tokens).unwrap()).unwrap();
     let rows = tokens["contrast"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 16);
+    assert_eq!(rows.len(), 30);
     let kiln = Theme::kiln().unwrap();
     let mut checked = 0;
     for (mode, glass, fills) in [
@@ -575,5 +602,5 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
             }
         }
     }
-    assert_eq!(checked, 64);
+    assert_eq!(checked, 120);
 }
