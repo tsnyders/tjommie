@@ -106,12 +106,16 @@ pub struct Spacing {
     pub settings_row_py: f32,
     pub settings_row_min_h: Option<f32>,
     pub settings_row_gap: f32,
+    /// Between the cards of a grid (Agents, Rooms).
     pub card_gap: f32,
+    /// Above a settings card.
+    pub settings_card_gap: f32,
 }
 
 impl Spacing {
     /// Windows 0.7.0's exact layout constants, each verified against the §5 call sites. Only the settings row's
-    /// padding/min height and the card grid gap differ in compact spacing.
+    /// padding/min height and the card grid gap differ in compact spacing: a settings card keeps 16 px above it in
+    /// both, and a row's label sits 2 px over its description (`theme.space.s2`).
     pub fn windows(compact: bool) -> Spacing {
         Spacing {
             header_height: 52.,
@@ -157,8 +161,9 @@ impl Spacing {
             sidebar_footer_bottom: 16.,
             settings_row_py: if compact { 8. } else { 14. },
             settings_row_min_h: if compact { Some(44.) } else { None },
-            settings_row_gap: 0.,
+            settings_row_gap: 2.,
             card_gap: if compact { 8. } else { 16. },
+            settings_card_gap: 16.,
         }
     }
 
@@ -211,6 +216,7 @@ impl Spacing {
                 settings_row_min_h: Some(44.),
                 settings_row_gap: 2.,
                 card_gap: 10.,
+                settings_card_gap: 10.,
             }
         } else {
             Spacing {
@@ -259,6 +265,7 @@ impl Spacing {
                 settings_row_min_h: None,
                 settings_row_gap: 4.,
                 card_gap: 20.,
+                settings_card_gap: 20.,
             }
         }
     }
@@ -842,8 +849,9 @@ mod tests {
                 sidebar_footer_bottom: 16.,
                 settings_row_py: 14.,
                 settings_row_min_h: None,
-                settings_row_gap: 0.,
+                settings_row_gap: 2.,
                 card_gap: 16.,
+                settings_card_gap: 16.,
             }
         );
     }
@@ -896,8 +904,9 @@ mod tests {
                 sidebar_footer_bottom: 16.,
                 settings_row_py: 8.,
                 settings_row_min_h: Some(44.),
-                settings_row_gap: 0.,
+                settings_row_gap: 2.,
                 card_gap: 8.,
+                settings_card_gap: 16.,
             },
             "compact changes only the settings row and the card gap"
         );
@@ -953,6 +962,7 @@ mod tests {
                 settings_row_min_h: None,
                 settings_row_gap: 4.,
                 card_gap: 20.,
+                settings_card_gap: 20.,
             }
         );
     }
@@ -1007,6 +1017,7 @@ mod tests {
                 settings_row_min_h: Some(44.),
                 settings_row_gap: 2.,
                 card_gap: 10.,
+                settings_card_gap: 10.,
             }
         );
     }

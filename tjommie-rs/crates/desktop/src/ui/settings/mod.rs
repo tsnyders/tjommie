@@ -29,7 +29,7 @@ use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::shell::route::{Navigate as _, Route, Section};
 use crate::ui::style::{
-    TypeExt as _, card_gap, focus_ring, focus_visible, hsla, palette, r, shadows, theme,
+    TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, spacing, theme,
 };
 
 /// The sections in the order they show (`SECTIONS`): the key in ids, the label and the icon.
@@ -245,7 +245,7 @@ pub(crate) fn card(cx: &App) -> Div {
     let theme = theme(cx);
     let colors = palette(cx);
     div()
-        .mt(card_gap(cx))
+        .mt(r(spacing(cx).settings_card_gap))
         .flex()
         .flex_col()
         .min_w_0()
@@ -310,7 +310,9 @@ mod tests {
             (comf - 16.).abs() < 0.5,
             "Windows Comfortable card gap: {comf}"
         );
-        assert!((comp - 8.).abs() < 0.5, "Windows Compact card gap: {comp}");
+        // 0.7.0 drew a settings card 16 px under the one before it in compact spacing too: only the Agents and Rooms
+        // grids (`card_gap`) close up to 8 px.
+        assert!((comp - 16.).abs() < 0.5, "Windows Compact card gap: {comp}");
     }
 
     #[gpui::test]
