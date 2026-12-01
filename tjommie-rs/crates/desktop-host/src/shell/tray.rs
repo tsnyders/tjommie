@@ -184,8 +184,14 @@ fn event_for_command(id: usize) -> Option<TrayEvent> {
 /// shows the first time the window closes, ever, and a rollback to R1 doesn't repeat it.
 const HINT_MARKER: &str = "tray-hint-shown";
 pub const HINT_TITLE: &str = "Tjommie is still running";
-pub const HINT_BODY: &str =
+pub const HINT_BODY_WINDOWS: &str =
     "Your agents and routines keep working. Quit from the Tjommie icon in the taskbar tray.";
+/// Plan 0.7.C1: macOS has no taskbar tray; the Dock and menu bar reopen the window, and Command-Q quits.
+pub const HINT_BODY_MAC: &str = "Your agents keep working. Click Tjommie in the Dock or the menu bar to come back, or press Command-Q to quit.";
+#[cfg(not(target_os = "macos"))]
+pub const HINT_BODY: &str = HINT_BODY_WINDOWS;
+#[cfg(target_os = "macos")]
+pub const HINT_BODY: &str = HINT_BODY_MAC;
 
 /// Closing the window only hides it. The first time, says that Tjommie keeps running in the tray. `show` shows the
 /// toast and says whether it could. True if the hint was shown now. Unlike the TypeScript, which would throw out of
@@ -1196,6 +1202,7 @@ mod tests {
         assert!(!hint_once(user_data.path(), &mut show));
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].0, "Tjommie is still running");
+        assert_eq!(shown[0].1, HINT_BODY);
         assert!(user_data.path().join("tray-hint-shown").exists());
         // A folder that can't be made (a file is in the way) means no hint, not a hint on every close.
         let blocked = user_data.path().join("blocked");
@@ -1207,6 +1214,25 @@ mod tests {
         let refused = tempfile::tempdir().unwrap();
         assert!(!hint_once(refused.path(), |_, _| false));
         assert!(refused.path().join("tray-hint-shown").exists());
+    }
+
+    /// Plan 0.7.C1: the Mac still-running notice names the Dock, menu bar and Command-Q; Windows keeps its 0.7.0 words.
+    #[test]
+    fn mac_and_windows_still_running_hints_name_their_own_chrome() {
+        assert_eq!(
+            HINT_BODY_WINDOWS,
+            "Your agents and routines keep working. Quit from the Tjommie icon in the taskbar tray."
+        );
+        assert!(HINT_BODY_MAC.contains("Dock"));
+        assert!(HINT_BODY_MAC.contains("menu bar"));
+        assert!(HINT_BODY_MAC.contains("Command-Q"));
+        assert!(!HINT_BODY_MAC.contains("taskbar"));
+        let expected = if cfg!(target_os = "macos") {
+            HINT_BODY_MAC
+        } else {
+            HINT_BODY_WINDOWS
+        };
+        assert_eq!(HINT_BODY, expected);
     }
 
     #[test]

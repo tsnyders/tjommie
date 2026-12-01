@@ -3,8 +3,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Entity, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 use protocol::model::{ErrorData, RoutineLabelData, RoutineRunStatus};
 use protocol::wire::{ChatRetry, method};
@@ -14,17 +14,18 @@ use crate::model::labels::error_text;
 use crate::semantic::SemanticExt as _;
 use crate::ui::primitives::button::Pill;
 use crate::ui::store;
-use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
+use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, spacing, theme, type_scale};
 
 /// A time label between groups of messages.
 pub fn stamp(label: &SharedString, cx: &App) -> AnyElement {
-    let theme = theme(cx);
+    let spacing = spacing(cx);
     div()
+        .debug_selector(|| "chat.stamp".to_owned())
         .w_full()
-        .py(r(theme.space.s8))
+        .py(r(spacing.stamp_py))
         .flex()
         .justify_center()
-        .type_style(&theme.typography.desktop.meta)
+        .type_style(&type_scale(cx).meta)
         .text_color(hsla(palette(cx).text.tertiary))
         .child(label.clone())
         .into_any_element()
@@ -57,7 +58,7 @@ pub fn notice(id: &str, text: &str, cx: &App) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(r(theme.space.s8))
-        .type_style(&theme.typography.desktop.small)
+        .type_style(&type_scale(cx).small)
         .text_color(hsla(colors.text.secondary))
         .when_some(notice_icon(text), |row, icon| {
             row.child(
@@ -126,7 +127,7 @@ pub fn error(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .type_style(&theme.typography.desktop.small)
+                .type_style(&type_scale(cx).small)
                 .text_color(hsla(colors.text.primary))
                 .child(SharedString::from(text.to_owned()))
                 .when_some(problem, |column, problem| {
@@ -210,7 +211,7 @@ pub fn routine(id: &str, text: &str, data: &RoutineLabelData, cx: &App) -> AnyEl
         .items_center()
         .gap(r(theme.space.s8))
         .py(r(theme.space.s4))
-        .type_style(&theme.typography.desktop.small)
+        .type_style(&type_scale(cx).small)
         .text_color(hsla(colors.text.tertiary))
         .child(
             svg()
@@ -279,5 +280,90 @@ mod tests {
         );
         assert_eq!(notice_icon("Stopped."), Some("square"));
         assert_eq!(notice_icon("Forge joined."), None);
+    }
+
+    #[cfg(test)]
+    fn measure_stamp(
+        cx: &mut gpui::TestAppContext,
+        chrome: crate::ui::shell::Chrome,
+        density: desktop_host::device_settings::Density,
+    ) -> f32 {
+        use protocol::model::{BotState, Message, MessageKind, MessageStatus};
+
+        use crate::model::state::{Conversation, ConversationStatus};
+        use crate::model::testing::FakeRpc;
+        use crate::ui::shell::route::Route;
+        use crate::ui::style::Appearance;
+        use crate::ui::testing::{app, bot, state};
+
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let mut s = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        s.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages: vec![Message {
+                    id: "m1".into(),
+                    conversation_id: "b1".into(),
+                    author: "you".into(),
+                    kind: MessageKind::Text,
+                    body: "Hello".into(),
+                    data: None,
+                    status: MessageStatus::Done,
+                    created_at: "2026-11-15T08:00:00.000Z".into(),
+                }],
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        let (cx, _) = app(cx, Route::Chat("b1".into()), s, FakeRpc::new());
+        f32::from(
+            cx.debug_bounds("chat.stamp")
+                .expect("date stamp bounds")
+                .size
+                .height,
+        )
+    }
+
+    #[gpui::test]
+    fn windows_stamp_keeps_070_vertical_padding(cx: &mut gpui::TestAppContext) {
+        let h = measure_stamp(
+            cx,
+            crate::ui::shell::Chrome::Windows,
+            desktop_host::device_settings::Density::Comfortable,
+        );
+        assert!((h - 32.).abs() < 1.0, "Windows stamp height (2*8+16): {h}");
+    }
+
+    #[gpui::test]
+    fn mac_comfortable_stamp_uses_12pt_vertical_padding(cx: &mut gpui::TestAppContext) {
+        let h = measure_stamp(
+            cx,
+            crate::ui::shell::Chrome::Mac,
+            desktop_host::device_settings::Density::Comfortable,
+        );
+        assert!(
+            (h - 40.).abs() < 1.0,
+            "Mac Comfortable stamp height (2*12+16): {h}"
+        );
+    }
+
+    #[gpui::test]
+    fn mac_compact_stamp_uses_8pt_vertical_padding(cx: &mut gpui::TestAppContext) {
+        let h = measure_stamp(
+            cx,
+            crate::ui::shell::Chrome::Mac,
+            desktop_host::device_settings::Density::Compact,
+        );
+        assert!(
+            (h - 32.).abs() < 1.0,
+            "Mac Compact stamp height (2*8+16): {h}"
+        );
     }
 }

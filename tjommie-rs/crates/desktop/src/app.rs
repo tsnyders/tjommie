@@ -24,94 +24,111 @@ use crate::zoom::Zoom;
 /// Runs the app until its window closes. `root` is the data root `main` checked with `owner_safety`; `after_crash`:
 /// Windows restarted it after a crash.
 pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Option<Instance>) {
-    gpui_kit::application()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
-            notices::init(cx);
-            crate::motion::init(cx);
-            crate::ui::browser::init(cx);
-            // What the shell shows of the daemon: connecting, until the store (T1.4) is wired to it.
-            cx.set_global(ShellData::default());
-            match Theme::aegis() {
-                Ok(theme) => cx.set_global(theme),
-                Err(error) => {
-                    log::error!("The Aegis theme does not load: {error}");
-                    cx.quit();
-                    return;
+    let app = gpui_kit::application().with_assets(Assets);
+    #[cfg(target_os = "macos")]
+    let main_window: std::rc::Rc<std::cell::Cell<Option<AnyWindowHandle>>> =
+        std::rc::Rc::new(std::cell::Cell::new(None));
+    #[cfg(target_os = "macos")]
+    {
+        let reopened = main_window.clone();
+        // Plan 0.7.C1: clicking the Dock icon while the window is hidden (`applicationShouldHandleReopen`) brings it
+        // back.
+        app.on_reopen(move |cx| {
+            guarded("reopen the window", || {
+                if let Some(window) = reopened.get() {
+                    crate::services::show_window(window, cx);
                 }
-            }
-            if let Err(error) = cx.text_system().add_fonts(assets::fonts()) {
-                log::error!("Could not load the fonts: {error:#}");
-            }
-            let kit = gpui_kit::component::Theme::global_mut(cx);
-            kit.font_family = TEXT_FAMILY.into();
-            kit.mono_font_family = MONO_FAMILY.into();
-            shell::set_rem(Zoom::default(), cx);
-            cx.bind_keys(crate::keymap::field_tab(cx));
-            cx.bind_keys(crate::keymap::bindings());
-            // A motion check (T7.2, test-driver builds) shows invented data in place of the daemon.
-            #[cfg(feature = "test-driver")]
-            let scenario = crate::scenario::options();
-            #[cfg(feature = "test-driver")]
-            let live = scenario.is_none();
-            #[cfg(not(feature = "test-driver"))]
-            let live = true;
-            // The daemon and the connection (M5): until it's ready the shell says "Starting Tjommie". The daemon's browser,
-            // Logins and worker clients start with it (`hosts`), on the engine the window makes below.
-            if live {
-                crate::live::start(identity, root.clone(), cx);
-            }
-            #[cfg(feature = "test-driver")]
-            if let Some(options) = &scenario {
-                crate::scenario::install(options, cx);
-            }
-            if after_crash {
-                notices::raise(Notice::ClosedUnexpectedly);
-            }
-            let options = window_options(&identity, shell::Chrome::default(), cx);
-            match gpui_kit::open_window(options, cx, |window, cx| {
-                // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown. A device
-                // that reaches only saved PCs (a Mac until M3) has no bots of its own: their PC's browsers stream to it.
-                if !crate::live::remote_only() {
-                    LocalBrowser::start(window, identity, cx);
-                }
-                // What the vault's gate trusts a local request by, and a close that stops the daemon's clients first.
-                if let Some(hosts) = cx.try_global::<crate::hosts::AppHosts>().cloned() {
-                    crate::hosts::watch_window(&hosts, window, cx);
-                }
-                // The tray, the toasts, start at sign-in and the updater (M6), for this window; none for a motion check.
-                if live {
-                    crate::services::start(&identity, window, cx);
-                    if after_crash && starts_in_the_tray() {
-                        crate::services::tell_of_a_restart_in_the_tray(cx);
-                    }
-                }
-                let panel = BrowserPanel::create(window, cx);
-                cx.new(|cx| {
-                    let mut shell = Shell::new(window, cx);
-                    shell.set_panel(Some(panel.into()), cx);
-                    shell
-                })
-            }) {
-                Ok((window, _)) => {
-                    if let Some(instance) = instance {
-                        show_on_second_launch(instance, window, cx);
-                    }
-                    #[cfg(feature = "test-driver")]
-                    {
-                        crate::test_driver::start(window, cx);
-                        if let Some(options) = scenario {
-                            crate::scenario::start(options, window, cx);
-                        }
-                    }
-                }
-                Err(error) => {
-                    log::error!("Could not open the window: {error:#}");
-                    cx.quit();
-                }
-            }
+            });
         });
+    }
+    app.run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        notices::init(cx);
+        crate::motion::init(cx);
+        crate::ui::browser::init(cx);
+        // What the shell shows of the daemon: connecting, until the store (T1.4) is wired to it.
+        cx.set_global(ShellData::default());
+        match Theme::aegis() {
+            Ok(theme) => cx.set_global(theme),
+            Err(error) => {
+                log::error!("The Aegis theme does not load: {error}");
+                cx.quit();
+                return;
+            }
+        }
+        if let Err(error) = cx.text_system().add_fonts(assets::fonts()) {
+            log::error!("Could not load the fonts: {error:#}");
+        }
+        let kit = gpui_kit::component::Theme::global_mut(cx);
+        kit.font_family = TEXT_FAMILY.into();
+        kit.mono_font_family = MONO_FAMILY.into();
+        shell::set_rem(Zoom::default(), cx);
+        cx.bind_keys(crate::keymap::field_tab(cx));
+        cx.bind_keys(crate::keymap::bindings());
+        // A motion check (T7.2, test-driver builds) shows invented data in place of the daemon.
+        #[cfg(feature = "test-driver")]
+        let scenario = crate::scenario::options();
+        #[cfg(feature = "test-driver")]
+        let live = scenario.is_none();
+        #[cfg(not(feature = "test-driver"))]
+        let live = true;
+        // The daemon and the connection (M5): until it's ready the shell says "Starting Tjommie". The daemon's browser,
+        // Logins and worker clients start with it (`hosts`), on the engine the window makes below.
+        if live {
+            crate::live::start(identity, root.clone(), cx);
+        }
+        #[cfg(feature = "test-driver")]
+        if let Some(options) = &scenario {
+            crate::scenario::install(options, cx);
+        }
+        if after_crash {
+            notices::raise(Notice::ClosedUnexpectedly);
+        }
+        let options = window_options(&identity, shell::Chrome::default(), cx);
+        match gpui_kit::open_window(options, cx, |window, cx| {
+            // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown. A device
+            // that reaches only saved PCs (a Mac until M3) has no bots of its own: their PC's browsers stream to it.
+            if !crate::live::remote_only() {
+                LocalBrowser::start(window, identity, cx);
+            }
+            // What the vault's gate trusts a local request by, and a close that stops the daemon's clients first.
+            if let Some(hosts) = cx.try_global::<crate::hosts::AppHosts>().cloned() {
+                crate::hosts::watch_window(&hosts, window, cx);
+            }
+            // The tray, the toasts, start at sign-in and the updater (M6), for this window; none for a motion check.
+            if live {
+                crate::services::start(&identity, window, cx);
+                if after_crash && starts_in_the_tray() {
+                    crate::services::tell_of_a_restart_in_the_tray(cx);
+                }
+            }
+            let panel = BrowserPanel::create(window, cx);
+            cx.new(|cx| {
+                let mut shell = Shell::new(window, cx);
+                shell.set_panel(Some(panel.into()), cx);
+                shell
+            })
+        }) {
+            Ok((window, _)) => {
+                #[cfg(target_os = "macos")]
+                main_window.set(Some(window));
+                if let Some(instance) = instance {
+                    show_on_second_launch(instance, window, cx);
+                }
+                #[cfg(feature = "test-driver")]
+                {
+                    crate::test_driver::start(window, cx);
+                    if let Some(options) = scenario {
+                        crate::scenario::start(options, window, cx);
+                    }
+                }
+            }
+            Err(error) => {
+                log::error!("Could not open the window: {error:#}");
+                cx.quit();
+            }
+        }
+    });
 }
 
 /// Windows starts the app at sign-in with `--hidden`, and the installer relaunches it after an update with `--updated`: both

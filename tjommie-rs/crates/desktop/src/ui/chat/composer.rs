@@ -61,7 +61,7 @@ use crate::ui::primitives::button::{IconButton, IconVariant};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::menu::{Menu, MenuItem};
 use crate::ui::store;
-use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, shadows, theme};
+use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, shadows, spacing, theme};
 
 /// Whether the agent has a turn to stop: it's working, or waiting on a tool card in its chat, which holds its turn. An
 /// agent waiting only on a routine it proposed isn't running anything.
@@ -1201,6 +1201,7 @@ impl Render for Composer {
         crate::ui::primitives::remember_focus(&field_id, &field_focus, cx);
         let theme = theme(cx);
         let colors = palette(cx);
+        let spacing = spacing(cx);
         let id = self.bot_id.clone();
         let entity = cx.entity().downgrade();
 
@@ -1615,7 +1616,7 @@ impl Render for Composer {
             })
             .px(r(theme.space.s6))
             .pt(r(theme.space.s6))
-            .pb(r(theme.space.s10))
+            .pb(r(spacing.composer_text_to_buttons))
             .type_style(&body)
             .text_color(hsla(colors.text.primary))
             .child(Textarea::new(&self.field));
@@ -1660,19 +1661,24 @@ impl Render for Composer {
             })
             .flex_none()
             .w_full()
-            .px(r(theme.space.s16))
-            .pb(r(theme.space.s16))
+            .px(r(spacing.composer_outer.sides))
+            .pt(r(spacing.composer_outer.top))
+            .pb(r(spacing.composer_outer.bottom))
             .child(
                 div()
                     .id(SharedString::from(format!("composer.{id}.card")))
+                    .debug_selector({
+                        let card = format!("composer.{id}.card");
+                        move || card
+                    })
                     .relative()
                     .top(px(-self.lift.value))
                     .w_full()
                     .flex()
                     .flex_col()
-                    .px(r(theme.space.s12))
-                    .pt(r(theme.space.s12))
-                    .pb(r(theme.space.s10))
+                    .px(r(spacing.composer_card.sides))
+                    .pt(r(spacing.composer_card.top))
+                    .pb(r(spacing.composer_card.bottom))
                     .bg(hsla(colors.surface.raised))
                     .rounded(r(theme.radius.card))
                     .border_t_1()
@@ -1822,13 +1828,18 @@ mod tests {
         use protocol::speech::{SpeechEvent, SpeechPhase, SpeechProblem};
         use protocol::wire::method;
 
+        use desktop_host::device_settings::Density;
+        use gpui::{px, size};
+
         use crate::model::dictation::TRANSCRIPT_ADDED;
         use crate::model::state::Connection;
         use crate::model::testing::FakeRpc;
         use crate::ui::chat::tests::{calls_to, chat, message, turns};
         use crate::ui::chat::voice::{self, VoiceBackend};
+        use crate::ui::shell::Chrome;
         use crate::ui::shell::route::Route;
         use crate::ui::store;
+        use crate::ui::style::{Appearance, spacing};
         use crate::ui::testing::{app, bot, click, draw, node, state, text};
 
         fn sends() -> FakeRpc {
@@ -2058,6 +2069,8 @@ mod tests {
 
         #[gpui::test]
         fn placeholder_body_size(cx: &mut TestAppContext) {
+            // Windows' type: a Mac shows the Mac scale (plan 0.7.P2), pinned in `ui::style`'s tests.
+            cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
             let (cx, _) = app(
                 cx,
                 Route::Chat("b1".into()),
@@ -2807,6 +2820,243 @@ mod tests {
             draw(cx);
             assert!(ids("composer.b1.file.").is_empty());
             assert_eq!(calls_to(&calls, "attachments.uploadBegin").len(), begun);
+        }
+
+        /// Plan 0.7.P2: composer spacing (outer container padding, card inner padding, and text-to-buttons gap)
+        /// driven by `spacing(cx)`.
+        struct ComposerMetrics {
+            outer_sides: f32,
+            outer_top: f32,
+            outer_bottom: f32,
+            card_sides: f32,
+            card_top: f32,
+            card_bottom: f32,
+            total_side_inset: f32,
+            total_bottom_inset: f32,
+            text_to_buttons: f32,
+        }
+
+        fn measure_composer(
+            cx: &mut TestAppContext,
+            chrome: Chrome,
+            density: Density,
+        ) -> ComposerMetrics {
+            cx.update(|cx| {
+                cx.set_global(chrome);
+                cx.set_global(Appearance {
+                    density,
+                    ..Default::default()
+                });
+            });
+            let (cx, _) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(turns(2), false),
+                FakeRpc::new(),
+            );
+            cx.simulate_resize(size(px(1000.), px(600.)));
+            draw(cx);
+
+            let s = cx.update(|_, cx| spacing(cx));
+            let screen = node("screen.chat").expect("screen.chat").bounds;
+            let thread = node("chat.thread").expect("chat.thread").bounds;
+            let field = node("composer.b1.field").expect("composer.b1.field").bounds;
+            let attach = node("composer.b1.attach")
+                .expect("composer.b1.attach")
+                .bounds;
+            let round = node("composer.b1.round").expect("composer.b1.round").bounds;
+            let card = cx
+                .debug_bounds("composer.b1.card")
+                .expect("composer.b1.card bounds");
+            let (card_x, card_y) = (f32::from(card.origin.x), f32::from(card.origin.y));
+            let card_h = f32::from(card.size.height);
+
+            ComposerMetrics {
+                outer_sides: card_x - screen.x,
+                outer_top: card_y - (thread.y + thread.height),
+                outer_bottom: (screen.y + screen.height) - (card_y + card_h),
+                card_sides: field.x - card_x,
+                // The card's 1 px lit top border sits above its top padding.
+                card_top: field.y - card_y - 1.,
+                card_bottom: (card_y + card_h) - (round.y + round.height),
+                total_side_inset: attach.x - screen.x,
+                total_bottom_inset: (screen.y + screen.height) - (round.y + round.height),
+                text_to_buttons: s.composer_text_to_buttons,
+            }
+        }
+
+        #[gpui::test]
+        fn windows_composer_keeps_070_spacing(cx: &mut TestAppContext) {
+            let m = measure_composer(cx, Chrome::Windows, Density::Comfortable);
+            assert!(
+                (m.outer_sides - 16.).abs() < 0.5,
+                "Windows outer sides: {}",
+                m.outer_sides
+            );
+            assert!(
+                (m.outer_top - 0.).abs() < 0.5,
+                "Windows outer top: {}",
+                m.outer_top
+            );
+            assert!(
+                (m.outer_bottom - 16.).abs() < 0.5,
+                "Windows outer bottom: {}",
+                m.outer_bottom
+            );
+            assert!(
+                (m.card_sides - 12.).abs() < 0.5,
+                "Windows card sides: {}",
+                m.card_sides
+            );
+            assert!(
+                (m.card_top - 12.).abs() < 0.5,
+                "Windows card top: {}",
+                m.card_top
+            );
+            assert!(
+                (m.card_bottom - 10.).abs() < 0.5,
+                "Windows card bottom: {}",
+                m.card_bottom
+            );
+            assert!(
+                (m.total_side_inset - 28.).abs() < 0.5,
+                "Windows total side inset: {}",
+                m.total_side_inset
+            );
+            assert!(
+                (m.total_bottom_inset - 26.).abs() < 0.5,
+                "Windows total bottom inset: {}",
+                m.total_bottom_inset
+            );
+            assert_eq!(m.text_to_buttons, 10.);
+        }
+
+        #[gpui::test]
+        fn windows_compact_composer_keeps_070_spacing(cx: &mut TestAppContext) {
+            let m = measure_composer(cx, Chrome::Windows, Density::Compact);
+            assert!(
+                (m.outer_sides - 16.).abs() < 0.5,
+                "Windows compact outer sides: {}",
+                m.outer_sides
+            );
+            assert!(
+                (m.outer_top - 0.).abs() < 0.5,
+                "Windows compact outer top: {}",
+                m.outer_top
+            );
+            assert!(
+                (m.outer_bottom - 16.).abs() < 0.5,
+                "Windows compact outer bottom: {}",
+                m.outer_bottom
+            );
+            assert!(
+                (m.card_sides - 12.).abs() < 0.5,
+                "Windows compact card sides: {}",
+                m.card_sides
+            );
+            assert!(
+                (m.card_top - 12.).abs() < 0.5,
+                "Windows compact card top: {}",
+                m.card_top
+            );
+            assert!(
+                (m.card_bottom - 10.).abs() < 0.5,
+                "Windows compact card bottom: {}",
+                m.card_bottom
+            );
+            assert_eq!(m.text_to_buttons, 10.);
+        }
+
+        #[gpui::test]
+        fn mac_comfortable_composer_matches_spacing_spec(cx: &mut TestAppContext) {
+            let m = measure_composer(cx, Chrome::Mac, Density::Comfortable);
+            assert!(
+                (m.outer_sides - 24.).abs() < 0.5,
+                "Mac Comf outer sides: {}",
+                m.outer_sides
+            );
+            assert!(
+                (m.outer_top - 6.).abs() < 0.5,
+                "Mac Comf outer top: {}",
+                m.outer_top
+            );
+            assert!(
+                (m.outer_bottom - 16.).abs() < 0.5,
+                "Mac Comf outer bottom: {}",
+                m.outer_bottom
+            );
+            assert!(
+                (m.card_sides - 16.).abs() < 0.5,
+                "Mac Comf card sides: {}",
+                m.card_sides
+            );
+            assert!(
+                (m.card_top - 14.).abs() < 0.5,
+                "Mac Comf card top: {}",
+                m.card_top
+            );
+            assert!(
+                (m.card_bottom - 14.).abs() < 0.5,
+                "Mac Comf card bottom: {}",
+                m.card_bottom
+            );
+            assert!(
+                (m.total_side_inset - 40.).abs() < 0.5,
+                "Mac Comf total side inset: {}",
+                m.total_side_inset
+            );
+            assert!(
+                (m.total_bottom_inset - 30.).abs() < 0.5,
+                "Mac Comf total bottom inset: {}",
+                m.total_bottom_inset
+            );
+            assert_eq!(m.text_to_buttons, 10.);
+        }
+
+        #[gpui::test]
+        fn mac_compact_composer_matches_spacing_spec(cx: &mut TestAppContext) {
+            let m = measure_composer(cx, Chrome::Mac, Density::Compact);
+            assert!(
+                (m.outer_sides - 20.).abs() < 0.5,
+                "Mac Comp outer sides: {}",
+                m.outer_sides
+            );
+            assert!(
+                (m.outer_top - 4.).abs() < 0.5,
+                "Mac Comp outer top: {}",
+                m.outer_top
+            );
+            assert!(
+                (m.outer_bottom - 12.).abs() < 0.5,
+                "Mac Comp outer bottom: {}",
+                m.outer_bottom
+            );
+            assert!(
+                (m.card_sides - 14.).abs() < 0.5,
+                "Mac Comp card sides: {}",
+                m.card_sides
+            );
+            assert!(
+                (m.card_top - 10.).abs() < 0.5,
+                "Mac Comp card top: {}",
+                m.card_top
+            );
+            assert!(
+                (m.card_bottom - 10.).abs() < 0.5,
+                "Mac Comp card bottom: {}",
+                m.card_bottom
+            );
+            assert!(
+                (m.total_side_inset - 34.).abs() < 0.5,
+                "Mac Comp total side inset: {}",
+                m.total_side_inset
+            );
+            assert!(
+                (m.total_bottom_inset - 22.).abs() < 0.5,
+                "Mac Comp total bottom inset: {}",
+                m.total_bottom_inset
+            );
+            assert_eq!(m.text_to_buttons, 8.);
         }
     }
 

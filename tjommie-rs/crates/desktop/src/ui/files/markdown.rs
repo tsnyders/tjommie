@@ -17,7 +17,7 @@ use markdown::ParseOptions;
 use markdown::mdast::Node;
 
 use crate::guard::guarded;
-use crate::ui::style::{hsla, palette, r, theme};
+use crate::ui::style::{hsla, palette, r, spacing, theme};
 
 /// The desktop app opens web links in the default browser and blocks every other target.
 pub fn web(url: &str) -> bool {
@@ -605,6 +605,10 @@ fn text_view_style(cx: &App) -> TextViewStyle {
         .with_selection(hsla(colors.state.pressed))
         .with_code_background(hsla(colors.surface.sunk))
         .with_border(hsla(colors.line.base))
+        // Paragraph / block gap (plan 0.7.P2): Windows keeps 12 px (`rems(0.75)`, gpui-kit's default); a Mac uses
+        // 14 px Comfortable / 8 px Compact. gpui-kit has no TextViewStyle knob for `md_list_gap` (`render_list_item`
+        // hardcodes `pt(body * 0.25)`), so intra-list item gaps keep gpui-kit's default.
+        .with_paragraph_gap(r(spacing(cx).md_paragraph_gap))
         .with_code_block(block)
         .with_inline_code_style(inline)
         // A table's body: gpui-kit paints it with its own theme's surface unless told, and Tjommie doesn't run gpui-kit's
@@ -963,5 +967,211 @@ mod tests {
         ] {
             assert_ne!(sanitize(&text), plain(&text), "{text:.40}");
         }
+    }
+
+    struct MeasuredMarkdown {
+        style_paragraph_gap: gpui::Rems,
+        body_size: f32,
+        paragraph_gap: f32,
+        list_item_gap: f32,
+        after_list_gap: f32,
+        heights: [f32; 5],
+    }
+
+    fn open_markdown_chat(
+        cx: &mut gpui::TestAppContext,
+        chrome: crate::ui::shell::Chrome,
+        density: desktop_host::device_settings::Density,
+    ) -> &mut gpui::VisualTestContext {
+        use crate::model::state::{Conversation, ConversationStatus};
+        use crate::model::testing::FakeRpc;
+        use crate::ui::shell::route::Route;
+        use crate::ui::style::Appearance;
+        use crate::ui::testing::{app, bot, draw, state};
+        use protocol::model::{BotState, Message, MessageKind, MessageStatus};
+
+        let sample = |id: &str, body: &str, minute: usize| Message {
+            id: id.into(),
+            conversation_id: "b1".into(),
+            author: "b1".into(),
+            kind: MessageKind::Text,
+            body: body.into(),
+            data: None,
+            status: MessageStatus::Done,
+            created_at: format!("2026-11-15T08:{minute:02}:00.000Z"),
+        };
+        let messages = vec![
+            sample("m0", "First paragraph.", 0),
+            sample("m1", "First paragraph.\n\nSecond paragraph.", 1),
+            sample("m2", "- First item", 2),
+            sample("m3", "- First item\n- Second item", 3),
+            sample("m4", "- First item\n- Second item\n\nAfter the list.", 4),
+        ];
+        let mut app_state = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        app_state.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages,
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Appearance::default()
+            });
+        });
+        let (cx, _) = app(cx, Route::Chat("b1".into()), app_state, FakeRpc::new());
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        draw(cx);
+        draw(cx);
+        cx
+    }
+
+    fn read_measured(cx: &mut gpui::VisualTestContext) -> MeasuredMarkdown {
+        use crate::ui::testing::node;
+
+        let (style_paragraph_gap, body_size) = cx.update(|_, cx| {
+            (
+                text_view_style(cx).paragraph_gap(),
+                theme(cx).typography.desktop.body.size,
+            )
+        });
+        let one_p = node("prose.m0").expect("single paragraph").bounds;
+        let two_p = node("prose.m1").expect("two paragraphs").bounds;
+        let one_li = node("prose.m2").expect("single list item").bounds;
+        let two_li = node("prose.m3").expect("two list items").bounds;
+        let list_then_p = node("prose.m4").expect("list followed by paragraph").bounds;
+
+        // Compare block positions inside `two_p` ("First paragraph.\n\nSecond paragraph."): paragraph 0 ends at
+        // `two_p.y + one_p.height` and paragraph 1 starts `one_p.height` above `two_p`'s bottom.
+        let p0_bottom = two_p.y + one_p.height;
+        let p1_top = two_p.y + two_p.height - one_p.height;
+
+        // Compare item positions inside `two_li` ("- First item\n- Second item"): item 0 ends at
+        // `two_li.y + one_li.height` and item 1 starts `one_li.height` above `two_li`'s bottom.
+        let item0_bottom = two_li.y + one_li.height;
+        let item1_top = two_li.y + two_li.height - one_li.height;
+
+        // Compare block positions inside `list_then_p` ("- First item\n- Second item\n\nAfter the list."): the list
+        // ends at `list_then_p.y + two_li.height` and the trailing paragraph starts `one_p.height` above bottom.
+        let list_bottom = list_then_p.y + two_li.height;
+        let after_top = list_then_p.y + list_then_p.height - one_p.height;
+
+        MeasuredMarkdown {
+            style_paragraph_gap,
+            body_size,
+            paragraph_gap: p1_top - p0_bottom,
+            list_item_gap: item1_top - item0_bottom,
+            after_list_gap: after_top - list_bottom,
+            heights: [
+                one_p.height,
+                two_p.height,
+                one_li.height,
+                two_li.height,
+                list_then_p.height,
+            ],
+        }
+    }
+
+    /// Plan 0.7.P2: Windows keeps 0.7.0's Markdown paragraph gap (12 px = `rems(0.75)`) and list item gap
+    /// (`14.5 * 0.25 = 3.625` px) unchanged in both Comfortable and Compact density.
+    #[gpui::test]
+    fn windows_markdown_paragraph_and_list_spacing_stays_unchanged(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::Appearance;
+        use crate::ui::testing::draw;
+        use desktop_host::device_settings::Density;
+
+        let cx = open_markdown_chat(cx, Chrome::Windows, Density::Comfortable);
+        let comfortable = read_measured(cx);
+        assert_eq!(
+            comfortable.style_paragraph_gap,
+            TextViewStyle::default().paragraph_gap()
+        );
+        assert!(
+            (comfortable.paragraph_gap - 12.).abs() <= 0.5,
+            "Windows paragraph gap is 12 px: {}",
+            comfortable.paragraph_gap
+        );
+        assert!(
+            (comfortable.after_list_gap - 12.).abs() <= 0.5,
+            "Windows gap after a list is 12 px: {}",
+            comfortable.after_list_gap
+        );
+        assert!(
+            (comfortable.list_item_gap - 3.625).abs() <= 0.5,
+            "Windows list item gap is unchanged (~3.6 px): {}",
+            comfortable.list_item_gap
+        );
+
+        cx.update(|window, cx| {
+            cx.set_global(Appearance {
+                density: Density::Compact,
+                ..Appearance::default()
+            });
+            window.refresh();
+        });
+        draw(cx);
+        let compact = read_measured(cx);
+        assert_eq!(compact.style_paragraph_gap, comfortable.style_paragraph_gap);
+        assert_eq!(compact.heights, comfortable.heights);
+    }
+
+    /// Plan 0.7.P2: Mac Comfortable Markdown uses 14 pt paragraph/block spacing.
+    #[gpui::test]
+    fn mac_markdown_paragraph_and_list_spacing_comfortable(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome;
+        use desktop_host::device_settings::Density;
+
+        let cx = open_markdown_chat(cx, Chrome::Mac, Density::Comfortable);
+        assert_eq!(cx.update(|_, cx| spacing(cx).md_paragraph_gap), 14.);
+        let measured = read_measured(cx);
+        assert_eq!(measured.style_paragraph_gap, r(14.));
+        assert!(
+            (measured.paragraph_gap - 14.).abs() <= 0.5,
+            "Mac Comfortable paragraph gap is 14 pt: {}",
+            measured.paragraph_gap
+        );
+        assert!(
+            (measured.after_list_gap - 14.).abs() <= 0.5,
+            "Mac Comfortable gap after a list is 14 pt: {}",
+            measured.after_list_gap
+        );
+        assert!(
+            (measured.list_item_gap - measured.body_size * 0.25).abs() <= 0.6,
+            "Mac Comfortable intra-list gap follows gpui-kit's body * 0.25: {}",
+            measured.list_item_gap
+        );
+    }
+
+    /// Plan 0.7.P2: Mac Compact Markdown uses 8 pt paragraph/block spacing.
+    #[gpui::test]
+    fn mac_markdown_paragraph_and_list_spacing_compact(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome;
+        use desktop_host::device_settings::Density;
+
+        let cx = open_markdown_chat(cx, Chrome::Mac, Density::Compact);
+        assert_eq!(cx.update(|_, cx| spacing(cx).md_paragraph_gap), 8.);
+        let measured = read_measured(cx);
+        assert_eq!(measured.style_paragraph_gap, r(8.));
+        assert!(
+            (measured.paragraph_gap - 8.).abs() <= 0.5,
+            "Mac Compact paragraph gap is 8 pt: {}",
+            measured.paragraph_gap
+        );
+        assert!(
+            (measured.after_list_gap - 8.).abs() <= 0.5,
+            "Mac Compact gap after a list is 8 pt: {}",
+            measured.after_list_gap
+        );
+        assert!(
+            (measured.list_item_gap - measured.body_size * 0.25).abs() <= 0.6,
+            "Mac Compact intra-list gap follows gpui-kit's body * 0.25: {}",
+            measured.list_item_gap
+        );
     }
 }

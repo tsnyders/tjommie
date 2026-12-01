@@ -28,7 +28,9 @@ use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::shell::route::{Navigate as _, Route, Section};
-use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, theme};
+use crate::ui::style::{
+    TypeExt as _, card_gap, focus_ring, focus_visible, hsla, palette, r, shadows, theme,
+};
 
 /// The sections in the order they show (`SECTIONS`): the key in ids, the label and the icon.
 pub const SECTIONS: [(Section, &str, &str, &str); 12] = [
@@ -243,7 +245,7 @@ pub(crate) fn card(cx: &App) -> Div {
     let theme = theme(cx);
     let colors = palette(cx);
     div()
-        .mt(r(theme.space.s16))
+        .mt(card_gap(cx))
         .flex()
         .flex_col()
         .min_w_0()
@@ -267,9 +269,61 @@ pub(crate) fn heading(text: &'static str, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use desktop_host::device_settings::Density;
+    use gpui::{IntoElement as _, ParentElement as _, Role, Styled as _, div, px};
+
+    use super::card;
     use crate::model::testing::FakeRpc;
+    use crate::semantic::SemanticExt as _;
+    use crate::ui::shell::Chrome;
     use crate::ui::shell::route::{self, Route, Section};
+    use crate::ui::style::Appearance;
     use crate::ui::testing::{app, click, draw, ids, next_frame, node, state};
+
+    fn measure_card_gap(cx: &mut gpui::TestAppContext, chrome: Chrome, density: Density) -> f32 {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |_, cx| {
+            div()
+                .flex()
+                .flex_col()
+                .child(card(cx).semantic("test.card.1", Role::Group).h(px(50.)))
+                .child(card(cx).semantic("test.card.2", Role::Group).h(px(50.)))
+                .into_any_element()
+        });
+        draw(cx);
+        let c1 = node("test.card.1").expect("card 1").bounds;
+        let c2 = node("test.card.2").expect("card 2").bounds;
+        c2.y - (c1.y + c1.height)
+    }
+
+    #[gpui::test]
+    fn windows_card_gap_keeps_070_spacing(cx: &mut gpui::TestAppContext) {
+        let comf = measure_card_gap(cx, Chrome::Windows, Density::Comfortable);
+        let comp = measure_card_gap(cx, Chrome::Windows, Density::Compact);
+        assert!(
+            (comf - 16.).abs() < 0.5,
+            "Windows Comfortable card gap: {comf}"
+        );
+        assert!((comp - 8.).abs() < 0.5, "Windows Compact card gap: {comp}");
+    }
+
+    #[gpui::test]
+    fn mac_comfortable_card_gap_matches_spacing_spec(cx: &mut gpui::TestAppContext) {
+        let gap = measure_card_gap(cx, Chrome::Mac, Density::Comfortable);
+        assert!((gap - 20.).abs() < 0.5, "Mac Comfortable card gap: {gap}");
+    }
+
+    #[gpui::test]
+    fn mac_compact_card_gap_matches_spacing_spec(cx: &mut gpui::TestAppContext) {
+        let gap = measure_card_gap(cx, Chrome::Mac, Density::Compact);
+        assert!((gap - 10.).abs() < 0.5, "Mac Compact card gap: {gap}");
+    }
 
     /// The chat's setup banner links to one account (`?section=accounts&account=…&action=signin`).
     #[gpui::test]

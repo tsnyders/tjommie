@@ -59,6 +59,7 @@ fn open(
         cx.bind_keys(crate::keymap::field_tab(cx));
         cx.bind_keys(crate::keymap::bindings());
         cx.set_global(Theme::aegis().unwrap());
+        crate::ui::style::show_type_scale(cx);
         crate::notices::init(cx);
         cx.set_global(ShellData {
             connection: data::Connection::Ready,

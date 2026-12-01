@@ -274,21 +274,46 @@ pub fn spacing(cx: &App) -> Spacing {
     }
 }
 
-/// The type scale for this window (plan 0.7.P1): exactly type.desktop on Windows; on a Mac, type.mac with the body and
-/// body_strong line heights replaced by `spacing(cx).body_line_height` (22 Comfortable / 20 Compact). Owned: TypeScale
-/// is small and the Mac line heights differ from the file's 21 by density.
+/// The type scale for this window (plan 0.7.P1, 0.7.P2): on Windows, `type.desktop` as loaded; on a Mac, `type.mac`
+/// with the body and body_strong line heights replaced by `spacing(cx).body_line_height` (22 Comfortable / 20 Compact).
+/// `show_type_scale` puts this scale into the shown theme's `typography.desktop` so every view reading it gets the
+/// active chrome's scale, and `type_scale(cx)` returns the exact same values.
 pub fn type_scale(cx: &App) -> TypeScale {
-    let typography = &theme(cx).typography;
+    shown_type_scale(loaded_base(cx), cx)
+}
+
+fn loaded_base(cx: &App) -> &Theme {
+    if shown_skin(appearance(cx).skin) == ThemeSkin::Kiln
+        && let Some(kiln) = cx.try_global::<Kiln>()
+    {
+        return &kiln.0;
+    }
+    cx.try_global::<Aegis>()
+        .map_or_else(|| theme(cx), |aegis| &aegis.0)
+}
+
+fn shown_type_scale(base: &Theme, cx: &App) -> TypeScale {
     match Chrome::of(cx) {
-        Chrome::Windows => typography.desktop.clone(),
+        Chrome::Windows => base.typography.desktop.clone(),
         Chrome::Mac => {
-            let mut mac = typography.mac.clone();
+            let mut mac = base.typography.mac.clone();
             let line_height = spacing(cx).body_line_height;
             mac.body.line_height = line_height;
             mac.body_strong.line_height = line_height;
             mac
         }
     }
+}
+
+/// Puts this window's type scale into the shown theme's `typography.desktop`, from the loaded theme so re-showing
+/// never compounds (plan 0.7.P2): `type.mac` with Comfortable (22) or Compact (20) body line height on a Mac, and the
+/// loaded `type.desktop` byte-for-byte on Windows.
+pub fn show_type_scale(cx: &mut App) {
+    if !cx.has_global::<Aegis>() {
+        cx.set_global(Aegis(theme(cx).clone()));
+    }
+    let scale = shown_type_scale(loaded_base(cx), cx);
+    cx.global_mut::<Theme>().typography.desktop = scale;
 }
 
 /// The gap between cards in a grid (plan 0.7.P1): Windows keeps 0.7.0's 16 px / compact 8 px (r(theme.space.s16) is
@@ -441,6 +466,7 @@ pub fn show_appearance(chosen: Appearance, cx: &mut App) {
     let before = appearance(cx).text_scale();
     cx.set_global(shown);
     cx.set_global(chosen);
+    show_type_scale(cx);
     let kit = gpui_kit::component::Theme::global_mut(cx);
     kit.font_size *= chosen.text_scale() / before;
     cx.refresh_windows();
@@ -605,8 +631,8 @@ mod tests {
 
     use super::{
         Appearance, GivenBackdrop, Insets3, LessTransparency, Spacing, backdrop_for, card_gap,
-        palette, r, set_less_transparency, show_appearance, shown, shown_skin, spacing, theme,
-        type_scale, window_background,
+        palette, r, set_less_transparency, show_appearance, show_type_scale, shown, shown_skin,
+        spacing, theme, type_scale, window_background,
     };
     use crate::theme::Theme;
     use crate::ui::shell::Chrome;
@@ -1056,5 +1082,67 @@ mod tests {
                 assert_eq!(r(s16), r(16.));
             });
         }
+    }
+
+    /// Plan 0.7.P2: `show_type_scale` puts the active chrome's type scale into the shown `theme(cx).typography.desktop`
+    /// so every view reading `typography.desktop` gets `type.desktop` byte-for-byte on Windows and `type.mac` with body
+    /// 14/22 (Comfortable) or 14/20 (Compact) on a Mac; `show_appearance` re-shows it when the density changes.
+    #[gpui::test]
+    fn shown_typography_desktop_holds_mac_scale_on_mac_and_desktop_on_windows(
+        cx: &mut TestAppContext,
+    ) {
+        let loaded = Theme::aegis().unwrap();
+        let mut mac_comfortable = loaded.typography.mac.clone();
+        mac_comfortable.body.line_height = 22.;
+        mac_comfortable.body_strong.line_height = 22.;
+        let mut mac_compact = loaded.typography.mac.clone();
+        mac_compact.body.line_height = 20.;
+        mac_compact.body_strong.line_height = 20.;
+        assert_eq!(
+            (mac_comfortable.body.size, mac_comfortable.body.line_height),
+            (14., 22.)
+        );
+        assert_eq!(
+            (mac_compact.body.size, mac_compact.body.line_height),
+            (14., 20.)
+        );
+
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            show_type_scale(cx);
+            assert_eq!(theme(cx).typography.desktop, loaded.typography.desktop);
+            assert_eq!(type_scale(cx), loaded.typography.desktop);
+
+            cx.set_global(Chrome::Mac);
+            show_type_scale(cx);
+            assert_eq!(theme(cx).typography.desktop, mac_comfortable);
+            assert_eq!(type_scale(cx), mac_comfortable);
+
+            show_appearance(
+                Appearance {
+                    density: Density::Compact,
+                    ..Appearance::default()
+                },
+                cx,
+            );
+            assert_eq!(theme(cx).typography.desktop, mac_compact);
+            assert_eq!(type_scale(cx), mac_compact);
+
+            show_appearance(
+                Appearance {
+                    density: Density::Comfortable,
+                    ..Appearance::default()
+                },
+                cx,
+            );
+            assert_eq!(theme(cx).typography.desktop, mac_comfortable);
+            assert_eq!(type_scale(cx), mac_comfortable);
+
+            cx.set_global(Chrome::Windows);
+            show_appearance(Appearance::default(), cx);
+            assert_eq!(theme(cx).typography.desktop, loaded.typography.desktop);
+            assert_eq!(type_scale(cx), loaded.typography.desktop);
+        });
     }
 }

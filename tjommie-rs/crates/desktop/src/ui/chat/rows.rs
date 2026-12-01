@@ -25,7 +25,7 @@ use crate::ui::primitives::avatar::{BotAvatar, Pose};
 use crate::ui::primitives::button::pressable;
 use crate::ui::shell::connection::spinner;
 use crate::ui::shell::route::{Navigate as _, Route};
-use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
+use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, spacing, theme};
 
 /// The icon for a step, by the tool's name: reading, editing, running, the web, searching, or any other tool.
 pub(crate) fn tool_icon(name: &str) -> &'static str {
@@ -61,12 +61,15 @@ pub fn tools(id: &str, items: &[ActivityItem], window: &mut Window, cx: &mut App
         .iter()
         .map(|item| step(id, item, window, cx))
         .collect();
+    let spacing = spacing(cx);
     div()
         .semantic(format!("tools.{id}"), Role::List)
         .w_full()
         .max_w(r(600.))
+        .py(r(spacing.tool_block_inset))
         .flex()
         .flex_col()
+        .gap(r(spacing.tool_row_gap))
         .children(rows)
         .into_any_element()
 }
@@ -160,12 +163,13 @@ fn step(id: &str, item: &ActivityItem, window: &mut Window, cx: &mut App) -> Any
     };
     let theme = theme(cx);
     let colors = palette(cx);
+    let spacing = spacing(cx);
     let label = SharedString::from(format!("{}, {}", item.summary, state_word(item.status)));
     let rise_px = theme.motion.distance.rise;
     div()
         .semantic(format!("tools.{id}.{}", item.id), Role::ListItem)
         .aria_label(label)
-        .h(r(28.))
+        .h(r(spacing.tool_row_height))
         .when(rise != 0., |row| {
             row.relative()
                 .top(r(rise_px * rise))
@@ -474,6 +478,153 @@ mod tests {
         assert_eq!(
             exchange_count(&card(ExchangeStatus::Replied, 2)),
             "2 messages"
+        );
+    }
+
+    use desktop_host::device_settings::Density;
+    use gpui::{TestAppContext, px, size};
+    use serde_json::json;
+
+    use crate::model::testing::FakeRpc;
+    use crate::ui::chat::tests::{chat, message, with};
+    use crate::ui::shell::Chrome;
+    use crate::ui::shell::route::Route;
+    use crate::ui::style::Appearance;
+    use crate::ui::testing::{app, draw, node};
+    use protocol::model::MessageKind;
+
+    fn tool_activity_message() -> protocol::model::Message {
+        with(
+            MessageKind::Activity,
+            json!({
+                "items": [
+                    { "id": "t1", "name": "Read", "summary": "Read file", "status": "done" },
+                    { "id": "t2", "name": "Bash", "summary": "Run cargo", "status": "done" },
+                ]
+            }),
+            message("m1", "b1", "", 1),
+        )
+    }
+
+    #[gpui::test]
+    fn windows_tool_rows_geometry_unchanged(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            cx.set_global(Appearance::default());
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(vec![tool_activity_message()], false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let t1 = node("tools.m1.t1").expect("step t1");
+        let t2 = node("tools.m1.t2").expect("step t2");
+        let tools = node("tools.m1").expect("tools container");
+
+        // Tool row height on Windows is 28.0
+        assert_eq!(t1.bounds.height, 28.0);
+        assert_eq!(t2.bounds.height, 28.0);
+
+        // Gap between steps is 0.0
+        let gap = t2.bounds.y - (t1.bounds.y + t1.bounds.height);
+        assert_eq!(gap, 0.0);
+
+        // Block inset top and bottom is 0.0
+        let inset_top = t1.bounds.y - tools.bounds.y;
+        assert_eq!(inset_top, 0.0);
+        assert_eq!(tools.bounds.height, 56.0);
+    }
+
+    #[gpui::test]
+    fn mac_tool_rows_comfortable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance {
+                density: Density::Comfortable,
+                ..Default::default()
+            });
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(vec![tool_activity_message()], false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let t1 = node("tools.m1.t1").expect("step t1");
+        let t2 = node("tools.m1.t2").expect("step t2");
+        let tools = node("tools.m1").expect("tools container");
+
+        // Tool row height on Mac Comfortable is 32.0
+        assert_eq!(t1.bounds.height, 32.0);
+        assert_eq!(t2.bounds.height, 32.0);
+
+        // Gap between steps is 4.0
+        let gap = t2.bounds.y - (t1.bounds.y + t1.bounds.height);
+        assert!(
+            (gap - 4.0).abs() <= 0.5,
+            "Mac comfortable tool row gap: {gap}"
+        );
+
+        // Block inset top is 4.0, total container height is 2 * 32 + 4 + 2 * 4 = 76.0
+        let inset_top = t1.bounds.y - tools.bounds.y;
+        assert!(
+            (inset_top - 4.0).abs() <= 0.5,
+            "Mac comfortable tool inset: {inset_top}"
+        );
+        assert!(
+            (tools.bounds.height - 76.0).abs() <= 1.0,
+            "Mac comfortable tools height: {}",
+            tools.bounds.height
+        );
+    }
+
+    #[gpui::test]
+    fn mac_tool_rows_compact(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Appearance {
+                density: Density::Compact,
+                ..Default::default()
+            });
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(vec![tool_activity_message()], false),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        draw(cx);
+
+        let t1 = node("tools.m1.t1").expect("step t1");
+        let t2 = node("tools.m1.t2").expect("step t2");
+        let tools = node("tools.m1").expect("tools container");
+
+        // Tool row height on Mac Compact is 28.0
+        assert_eq!(t1.bounds.height, 28.0);
+        assert_eq!(t2.bounds.height, 28.0);
+
+        // Gap between steps is 2.0
+        let gap = t2.bounds.y - (t1.bounds.y + t1.bounds.height);
+        assert!((gap - 2.0).abs() <= 0.5, "Mac compact tool row gap: {gap}");
+
+        // Block inset top is 2.0, total container height is 2 * 28 + 2 + 2 * 2 = 62.0
+        let inset_top = t1.bounds.y - tools.bounds.y;
+        assert!(
+            (inset_top - 2.0).abs() <= 0.5,
+            "Mac compact tool inset: {inset_top}"
+        );
+        assert!(
+            (tools.bounds.height - 62.0).abs() <= 1.0,
+            "Mac compact tools height: {}",
+            tools.bounds.height
         );
     }
 }

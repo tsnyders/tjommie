@@ -16,14 +16,14 @@ use gpui::{
 };
 use jiff::Zoned;
 use jiff::civil::Date;
-use protocol::model::{Message, MessageStatus};
+use protocol::model::{Message, MessageKind, MessageStatus};
 
 use super::message_view::{self, MessageContext, shown};
 use super::notices;
 use crate::model::timeline::{TimelineItem, timeline};
 use crate::semantic::SemanticExt as _;
 use crate::ui::store;
-use crate::ui::style::{r, theme};
+use crate::ui::style::{Spacing, r, spacing};
 
 /// How much the list draws beyond what shows (spike criterion 1).
 const OVERDRAW: f32 = 400.;
@@ -35,11 +35,13 @@ pub enum Row {
         key: SharedString,
         label: SharedString,
     },
-    /// A message, by its place in the conversation. `starts_turn`: its meta line shows.
+    /// A message, by its place in the conversation. `starts_turn`: its meta line shows. `routine`: a routine label
+    /// grouped with the run row that follows it.
     Message {
         index: usize,
         id: SharedString,
         starts_turn: bool,
+        routine: bool,
     },
 }
 
@@ -120,12 +122,30 @@ pub fn rows(messages: &[Message], now: &Zoned) -> Vec<Row> {
                     index: *index,
                     id: message.id.clone().into(),
                     starts_turn: previous != Some(author),
+                    routine: message.kind == MessageKind::Routine,
                 });
                 previous = Some(author);
             }
         }
     }
     rows
+}
+
+/// Vertical gap above `row` in the thread, given the row before it (or `None` for row 0).
+pub fn gap_above(prev: Option<&Row>, row: &Row, spacing: &Spacing) -> f32 {
+    let Some(prev) = prev else {
+        return spacing.thread_top;
+    };
+    match row {
+        Row::Stamp { .. } => spacing.turn_gap,
+        Row::Message { routine: true, .. } => spacing.routine_above_gap,
+        Row::Message { starts_turn, .. } => match prev {
+            Row::Message { routine: true, .. } => spacing.routine_to_run_gap,
+            Row::Stamp { .. } => spacing.turn_gap,
+            Row::Message { .. } if *starts_turn => spacing.turn_gap,
+            Row::Message { .. } => spacing.row_gap,
+        },
+    }
 }
 
 pub struct Thread {
@@ -214,8 +234,8 @@ impl Thread {
         let conversation = self.conversation_id.clone();
         let top_drawn = Rc::clone(&self.top_drawn);
         top_drawn.set(false);
-        let theme = theme(cx);
-        let (side, gap, bottom) = (theme.space.s28, theme.space.s10, theme.space.s12);
+        let spacing = spacing(cx);
+        let (side, bottom) = (spacing.thread_side, spacing.thread_bottom);
         let list = list(
             self.list.clone(),
             move |ix, window: &mut Window, cx: &mut App| {
@@ -242,6 +262,10 @@ impl Thread {
                     }
                     None => div().into_any_element(),
                 };
+                let prev = ix.checked_sub(1).and_then(|prev| rows.get(prev));
+                let gap = rows
+                    .get(ix)
+                    .map_or(spacing.row_gap, |row| gap_above(prev, row, &spacing));
                 let last = ix + 1 == rows.len();
                 div()
                     .w_full()
@@ -259,6 +283,7 @@ impl Thread {
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_hidden()
             .child(list)
             .into_any_element()
     }
@@ -276,7 +301,16 @@ impl<E: gpui::Styled> LastPad for E {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::model::MessageKind;
+    use desktop_host::device_settings::Density;
+    use gpui::TestAppContext;
+    use protocol::model::{BotState, RoutineLabelData, RoutineRunStatus};
+
+    use crate::model::state::{Conversation, ConversationStatus};
+    use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
+    use crate::ui::shell::route::Route;
+    use crate::ui::style::Appearance;
+    use crate::ui::testing::{app, bot, node, state};
 
     fn message(id: &str, author: &str, at: &str) -> Message {
         Message {
@@ -340,6 +374,242 @@ mod tests {
             places,
             [0, 2],
             "a blank reply has no row, and the rest keep their index"
+        );
+    }
+
+    #[test]
+    fn gap_above_follows_turn_stamp_and_routine_grouping() {
+        let stamp = Row::Stamp {
+            key: "s1".into(),
+            label: "Today 8:00 AM".into(),
+        };
+        let turn_start = Row::Message {
+            index: 0,
+            id: "m0".into(),
+            starts_turn: true,
+            routine: false,
+        };
+        let same_turn = Row::Message {
+            index: 1,
+            id: "m1".into(),
+            starts_turn: false,
+            routine: false,
+        };
+        let routine_row = Row::Message {
+            index: 2,
+            id: "m2".into(),
+            starts_turn: false,
+            routine: true,
+        };
+
+        for (label, s) in [
+            ("win", Spacing::windows(false)),
+            ("mac_comf", Spacing::mac(false)),
+            ("mac_comp", Spacing::mac(true)),
+        ] {
+            assert_eq!(gap_above(None, &stamp, &s), s.thread_top, "{label} row 0");
+            assert_eq!(
+                gap_above(Some(&stamp), &turn_start, &s),
+                s.turn_gap,
+                "{label} after stamp"
+            );
+            assert_eq!(
+                gap_above(Some(&turn_start), &same_turn, &s),
+                s.row_gap,
+                "{label} same turn"
+            );
+            assert_eq!(
+                gap_above(Some(&same_turn), &turn_start, &s),
+                s.turn_gap,
+                "{label} new turn"
+            );
+            assert_eq!(
+                gap_above(Some(&same_turn), &routine_row, &s),
+                s.routine_above_gap,
+                "{label} above routine"
+            );
+            assert_eq!(
+                gap_above(Some(&routine_row), &same_turn, &s),
+                s.routine_to_run_gap,
+                "{label} routine to run"
+            );
+            assert_eq!(
+                gap_above(Some(&same_turn), &stamp, &s),
+                s.turn_gap,
+                "{label} before stamp"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_mark_routine_labels_for_grouping() {
+        let now = Zoned::now();
+        let mut routine = message("m2", "b1", "2026-09-27T07:14:30.000Z");
+        routine.kind = MessageKind::Routine;
+        let messages = [
+            message("m1", "b1", "2026-09-27T07:14:00.000Z"),
+            routine,
+            message("m3", "b1", "2026-09-27T07:14:40.000Z"),
+        ];
+        let built = rows(&messages, &now);
+        assert!(matches!(built[1], Row::Message { routine: false, .. }));
+        assert!(matches!(built[2], Row::Message { routine: true, .. }));
+        assert!(matches!(built[3], Row::Message { routine: false, .. }));
+    }
+
+    struct ThreadMetrics {
+        side: f32,
+        bottom: f32,
+        same_turn: f32,
+        routine_above: f32,
+        routine_to_run: f32,
+        stamp_top: f32,
+        header_bottom: f32,
+    }
+
+    fn measure_thread(cx: &mut TestAppContext, chrome: Chrome, density: Density) -> ThreadMetrics {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+        });
+        let mut routine = message("m3", "b1", "2026-11-15T08:03:00.000Z");
+        routine.kind = MessageKind::Routine;
+        routine.body = "Routine: Log check".into();
+        routine.data = serde_json::to_value(RoutineLabelData {
+            routine_id: "r1".into(),
+            run_id: "u1".into(),
+            status: RoutineRunStatus::Done,
+            note: None,
+        })
+        .ok()
+        .and_then(|value| value.as_object().cloned());
+        let messages = vec![
+            message("m0", "you", "2026-11-15T08:00:00.000Z"),
+            message("m1", "b1", "2026-11-15T08:01:00.000Z"),
+            message("m2", "b1", "2026-11-15T08:02:00.000Z"),
+            routine,
+            message("m4", "b1", "2026-11-15T08:03:10.000Z"),
+        ];
+        let mut s = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        s.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages,
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        let (cx, _) = app(cx, Route::Chat("b1".into()), s, FakeRpc::new());
+        let thread = node("chat.thread").expect("chat thread").bounds;
+        let m1 = node("prose.m1").expect("m1 prose").bounds;
+        let m2 = node("prose.m2").expect("m2 prose").bounds;
+        let m3 = node("routine.m3").expect("m3 routine").bounds;
+        let m4 = node("prose.m4").expect("m4 prose").bounds;
+        let stamp_top = f32::from(cx.debug_bounds("chat.stamp").expect("first stamp").origin.y);
+        ThreadMetrics {
+            side: m1.x - thread.x,
+            bottom: (thread.y + thread.height) - (m4.y + m4.height),
+            same_turn: m2.y - (m1.y + m1.height),
+            routine_above: m3.y - (m2.y + m2.height),
+            routine_to_run: m4.y - (m3.y + m3.height),
+            stamp_top,
+            header_bottom: thread.y,
+        }
+    }
+
+    #[gpui::test]
+    fn windows_thread_keeps_070_spacing(cx: &mut TestAppContext) {
+        let m = measure_thread(cx, Chrome::Windows, Density::Comfortable);
+        assert!((m.side - 28.).abs() < 0.5, "Windows side: {}", m.side);
+        assert!((m.bottom - 12.).abs() < 0.5, "Windows bottom: {}", m.bottom);
+        assert!(
+            (m.same_turn - 10.).abs() < 0.5,
+            "Windows row_gap: {}",
+            m.same_turn
+        );
+        assert!(
+            (m.routine_above - 10.).abs() < 0.5,
+            "Windows routine_above: {}",
+            m.routine_above
+        );
+        assert!(
+            (m.routine_to_run - 10.).abs() < 0.5,
+            "Windows routine_to_run: {}",
+            m.routine_to_run
+        );
+        assert!(
+            m.stamp_top >= m.header_bottom,
+            "stamp {} >= header {}",
+            m.stamp_top,
+            m.header_bottom
+        );
+    }
+
+    #[gpui::test]
+    fn mac_comfortable_thread_matches_spacing_spec(cx: &mut TestAppContext) {
+        let m = measure_thread(cx, Chrome::Mac, Density::Comfortable);
+        assert!((m.side - 32.).abs() < 0.5, "Mac Comf side: {}", m.side);
+        assert!(
+            (m.bottom - 20.).abs() < 0.5,
+            "Mac Comf bottom: {}",
+            m.bottom
+        );
+        assert!(
+            (m.same_turn - 12.).abs() < 0.5,
+            "Mac Comf row_gap: {}",
+            m.same_turn
+        );
+        assert!(
+            (m.routine_above - 22.).abs() < 0.5,
+            "Mac Comf routine_above: {}",
+            m.routine_above
+        );
+        assert!(
+            (m.routine_to_run - 12.).abs() < 0.5,
+            "Mac Comf routine_to_run: {}",
+            m.routine_to_run
+        );
+        assert!(
+            m.stamp_top >= m.header_bottom,
+            "stamp {} >= header {}",
+            m.stamp_top,
+            m.header_bottom
+        );
+    }
+
+    #[gpui::test]
+    fn mac_compact_thread_matches_spacing_spec(cx: &mut TestAppContext) {
+        let m = measure_thread(cx, Chrome::Mac, Density::Compact);
+        assert!((m.side - 24.).abs() < 0.5, "Mac Comp side: {}", m.side);
+        assert!(
+            (m.bottom - 12.).abs() < 0.5,
+            "Mac Comp bottom: {}",
+            m.bottom
+        );
+        assert!(
+            (m.same_turn - 8.).abs() < 0.5,
+            "Mac Comp row_gap: {}",
+            m.same_turn
+        );
+        assert!(
+            (m.routine_above - 14.).abs() < 0.5,
+            "Mac Comp routine_above: {}",
+            m.routine_above
+        );
+        assert!(
+            (m.routine_to_run - 8.).abs() < 0.5,
+            "Mac Comp routine_to_run: {}",
+            m.routine_to_run
+        );
+        assert!(
+            m.stamp_top >= m.header_bottom,
+            "stamp {} >= header {}",
+            m.stamp_top,
+            m.header_bottom
         );
     }
 }

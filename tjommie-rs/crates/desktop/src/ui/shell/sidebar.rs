@@ -31,7 +31,9 @@ use crate::ui::primitives::button::{Handler, Pill, PillVariant, pressable};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::menu::{Menu, MenuItem};
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
-use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, theme};
+use crate::ui::style::{
+    TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, spacing, theme,
+};
 
 /// This PC's value in the host list; a saved PC's is its id (`THIS_PC`).
 pub(super) const THIS_PC: &str = "this-pc";
@@ -282,6 +284,7 @@ pub(super) fn sidebar(
     let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
     let colors = palette(cx);
+    let spacing = spacing(cx);
     let wordmark = &theme.typography.desktop.wordmark;
     div()
         .w(r(chrome.sidebar(theme)))
@@ -291,7 +294,7 @@ pub(super) fn sidebar(
         .flex_col()
         .pt(chrome.sidebar_top(theme, fullscreen))
         .px(r(theme.space.s16))
-        .pb(r(theme.space.s16))
+        .pb(r(spacing.sidebar_footer_bottom))
         .child(
             div().pl(r(theme.space.s12)).pr(r(theme.space.s8)).child(
                 div()
@@ -310,13 +313,13 @@ pub(super) fn sidebar(
                 .mt(r(theme.space.s28))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(spacing.sidebar_nav_gap))
                 .children(nav),
         )
         .child(
             div()
                 .mx(r(theme.space.s12))
-                .my(r(theme.space.s16))
+                .my(r(spacing.sidebar_divider_my))
                 .h(px(1.))
                 .flex_none()
                 .bg(hsla(colors.line.base)),
@@ -344,7 +347,7 @@ pub(super) fn sidebar(
                         .relative()
                         .flex()
                         .flex_col()
-                        .gap(px(1.))
+                        .gap(px(spacing.sidebar_recent_gap))
                         .children(recents)
                         .children(leaving),
                 )),
@@ -355,8 +358,8 @@ pub(super) fn sidebar(
                 .mt_auto()
                 .flex()
                 .items_center()
-                .gap(r(theme.space.s8))
-                .pt(r(theme.space.s8))
+                .gap(r(spacing.sidebar_footer_gap))
+                .pt(r(spacing.sidebar_footer_top))
                 .pl(r(theme.space.s4))
                 // The host button gives way to New agent (`.host-btn`'s min-width: 0): a PC name too long for the space ends
                 // with "…" at the button's edge, 8 px clear of New agent (`host_line`).
@@ -454,7 +457,7 @@ fn nav_row(
         format!("sidebar.nav.{key}").into(),
         label.into(),
         selected,
-        40.,
+        spacing(cx).sidebar_nav_height,
         Rc::new(move |_, cx| cx.navigate(to.clone())),
         window,
         cx,
@@ -548,7 +551,7 @@ fn recent_row(recent: &Recent, route: &Route, window: &mut Window, cx: &mut App)
         format!("sidebar.recent.{}", recent.id).into(),
         label,
         selected,
-        RECENT_HEIGHT,
+        spacing(cx).sidebar_recent_height,
         open,
         window,
         cx,
@@ -639,7 +642,7 @@ fn leaving_row(leaving: &Leaving, cx: &App) -> AnyElement {
         .left(px(leaving.at.x - 12. * gone))
         .top(px(leaving.at.y))
         .w_full()
-        .h(r(RECENT_HEIGHT))
+        .h(r(spacing(cx).sidebar_recent_height))
         .opacity(1. - gone)
         .flex()
         .items_center()
@@ -1539,5 +1542,207 @@ mod tests {
         let paint = super::super::glass_paint();
         assert_eq!(paint.selection, aegis.color.light.surface.raised);
         assert_eq!(paint.need_glow, None);
+    }
+
+    struct WantSidebarSpacing {
+        nav_h: f32,
+        nav_gap: f32,
+        divider_my: f32,
+        recent_h: f32,
+        recent_gap: f32,
+        footer_top: f32,
+        footer_gap: f32,
+        footer_bottom: f32,
+    }
+
+    /// Plan 0.7.P2: sidebar spacing under Chrome::Windows keeps 0.7.0 layout geometry unchanged in both comfortable
+    /// and compact density.
+    #[gpui::test]
+    fn sidebar_spacing_windows_keeps_today_geometry_unchanged(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome::Windows;
+        use desktop_host::device_settings::Density;
+
+        for density in [Density::Comfortable, Density::Compact] {
+            check_sidebar_spacing(
+                cx,
+                Windows,
+                density,
+                WantSidebarSpacing {
+                    nav_h: 40.,
+                    nav_gap: 2.,
+                    divider_my: 16.,
+                    recent_h: 36.,
+                    recent_gap: 1.,
+                    footer_top: 8.,
+                    footer_gap: 8.,
+                    footer_bottom: 16.,
+                },
+            );
+        }
+    }
+
+    /// Plan 0.7.P2: sidebar spacing under Chrome::Mac comfortable profile matches the approved plan §5 values.
+    #[gpui::test]
+    fn sidebar_spacing_mac_comfortable_applies_new_values(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome::Mac;
+        use desktop_host::device_settings::Density;
+
+        check_sidebar_spacing(
+            cx,
+            Mac,
+            Density::Comfortable,
+            WantSidebarSpacing {
+                nav_h: 40.,
+                nav_gap: 4.,
+                divider_my: 18.,
+                recent_h: 38.,
+                recent_gap: 3.,
+                footer_top: 14.,
+                footer_gap: 10.,
+                footer_bottom: 16.,
+            },
+        );
+    }
+
+    /// Plan 0.7.P2: sidebar spacing under Chrome::Mac compact profile matches the approved tighter plan §5 values.
+    #[gpui::test]
+    fn sidebar_spacing_mac_compact_applies_tighter_values(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome::Mac;
+        use desktop_host::device_settings::Density;
+
+        check_sidebar_spacing(
+            cx,
+            Mac,
+            Density::Compact,
+            WantSidebarSpacing {
+                nav_h: 36.,
+                nav_gap: 2.,
+                divider_my: 12.,
+                recent_h: 34.,
+                recent_gap: 1.,
+                footer_top: 10.,
+                footer_gap: 8.,
+                footer_bottom: 12.,
+            },
+        );
+    }
+
+    fn check_sidebar_spacing(
+        cx: &mut gpui::TestAppContext,
+        chrome: crate::ui::shell::Chrome,
+        density: desktop_host::device_settings::Density,
+        want: WantSidebarSpacing,
+    ) {
+        use crate::ui::style::Appearance;
+        use crate::ui::testing::{draw, node};
+
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance {
+                density,
+                ..Default::default()
+            });
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                host: Some(HOME.into()),
+                saved: vec![SavedHost {
+                    id: HOME.into(),
+                    name: "The studio workstation upstairs".into(),
+                }],
+                recents: vec![
+                    Recent {
+                        id: "bot-1".into(),
+                        name: "Bot 1".into(),
+                        kind: RecentKind::Bot {
+                            color: BotColor::Blue,
+                            shape: BotShape::Hexagon,
+                            state: BotState::Idle,
+                        },
+                    },
+                    Recent {
+                        id: "bot-2".into(),
+                        name: "Bot 2".into(),
+                        kind: RecentKind::Bot {
+                            color: BotColor::Blue,
+                            shape: BotShape::Hexagon,
+                            state: BotState::Idle,
+                        },
+                    },
+                ],
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing {
+                remote_only: chrome == crate::ui::shell::Chrome::Mac,
+                ..pair_pc::Pairing::default()
+            });
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        draw(cx);
+
+        let s = cx.update(|_, cx| spacing(cx));
+        assert_eq!(s.sidebar_nav_height, want.nav_h);
+        assert_eq!(s.sidebar_nav_gap, want.nav_gap);
+        assert_eq!(s.sidebar_divider_my, want.divider_my);
+        assert_eq!(s.sidebar_recent_height, want.recent_h);
+        assert_eq!(s.sidebar_recent_gap, want.recent_gap);
+        assert_eq!(s.sidebar_footer_top, want.footer_top);
+        assert_eq!(s.sidebar_footer_gap, want.footer_gap);
+        assert_eq!(s.sidebar_footer_bottom, want.footer_bottom);
+
+        let agents = node("sidebar.nav.agents")
+            .expect("sidebar.nav.agents")
+            .bounds;
+        let rooms = node("sidebar.nav.rooms").expect("sidebar.nav.rooms").bounds;
+        assert!(
+            (agents.height - want.nav_h).abs() <= 0.5,
+            "{chrome:?} {density:?} nav height: expected {}, got {}",
+            want.nav_h,
+            agents.height
+        );
+        let nav_gap = rooms.y - (agents.y + agents.height);
+        assert!(
+            (nav_gap - want.nav_gap).abs() <= 0.5,
+            "{chrome:?} {density:?} nav gap: expected {}, got {nav_gap}",
+            want.nav_gap
+        );
+
+        let r1 = node("sidebar.recent.bot-1")
+            .expect("sidebar.recent.bot-1")
+            .bounds;
+        let r2 = node("sidebar.recent.bot-2")
+            .expect("sidebar.recent.bot-2")
+            .bounds;
+        assert!(
+            (r1.height - want.recent_h).abs() <= 0.5,
+            "{chrome:?} {density:?} recent height: expected {}, got {}",
+            want.recent_h,
+            r1.height
+        );
+        let recent_gap = r2.y - (r1.y + r1.height);
+        assert!(
+            (recent_gap - want.recent_gap).abs() <= 0.5,
+            "{chrome:?} {density:?} recent gap: expected {}, got {recent_gap}",
+            want.recent_gap
+        );
+
+        let host = node("sidebar.host").expect("sidebar.host").bounds;
+        let new = node("sidebar.new").expect("sidebar.new").bounds;
+        let footer_gap = new.x - (host.x + host.width);
+        assert!(
+            (footer_gap - want.footer_gap).abs() <= 0.5,
+            "{chrome:?} {density:?} footer gap: expected {}, got {footer_gap}",
+            want.footer_gap
+        );
+
+        let win_h = cx.update(|window, _| f32::from(window.viewport_size().height));
+        let footer_bottom = win_h - (host.y + host.height);
+        assert!(
+            (footer_bottom - want.footer_bottom).abs() <= 0.5,
+            "{chrome:?} {density:?} footer bottom: expected {}, got {footer_bottom}",
+            want.footer_bottom
+        );
     }
 }
