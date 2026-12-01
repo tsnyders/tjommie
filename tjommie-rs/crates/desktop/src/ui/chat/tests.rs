@@ -1834,7 +1834,7 @@ mod mac_spacing_pins {
     use gpui::{VisualTestContext, size};
 
     use crate::ui::shell::Chrome;
-    use crate::ui::style::{Appearance, Spacing, spacing};
+    use crate::ui::style::{Appearance, LessTransparency, Spacing, show_appearance, spacing};
     use crate::ui::testing::larger_text_and_zoom;
 
     fn open_chat(
@@ -2040,6 +2040,53 @@ mod mac_spacing_pins {
             long_zoom.bounds.width
         );
         larger_text_and_zoom(cx, false);
+    }
+
+    /// The type scale's mechanism, live (plan 0.7.P2): choosing the other Spacing in Settings shows the Mac scale
+    /// again, and a chat already on screen follows on its next frame. Its bubbles take the new padding and line
+    /// height, and the list lays its rows out with the new gap (it keeps a row's height once measured).
+    #[gpui::test]
+    fn a_drawn_mac_chat_follows_a_live_spacing_switch(cx: &mut TestAppContext) {
+        use desktop_host::device_settings::Theme as Mode;
+
+        /// The first bubble's height and the gap to the second, a row of the same turn.
+        fn bubbles() -> (f32, f32) {
+            let first = node("bubble.m0").expect("bubble.m0").bounds;
+            let second = node("bubble.m1").expect("bubble.m1").bounds;
+            (first.height, second.y - (first.y + first.height))
+        }
+        fn near((height, gap): (f32, f32), want: (f32, f32), spacing: Density) {
+            assert!(
+                (height - want.0).abs() <= 0.5 && (gap - want.1).abs() <= 0.5,
+                "{spacing:?}: a {height} px bubble and {gap} px to the next, not {want:?}"
+            );
+        }
+
+        let messages = vec![
+            message("m0", "you", "Hi", 0),
+            message("m1", "you", "Second", 1),
+        ];
+        let cx = open_chat(cx, Chrome::Mac, Density::Comfortable, messages, 1000., 600.);
+        cx.update(|_, cx| cx.set_global(LessTransparency(false)));
+        // One line of body: 12 + 22 + 12 Comfortable, 9 + 20 + 9 Compact; the same-turn gap is 12 or 8.
+        near(bubbles(), (46., 12.), Density::Comfortable);
+        for (density, want) in [
+            (Density::Compact, (38., 8.)),
+            (Density::Comfortable, (46., 12.)),
+        ] {
+            cx.update(|_, cx| {
+                show_appearance(
+                    Appearance {
+                        mode: Mode::Light,
+                        density,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            draw(cx);
+            near(bubbles(), want, density);
+        }
     }
 
     #[gpui::test]

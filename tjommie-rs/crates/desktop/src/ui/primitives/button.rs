@@ -660,11 +660,12 @@ mod tests {
         assert!(node("tooltip").is_none(), "the menu is open");
     }
 
-    /// Plan 0.7.T1: a press suppresses the tooltip (GPUI suppresses it while the pointer is down, and the pressed
-    /// button draws without one).
+    /// Plan 0.7.T1: a press hides the tooltip (GPUI's own doing), and none comes back while the button is held: GPUI
+    /// would show one again when the pointer moves on the button and rests, so the pressed button draws without one.
     #[gpui::test]
     fn a_press_hides_the_tooltip(cx: &mut gpui::TestAppContext) {
-        use gpui::{Modifiers, MouseButton};
+        use gpui::{Modifiers, MouseButton, point, px};
+        use std::time::Duration;
         let cx = crate::ui::primitives::keyboard_window(cx, |_, _| {
             div()
                 .child(super::IconButton::new("test.press", "plus", "Pause Scout"))
@@ -677,6 +678,14 @@ mod tests {
         cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
         draw(cx);
         assert!(node("tooltip").is_none(), "pressed: no tooltip");
+        // Still held: the pointer moves a little on the button and rests there longer than the tooltip's delay.
+        let held = bounds.center() + point(px(2.), px(0.));
+        cx.simulate_mouse_move(held, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+        draw(cx);
+        assert!(node("tooltip").is_none(), "held: no tooltip comes back");
     }
 
     /// Plan 0.7.T1: the sidebar foot's "+" is an icon button on a Mac, and its tooltip says "New agent", through the

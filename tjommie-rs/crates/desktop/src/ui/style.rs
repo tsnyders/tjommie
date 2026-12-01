@@ -633,7 +633,7 @@ pub fn focus_ring(radius: f32, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use desktop_host::device_settings::{Density, Theme as Mode, ThemeSkin};
+    use desktop_host::device_settings::{Density, TextSize, Theme as Mode, ThemeSkin};
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
@@ -1155,5 +1155,138 @@ mod tests {
             assert_eq!(theme(cx).typography.desktop, loaded.typography.desktop);
             assert_eq!(type_scale(cx), loaded.typography.desktop);
         });
+    }
+
+    /// Every appearance a person can choose: both spacings, the three text sizes, both modes and both themes.
+    fn every_appearance() -> Vec<Appearance> {
+        let mut all = Vec::new();
+        for density in [Density::Comfortable, Density::Compact] {
+            for text in [TextSize::System, TextSize::Large, TextSize::Larger] {
+                for mode in [Mode::Light, Mode::Dark] {
+                    for skin in [ThemeSkin::Aegis, ThemeSkin::Kiln] {
+                        all.push(Appearance {
+                            mode,
+                            skin,
+                            text,
+                            density,
+                        });
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// The type scale's mechanism on Windows (0.7.P2 writes a Mac's scale over the shown theme's `typography.desktop`
+    /// instead of changing every reader): whatever is chosen, one choice after another, all three scales stay exactly
+    /// as the theme file holds them, so Windows draws 0.7.0's type.
+    #[gpui::test]
+    fn windows_typography_is_the_theme_files_in_every_appearance(cx: &mut TestAppContext) {
+        let loaded = Theme::aegis().unwrap();
+        assert_eq!(
+            Theme::kiln().unwrap().typography,
+            loaded.typography,
+            "Kiln changes colours only"
+        );
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Windows);
+            for chosen in every_appearance() {
+                show_appearance(chosen, cx);
+                assert_eq!(theme(cx).typography, loaded.typography, "{chosen:?}");
+                assert_eq!(type_scale(cx), loaded.typography.desktop, "{chosen:?}");
+            }
+        });
+    }
+
+    /// The same on a Mac: `typography.desktop` is the Mac scale with the spacing's body line height (22 Comfortable,
+    /// 20 Compact) after every choice, never a scale left from the choice before, and the phone's scale and the Mac's
+    /// own stay as loaded (a second pass would otherwise compound).
+    #[gpui::test]
+    fn a_mac_shows_its_type_scale_in_every_appearance(cx: &mut TestAppContext) {
+        let loaded = Theme::aegis().unwrap();
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            for chosen in every_appearance() {
+                show_appearance(chosen, cx);
+                let mut mac = loaded.typography.mac.clone();
+                let line_height = if chosen.compact() { 20. } else { 22. };
+                mac.body.line_height = line_height;
+                mac.body_strong.line_height = line_height;
+                let shown = &theme(cx).typography;
+                assert_eq!(shown.desktop, mac, "{chosen:?}");
+                assert_eq!(shown.mac, loaded.typography.mac, "{chosen:?}");
+                assert_eq!(shown.phone, loaded.typography.phone, "{chosen:?}");
+                assert_eq!(type_scale(cx), mac, "{chosen:?}");
+            }
+        });
+    }
+
+    /// The theme is one for the whole app, so a window opened after the appearance is shown (the main window at
+    /// start, the Logins window later, any other) draws its first frame with the scale shown, and a window already
+    /// open draws its next frame with a new choice.
+    #[gpui::test]
+    fn every_window_draws_with_the_type_scale_shown(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// Notes the body type it drew with, as any view reads it.
+        struct Reads(Rc<RefCell<Vec<(f32, f32)>>>);
+        impl gpui::Render for Reads {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let body = &theme(cx).typography.desktop.body;
+                self.0.borrow_mut().push((body.size, body.line_height));
+                gpui::div()
+            }
+        }
+
+        start(false, cx);
+        let compact = Appearance {
+            mode: Mode::Light,
+            density: Density::Compact,
+            ..Appearance::default()
+        };
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            show_appearance(compact, cx);
+        });
+        let (first, second) = (Rc::default(), Rc::default());
+        let drawn = |cx: &mut TestAppContext, read: &Rc<RefCell<Vec<(f32, f32)>>>| {
+            let read = Rc::clone(read);
+            let (_, cx) = cx.add_window_view(move |_, _| Reads(read));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        drawn(cx, &first);
+        drawn(cx, &second);
+        assert_eq!(first.borrow().first(), Some(&(14., 20.)), "its first frame");
+        assert_eq!(
+            second.borrow().first(),
+            Some(&(14., 20.)),
+            "its first frame"
+        );
+
+        // A choice made while both are open reaches both on their next frame.
+        cx.update(|cx| {
+            show_appearance(
+                Appearance {
+                    density: Density::Comfortable,
+                    ..compact
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        assert_eq!(first.borrow().last(), Some(&(14., 22.)));
+        assert_eq!(second.borrow().last(), Some(&(14., 22.)));
     }
 }
