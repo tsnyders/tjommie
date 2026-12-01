@@ -211,11 +211,19 @@ pub fn parse_latest(
     else {
         return Ok(None);
     };
-    let url = &asset.browser_download_url;
-    if !url.starts_with(download_prefix) {
-        return Err("The release's download isn't from this app's repository.".into());
+    // Checked as the browser will open it (`links::open_external` opens the parsed address): `..` and `%2e%2e` are
+    // resolved first, so they can't climb out of this repository's downloads (Truthsayer finding 3).
+    let foreign = || "The release's download isn't from this app's repository.".to_string();
+    let url = Url::parse(&asset.browser_download_url).map_err(|_| foreign())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !url.as_str().starts_with(download_prefix)
+    {
+        return Err(foreign());
     }
-    Ok(Some((version.to_string(), url.clone())))
+    Ok(Some((version.to_string(), url.into())))
 }
 
 /// Remembers the last `ETag` and the last parsed result across checks. A 304 (answered to `If-None-Match`) therefore
@@ -354,6 +362,27 @@ mod tests {
             &[("Tjommie.dmg", "https://evil.example/Tjommie.dmg")],
         );
         assert!(parse_latest(&text, &version(), PREFIX).is_err());
+    }
+
+    /// Truthsayer finding 3: the address is checked as the browser will open it, so `..` can't climb out of this
+    /// repository's downloads, and neither can a user name, a port, or plain http.
+    #[test]
+    fn a_download_url_that_climbs_out_of_the_repository_is_refused() {
+        for url in [
+            format!("{PREFIX}../../../other/repo/releases/download/v0.7.1/Tjommie.dmg"),
+            format!("{PREFIX}%2e%2e/%2e%2e/%2e%2e/other/repo/releases/download/v0.7.1/Tjommie.dmg"),
+            PREFIX.replacen("https://", "https://someone@", 1) + "v0.7.1/Tjommie.dmg",
+            PREFIX.replacen("github.com", "github.com:8443", 1) + "v0.7.1/Tjommie.dmg",
+            PREFIX.replacen("https://", "http://", 1) + "v0.7.1/Tjommie.dmg",
+        ] {
+            let text = body("v0.7.1", false, false, &[("Tjommie.dmg", &url)]);
+            assert!(parse_latest(&text, &version(), PREFIX).is_err(), "{url}");
+        }
+        let good = body("v0.7.1", false, false, &[("Tjommie.dmg", &dmg("v0.7.1"))]);
+        assert_eq!(
+            parse_latest(&good, &version(), PREFIX),
+            Ok(Some(("0.7.1".into(), dmg("v0.7.1"))))
+        );
     }
 
     #[test]

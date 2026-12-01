@@ -343,12 +343,13 @@ impl Notifier {
     /// pending and unacknowledged, so a Mac muting `routine_failed` never tells the PC the failure was seen (the PC
     /// and phone still get it).
     pub fn show_notice(&self, notice: &Notify) -> bool {
-        // While the window is up front the notice is already in the app's history; prefs never apply here, exactly as
-        // before 0.7.N1.
-        if self.window.visible_and_focused() {
-            return true;
-        }
         let prefs = (self.prefs)();
+        // While the window is up front the notice is already in the app's history, so no banner, and it counts as seen,
+        // as before 0.7.N1 — unless this Mac muted its kind: a muted routine failure must never be acknowledged, or the
+        // PC and phone would lose it (Truthsayer finding 2). Windows' prefs are all on, so it is unchanged.
+        if self.window.visible_and_focused() {
+            return notice_allowed(notice, &prefs);
+        }
         // A routine failure is the only notice with an acknowledgement identity (`run_id`). When local prefs mute it,
         // remember the id for the session: the daemon will replay the still-pending failure, and that replay must be
         // skipped silently (plan 0.7.N1, §8 risk) rather than shown after a later settings change or logged again.
@@ -883,7 +884,10 @@ mod mac {
             ) {
                 // A notice with no sound (plan 0.7.N1) is presented silently, but the banner and list behaviour is
                 // unchanged.
-                let sound = notification.request().content().sound().is_some();
+                // A panic must not unwind into the center (Truthsayer finding 4); then it is presented as before 0.7.N1.
+                let sound =
+                    crate::crash::catching(|| notification.request().content().sound().is_some())
+                        .unwrap_or(true);
                 done.call((presentation_options(sound),));
             }
         }
@@ -1435,10 +1439,15 @@ mod tests {
     }
 
     #[test]
-    fn a_window_in_front_returns_true_regardless_of_prefs() {
-        // Every pref off, master off: while the window is up front the notice is already in the app's history, so it
-        // is "shown" for acknowledgement purposes and no banner is asked for. This is the pre-0.7.N1 behaviour.
+    fn a_window_in_front_shows_no_banner_and_muted_kinds_stay_unacknowledged() {
+        // While the window is up front the notice is already in the app's history: no banner, and a notice the prefs
+        // allow is "shown" for acknowledgement, as before 0.7.N1 (and always on Windows, whose prefs are all on). A kind
+        // this Mac muted is not: acknowledging it would clear it on the PC and the phone (Truthsayer finding 2).
         let backend = Backend::new(Ok(()));
+        let on = notifier_with_prefs(&backend, true, fixed_prefs(NotificationPrefs::default()));
+        for (kind, notice) in all_kinds() {
+            assert!(on.show_notice(&notice), "{kind} in front, allowed");
+        }
         let off = NotificationPrefs {
             enabled: false,
             sound: false,
@@ -1448,16 +1457,32 @@ mod tests {
             done: false,
             failed: false,
         };
-        let notifier = notifier_with_prefs(&backend, true, fixed_prefs(off));
+        let muted = notifier_with_prefs(&backend, true, fixed_prefs(off));
         for (kind, notice) in all_kinds() {
-            assert!(
-                notifier.show_notice(&notice),
-                "{kind} in front is unchanged"
-            );
+            assert!(!muted.show_notice(&notice), "{kind} in front, muted");
         }
         assert!(
             backend.shown.lock().unwrap().is_empty(),
             "no banner while in front"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_muted_routine_failure_is_never_acknowledged_while_the_window_is_in_front() {
+        let backend = Backend::new(Ok(()));
+        let acked = counter();
+        let prefs = NotificationPrefs {
+            routine_failed: false,
+            ..NotificationPrefs::default()
+        };
+        notifications_with_prefs(&backend, true, fixed_prefs(prefs))
+            .deliver(routine("run"), ack_counter(&acked))
+            .await
+            .unwrap();
+        assert_eq!(
+            acked.load(Ordering::SeqCst),
+            0,
+            "no ack to the PC while in front"
         );
     }
 

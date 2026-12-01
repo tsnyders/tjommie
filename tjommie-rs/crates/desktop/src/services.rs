@@ -556,6 +556,12 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
             own.show();
             own.set_visible(window.is_visible());
             own.set_focused(window.is_window_active());
+            // `hosts::watch_window` hands the close button to the services only where there are local hosts; a
+            // remote-only Mac has none, so its close comes here too (Truthsayer finding 1, plan 0.7.C1).
+            // unguarded: guarded() wraps the whole body; a panic in it answers "close", which is the way out of a stuck quit
+            window.on_window_should_close(cx, move |window, cx| {
+                guarded("close the app", || on_close_requested(window, cx)).unwrap_or(true)
+            });
             Facts::Own(own)
         }
     };
@@ -1002,7 +1008,10 @@ pub fn begin_quit(cx: &mut App) {
             .map(|tokio| no_feed_updater(&tokio.0)),
     };
     let (Some(hosts), Some(updater)) = (hosts, updater) else {
-        cx.quit();
+        // Nothing local to stop (a remote-only Mac, or a view test): the quit is done now, so the close hook agrees and
+        // the menu bar icon goes with the app (Truthsayer finding 1, plan 0.7.C1).
+        cx.set_global(Quit { done: true });
+        quit_now(cx, App::quit);
         return;
     };
     cx.set_global(Quit { done: false });
@@ -1725,6 +1734,26 @@ mod tests {
         }
     }
 
+    /// Plan 0.7.C1: Cmd-Q (`QuitApp`) and the menu bar's Quit run `begin_quit`; on a remote-only Mac there is nothing
+    /// local to stop, so the quit is done at once and the close hook then agrees (Truthsayer finding 1).
+    #[gpui::test]
+    fn a_quit_with_nothing_local_to_stop_is_done_at_once(cx: &mut gpui::TestAppContext) {
+        assert!(
+            cx.update(|cx| !cx.has_global::<AppHosts>()),
+            "no local hosts here"
+        );
+        cx.update(begin_quit);
+        assert_eq!(
+            cx.update(|cx| cx.try_global::<Quit>().map(|quit| quit.done)),
+            Some(true)
+        );
+        let window = cx.add_window(|_, _| Blank);
+        let closes = window
+            .update(cx, |_, window, cx| on_close_requested(window, cx))
+            .unwrap();
+        assert!(closes, "a window closing as the app quits is let go");
+    }
+
     /// Review M1.6 I5 (`010997b`): without the local hosts, as on a remote-only Mac, the services still start (so the
     /// remote PC's notices are shown), with window facts of their own that follow the window: a notice is skipped while
     /// the window is in front and shown once it isn't. And (Track K review I2) the window takes the theme's backdrop as
@@ -1802,6 +1831,23 @@ mod tests {
             1,
             "shown once not in front"
         );
+
+        // Truthsayer finding 1 (plan 0.7.C1): with no local hosts (a remote-only Mac) the window's close still goes to
+        // the services, and a quit with no hosts to stop finishes: the close hook then agrees. A Mac that chose Quit
+        // quits; Windows' fakes have a tray, so its window only hides.
+        let settings = Arc::new(crate::live::LocalSettings::load(root.path()));
+        settings.update(|stored| {
+            stored.close_behavior = desktop_host::device_settings::CloseBehavior::Quit;
+        });
+        cx.update(|cx| cx.set_global(crate::live::DeviceFile(settings)));
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(!visual.simulate_close(), "the services answer the close");
+        let quitting = cx.update(|cx| cx.try_global::<Quit>().map(|quit| quit.done));
+        if cfg!(target_os = "macos") {
+            assert_eq!(quitting, Some(true), "a Mac that chose Quit quits at once");
+        } else {
+            assert_eq!(quitting, None, "Windows hides to its tray");
+        }
     }
 
     /// Re-review M1: where the folders were refused (or the exe path can't be read) the start-at-sign-in setting stands in as

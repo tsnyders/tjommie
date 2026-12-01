@@ -285,8 +285,9 @@ fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut 
     let (on, disabled, description, needs_approval) = match &status {
         LoginItemStatus::Enabled => (true, false, None, false),
         LoginItemStatus::Disabled => (false, false, None, false),
+        // Registered, waiting for macOS's approval: on, so it can be turned off again (Truthsayer finding 5).
         LoginItemStatus::RequiresApproval => {
-            (false, false, Some(REQUIRES_APPROVAL.to_owned()), true)
+            (true, false, Some(REQUIRES_APPROVAL.to_owned()), true)
         }
         LoginItemStatus::Unavailable(reason) => (false, true, Some(reason.clone()), false),
     };
@@ -336,52 +337,55 @@ fn login_item_mac(login: Entity<LoginState>, app: Arc<dyn DesktopApp>, cx: &mut 
         None => SettingsRow::new(LOGIN_MAC),
     };
 
-    let drift = drifted(desired, &status).then(|| {
-        let retry_state = login.clone();
-        let retry_app = Arc::clone(&app);
-        let open_state = login.clone();
-        div()
-            .semantic("settings.general.login_drift", Role::Group)
-            .aria_label(DRIFT_NOTICE)
-            .flex()
-            .flex_col()
-            .gap(r(theme.space.s8))
-            .mb(r(theme.space.s12))
-            .p(r(theme.space.s12))
-            .rounded(r(theme.radius.md))
-            .bg(hsla(colors.surface.sunk))
-            .child(
-                div()
-                    .type_style(&theme.typography.desktop.small)
-                    .text_color(hsla(colors.text.primary))
-                    .child(DRIFT_NOTICE),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(r(theme.space.s8))
-                    .child(
-                        Pill::new("settings.general.login_drift.turn_on", "Turn on again")
-                            .small()
-                            .variant(PillVariant::Primary)
-                            .on_press(move |_, cx| {
-                                guarded("turn start at login on again", || {
-                                    set_login_mac(&retry_state, retry_app.as_ref(), true, cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        Pill::new("settings.general.login_drift.open", "Open Login Items")
-                            .small()
-                            .on_press(move |_, cx| {
-                                guarded("open macOS Login Items", || {
-                                    open_login_items(&open_state, cx);
-                                });
-                            }),
-                    ),
-            )
-    });
+    // Waiting for approval has its own Open Login Items in the row; the notice is for a login item macOS dropped
+    // (an update changes an ad-hoc build's code hash), not for one it hasn't approved yet (Truthsayer finding 5).
+    let drift =
+        (drifted(desired, &status) && status != LoginItemStatus::RequiresApproval).then(|| {
+            let retry_state = login.clone();
+            let retry_app = Arc::clone(&app);
+            let open_state = login.clone();
+            div()
+                .semantic("settings.general.login_drift", Role::Group)
+                .aria_label(DRIFT_NOTICE)
+                .flex()
+                .flex_col()
+                .gap(r(theme.space.s8))
+                .mb(r(theme.space.s12))
+                .p(r(theme.space.s12))
+                .rounded(r(theme.radius.md))
+                .bg(hsla(colors.surface.sunk))
+                .child(
+                    div()
+                        .type_style(&theme.typography.desktop.small)
+                        .text_color(hsla(colors.text.primary))
+                        .child(DRIFT_NOTICE),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(r(theme.space.s8))
+                        .child(
+                            Pill::new("settings.general.login_drift.turn_on", "Turn on again")
+                                .small()
+                                .variant(PillVariant::Primary)
+                                .on_press(move |_, cx| {
+                                    guarded("turn start at login on again", || {
+                                        set_login_mac(&retry_state, retry_app.as_ref(), true, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Pill::new("settings.general.login_drift.open", "Open Login Items")
+                                .small()
+                                .on_press(move |_, cx| {
+                                    guarded("open macOS Login Items", || {
+                                        open_login_items(&open_state, cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
 
     div()
         .flex()
@@ -566,7 +570,7 @@ mod tests {
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::Chrome;
     use crate::ui::shell::route::{Route, Section};
-    use crate::ui::testing::{app, click, draw, node, state, text};
+    use crate::ui::testing::{app, click, draw, ids, node, state, text};
 
     const CLOSING: &str = "settings.general.closing";
     const CLOSE_GROUP: &str = "settings.general.close_behavior";
@@ -1021,10 +1025,12 @@ mod tests {
         assert_eq!(text(LOGIN_STATUS), LOGIN_MAC);
         assert!(node(OPEN_LOGIN_ITEMS).is_none());
 
+        // Registered and waiting for macOS's approval: the switch is on, so the person can turn it off again
+        // (Truthsayer finding 5).
         desktop.set_status(LoginItemStatus::RequiresApproval);
         cx.update(|_, cx| cx.refresh_windows());
         draw(cx);
-        assert!(!node(SWITCH).unwrap().toggled);
+        assert!(node(SWITCH).unwrap().toggled);
         assert_eq!(text(LOGIN_STATUS), REQUIRES_APPROVAL);
         assert!(node(OPEN_LOGIN_ITEMS).is_some());
         click(cx, OPEN_LOGIN_ITEMS);
@@ -1045,7 +1051,8 @@ mod tests {
     }
 
     /// Plan 0.7.L1: toggling on a Mac saves `start_at_login` to `desktop-ui.json`, and drift shows the inline notice
-    /// only when stored is `Some(true)` and status is Disabled or RequiresApproval.
+    /// only when stored is `Some(true)` and macOS dropped the login item (Disabled); waiting for approval has the row's
+    /// own Open Login Items instead.
     #[gpui::test]
     fn mac_login_item_stores_choice_and_shows_drift_notice_only_when_drifted(
         cx: &mut TestAppContext,
@@ -1094,7 +1101,18 @@ mod tests {
         );
         assert!(node(DRIFT).is_none());
 
+        // Turned on in this session and macOS asks for approval: the row's own Open Login Items says so, with no
+        // "after this update" notice and no second button (Truthsayer finding 5).
+        desktop.set_status(LoginItemStatus::RequiresApproval);
+        cx.update(|_, cx| cx.refresh_windows());
+        draw(cx);
+        assert!(node(DRIFT).is_none(), "approval is not drift");
+        assert_eq!(ids("settings.general.open_login_items").len(), 1);
+
         // Toggling off stores `Some(false)` and never shows the drift notice.
+        desktop.set_status(LoginItemStatus::Enabled);
+        cx.update(|_, cx| cx.refresh_windows());
+        draw(cx);
         click(cx, SWITCH);
         cx.run_until_parked();
         assert_eq!(

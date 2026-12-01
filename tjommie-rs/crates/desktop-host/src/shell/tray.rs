@@ -329,14 +329,15 @@ mod mac {
         // the protocol's other methods are optional. Both rebuild from the shared state (status-item menus are not
         // guaranteed to call `menuNeedsUpdate:`, so `menuWillOpen:` is the reliable hook).
         unsafe impl NSMenuDelegate for MenuDelegate {
+            // A panic unwinding into AppKit would abort the process, so each rebuild is caught (Truthsayer finding 4).
             #[unsafe(method(menuNeedsUpdate:))]
             fn menu_needs_update(&self, menu: &NSMenu) {
-                rebuild_menu(self, menu);
+                let _ = crate::crash::catching(|| rebuild_menu(self, menu));
             }
 
             #[unsafe(method(menuWillOpen:))]
             fn menu_will_open(&self, menu: &NSMenu) {
-                rebuild_menu(self, menu);
+                let _ = crate::crash::catching(|| rebuild_menu(self, menu));
             }
         }
 
@@ -563,7 +564,10 @@ mod mac {
                 .take();
             if let Some(bound) = taken {
                 let state = bound.into_inner(mtm);
-                // SAFETY: on the main thread (`mtm`). Remove the item from the bar before releasing our retains.
+                // SAFETY: on the main thread (`mtm`). The menu lets go of its delegate and the item of its menu first, so
+                // nothing messages the delegate as it goes; then the item leaves the bar, before our retains are released.
+                state.menu.setDelegate(None);
+                state.status_item.setMenu(None);
                 state.status_bar.removeStatusItem(&state.status_item);
                 // `state` (and all its `Retained` AppKit objects) is dropped here, on the main thread.
                 drop(state);

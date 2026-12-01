@@ -1863,6 +1863,36 @@ mod mac_spacing_pins {
         cx
     }
 
+    /// Truthsayer finding 6 (plan §5 "Header height, hairline"): a Mac's chat header draws a 1 pt hairline along its
+    /// bottom, at the header's bottom edge; Windows draws none.
+    #[gpui::test]
+    fn a_mac_header_has_its_hairline_and_windows_has_none(cx: &mut TestAppContext) {
+        let cx = open_chat(cx, Chrome::Mac, Density::Comfortable, turns(2), 1000., 600.);
+        let hairline = cx
+            .debug_bounds("chat.header.hairline")
+            .expect("a Mac's header hairline");
+        assert_eq!(f32::from(hairline.size.height), 1.);
+        let screen = node("screen.chat").expect("screen.chat").bounds;
+        let bottom = f32::from(hairline.origin.y + hairline.size.height);
+        assert!(
+            (bottom - (screen.y + 52.)).abs() < 0.5,
+            "at the header's bottom: {bottom}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_header_has_no_hairline(cx: &mut TestAppContext) {
+        let cx = open_chat(
+            cx,
+            Chrome::Windows,
+            Density::Comfortable,
+            turns(2),
+            1000.,
+            600.,
+        );
+        assert!(cx.debug_bounds("chat.header.hairline").is_none());
+    }
+
     #[gpui::test]
     fn mac_header_and_transcript_clear_the_hairline_comfortable(cx: &mut TestAppContext) {
         check_mac_header_and_transcript(cx, Density::Comfortable, 20., 12.);

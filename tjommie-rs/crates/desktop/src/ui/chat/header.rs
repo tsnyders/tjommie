@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, svg,
 };
 use jiff::tz::TimeZone;
 use protocol::model::{Bot, BotState};
@@ -259,10 +260,18 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
         .relative()
         .flex_none()
         .h(r(spacing.header_height))
+        // A Mac's hairline under the header (plan §5): its own element along the bottom edge, so a test can find it.
         .when(spacing.header_hairline > 0., |header| {
-            header
-                .border_b(gpui::px(spacing.header_hairline))
-                .border_color(hsla(colors.line.base))
+            header.child(
+                div()
+                    .debug_selector(|| "chat.header.hairline".to_owned())
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(gpui::px(spacing.header_hairline))
+                    .bg(hsla(colors.line.base)),
+            )
         })
         .flex()
         .items_center()
