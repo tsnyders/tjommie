@@ -33,7 +33,15 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) ('tjommie-cargo-about-' + [Guid]
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
     $archive = Join-Path $scratch 'cargo-about.tar.gz'
-    Invoke-WebRequest -Uri $Url -OutFile $archive
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $archive
+            break
+        } catch {
+            if ($attempt -eq 4) { throw }
+            Start-Sleep -Seconds 5
+        }
+    }
     $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne ([string]$entry.archiveSha256).ToLowerInvariant()) {
         throw "The cargo-about archive has SHA-256 $actual, not the recorded $($entry.archiveSha256). Nothing was extracted."

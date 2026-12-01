@@ -33,7 +33,15 @@ $scratch = Join-Path ([IO.Path]::GetTempPath()) ('tjommie-pdfium-' + [Guid]::New
 New-Item -ItemType Directory -Path $scratch | Out-Null
 try {
     $archive = Join-Path $scratch 'pdfium-win-x64.tgz'
-    Invoke-WebRequest -Uri $url -OutFile $archive
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            break
+        } catch {
+            if ($attempt -eq 4) { throw }
+            Start-Sleep -Seconds 5
+        }
+    }
     $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $archiveSha256) { throw "pdfium-win-x64.tgz ($release) has SHA-256 $actual, not the pinned $archiveSha256." }
     & $tar -xzf $archive -C $scratch bin/pdfium.dll
