@@ -40,7 +40,7 @@ trap 'exit 1' HUP INT TERM
 
 archive="$scratch/cargo-about.tar.gz"
 inside="cargo-about-$VERSION-aarch64-apple-darwin/cargo-about"
-curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$URL"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 5 -o "$archive" "$URL"
 actual=$(sha256 <"$archive")
 [ "$actual" = "$ARCHIVE_SHA256" ] ||
     fail "The cargo-about archive has SHA-256 $actual, not the pinned $ARCHIVE_SHA256. Nothing was extracted."

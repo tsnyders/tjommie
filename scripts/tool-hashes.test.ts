@@ -225,4 +225,29 @@ describe("the recorded values", () => {
     expect(pinned("DYLIB_SHA256")).toBe(mac.sha256);
     expect(pinned("URL")).toBe(mac.source);
   });
+
+  it("retries transient pdfium downloads in fetch-pdfium.sh and fetch-pdfium.ps1 without retrying hash mismatches", () => {
+    const sh = readFileSync(join(repo, "tjommie-rs", "tools", "fetch-pdfium.sh"), "utf8");
+    const curlLine = sh.split("\n").find((line) => line.trim().startsWith("curl "));
+    expect(curlLine).toBeDefined();
+    expect(curlLine).toContain("-fsSL");
+    expect(curlLine).toContain("--proto '=https'");
+    expect(curlLine).toContain("--tlsv1.2");
+    expect(curlLine).toContain("--retry 3");
+    expect(curlLine).toContain("--retry-all-errors");
+    expect(curlLine).toContain("--retry-delay 5");
+
+    const ps1 = readFileSync(join(repo, "tjommie-rs", "tools", "fetch-pdfium.ps1"), "utf8");
+    expect(ps1).not.toContain("-MaximumRetryCount");
+    const loopStart = ps1.indexOf("for ($attempt = 1; $attempt -le 4; $attempt++)");
+    const invoke = ps1.indexOf("Invoke-WebRequest -Uri $url -OutFile $archive");
+    const sleep = ps1.indexOf("Start-Sleep -Seconds 5");
+    const rethrow = ps1.indexOf("if ($attempt -eq 4) { throw }");
+    const hashCheck = ps1.indexOf("Get-FileHash -LiteralPath $archive -Algorithm SHA256");
+    expect(loopStart).toBeGreaterThan(-1);
+    expect(invoke).toBeGreaterThan(loopStart);
+    expect(sleep).toBeGreaterThan(invoke);
+    expect(rethrow).toBeGreaterThan(loopStart);
+    expect(hashCheck).toBeGreaterThan(sleep);
+  });
 });
