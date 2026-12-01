@@ -546,7 +546,9 @@ fn chat_bot(app: &mut Client) -> String {
         }
         assert!(
             started.elapsed() < Duration::from_secs(10),
-            "no chat's composer is on screen"
+            "no chat's composer is on screen; on screen: {:?}\n--- the app's log, last lines ---\n{}",
+            ids_like(app, "", ""),
+            log_tail()
         );
         sleep(Duration::from_millis(100));
     }
