@@ -13,7 +13,7 @@
       },
       "ink": {
         "base": "#1F1B15",
-        "mid": "#40392F",
+        "mid": "#2A251D",
         "muted": "#5C5449",
         "hover": "#2E2820"
       },
@@ -26,7 +26,8 @@
         "base": "#B57A1F",
         "text": "#895709",
         "tint": "#F5E8D2",
-        "marker": "#774D13"
+        "marker": "#774D13",
+        "meter": "#A0691A"
       },
       "text": {
         "tertiary": "#443D34",
@@ -102,7 +103,8 @@
         "base": "#DDA351",
         "text": "#DDA351",
         "tint": "#3B2C17",
-        "marker": "#DDA351"
+        "marker": "#DDA351",
+        "meter": "#A0691A"
       },
       "text": {
         "tertiary": "#CFC7BA",

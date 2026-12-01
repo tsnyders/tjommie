@@ -246,6 +246,8 @@ fn role(palette: &Palette, path: &str) -> Option<gpui::Rgba> {
         "icon.base" => palette.icon.base,
         "icon.muted" => palette.icon.muted,
         "accent.marker" => palette.accent.marker,
+        "accent.meter" => palette.accent.meter,
+        "ink.mid" => palette.ink.mid,
         "accent.text" => palette.accent.text,
         "accent.tint" => palette.accent.tint,
         "surface.frame" => palette.surface.frame,
@@ -555,6 +557,74 @@ fn every_theme_clears_aa_where_the_app_draws_text() {
     );
 }
 
+/// Where a meter's track sits, bottom first: on a card on the panel (Usage, Accounts), and on the panel.
+const WHERE_A_METER_SITS: [&[&str]; 2] = [
+    &[
+        "surface.frame",
+        "surface.panel",
+        "surface.raised",
+        "surface.sunk",
+    ],
+    &["surface.frame", "surface.panel", "surface.sunk"],
+];
+
+/// A meter (`ui/settings/usage.rs`) fills its used share with `ink.mid`, and with `accent.meter` once it is near full.
+/// In Kiln the two fills are 3:1 apart and each is 3:1 from the track (WCAG 1.4.11, non-text), in light and dark, on
+/// glass and on the solid fills, on every frame the shell paints, over any wallpaper. Aegis passes its marker through
+/// `accent.meter`, so Windows draws the bar 0.7.0 drew.
+#[test]
+fn kilns_meter_tells_near_full_from_normal() {
+    let aegis = Theme::aegis().unwrap();
+    for palette in [&aegis.color.light, &aegis.color.dark] {
+        assert_eq!(
+            palette.accent.meter, palette.accent.marker,
+            "Aegis's near-full bar is its marker"
+        );
+    }
+    let kiln = Theme::kiln().unwrap();
+    let mut under = Vec::new();
+    for (mode, colours, fills) in [
+        ("light", &kiln.color.light, &kiln.reduce_transparency.light),
+        ("dark", &kiln.color.dark, &kiln.reduce_transparency.dark),
+    ] {
+        let solid = colours.clone().solid(fills);
+        for (fill, palette) in [("glass", colours), ("solid", &solid)] {
+            let (near, normal) = (palette.accent.meter, palette.ink.mid);
+            let apart = contrast(near, normal);
+            if apart < 3. {
+                under.push(format!(
+                    "{mode} {fill}: a near-full bar against a normal one is {apart:.2}:1"
+                ));
+            }
+            for frame in FRAMES {
+                for layers in WHERE_A_METER_SITS {
+                    let mut on = layers.to_vec();
+                    on[0] = frame;
+                    for (backdrop, wallpaper) in [(WHITE, "white"), (BLACK, "black")] {
+                        let track = on.iter().fold(backdrop, |under, layer| {
+                            over(role(palette, layer).unwrap(), under)
+                        });
+                        for (bar, fill_of) in [(near, "near-full"), (normal, "normal")] {
+                            let ratio = contrast(bar, track);
+                            if ratio < 3. {
+                                under.push(format!(
+                                    "{mode} {fill}, on {on:?} over {wallpaper}: the {fill_of} bar is {ratio:.2}:1 on its track"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        under.is_empty(),
+        "{} meter fills are under 3:1:\n{}",
+        under.len(),
+        under.join("\n")
+    );
+}
+
 /// Plan Track K, TK.4: every contrast row of `design/macos/glass/kiln-tokens.json` holds in Kiln as the app draws it, in
 /// light and dark, on glass and on the solid fills. A row's fills are laid in order over the worst backdrops a blurred
 /// wallpaper can give, pure white and pure black, and its text over them: text clears 4.5:1 and icons and markers 3:1,
@@ -567,7 +637,7 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
     let tokens: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(tokens).unwrap()).unwrap();
     let rows = tokens["contrast"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 30);
+    assert_eq!(rows.len(), 33);
     let kiln = Theme::kiln().unwrap();
     let mut checked = 0;
     for (mode, glass, fills) in [
@@ -602,5 +672,26 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
             }
         }
     }
-    assert_eq!(checked, 120);
+    assert_eq!(checked, 132);
+
+    // The design's pairs: two opaque fills that must tell apart (a near-full meter beside a normal one).
+    let pairs = tokens["contrast"]["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 1);
+    for pair in pairs {
+        let label = pair["label"].as_str().unwrap();
+        let min = pair["min"].as_f64().unwrap() as f32;
+        for (mode, palette) in [("light", &kiln.color.light), ("dark", &kiln.color.dark)] {
+            let [a, b] =
+                ["a", "b"].map(|side| role(palette, pair[side].as_str().unwrap()).unwrap());
+            let (apart, designed) = (contrast(a, b), pair[mode].as_f64().unwrap() as f32);
+            assert!(
+                apart >= min,
+                "{label}, {mode}: {apart:.2}:1 is under {min}:1"
+            );
+            assert!(
+                (apart - designed).abs() <= designed * 0.01,
+                "{label}, {mode}: {apart:.2}:1, the design has {designed}:1"
+            );
+        }
+    }
 }

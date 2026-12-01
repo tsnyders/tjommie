@@ -26,7 +26,8 @@
         "base": "#B57A1F",
         "text": "#895709",
         "tint": "#F5E8D2",
-        "marker": "#AC711F"
+        "marker": "#AC711F",
+        "meter": "#AC711F"
       },
       "text": {
         "tertiary": "#5F6164",
@@ -102,7 +103,8 @@
         "base": "#DDA351",
         "text": "#DDA351",
         "tint": "#3B2C17",
-        "marker": "#DDA351"
+        "marker": "#DDA351",
+        "meter": "#DDA351"
       },
       "text": {
         "tertiary": "#9F9E9A",

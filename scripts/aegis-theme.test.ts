@@ -62,6 +62,9 @@ it("gives Aegis the glass roles and solid fills from colours it already has, so 
   for (const mode of ["light", "dark"]) {
     expect(at(aegis, `color.${mode}.glass.selection`)).toBe(at(aegis, `color.${mode}.surface.raised`));
     expect(at(aegis, `color.${mode}.glass.frameNeed`)).toBe(at(aegis, `color.${mode}.surface.frame`));
+    // A meter near full: Aegis keeps its marker, Kiln has a colour of its own (0.7.1).
+    expect(at(aegis, `color.${mode}.accent.meter`)).toBe(at(aegis, `color.${mode}.accent.marker`));
+    expect(at(themes(tokens, kilnTokens).kiln, `color.${mode}.accent.meter`)).toBe("#A0691A");
     expect(at(aegis, `color.${mode}.glass.edge`)).toBe(at(aegis, `color.${mode}.surface.raisedClear`));
     for (const role of ["background", "paper", "card", "frame", "panel", "raised"]) {
       expect(at(aegis, `reduceTransparency.${mode}.surface.${role}`)).toBe(at(aegis, `color.${mode}.surface.${role}`));
