@@ -131,7 +131,9 @@ fn mac_refusal(exe: &Path) -> Option<String> {
 
 /// The four answers `SMAppService.mainApp.status` can give (plan 0.7.L1), kept distinct from
 /// [`LoginItemStatus`] so the launch service need not know the UI's wording; [`status_of`] maps them.
+/// Only the real `SMAppService` (macOS) and the tests make the other three, so elsewhere they are never made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 enum MacStatus {
     Enabled,
     NotRegistered,
