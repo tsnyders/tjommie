@@ -46,20 +46,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 5;
 
-/// Whether an address belongs to GitHub's own hosts (HTTPS, no credentials, default port). Used to keep every redirect
-/// hop on GitHub so a release can't lead the check to a third party.
-fn is_github(url: &Url) -> bool {
-    let Some(Host::Domain(name)) = url.host() else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none_or(|port| port == 443)
-        && (name == "github.com" || name.ends_with(".github.com"))
-}
-
 /// The release API is asked only over HTTPS at api.github.com: no other host, no odd port, no credentials.
 fn is_release_api(url: &Url) -> bool {
     matches!(url.host(), Some(Host::Domain(name)) if name.eq_ignore_ascii_case("api.github.com"))
@@ -69,9 +55,20 @@ fn is_release_api(url: &Url) -> bool {
         && url.port().is_none_or(|port| port == 443)
 }
 
-/// The real client. It talks only to api.github.com, follows redirects only while they stay on GitHub, and caps the
-/// body. Built with the updater's shared TLS/client setup; the `User-Agent`, `Accept` and `If-None-Match` are the
-/// headers GitHub requires (plan 0.7.U1).
+/// Resolves a redirect hop and requires the target to stay on GitHub's release API.
+fn redirect_target(current: &Url, location: &str) -> Result<Url, String> {
+    let next = current
+        .join(location)
+        .map_err(|_| "GitHub sent a bad redirect.".to_string())?;
+    if !is_release_api(&next) {
+        return Err("The release check may only ask GitHub's API.".into());
+    }
+    Ok(next)
+}
+
+/// The real client. It talks only to `api.github.com`, follows redirects only while they stay on `api.github.com`,
+/// and caps the body. Built with the updater's shared TLS/client setup; the `User-Agent`, `Accept` and `If-None-Match`
+/// are the headers GitHub requires (plan 0.7.U1).
 pub struct ReqwestReleaseHttp {
     client: reqwest::Client,
 }
@@ -91,14 +88,11 @@ impl ReleaseHttp for ReqwestReleaseHttp {
         etag: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ReleaseResponse, String>> {
         Box::pin(async move {
-            if !is_release_api(url) {
-                return Err("The release check may only ask GitHub's API.".into());
-            }
             let mut current = url.clone();
             let etag = etag.map(String::from);
             for _ in 0..=MAX_REDIRECTS {
-                if !is_github(&current) {
-                    return Err("The release check was redirected off GitHub.".into());
+                if !is_release_api(&current) {
+                    return Err("The release check may only ask GitHub's API.".into());
                 }
                 let mut request = self
                     .client
@@ -120,9 +114,7 @@ impl ReleaseHttp for ReqwestReleaseHttp {
                         .get(reqwest::header::LOCATION)
                         .and_then(|value| value.to_str().ok())
                         .ok_or("GitHub sent a bad redirect.")?;
-                    current = current
-                        .join(location)
-                        .map_err(|_| "GitHub sent a bad redirect.".to_string())?;
+                    current = redirect_target(&current, location)?;
                     continue;
                 }
                 let tag = response
@@ -179,8 +171,9 @@ struct Latest {
 /// Reads GitHub's `releases/latest` JSON and returns the version and `.dmg` address of a strictly newer release, or
 /// `Ok(None)` when there is nothing to offer. A leading `v` on the tag is stripped and the version parsed with
 /// `semver`. `.exe`, `.yml` and other assets are ignored; a draft, a prerelease, a same/older tag, or a release with no
-/// `.dmg` is `Ok(None)`. A `.dmg` whose `browser_download_url` doesn't start with `download_prefix` is refused with an
-/// error: it isn't our repository's download and must never be opened (plan 0.7.U1, Q4).
+/// `.dmg` is `Ok(None)`. A `.dmg` whose `browser_download_url` doesn't start with `download_prefix` or whose path does
+/// not end in `.dmg` (case-insensitive) is refused with an error: it isn't our repository's `.dmg` download and must
+/// never be opened (plan 0.7.U1, Q4).
 pub fn parse_latest(
     body: &str,
     current: &Version,
@@ -220,6 +213,7 @@ pub fn parse_latest(
         || url.password().is_some()
         || url.port().is_some()
         || !url.as_str().starts_with(download_prefix)
+        || !url.path().to_ascii_lowercase().ends_with(".dmg")
     {
         return Err(foreign());
     }
@@ -489,12 +483,55 @@ mod tests {
                 "{bad} must not be the API"
             );
         }
-        // Redirects may stay on GitHub, never leave it.
-        assert!(is_github(&Url::parse("https://api.github.com/x").unwrap()));
-        assert!(is_github(&Url::parse("https://github.com/x").unwrap()));
-        assert!(!is_github(
-            &Url::parse("https://github.com.evil.example/x").unwrap()
-        ));
-        assert!(!is_github(&Url::parse("http://api.github.com/x").unwrap()));
+    }
+
+    #[test]
+    fn a_redirect_to_another_github_host_is_refused() {
+        let base = Url::parse("https://api.github.com/repos/a/b/releases/latest").unwrap();
+        assert_eq!(
+            redirect_target(&base, "/repositories/1/releases/latest"),
+            Ok(Url::parse("https://api.github.com/repositories/1/releases/latest").unwrap())
+        );
+        assert_eq!(
+            redirect_target(&base, "https://api.github.com/repos/a/b/releases/1"),
+            Ok(Url::parse("https://api.github.com/repos/a/b/releases/1").unwrap())
+        );
+        for other_host in [
+            "https://github.com/a/b",
+            "//github.com/a/b",
+            "https://gist.github.com/a/b",
+            "https://uploads.github.com/a/b",
+            "https://sub.api.github.com/a/b",
+            "https://api.github.com:8443/a/b",
+            "http://api.github.com/a/b",
+            "https://user:pw{AT}api.github.com/a/b",
+            "https://api.github.com.evil.example/a/b",
+        ] {
+            let location = other_host.replace("{AT}", "@");
+            assert!(
+                redirect_target(&base, &location).is_err(),
+                "{location} must not be followed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_url_must_end_in_dmg_case_insensitively() {
+        for bad in [
+            format!("{PREFIX}v0.7.1/Tjommie-Setup.exe"),
+            format!("{PREFIX}v0.7.1/Tjommie.dmg.exe"),
+            format!("{PREFIX}v0.7.1/Tjommie.exe?file=Tjommie.dmg"),
+            format!("{PREFIX}v0.7.1/Tjommie.exe#Tjommie.dmg"),
+            format!("{PREFIX}v0.7.1/Tjommie.dmg/"),
+        ] {
+            let text = body("v0.7.1", false, false, &[("Tjommie.dmg", &bad)]);
+            assert!(parse_latest(&text, &version(), PREFIX).is_err(), "{bad}");
+        }
+        let upper = format!("{PREFIX}v0.7.1/Tjommie.DMG");
+        let ok = body("v0.7.1", false, false, &[("Tjommie.dmg", &upper)]);
+        assert_eq!(
+            parse_latest(&ok, &version(), PREFIX),
+            Ok(Some(("0.7.1".into(), upper)))
+        );
     }
 }

@@ -63,10 +63,23 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let device_version = diagnostic_version(Some(&Value::from(APP_VERSION)))
         .unwrap_or_else(|| "Unknown in this app".to_owned());
     let theme = theme(cx);
-    let updates_note = if Chrome::of(cx) == Chrome::Mac {
-        UPDATES_MAC
+    let updates_row = |note| {
+        SettingsRow::new("Updates")
+            .description(note)
+            .control(
+                Link::new("settings.about.releases", "Latest release")
+                    .on_press(|_, _| open(RELEASES)),
+            )
+            .ruled()
+    };
+    let updates: AnyElement = if Chrome::of(cx) == Chrome::Mac {
+        div()
+            .semantic("settings.about.updates", Role::Group)
+            .aria_label(UPDATES_MAC)
+            .child(updates_row(UPDATES_MAC))
+            .into_any_element()
     } else {
-        UPDATES_WINDOWS
+        updates_row(UPDATES_WINDOWS).into_any_element()
     };
     super::frame(
         "about",
@@ -96,20 +109,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                     .control(value("settings.about.daemon_version", daemon_version, cx))
                     .ruled(),
             )
-            .child(
-                div()
-                    .semantic("settings.about.updates", Role::Group)
-                    .aria_label(updates_note)
-                    .child(
-                        SettingsRow::new("Updates")
-                            .description(updates_note)
-                            .control(
-                                Link::new("settings.about.releases", "Latest release")
-                                    .on_press(|_, _| open(RELEASES)),
-                            )
-                            .ruled(),
-                    ),
-            )
+            .child(updates)
             .child(
                 SettingsRow::new("Source code")
                     .control(
@@ -363,6 +363,17 @@ mod tests {
             cx.refresh_windows();
         });
         draw(cx);
-        assert_eq!(text("settings.about.updates"), super::UPDATES_WINDOWS);
+        assert!(
+            node("settings.about.updates").is_none(),
+            "Windows keeps 0.7.0's Updates row with no extra semantic group"
+        );
+        assert!(
+            node("settings.about.releases").is_some(),
+            "the Updates row's Latest release link still renders on Windows"
+        );
+        assert_eq!(
+            super::UPDATES_WINDOWS,
+            "This device's automatic update state is in General. Update the host on that PC."
+        );
     }
 }
