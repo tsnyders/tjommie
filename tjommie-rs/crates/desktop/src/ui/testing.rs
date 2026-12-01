@@ -291,27 +291,40 @@ pub fn room(id: &str, name: &str, bot_ids: &[&str]) -> Room {
     }
 }
 
+fn drag_bounds(
+    cx: &mut VisualTestContext,
+    names: &[&'static str],
+) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    names
+        .iter()
+        .filter_map(|name| cx.debug_bounds(name))
+        .collect()
+}
+
+fn intersects_any(
+    bounds: &crate::test_driver::UiBounds,
+    areas: &[gpui::Bounds<gpui::Pixels>],
+) -> bool {
+    areas.iter().any(|area| {
+        let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
+        let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+        bounds.x < x + w
+            && x < bounds.x + bounds.width
+            && bounds.y < y + h
+            && y < bounds.y + bounds.height
+    })
+}
+
 /// The window's drag areas (`drags_the_window`), and every control that lies in one: none may (a press there would
 /// move the window instead of pressing it).
 pub fn drag_areas(
     cx: &mut VisualTestContext,
     names: &[&'static str],
 ) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
-    let areas: Vec<_> = names
-        .iter()
-        .filter_map(|name| cx.debug_bounds(name))
-        .collect();
+    let areas = drag_bounds(cx, names);
     let inside = crate::test_driver::nodes()
         .into_iter()
-        .filter(|node| node.interactive)
-        .filter(|node| {
-            let b = &node.bounds;
-            areas.iter().any(|area| {
-                let (x, y) = (f32::from(area.origin.x), f32::from(area.origin.y));
-                let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
-                b.x < x + w && x < b.x + b.width && b.y < y + h && y < b.y + b.height
-            })
-        })
+        .filter(|node| node.interactive && intersects_any(&node.bounds, &areas))
         .map(|node| node.id)
         .collect();
     (areas, inside)
@@ -325,8 +338,63 @@ pub fn drag_areas_in_top_band(
     cx: &mut VisualTestContext,
     names: &[&'static str],
 ) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
-    let (areas, inside) = drag_areas(cx, names);
-    let main_top = node("main").expect("the main pane").bounds.y;
+    drag_areas_in_band(cx, None, names)
+}
+
+/// Like [`drag_areas_in_top_band`], for an occluding sheet `sheet_id` layered over `main`: interactive controls drawn
+/// earlier inside `sheet_id`'s bounds are covered by the sheet and excluded, while the sheet's own controls remain
+/// checked for intersection with `names`.
+pub fn drag_areas_in_sheet_top_band(
+    cx: &mut VisualTestContext,
+    sheet_id: &str,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    drag_areas_in_band(cx, Some(sheet_id), names)
+}
+
+fn drag_areas_in_band(
+    cx: &mut VisualTestContext,
+    occluded_by: Option<&str>,
+    names: &[&'static str],
+) -> (Vec<gpui::Bounds<gpui::Pixels>>, Vec<String>) {
+    let areas = drag_bounds(cx, names);
+    let nodes = crate::test_driver::nodes();
+    let sheet = occluded_by.map(|sheet_id| {
+        nodes
+            .iter()
+            .enumerate()
+            .find(|(_, node)| node.id == sheet_id)
+            .map(|(index, node)| (index, node.bounds))
+            .unwrap_or_else(|| panic!("{sheet_id} is not on screen"))
+    });
+    let main_top = nodes
+        .iter()
+        .find(|node| node.id == "main")
+        .expect("the main pane")
+        .bounds
+        .y;
+    let inside = nodes
+        .into_iter()
+        .enumerate()
+        .filter(|(index, node)| {
+            if !node.interactive {
+                return false;
+            }
+            if let Some((sheet_index, s)) = sheet {
+                let b = &node.bounds;
+                let occluded = *index < sheet_index
+                    && b.x >= s.x - 0.5
+                    && b.y >= s.y - 0.5
+                    && b.x + b.width <= s.x + s.width + 0.5
+                    && b.y + b.height <= s.y + s.height + 0.5;
+                if occluded {
+                    return false;
+                }
+            }
+            intersects_any(&node.bounds, &areas)
+        })
+        .map(|(_, node)| node.id)
+        .collect();
     let top = areas
         .into_iter()
         .filter(|area| {

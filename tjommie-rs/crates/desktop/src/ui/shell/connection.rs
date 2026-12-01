@@ -4,8 +4,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window, div, percentage, svg,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Transformation, Window, div,
+    percentage, px, svg,
 };
 
 use super::data::{Command, Connection, OfflineReason, SavedHost, ShellData};
@@ -168,69 +169,102 @@ pub(super) fn screen(
     });
     let theme = theme(cx);
     let colors = palette(cx);
+    let chrome = crate::ui::shell::Chrome::of(cx);
     let problem = (data.connection == Connection::Removed)
         .then(|| data.problem.clone())
         .flatten();
+    let fill = |body: Div| {
+        body.flex()
+            .flex_col()
+            .items_center()
+            .gap(r(theme.space.s12))
+            .px(r(theme.space.s32))
+            .children(spinner)
+            .child(
+                div()
+                    .semantic("connection.title", Role::Heading)
+                    .aria_label(words.title.clone())
+                    .track_focus(&heading)
+                    .type_style(&theme.typography.desktop.display_s)
+                    .text_color(hsla(colors.text.primary))
+                    .text_center()
+                    .child(words.title),
+            )
+            .when_some(words.body, |screen, body| {
+                screen.child(
+                    div()
+                        .semantic("connection.body", Role::Paragraph)
+                        .aria_label(body.clone())
+                        .max_w(r(440.))
+                        .type_style(&theme.typography.desktop.ui)
+                        .text_color(hsla(colors.text.secondary))
+                        .text_center()
+                        .child(body),
+                )
+            })
+            .children(keychain)
+            .children(pairing)
+            .when_some(problem, |screen, problem| {
+                screen.child(
+                    div()
+                        .semantic("connection.problem", Role::Alert)
+                        .aria_label(problem.clone())
+                        .max_w(r(440.))
+                        .type_style(&theme.typography.desktop.ui)
+                        .text_color(hsla(colors.danger.text))
+                        .text_center()
+                        .child(problem),
+                )
+            })
+            .when(!words.offers.is_empty(), |screen| {
+                screen.child(div().flex().gap(r(theme.space.s8)).children(
+                    words.offers.into_iter().map(|offer| {
+                        let command = offer.command;
+                        Pill::new(offer.id, offer.label)
+                            .variant(if offer.primary {
+                                PillVariant::Primary
+                            } else {
+                                PillVariant::Grey
+                            })
+                            .on_press(move |window, cx| {
+                                ShellData::command(command.clone(), window, cx)
+                            })
+                    }),
+                ))
+            })
+    };
+    if chrome != crate::ui::shell::Chrome::Mac {
+        return fill(
+            div()
+                .flex_1()
+                .justify_center()
+                .pb(r(theme.size.titlebar_height)),
+        )
+        .into_any_element();
+    }
+    // plan 0.7.K0.4: on a Mac the connection screen's top band moves the window. Two equal `flex_1` spacers above
+    // and below keep the content centred at normal heights, while the top spacer's 52 pt floor pushes tall or zoomed
+    // content down in a short window so no input, link or button ever sits under or inside `connection.drag`.
     div()
         .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap(r(theme.space.s12))
-        .px(r(theme.space.s32))
         .pb(r(theme.size.titlebar_height))
-        .children(spinner)
         .child(
             div()
-                .semantic("connection.title", Role::Heading)
-                .aria_label(words.title.clone())
-                .track_focus(&heading)
-                .type_style(&theme.typography.desktop.display_s)
-                .text_color(hsla(colors.text.primary))
-                .text_center()
-                .child(words.title),
+                .w_full()
+                .flex_1()
+                .min_h(px(52.))
+                .child(crate::ui::shell::drags_the_window(
+                    div().w_full().h(px(52.)),
+                    chrome,
+                    "connection.drag",
+                )),
         )
-        .when_some(words.body, |screen, body| {
-            screen.child(
-                div()
-                    .semantic("connection.body", Role::Paragraph)
-                    .aria_label(body.clone())
-                    .max_w(r(440.))
-                    .type_style(&theme.typography.desktop.ui)
-                    .text_color(hsla(colors.text.secondary))
-                    .text_center()
-                    .child(body),
-            )
-        })
-        .children(keychain)
-        .children(pairing)
-        .when_some(problem, |screen, problem| {
-            screen.child(
-                div()
-                    .semantic("connection.problem", Role::Alert)
-                    .aria_label(problem.clone())
-                    .max_w(r(440.))
-                    .type_style(&theme.typography.desktop.ui)
-                    .text_color(hsla(colors.danger.text))
-                    .text_center()
-                    .child(problem),
-            )
-        })
-        .when(!words.offers.is_empty(), |screen| {
-            screen.child(div().flex().gap(r(theme.space.s8)).children(
-                words.offers.into_iter().map(|offer| {
-                    let command = offer.command;
-                    Pill::new(offer.id, offer.label)
-                        .variant(if offer.primary {
-                            PillVariant::Primary
-                        } else {
-                            PillVariant::Grey
-                        })
-                        .on_press(move |window, cx| ShellData::command(command.clone(), window, cx))
-                }),
-            ))
-        })
+        .child(fill(div().w_full().flex_none()))
+        .child(div().w_full().flex_1().min_h_0())
         .into_any_element()
 }
 

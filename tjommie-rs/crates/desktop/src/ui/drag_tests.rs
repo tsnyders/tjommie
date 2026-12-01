@@ -2,7 +2,7 @@
 //! handles exists, so the caption bar keeps its own drag strip. The global `window.drag.top` strip is not a screen
 //! handle and cannot stand in for a missing one.
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px, size};
 use protocol::model::BotState;
 
 use crate::model::state::AppState;
@@ -10,46 +10,55 @@ use crate::model::testing::FakeRpc;
 use crate::motion::keyboard::Trigger;
 use crate::ui::browser::panel::BrowserPanel;
 use crate::ui::shell::Chrome;
+use crate::ui::shell::data::{Connection, SavedHost, ShellData};
+use crate::ui::shell::pair_pc::Pairing;
 use crate::ui::shell::route::{AccountAction, Navigate as _, Route, Section};
 use crate::ui::testing::{
-    app, app_with_panel, bot, drag_areas, drag_areas_in_top_band, draw, room, state,
+    app, app_with_panel, bot, click, drag_areas, drag_areas_in_sheet_top_band,
+    drag_areas_in_top_band, draw, larger_text_and_zoom, node, room, state,
 };
 
 /// Every `<screen>.drag` name a screen or side panel may expose. The chat header (owned by the Chat lane) is here so
-/// the Chat route is covered; the browser panel and the exchange are side panels rather than routes, but their names
-/// are here too so the Windows "none of these" check covers them as well. The global `window.drag.*` strips are
-/// deliberately absent: a screen must have a handle of its own.
+/// the Chat route is covered; the browser panel, the members panel and the exchange are side panels rather than routes,
+/// but their names are here too so the Windows "none of these" check covers them as well. The global `window.drag.*`
+/// strips are deliberately absent: a screen must have a handle of its own.
 const SCREEN_DRAGS: &[&str] = &[
     "agents.drag",
     "projects.drag",
     "routines.drag",
     "rooms.drag",
     "room.drag",
+    "room.members.drag",
     "settings.drag",
     "new_bot.drag",
     "bot_settings.drag",
     "chat.b1.drag",
     "browser.panel.drag",
     "exchange.drag",
+    "connection.drag",
 ];
 
-/// One representative of every `Route` variant. One bot, one room and one routine keep the id-based routes (Chat,
-/// Room, BotSettings, Account) on a real screen instead of bouncing home.
-fn routes() -> Vec<Route> {
+/// One representative of every `Route` variant paired with its own expected drag handle name, so bouncing to another
+/// screen fails the test instead of passing on the fallback screen's handle. One bot, one room and one routine keep the
+/// id-based routes (Chat, Room, BotSettings, Account) on a real screen instead of bouncing home.
+fn routes() -> Vec<(Route, &'static str)> {
     vec![
-        Route::Agents,
-        Route::Projects,
-        Route::Routines,
-        Route::Rooms,
-        Route::Room("r1".into()),
-        Route::Settings(Section::General),
-        Route::Account {
-            account: "acct-1".into(),
-            action: Some(AccountAction::SignIn),
-        },
-        Route::NewBot,
-        Route::BotSettings("b1".into()),
-        Route::Chat("b1".into()),
+        (Route::Agents, "agents.drag"),
+        (Route::Projects, "projects.drag"),
+        (Route::Routines, "routines.drag"),
+        (Route::Rooms, "rooms.drag"),
+        (Route::Room("r1".into()), "room.drag"),
+        (Route::Settings(Section::General), "settings.drag"),
+        (
+            Route::Account {
+                account: "acct-1".into(),
+                action: Some(AccountAction::SignIn),
+            },
+            "settings.drag",
+        ),
+        (Route::NewBot, "new_bot.drag"),
+        (Route::BotSettings("b1".into()), "bot_settings.drag"),
+        (Route::Chat("b1".into()), "chat.b1.drag"),
     ]
 }
 
@@ -61,23 +70,23 @@ fn world() -> AppState {
     )
 }
 
-/// K0.4: each Mac screen exposes at least one non-zero drag handle in its top band, and no interactive control lies
-/// in any of the screen's drag handles.
+/// K0.4: each Mac screen exposes its own non-zero drag handle in its top band, and no interactive control lies in any
+/// of the screen's drag handles.
 #[gpui::test]
 fn on_a_mac_every_route_has_a_window_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Mac));
     let (cx, _) = app(cx, Route::Agents, world(), FakeRpc::new());
-    for route in routes() {
+    for (route, handle) in routes() {
         cx.update(|_, cx| cx.navigate(route.clone()));
         draw(cx);
-        let (areas, inside) = drag_areas_in_top_band(cx, SCREEN_DRAGS);
+        let (areas, inside) = drag_areas_in_top_band(cx, &[handle]);
         assert!(
             !areas.is_empty(),
-            "{route:?} has a non-zero drag handle in its top band"
+            "{route:?} has its own non-zero drag handle ({handle}) in its top band"
         );
         assert!(
             inside.is_empty(),
-            "{route:?}: no interactive control lies in a drag handle: {inside:?}"
+            "{route:?}: no interactive control lies in {handle}: {inside:?}"
         );
     }
 }
@@ -87,7 +96,7 @@ fn on_a_mac_every_route_has_a_window_drag_handle_in_its_top_band(cx: &mut TestAp
 fn on_windows_no_screen_has_a_window_drag_handle(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Windows));
     let (cx, _) = app(cx, Route::Agents, world(), FakeRpc::new());
-    for route in routes() {
+    for (route, _) in routes() {
         cx.update(|_, cx| cx.navigate(route.clone()));
         draw(cx);
         let (areas, _) = drag_areas(cx, SCREEN_DRAGS);
@@ -98,8 +107,55 @@ fn on_windows_no_screen_has_a_window_drag_handle(cx: &mut TestAppContext) {
     }
 }
 
-/// K0.3: on a Mac the browser panel header's empty middle moves the window, with a positive size and no button in
-/// it; the switch and the settings/hide buttons keep their clicks.
+/// K0.4: the Agents first-run screen (no agents yet) keeps its own Mac drag handle in its top band without covering any
+/// interactive control; on Windows none exists.
+#[gpui::test]
+fn on_a_mac_the_agents_first_run_screen_has_a_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(
+        cx,
+        Route::Agents,
+        state(vec![], vec![], vec![]),
+        FakeRpc::new(),
+    );
+    assert!(
+        node("setup.title").is_some(),
+        "first-run setup is shown when there are no agents"
+    );
+    let (areas, inside) = drag_areas_in_top_band(cx, &["agents.drag"]);
+    assert_eq!(
+        areas.len(),
+        1,
+        "Agents first-run has agents.drag in its top band"
+    );
+    assert!(
+        inside.is_empty(),
+        "no interactive control lies in agents.drag on first-run: {inside:?}"
+    );
+}
+
+#[gpui::test]
+fn on_windows_the_agents_first_run_screen_has_no_drag_handle(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Windows));
+    let (cx, _) = app(
+        cx,
+        Route::Agents,
+        state(vec![], vec![], vec![]),
+        FakeRpc::new(),
+    );
+    assert!(
+        node("setup.title").is_some(),
+        "first-run setup is shown when there are no agents"
+    );
+    let (areas, _) = drag_areas(cx, SCREEN_DRAGS);
+    assert!(
+        areas.is_empty(),
+        "Agents first-run has no <screen>.drag handle on Windows"
+    );
+}
+
+/// K0.3: on a Mac the browser panel header's empty middle moves the window on both Details and Browser panes (where the
+/// expand button also appears), with a positive size and no button in it; the switch and header buttons keep their clicks.
 #[gpui::test]
 fn a_mac_browser_panel_header_moves_the_window_from_its_empty_middle(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Mac));
@@ -125,9 +181,32 @@ fn a_mac_browser_panel_header_moves_the_window_from_its_empty_middle(cx: &mut Te
         inside.is_empty(),
         "no button lies in the handle: {inside:?}"
     );
+
+    // Switch to the Browser pane, where the expand button renders beside the handle.
+    click(cx, "browser.pane.browser");
+    draw(cx);
+    assert!(
+        node("browser.expand").is_some(),
+        "the expand button shows on the Browser pane"
+    );
+    let (areas, inside) = drag_areas(cx, &["browser.panel.drag"]);
+    assert_eq!(
+        areas.len(),
+        1,
+        "the Browser pane header keeps browser.panel.drag"
+    );
+    let area = &areas[0];
+    assert!(
+        f32::from(area.size.width) > 0. && f32::from(area.size.height) > 0.,
+        "the handle keeps a positive width and height with expand shown"
+    );
+    assert!(
+        inside.is_empty(),
+        "neither expand nor any other button lies in the handle: {inside:?}"
+    );
 }
 
-/// K0.3, Windows: the browser panel's header has no drag handle.
+/// K0.3, Windows: the browser panel's header has no drag handle on either pane.
 #[gpui::test]
 fn a_windows_browser_panel_header_moves_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Windows));
@@ -143,6 +222,18 @@ fn a_windows_browser_panel_header_moves_nothing(cx: &mut TestAppContext) {
     draw(cx);
     let (areas, _) = drag_areas(cx, &["browser.panel.drag"]);
     assert!(areas.is_empty(), "Windows keeps the caption bar's own drag");
+
+    click(cx, "browser.pane.browser");
+    draw(cx);
+    assert!(
+        node("browser.expand").is_some(),
+        "the expand button shows on the Browser pane"
+    );
+    let (areas, _) = drag_areas(cx, &["browser.panel.drag"]);
+    assert!(
+        areas.is_empty(),
+        "Windows has no browser.panel.drag on the Browser pane either"
+    );
 }
 
 /// K0.4: the exchange side panel's title column is a window-move handle on a Mac, and none on Windows.
@@ -179,4 +270,333 @@ fn a_windows_exchange_header_moves_nothing(cx: &mut TestAppContext) {
     draw(cx);
     let (areas, _) = drag_areas(cx, &["exchange.drag"]);
     assert!(areas.is_empty(), "Windows keeps the caption bar's own drag");
+}
+
+struct ConnectionCase {
+    label: &'static str,
+    connection: Connection,
+    remote_only: bool,
+    host: Option<&'static str>,
+    saved: Vec<SavedHost>,
+    problem: Option<&'static str>,
+}
+
+fn connection_cases() -> Vec<ConnectionCase> {
+    let saved = vec![SavedHost {
+        id: "h1".into(),
+        name: "Studio PC".into(),
+    }];
+    vec![
+        ConnectionCase {
+            label: "pairing",
+            connection: Connection::Outside,
+            remote_only: true,
+            host: None,
+            saved: vec![],
+            problem: None,
+        },
+        ConnectionCase {
+            label: "connecting",
+            connection: Connection::Connecting,
+            remote_only: true,
+            host: Some("h1"),
+            saved: saved.clone(),
+            problem: None,
+        },
+        ConnectionCase {
+            label: "failed",
+            connection: Connection::Failed {
+                reason: "Can't reach your PC. Check that it's awake with Tjommie open.".into(),
+            },
+            remote_only: true,
+            host: Some("h1"),
+            saved: saved.clone(),
+            problem: None,
+        },
+        ConnectionCase {
+            label: "update",
+            connection: Connection::Update,
+            remote_only: false,
+            host: None,
+            saved: vec![],
+            problem: None,
+        },
+        ConnectionCase {
+            label: "removed",
+            connection: Connection::Removed,
+            remote_only: true,
+            host: Some("h1"),
+            saved,
+            problem: Some("Keychain refused."),
+        },
+        ConnectionCase {
+            label: "outside",
+            connection: Connection::Outside,
+            remote_only: false,
+            host: None,
+            saved: vec![],
+            problem: None,
+        },
+    ]
+}
+
+fn set_connection(cx: &mut gpui::VisualTestContext, case: &ConnectionCase) {
+    cx.update(|_, cx| {
+        cx.set_global(ShellData {
+            connection: case.connection.clone(),
+            host: case.host.map(Into::into),
+            saved: case.saved.clone(),
+            problem: case.problem.map(Into::into),
+            ..ShellData::default()
+        });
+        cx.set_global(Pairing {
+            remote_only: case.remote_only,
+            ..Pairing::default()
+        });
+        cx.refresh_windows();
+    });
+    draw(cx);
+}
+
+fn assert_connection_drag_clear(cx: &mut gpui::VisualTestContext, context: &str) {
+    let title =
+        node("connection.title").unwrap_or_else(|| panic!("{context}: connection.title shows"));
+    let (areas, inside) = drag_areas_in_top_band(cx, &["connection.drag"]);
+    assert_eq!(
+        areas.len(),
+        1,
+        "{context} exposes connection.drag in its top band"
+    );
+    let drag_bottom = f32::from(areas[0].origin.y) + f32::from(areas[0].size.height);
+    assert!(
+        inside.is_empty(),
+        "{context}: no interactive control lies in connection.drag: {inside:?}"
+    );
+    assert!(
+        title.bounds.y >= drag_bottom - 0.5,
+        "{context}: title ({:?}) clears connection.drag (bottom {drag_bottom})",
+        title.bounds
+    );
+}
+
+fn assert_members_drag_between_controls(drag: gpui::Bounds<gpui::Pixels>, context: &str) {
+    let settings = node("room.members.settings").expect("Agents settings link");
+    let hide = node("room.members.hide").expect("hide button");
+    let drag_left = f32::from(drag.origin.x);
+    let drag_right = drag_left + f32::from(drag.size.width);
+    assert!(
+        drag_left >= settings.bounds.x + settings.bounds.width - 0.5
+            && drag_right <= hide.bounds.x + 0.5,
+        "{context}: room.members.drag ({drag_left}..{drag_right}) sits between settings ({:?}) and hide ({:?})",
+        settings.bounds,
+        hide.bounds
+    );
+}
+
+/// K0.4: every blocking connection screen on a Mac (pairing, connecting, failed, update, removed, outside) exposes
+/// `connection.drag` in its top band without overlapping any control or shifting the centred content at normal heights.
+#[gpui::test]
+fn on_a_mac_every_connection_screen_has_a_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(cx, Route::Agents, world(), FakeRpc::new());
+    let cases = connection_cases();
+    for (width, height) in [(1000., 700.), (1000., 600.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for case in &cases {
+            set_connection(cx, case);
+            match case.label {
+                "pairing" => {
+                    assert!(node("pair_pc.code").is_some(), "pairing shows code input");
+                    assert!(node("pair_pc.name").is_some(), "pairing shows name input");
+                    assert!(
+                        node("pair_pc.submit").is_some(),
+                        "pairing shows submit button"
+                    );
+                }
+                "failed" => assert!(
+                    node("connection.retry").is_some(),
+                    "failed shows retry button"
+                ),
+                "removed" => {
+                    assert!(
+                        node("connection.pair").is_some(),
+                        "removed shows pair again"
+                    );
+                    assert!(node("connection.forget").is_some(), "removed shows forget");
+                }
+                _ => {}
+            }
+            assert_connection_drag_clear(cx, &format!("{} at {width}x{height}", case.label));
+            let main = node("main").expect("main pane");
+            let title = node("connection.title").expect("title");
+            let content_bottom = match case.label {
+                "pairing" => {
+                    let submit = node("pair_pc.submit").expect("submit");
+                    submit.bounds.y + submit.bounds.height + 20.
+                }
+                "failed" => {
+                    let retry = node("connection.retry").expect("retry");
+                    retry.bounds.y + retry.bounds.height
+                }
+                "removed" => {
+                    let pair = node("connection.pair").expect("pair again");
+                    pair.bounds.y + pair.bounds.height
+                }
+                "update" | "outside" => {
+                    let body = node("connection.body").expect("body");
+                    body.bounds.y + body.bounds.height
+                }
+                _ => title.bounds.y + title.bounds.height,
+            };
+            let content_top = if case.label == "connecting" {
+                // The 20 px spinner and 12 px flex gap sit above connection.title.
+                title.bounds.y - 32.
+            } else {
+                title.bounds.y
+            };
+            let top_gap = content_top - main.bounds.y;
+            let bottom_gap = (main.bounds.y + main.bounds.height - 32.) - content_bottom;
+            assert!(
+                (top_gap - bottom_gap).abs() <= 2.0,
+                "{} at {width}x{height} remains centred in main: top_gap={top_gap}, bottom_gap={bottom_gap}",
+                case.label
+            );
+        }
+    }
+}
+
+/// K0.4: even in a short window (and on the tall pairing form under Larger text + 125% zoom), `connection.drag` stays
+/// non-zero in the top band and no input, button or link sits under or inside it.
+#[gpui::test]
+fn on_a_mac_a_short_connection_screen_keeps_controls_clear_of_the_drag_handle(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(cx, Route::Agents, world(), FakeRpc::new());
+    let cases = connection_cases();
+    for (width, height) in [(1000., 400.), (386., 420.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for case in &cases {
+            set_connection(cx, case);
+            assert_connection_drag_clear(cx, &format!("{} at {width}x{height}", case.label));
+        }
+    }
+
+    // Tallest form (pairing) at minimum window height (600) with Larger text + 125% zoom.
+    larger_text_and_zoom(cx, true);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    set_connection(cx, &cases[0]);
+    assert_connection_drag_clear(cx, "zoomed pairing at 1000x600");
+    larger_text_and_zoom(cx, false);
+}
+
+/// K0.4, Windows: none of the connection screens expose `connection.drag`.
+#[gpui::test]
+fn on_windows_no_connection_screen_has_a_drag_handle(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Windows));
+    let (cx, _) = app(cx, Route::Agents, world(), FakeRpc::new());
+    for case in &connection_cases() {
+        set_connection(cx, case);
+        assert!(
+            node("connection.title").is_some(),
+            "{}: connection.title shows",
+            case.label
+        );
+        let (areas, _) = drag_areas(cx, &["connection.drag"]);
+        assert!(
+            areas.is_empty(),
+            "{} has no connection.drag on Windows",
+            case.label
+        );
+    }
+}
+
+/// K0.4: on a Mac, the members panel's 56 pt header bar has `room.members.drag` in the empty space between
+/// "Agents settings" and the hide button when beside the room.
+#[gpui::test]
+fn a_mac_members_panel_bar_moves_the_window_beside_the_room(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(cx, Route::Room("r1".into()), world(), FakeRpc::new());
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+    assert!(
+        node("room.members").is_some(),
+        "members panel shows beside the room"
+    );
+    let (areas, inside) = drag_areas_in_top_band(cx, &["room.members.drag"]);
+    assert_eq!(
+        areas.len(),
+        1,
+        "members bar has room.members.drag in its top band"
+    );
+    assert!(
+        inside.is_empty(),
+        "no control lies in room.members.drag: {inside:?}"
+    );
+    assert_members_drag_between_controls(areas[0], "wide members bar");
+}
+
+/// K0.4: when the members panel opens as a narrow full-pane sheet covering `room.drag`, its own 56 pt bar exposes
+/// `room.members.drag` in the top band (both normal and short heights) with zero interactive controls inside.
+#[gpui::test]
+fn a_mac_narrow_members_sheet_has_a_drag_handle_in_its_top_band(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Mac));
+    let (cx, _) = app(cx, Route::Room("r1".into()), world(), FakeRpc::new());
+    cx.simulate_resize(size(px(386.), px(600.)));
+    draw(cx);
+    assert!(
+        node("room.members").is_none(),
+        "narrow sheet stays closed until asked for"
+    );
+    click(cx, "room.panel");
+    draw(cx);
+    for (width, height) in [(386., 600.), (386., 420.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        let sheet = node("room.members").expect("the members sheet");
+        let room = node("room").expect("the room");
+        assert!(
+            (sheet.bounds.x - room.bounds.x).abs() < 1.
+                && (sheet.bounds.width - room.bounds.width).abs() < 1.,
+            "{width}x{height}: sheet covers the room ({:?} over {:?})",
+            sheet.bounds,
+            room.bounds
+        );
+        let (areas, inside) =
+            drag_areas_in_sheet_top_band(cx, "room.members", &["room.members.drag"]);
+        assert_eq!(
+            areas.len(),
+            1,
+            "{width}x{height}: narrow members sheet has room.members.drag in its top band"
+        );
+        assert!(
+            inside.is_empty(),
+            "{width}x{height}: no control in the sheet lies in room.members.drag: {inside:?}"
+        );
+        assert_members_drag_between_controls(areas[0], &format!("{width}x{height} sheet"));
+    }
+}
+
+/// K0.4, Windows: the members panel bar has no drag handle beside the room or as a narrow sheet.
+#[gpui::test]
+fn a_windows_members_panel_bar_moves_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Chrome::Windows));
+    let (cx, _) = app(cx, Route::Room("r1".into()), world(), FakeRpc::new());
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+    assert!(node("room.members").is_some());
+    assert!(
+        drag_areas(cx, &["room.members.drag"]).0.is_empty(),
+        "Windows wide members panel has no room.members.drag"
+    );
+
+    cx.simulate_resize(size(px(360.), px(600.)));
+    draw(cx);
+    click(cx, "room.panel");
+    draw(cx);
+    assert!(node("room.members").is_some());
+    assert!(
+        drag_areas(cx, &["room.members.drag"]).0.is_empty(),
+        "Windows narrow members sheet has no room.members.drag"
+    );
 }

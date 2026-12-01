@@ -95,6 +95,7 @@ pub fn panel(
             .into_any_element()
         })
         .collect();
+    let chrome = crate::ui::shell::Chrome::of(cx);
     let bar = div()
         .h(r(56.))
         .flex_none()
@@ -108,6 +109,15 @@ pub fn panel(
                 .icon("settings")
                 .on_press(|_, cx| cx.navigate(Route::Settings(Section::Bots))),
         )
+        // plan 0.7.K0.4: on a Mac, the empty space in the 56 pt bar moves the window (crucial when the panel
+        // opens as a narrow full-pane sheet covering `room.drag`); Windows adds no element at all.
+        .when(chrome == crate::ui::shell::Chrome::Mac, |bar| {
+            bar.child(crate::ui::shell::drags_the_window(
+                div().flex_1().min_w_0().h_full().mx(r(theme(cx).space.s4)),
+                chrome,
+                "room.members.drag",
+            ))
+        })
         .child(
             IconButton::new("room.members.hide", "x", "Hide the members").on_press({
                 let hide = on_hide.clone();
