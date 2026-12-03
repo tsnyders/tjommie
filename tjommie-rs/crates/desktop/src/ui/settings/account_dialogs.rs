@@ -1561,12 +1561,15 @@ impl gpui::Global for TestBrowser {}
 /// or is the daemon's own fixed sentence.
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex, Once};
 
     use client::{CloseReason, RpcError};
-    use gpui::{ClipboardItem, ParentElement as _, Role, TestAppContext, VisualTestContext};
+    use gpui::{
+        ClipboardItem, Entity, ParentElement as _, Role, TestAppContext, VisualTestContext,
+    };
     use gpui_kit::component::WindowExt as _;
     use protocol::ErrorCode;
     use protocol::accounts::{
@@ -1576,7 +1579,7 @@ mod tests {
     use protocol::wire::{Empty, method};
     use serde_json::{Value, json};
 
-    use super::TestBrowser;
+    use super::{MacClaude, TestBrowser};
     use crate::model::state::AppState;
     use crate::model::testing::FakeRpc;
     use crate::ui::primitives::dialog::open_dialog;
@@ -1960,22 +1963,27 @@ mod tests {
         }
     }
 
-    /// The answer can beat the next frame: the dialog is dismissed, not yet torn down, when it lands.
+    /// The answer can beat the teardown: the dialog is dismissed but still in memory when it lands, as it is while a
+    /// frame that hasn't been replaced holds it. Here the test holds it.
     #[gpui::test]
-    fn a_sign_in_that_starts_as_the_dialog_closes_opens_nothing(cx: &mut TestAppContext) {
+    fn a_sign_in_that_reaches_a_dismissed_dialog_opens_nothing(cx: &mut TestAppContext) {
         let mut screen = screen(cx, pc());
-        let mut held = Some(screen.rpc.hold::<method::AccountsStartRemoteClaudeSignIn>());
-        screen.begin();
-        screen.cx.update(|window, cx| {
-            let escape = gpui::Keystroke::parse("escape").unwrap();
-            window.dispatch_keystroke(escape, cx);
-            let _ = held.take().unwrap().send(());
+        let kept: Rc<RefCell<Vec<Entity<MacClaude>>>> = Rc::default();
+        let keep = kept.clone();
+        screen.cx.update(|_, cx| {
+            cx.observe_new(move |_: &mut MacClaude, _, cx| keep.borrow_mut().push(cx.entity()))
+                .detach();
         });
-        draw(screen.cx);
-        draw(screen.cx);
+        let held = screen.rpc.hold::<method::AccountsStartRemoteClaudeSignIn>();
+        screen.begin();
+        screen.press("escape");
         assert!(!screen.dialog_open());
+        assert_eq!(kept.borrow().len(), 1, "the dialog is still in memory");
+        screen.release(held);
         assert!(screen.opened().is_empty());
+        assert!(!screen.dialog_open());
         assert_eq!(screen.cancels(), one("try-1"));
+        kept.borrow_mut().clear();
     }
 
     #[gpui::test]
@@ -2609,6 +2617,29 @@ mod tests {
         assert!(
             !heard.iter().any(|line| line.contains("pretend-code")),
             "{heard:?}"
+        );
+    }
+
+    /// The code's field is masked: what is in it can't be copied back out.
+    #[gpui::test]
+    fn the_code_cant_be_copied_out_of_its_field(cx: &mut TestAppContext) {
+        let mut screen = screen(cx, pc());
+        screen.begin();
+        screen.click("mac_claude.code");
+        screen.cx.simulate_input(CODE);
+        draw(screen.cx);
+        screen
+            .cx
+            .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("untouched".into())));
+        screen.press(if cfg!(target_os = "macos") {
+            "cmd-a cmd-c"
+        } else {
+            "ctrl-a ctrl-c"
+        });
+        let held = screen.cx.update(|_, cx| cx.read_from_clipboard());
+        assert_eq!(
+            held.and_then(|item| item.text()),
+            Some("untouched".to_owned())
         );
     }
 
