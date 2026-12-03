@@ -199,6 +199,547 @@
       }
     }
   },
+  "liquid": {
+    "$description": "Kiln's Liquid Glass controls (0.7.2), drawn by GPUI: design/macos/liquid/index.html. Per recipe: fill, hover and pressed are the [top, bottom] stops of a 180 degree gradient; border is the 1 px border; content is the icon or label on it; inset, drop and pressedDrop are box shadows (px). Edit design/macos/liquid/recipes.mjs, not this file.",
+    "light": {
+      "glass": {
+        "fill": [
+          "#FFFFFFB3",
+          "#FFFFFF70"
+        ],
+        "hover": [
+          "#FFFFFFD6",
+          "#FFFFFF94"
+        ],
+        "pressed": [
+          "#FFFFFF7A",
+          "#FFFFFF52"
+        ],
+        "border": "#46321A1F",
+        "content": "#4A4339",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFFE6"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF4D"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#3C2C141A"
+          },
+          {
+            "x": 0,
+            "y": 4,
+            "blur": 12,
+            "spread": -4,
+            "color": "#3C2C1429"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#3C2C1414"
+          }
+        ]
+      },
+      "float": {
+        "fill": [
+          "#FFFFFFEB",
+          "#FFFFFFCC"
+        ],
+        "hover": [
+          "#FFFFFFFA",
+          "#FFFFFFE0"
+        ],
+        "pressed": [
+          "#FFFFFFCC",
+          "#FFFFFFAD"
+        ],
+        "border": "#46321A24",
+        "content": "#4A4339",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF66"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#3C2C141F"
+          },
+          {
+            "x": 0,
+            "y": 6,
+            "blur": 16,
+            "spread": -4,
+            "color": "#3C2C1438"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#3C2C141A"
+          }
+        ]
+      },
+      "track": {
+        "fill": [
+          "#46321A17",
+          "#46321A0D"
+        ],
+        "hover": [
+          "#46321A17",
+          "#46321A0D"
+        ],
+        "pressed": [
+          "#46321A17",
+          "#46321A0D"
+        ],
+        "border": "#00000000",
+        "content": "#40392F",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#46321A1A"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF8C"
+          }
+        ],
+        "drop": [],
+        "pressedDrop": []
+      },
+      "on": {
+        "fill": [
+          "#FFFFFF",
+          "#FAF6EE"
+        ],
+        "hover": [
+          "#FFFFFF",
+          "#FAF6EE"
+        ],
+        "pressed": [
+          "#F6F1E8",
+          "#F0EADF"
+        ],
+        "border": "#46321A1A",
+        "content": "#1F1B15",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#3C2C141F"
+          },
+          {
+            "x": 0,
+            "y": 2,
+            "blur": 6,
+            "spread": -1,
+            "color": "#3C2C1424"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#3C2C141A"
+          }
+        ]
+      },
+      "chip": {
+        "fill": [
+          "#46321A12",
+          "#46321A12"
+        ],
+        "hover": [
+          "#46321A1C",
+          "#46321A1C"
+        ],
+        "pressed": [
+          "#46321A24",
+          "#46321A24"
+        ],
+        "border": "#00000000",
+        "content": "#40392F",
+        "inset": [],
+        "drop": [],
+        "pressedDrop": []
+      },
+      "ink": {
+        "fill": [
+          "#2A2B2E",
+          "#141517"
+        ],
+        "hover": [
+          "#36373B",
+          "#1E1F22"
+        ],
+        "pressed": [
+          "#141517",
+          "#0C0D0E"
+        ],
+        "border": "#00000000",
+        "content": "#F2F2EF",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF2E"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#3C2C1433"
+          },
+          {
+            "x": 0,
+            "y": 4,
+            "blur": 10,
+            "spread": -3,
+            "color": "#3C2C144D"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#3C2C1433"
+          }
+        ]
+      }
+    },
+    "dark": {
+      "glass": {
+        "fill": [
+          "#FFF0D721",
+          "#FFF0D712"
+        ],
+        "hover": [
+          "#FFF0D72B",
+          "#FFF0D71C"
+        ],
+        "pressed": [
+          "#FFF0D717",
+          "#FFF0D70D"
+        ],
+        "border": "#FFF0D71A",
+        "content": "#D3CABC",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFF0D742"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFF0D714"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#00000047"
+          },
+          {
+            "x": 0,
+            "y": 4,
+            "blur": 12,
+            "spread": -4,
+            "color": "#00000066"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#0000003D"
+          }
+        ]
+      },
+      "float": {
+        "fill": [
+          "#423A2EF0",
+          "#362F25F0"
+        ],
+        "hover": [
+          "#4A4134F0",
+          "#3D352AF0"
+        ],
+        "pressed": [
+          "#383127F0",
+          "#2E281FF0"
+        ],
+        "border": "#FFF0D71F",
+        "content": "#D3CABC",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFF0D73D"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFF0D70F"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#00000059"
+          },
+          {
+            "x": 0,
+            "y": 6,
+            "blur": 16,
+            "spread": -4,
+            "color": "#00000080"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#0000004D"
+          }
+        ]
+      },
+      "track": {
+        "fill": [
+          "#FFF0D71A",
+          "#FFF0D70F"
+        ],
+        "hover": [
+          "#FFF0D71A",
+          "#FFF0D70F"
+        ],
+        "pressed": [
+          "#FFF0D71A",
+          "#FFF0D70F"
+        ],
+        "border": "#FFF0D714",
+        "content": "#DAD2C5",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFF0D72E"
+          },
+          {
+            "x": 0,
+            "y": -1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#00000033"
+          }
+        ],
+        "drop": [],
+        "pressedDrop": []
+      },
+      "on": {
+        "fill": [
+          "#EFE8DC",
+          "#DED5C6"
+        ],
+        "hover": [
+          "#EFE8DC",
+          "#DED5C6"
+        ],
+        "pressed": [
+          "#E2DACD",
+          "#D2C9B9"
+        ],
+        "border": "#00000000",
+        "content": "#141412",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFF99"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#00000059"
+          },
+          {
+            "x": 0,
+            "y": 2,
+            "blur": 6,
+            "spread": -1,
+            "color": "#0000004D"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#0000004D"
+          }
+        ]
+      },
+      "chip": {
+        "fill": [
+          "#00000038",
+          "#00000038"
+        ],
+        "hover": [
+          "#0000004D",
+          "#0000004D"
+        ],
+        "pressed": [
+          "#0000005C",
+          "#0000005C"
+        ],
+        "border": "#00000000",
+        "content": "#DAD2C5",
+        "inset": [],
+        "drop": [],
+        "pressedDrop": []
+      },
+      "ink": {
+        "fill": [
+          "#FBF7F0",
+          "#E8E1D5"
+        ],
+        "hover": [
+          "#FFFFFF",
+          "#EFE9DE"
+        ],
+        "pressed": [
+          "#E6DFD2",
+          "#D6CEC0"
+        ],
+        "border": "#00000000",
+        "content": "#141412",
+        "inset": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 0,
+            "spread": 0,
+            "color": "#FFFFFFCC"
+          }
+        ],
+        "drop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 2,
+            "spread": 0,
+            "color": "#00000059"
+          },
+          {
+            "x": 0,
+            "y": 4,
+            "blur": 10,
+            "spread": -3,
+            "color": "#00000073"
+          }
+        ],
+        "pressedDrop": [
+          {
+            "x": 0,
+            "y": 1,
+            "blur": 1,
+            "spread": 0,
+            "color": "#0000004D"
+          }
+        ]
+      }
+    }
+  },
   "backdrop": {
     "$description": "gpui::WindowBackgroundAppearance per window. The fills above are painted over this backdrop.",
     "main": {

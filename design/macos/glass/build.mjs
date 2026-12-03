@@ -3,6 +3,7 @@
 // Icons and agent avatars are read from tjommie-rs/design/icons and inlined as an SVG sprite.
 
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { liquidTokens } from '../liquid/recipes.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -606,6 +607,11 @@ const kilnTokens = () => {
       $description: 'Used when macOS Reduce transparency (or Increase contrast) is on, or Windows Transparency effects is off. These roles replace their translucent versions; every other role is unchanged.',
       light: hexTree(solidOf('light')),
       dark: hexTree(solidOf('dark')),
+    },
+    liquid: {
+      $description: "Kiln's Liquid Glass controls (0.7.2), drawn by GPUI: design/macos/liquid/index.html. Per recipe: fill, hover and pressed are the [top, bottom] stops of a 180 degree gradient; border is the 1 px border; content is the icon or label on it; inset, drop and pressedDrop are box shadows (px). Edit design/macos/liquid/recipes.mjs, not this file.",
+      light: liquidTokens('light', (path) => tokenHex(resolve('light', path))),
+      dark: liquidTokens('dark', (path) => tokenHex(resolve('dark', path))),
     },
     backdrop: {
       $description: 'gpui::WindowBackgroundAppearance per window. The fills above are painted over this backdrop.',

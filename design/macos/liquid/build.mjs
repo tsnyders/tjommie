@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RECIPES } from "./recipes.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const design = join(here, "../../../tjommie-rs/design");
@@ -29,70 +30,7 @@ const sprite = [
   ]),
 ].join("");
 
-// ---------- the recipes: what GPUI draws, per mode ----------
-// fill: [top, bottom] of linear_gradient(180., ...); border: border_1() colour; inset/drop: BoxShadow lists
-// [x, y, blur, spread, colour]; hover/pressed: the fill's stops in that state. Kiln's dark glass is tinted with its own
-// warm highlight (#FFF0D7), not pure white.
-const W = (a) => `rgba(255,255,255,${a})`;
-const WARM = (a) => `rgba(255,240,215,${a})`;
-const INK = (a) => `rgba(70,50,26,${a})`;
-const SH_L = (a) => `rgba(60,44,20,${a})`;
-const BLK = (a) => `rgba(0,0,0,${a})`;
-const RECIPES = {
-  glass: {
-    name: "Glass control (round buttons, capsule group, search, composer field)",
-    light: { fill: [W(0.7), W(0.44)], border: INK(0.12), inset: [[0, 1, 0, 0, W(0.9)], [0, -1, 0, 0, W(0.3)]],
-      drop: [[0, 1, 2, 0, SH_L(0.1)], [0, 4, 12, -4, SH_L(0.16)]], hover: [W(0.84), W(0.58)], pressed: [W(0.48), W(0.32)],
-      pressedDrop: [[0, 1, 1, 0, SH_L(0.08)]] },
-    dark: { fill: [WARM(0.13), WARM(0.07)], border: WARM(0.1), inset: [[0, 1, 0, 0, WARM(0.26)], [0, -1, 0, 0, WARM(0.08)]],
-      drop: [[0, 1, 2, 0, BLK(0.28)], [0, 4, 12, -4, BLK(0.4)]], hover: [WARM(0.18), WARM(0.11)], pressed: [WARM(0.09), WARM(0.05)],
-      pressedDrop: [[0, 1, 1, 0, BLK(0.24)]] },
-  },
-  // Over scrolling content nothing is blurred under the control, so the floating button is denser than the rest.
-  float: {
-    name: "Floating glass (scroll to newest, over the thread)",
-    light: { fill: [W(0.92), W(0.8)], border: INK(0.14), inset: [[0, 1, 0, 0, W(1)], [0, -1, 0, 0, W(0.4)]],
-      drop: [[0, 1, 2, 0, SH_L(0.12)], [0, 6, 16, -4, SH_L(0.22)]], hover: [W(0.98), W(0.88)], pressed: [W(0.8), W(0.68)],
-      pressedDrop: [[0, 1, 1, 0, SH_L(0.1)]] },
-    dark: { fill: ["rgba(66,58,46,0.94)", "rgba(54,47,37,0.94)"], border: WARM(0.12), inset: [[0, 1, 0, 0, WARM(0.24)], [0, -1, 0, 0, WARM(0.06)]],
-      drop: [[0, 1, 2, 0, BLK(0.35)], [0, 6, 16, -4, BLK(0.5)]], hover: ["rgba(74,65,52,0.94)", "rgba(61,53,42,0.94)"],
-      pressed: ["rgba(56,49,39,0.94)", "rgba(46,40,31,0.94)"], pressedDrop: [[0, 1, 1, 0, BLK(0.3)]] },
-  },
-  track: {
-    name: "Segmented track",
-    light: { fill: [INK(0.09), INK(0.05)], border: "transparent", inset: [[0, 1, 2, 0, INK(0.1)], [0, -1, 0, 0, W(0.55)]], drop: [],
-      hover: [INK(0.09), INK(0.05)], pressed: [INK(0.09), INK(0.05)], pressedDrop: [] },
-    dark: { fill: [WARM(0.1), WARM(0.06)], border: WARM(0.08), inset: [[0, 1, 0, 0, WARM(0.18)], [0, -1, 0, 0, BLK(0.2)]], drop: [],
-      hover: [WARM(0.1), WARM(0.06)], pressed: [WARM(0.1), WARM(0.06)], pressedDrop: [] },
-  },
-  on: {
-    name: "Selected segment (the light pill)",
-    light: { fill: ["#FFFFFF", "#FAF6EE"], border: INK(0.1), inset: [[0, 1, 0, 0, W(1)]], drop: [[0, 1, 2, 0, SH_L(0.12)], [0, 2, 6, -1, SH_L(0.14)]],
-      hover: ["#FFFFFF", "#FAF6EE"], pressed: ["#F6F1E8", "#F0EADF"], pressedDrop: [[0, 1, 1, 0, SH_L(0.1)]] },
-    dark: { fill: ["#EFE8DC", "#DED5C6"], border: "transparent", inset: [[0, 1, 0, 0, W(0.6)]], drop: [[0, 1, 2, 0, BLK(0.35)], [0, 2, 6, -1, BLK(0.3)]],
-      hover: ["#EFE8DC", "#DED5C6"], pressed: ["#E2DACD", "#D2C9B9"], pressedDrop: [[0, 1, 1, 0, BLK(0.3)]] },
-  },
-  chip: {
-    name: "Model chip inside the composer field",
-    light: { fill: [INK(0.07), INK(0.07)], border: "transparent", inset: [], drop: [], hover: [INK(0.11), INK(0.11)], pressed: [INK(0.14), INK(0.14)], pressedDrop: [] },
-    dark: { fill: [BLK(0.22), BLK(0.22)], border: "transparent", inset: [], drop: [], hover: [BLK(0.3), BLK(0.3)], pressed: [BLK(0.36), BLK(0.36)], pressedDrop: [] },
-  },
-  accent: {
-    name: "Round filled button, ochre (accent.base)",
-    light: { fill: ["#BD8226", "#A9711A"], border: "rgba(90,55,8,0.3)", inset: [[0, 1, 0, 0, W(0.35)]], drop: [[0, 1, 2, 0, "rgba(120,70,10,0.25)"], [0, 4, 10, -3, "rgba(120,70,10,0.35)"]],
-      // Hover deepens: a lighter ochre would take the white glyph under 3:1.
-      hover: ["#B47A20", "#A06A16"], pressed: ["#A26C18", "#956314"], pressedDrop: [[0, 1, 1, 0, "rgba(120,70,10,0.25)"]] },
-    dark: { fill: ["#E5B062", "#D49A46"], border: "rgba(255,240,215,0.2)", inset: [[0, 1, 0, 0, W(0.45)]], drop: [[0, 1, 2, 0, BLK(0.35)], [0, 4, 10, -3, BLK(0.45)]],
-      hover: ["#EAB86C", "#DAA24F"], pressed: ["#D39C4C", "#C38B3B"], pressedDrop: [[0, 1, 1, 0, BLK(0.3)]] },
-  },
-  ink: {
-    name: "Round filled button, ink (action.primary)",
-    light: { fill: ["#2A2B2E", "#141517"], border: "transparent", inset: [[0, 1, 0, 0, W(0.18)]], drop: [[0, 1, 2, 0, SH_L(0.2)], [0, 4, 10, -3, SH_L(0.3)]],
-      hover: ["#36373B", "#1E1F22"], pressed: ["#141517", "#0C0D0E"], pressedDrop: [[0, 1, 1, 0, SH_L(0.2)]] },
-    dark: { fill: ["#FBF7F0", "#E8E1D5"], border: "transparent", inset: [[0, 1, 0, 0, W(0.8)]], drop: [[0, 1, 2, 0, BLK(0.35)], [0, 4, 10, -3, BLK(0.45)]],
-      hover: ["#FFFFFF", "#EFE9DE"], pressed: ["#E6DFD2", "#D6CEC0"], pressedDrop: [[0, 1, 1, 0, BLK(0.3)]] },
-  },
-};
+// ---------- the recipes: what GPUI draws, per mode (recipes.mjs) ----------
 // What sits on each recipe: [role, colour role per mode], for the table and the contrast checks.
 const CONTENT = {
   glass: "icons icon.base (18 pt); text text.primary; placeholder text.tertiary",
@@ -144,24 +82,41 @@ const worst = (mode, text, layers) => {
 };
 const T = (mode, role) => token(mode, role);
 const ON_PANE = ["surface.frame", "surface.paper"];
+// Every text and icon the app draws on a recipe, in each state it can be read in (0.7.2, LG1): rest, hovered and
+// pressed. A capsule slot and a segment hover with state.hover over their glass, and press with it twice.
+const STATES = ["fill", "hover", "pressed"];
+const SAID = { fill: "", hover: ", hovered", pressed: ", pressed" };
+const each = (label, role, layers, min, name) => STATES.map((s) => [`${label}${SAID[s]}`, role, [...layers, `${name}.${s}`], min]);
+const SELECTED = { light: "text.primary", dark: "on.primary" };
 const CHECKS = [
-  ["Header capsule icons", "icon.base", [...ON_PANE, "glass.fill"], 3],
-  ["Header capsule icons, hovered", "icon.base", [...ON_PANE, "glass.hover"], 3],
-  ["Header capsule icons, pressed", "icon.base", [...ON_PANE, "glass.pressed"], 3],
+  ...each("Header capsule icons", "icon.base", ON_PANE, 3, "glass"),
+  ["Header capsule: a hovered slot", "icon.base", [...ON_PANE, "glass.fill", "state.hover"], 3],
+  ["Header capsule: a pressed slot", "icon.base", [...ON_PANE, "glass.fill", "state.hover", "state.hover"], 3],
   ["Round glass buttons: back, +", "icon.base", [...ON_PANE, "glass.fill"], 3],
-  ["Search capsule: placeholder", "text.tertiary", [...ON_PANE, "glass.fill"], 4.5],
-  ["Search capsule: magnifier", "icon.muted", [...ON_PANE, "glass.fill"], 3],
+  ...each("Search capsule: placeholder", "text.tertiary", ON_PANE, 4.5, "glass"),
+  ...each("Search capsule: what you typed", "text.primary", ON_PANE, 4.5, "glass"),
+  ...each("Search capsule: magnifier", "icon.muted", ON_PANE, 3, "glass"),
   ["Composer field: your text", "text.primary", [...ON_PANE, "glass.fill"], 4.5],
   ["Composer field: placeholder", "text.tertiary", [...ON_PANE, "glass.fill"], 4.5],
   ["Composer field: @", "icon.base", [...ON_PANE, "glass.fill"], 3],
-  ["Model chip in the field", "text.secondary", [...ON_PANE, "glass.fill", "chip.fill"], 4.5],
-  ["Scroll to newest, over the thread", "icon.base", [...ON_PANE, "float.fill"], 3],
-  ["Segments: selected label", { light: "text.primary", dark: "on.primary" }, [...ON_PANE, "surface.raised", "track.fill", "on.fill"], 4.5],
+  ["Composer field: @, hovered", "icon.base", [...ON_PANE, "glass.fill", "state.hover"], 3],
+  ...each("Model chip in the field", "text.secondary", [...ON_PANE, "glass.fill"], 4.5, "chip"),
+  ...each("Model chip: its chevron", "icon.muted", [...ON_PANE, "glass.fill"], 3, "chip"),
+  ...each("Scroll to newest, over the thread", "icon.base", ON_PANE, 3, "float"),
+  ...each("Scroll to newest, over your bubble", "icon.base", [...ON_PANE, "surface.sunk"], 3, "float"),
+  ...each("Scroll to newest, over a card", "icon.base", [...ON_PANE, "surface.raised"], 3, "float"),
+  ["Segments: selected label", SELECTED, [...ON_PANE, "surface.raised", "track.fill", "on.fill"], 4.5],
+  ["Segments: selected label, pressed", SELECTED, [...ON_PANE, "surface.raised", "track.fill", "on.pressed"], 4.5],
   ["Segments: other labels", "text.secondary", [...ON_PANE, "surface.raised", "track.fill"], 4.5],
+  ["Segments: another label, hovered", "text.secondary", [...ON_PANE, "surface.raised", "track.fill", "state.hover"], 4.5],
+  ["Segments: another label, pressed", "text.secondary", [...ON_PANE, "surface.raised", "track.fill", "state.hover", "state.hover"], 4.5],
+  ["Segments on the pane (the Agents filter): other labels", "text.secondary", [...ON_PANE, "track.fill"], 4.5],
+  ["Agent chip: the name", "text.primary", [...ON_PANE, "glass.fill"], 4.5],
+  ["Agent chip: the state", "text.tertiary", [...ON_PANE, "glass.fill"], 4.5],
   ["Sidebar foot glass: PC name beside it", "text.primary", ["surface.frame"], 4.5],
   ["Round ochre button: glyph", "on.accent", ["accent.fill"], 3],
   ["Round ochre button: glyph, hovered", "on.accent", ["accent.hover"], 3],
-  ["Round ink button: glyph", "on.primary", ["ink.fill"], 3],
+  ...each("Round ink button: glyph", "on.primary", [], 3, "ink"),
 ];
 const results = CHECKS.map(([label, role, layers, min]) => {
   const r = Object.fromEntries(["light", "dark"].map((m) => {
@@ -170,6 +125,9 @@ const results = CHECKS.map(([label, role, layers, min]) => {
   }));
   return { label, layers, min, ...r };
 });
+
+const FAILS = results.filter((r) => Math.min(r.light.value, r.dark.value) < r.min);
+if (FAILS.length) throw new Error(`Liquid fails WCAG AA: ${FAILS.map((r) => r.label).join("; ")}`);
 
 // ---------- CSS from the recipes ----------
 const shadowCss = (list, inset = false) => list.map(([x, y, b, s, c]) => `${inset ? "inset " : ""}${x}px ${y}px ${b}px ${s}px ${c}`);
@@ -285,7 +243,7 @@ const botHeader = (liquid) => `<div class="win crop bot"><section class="pane"><
     <div class="bh-mid"><span class="${liquid ? "lq bchip" : "bchip"}">${av("Scout", 24)}<b>Scout</b><small>Idle</small></span></div><span class="bh-end"></span></div></section></div>`;
 
 // The control sheet: every Liquid control in each state, on the chat pane's paper.
-const STATES = [["", "Rest"], ["is-hover", "Hover"], ["is-pressed", "Pressed"], ["is-focus", "Keyboard focus"], ["is-disabled", "Disabled"]];
+const SHEET_STATES = [["", "Rest"], ["is-hover", "Hover"], ["is-pressed", "Pressed"], ["is-focus", "Keyboard focus"], ["is-disabled", "Disabled"]];
 const SHEET = [
   ["Round glass (back, +)", (s) => `<span class="lq round ${s}">${I("chevron-left", 18, 2)}</span>`],
   // A slot hovers, presses and takes focus on its own; the whole group is disabled together.
@@ -302,7 +260,7 @@ const SHEET = [
 // Two tables (rest, hover, pressed; focus, disabled) that sit side by side when the window is wide and stack when not.
 const stateTable = (states) => `<table class="states"><tr><th></th>${states.map(([, l]) => `<th>${l}</th>`).join("")}</tr>
   ${SHEET.map(([name, draw]) => `<tr><td class="cn">${name}</td>${states.map(([s]) => `<td>${draw(s)}</td>`).join("")}</tr>`).join("")}</table>`;
-const sheet = `<div class="win crop sheet"><section class="pane">${stateTable(STATES.slice(0, 3))}${stateTable(STATES.slice(3))}</section></div>`;
+const sheet = `<div class="win crop sheet"><section class="pane">${stateTable(SHEET_STATES.slice(0, 3))}${stateTable(SHEET_STATES.slice(3))}</section></div>`;
 
 // ---------- recipe and contrast tables ----------
 const sh = (list, inset) => (list.length ? list.map(([x, y, b, s, c]) => `${inset ? "inset " : ""}${x} ${y} ${b} ${s} ${c}`).join("<br>") : "none");
@@ -657,7 +615,7 @@ const html = `<!doctype html>
   <h3 class="mode">Dark</h3>${recipeTable("dark")}
 </section>
 <section class="sec"><h2>6. Contrast</h2>
-  <p>WCAG 2, Kiln's method: every fill blended in sRGB, bottom first, over a pure black and a pure white wallpaper (every blurred wallpaper lies between them); both stops of each gradient tried; the worst result shown. Text needs 4.5:1, icons 3:1.</p>
+  <p>WCAG 2, Kiln's method: every fill blended in sRGB, bottom first, over a pure black and a pure white wallpaper (every blurred wallpaper lies between them); both stops of each gradient tried; the worst result shown. Text needs 4.5:1, icons 3:1. Each control is checked at rest, hovered and pressed; the build stops if a row falls below its minimum, and the app checks the same rows on the warmed and the inactive frame and on the solid fills (theme_keys.rs).</p>
   ${contrastTable}
 </section>
 <section class="sec"><h2>7. What GPUI can't draw</h2>${limits}</section>
