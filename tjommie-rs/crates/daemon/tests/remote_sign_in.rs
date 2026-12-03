@@ -760,7 +760,8 @@ impl Pc {
 
     /// The environment a turn of a new agent on `account` starts its CLI with.
     async fn turn_env(&mut self, account: &str) -> Env {
-        let input = json!({ "name": format!("Agent on {account}"), "color": "blue", "shape": "circle", "provider": "claude",
+        // A bot's name is at most 40 characters, so it can't carry an account id.
+        let input = json!({ "name": "Synthetic agent", "color": "blue", "shape": "circle", "provider": "claude",
             "model": "sonnet", "instructions": "Synthetic", "autonomy": "ask", "browser": false, "accountId": account });
         let bot = self.ok("bots.create", input).await;
         let stored = get_stored_bot(
