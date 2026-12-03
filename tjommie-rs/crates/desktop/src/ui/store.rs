@@ -537,6 +537,13 @@ pub fn fake(
     rpc
 }
 
+/// A view test's link going: from now on every request fails as not connected, as `Live`'s do without a client. The state
+/// stays as it was.
+#[cfg(test)]
+pub fn unwire(cx: &mut App) {
+    cx.default_global::<Store>().source = Source::None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

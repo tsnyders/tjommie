@@ -13,6 +13,7 @@
 - First-run setup no longer offers to open a waiting sign-in again, which was always refused: cancel, then sign in again.
 - On a Windows PC paired with another PC, Settings, Accounts no longer offers Open the page again, because that page can only finish on the other PC.
 - Signing in to or removing a Claude account in Tjommie on your PC now keeps to that account's own folder, so it can't sign Claude Code itself out.
+- On a Mac paired with your PC, Settings, Devices now shows the relay's status and address and can save, reset or turn it off, asking first because that can disconnect the Mac. It marks the Mac's own row as This device, warns before you revoke it, speaks of your PC where it said this PC, and turns its controls off while the PC can't be reached. If the connection closes before the PC answers that revoke, Tjommie waits to hear from the PC and tells you if the Mac is still paired.
 
 ## 0.7.1 — 2026-12-01
 
