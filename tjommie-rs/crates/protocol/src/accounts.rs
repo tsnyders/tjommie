@@ -40,10 +40,13 @@ refined_string!(
 
 impl SignInCode {
     /// The code and the state: `code#state`, exactly one `#`, neither half empty, printable ASCII without spaces, at
-    /// most 2048 characters. Space around it is ignored.
+    /// most 2048 characters, and not a web address (no `://`). Space around it is ignored.
     pub fn parts(&self) -> Option<(&str, &str)> {
         let text = self.0.trim();
-        if text.len() > 2048 || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        if text.len() > 2048
+            || text.contains("://")
+            || !text.bytes().all(|byte| byte.is_ascii_graphic())
+        {
             return None;
         }
         let (code, state) = text.split_once('#')?;
@@ -476,14 +479,25 @@ pub enum RemoteSignInMode {
     PasteCode,
 }
 
-/// A sign-in the daemon is holding open. `authorize_url` is for the client's own browser, after
-/// [`claude_sign_in_page`] has passed it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A sign-in the daemon is holding open. `authorize_url` is for the client's own browser, as received, after
+/// [`claude_sign_in_state`] has returned a state for it. Its `Debug` leaves the link out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteClaudeSignIn {
     pub attempt_id: String,
     pub authorize_url: String,
     pub mode: RemoteSignInMode,
+}
+
+impl std::fmt::Debug for RemoteClaudeSignIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RemoteClaudeSignIn")
+            .field("attempt_id", &self.attempt_id)
+            .field("authorize_url", &format_args!("[redacted]"))
+            .field("mode", &self.mode)
+            .finish()
+    }
 }
 
 /// `accounts.completeRemoteClaudeSignIn` params.

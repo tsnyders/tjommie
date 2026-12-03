@@ -9,10 +9,12 @@ use gpui::{
     AnyElement, App, Entity, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
+use protocol::accounts::{AccountAttempt, AccountInfo, SignInState};
 use protocol::model::{Provider, ProviderSetup};
 use protocol::wire::{Empty, ProviderParams, method};
 
 use crate::guard::guarded_async;
+use crate::model::accounts::accounts_of;
 use crate::model::labels::error_text;
 use crate::model::setup::{
     CardView, LocalState, SandboxView, SignIn, SignIns, card_view, live_sign_ins, plan_label,
@@ -40,6 +42,8 @@ struct Cards {
     /// The providers whose `setup.signIn` hasn't answered yet: their Sign in waits, so a second click can't open a
     /// second sign-in.
     pending: Vec<Provider>,
+    /// The attempts whose cancel hasn't been answered yet: one Cancel is enough.
+    cancelling: Vec<String>,
     preparing: bool,
     /// `setup.status` checks both providers, so one check runs for both cards.
     checking: bool,
@@ -48,6 +52,25 @@ struct Cards {
 }
 
 impl Cards {
+    /// The answer to the cancel of `attempt`. That sign-in may be over by now, or another started since: a late answer
+    /// touches neither.
+    fn cancelled(&mut self, provider: Provider, attempt: &str, done: Result<(), String>) {
+        self.cancelling.retain(|each| each != attempt);
+        if self
+            .signing
+            .get(&provider)
+            .is_none_or(|sign_in| sign_in.attempt != attempt)
+        {
+            return;
+        }
+        match done {
+            Ok(()) => {
+                self.signing.remove(&provider);
+            }
+            Err(why) => self.problem = Some((provider, why)),
+        }
+    }
+
     /// A new try on `provider`'s card clears its last problem, and only its own.
     fn clear_problem(&mut self, provider: Provider) {
         if self.problem.as_ref().is_some_and(|(at, _)| *at == provider) {
@@ -80,7 +103,7 @@ pub fn wanted(state: &AppState) -> bool {
 }
 
 /// Whether this is a Mac paired with a PC: what opens a window, keeps a secret or has to be installed does so on that
-/// PC, and the screens say so (plan 0.7.S1). Windows keeps 0.7.1's words, paired or not.
+/// PC, and the screens say so (plan 0.7.S1). Windows keeps 0.7.1's words under this gate, paired or not.
 pub(crate) fn remote_mac(cx: &App) -> bool {
     Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
 }
@@ -169,7 +192,15 @@ pub fn provider_cards(window: &mut Window, cx: &mut App) -> AnyElement {
         Cow::Borrowed(_) => None,
     };
     if let Some(live) = over {
-        cards.update(cx, |cards, _| cards.signing = live);
+        cards.update(cx, |cards, _| {
+            // A reason about a sign-in that is now over (a cancel that failed) goes with it.
+            for provider in PROVIDERS {
+                if cards.signing.contains_key(&provider) && !live.contains_key(&provider) {
+                    cards.clear_problem(provider);
+                }
+            }
+            cards.signing = live;
+        });
     }
     let shown: Vec<AnyElement> = PROVIDERS
         .iter()
@@ -330,6 +361,8 @@ fn content(
     let key = key_of(provider);
     let claude = provider == Provider::Claude;
     let remote = remote_mac(cx);
+    // Sign-in and its prompts open on the paired computer, whatever this one runs.
+    let paired = store::state(cx).host.is_some();
     let body = |text: String, icon: Option<&'static str>, helper: bool| {
         line(format!("setup.{key}.body"), icon, text, helper, cx)
     };
@@ -346,17 +379,13 @@ fn content(
             .on_press(move |_, cx| check(&cards, provider, cx))
             .into_any_element()
     };
-    let sign_in = |label: &'static str, primary: bool| {
+    let sign_in = |label: &'static str| {
         let cards = cards.clone();
-        let pill = Pill::new(format!("setup.{key}.sign_in"), label)
-            .on_press(move |_, cx| start_sign_in(&cards, provider, cx));
-        if primary {
-            pill.variant(PillVariant::Primary)
-                .disabled(requesting)
-                .into_any_element()
-        } else {
-            pill.into_any_element()
-        }
+        Pill::new(format!("setup.{key}.sign_in"), label)
+            .variant(PillVariant::Primary)
+            .disabled(requesting)
+            .on_press(move |_, cx| start_sign_in(&cards, provider, cx))
+            .into_any_element()
     };
     match view {
         CardView::Checking => (
@@ -388,7 +417,7 @@ fn content(
         }
         CardView::SignedOut => (
             vec![body(
-                match (claude, remote) {
+                match (claude, paired) {
                     (true, false) => "Opens Claude's sign-in page in your browser.",
                     (false, false) => "Opens OpenAI's sign-in page in your browser.",
                     (true, true) => "Opens Claude's sign-in page in the host PC's browser.",
@@ -398,39 +427,20 @@ fn content(
                 None,
                 true,
             )],
-            vec![sign_in(
-                if claude {
-                    "Sign in to Claude"
-                } else {
-                    "Sign in to Codex"
-                },
-                true,
-            )],
+            vec![sign_in(if claude {
+                "Sign in to Claude"
+            } else {
+                "Sign in to Codex"
+            })],
         ),
         CardView::SigningIn => {
             let cards = cards.clone();
-            // A paired Mac gets no second try: the page is on the host PC, and the host refuses another sign-in while
-            // this one waits.
-            let again = (!remote).then(|| {
-                sign_in(
-                    if claude {
-                        "Open the sign-in window again"
-                    } else {
-                        "Open the sign-in page again"
-                    },
-                    false,
-                )
-            });
+            // No second try beside it: the host refuses another sign-in while this one waits. Cancel, then Sign in.
             let cancel = Link::new(format!("setup.{key}.cancel"), "Cancel")
                 .quiet()
-                .on_press(move |_, cx| {
-                    cards.update(cx, |cards, cx| {
-                        cards.signing.remove(&provider);
-                        cx.notify();
-                    });
-                })
+                .on_press(move |_, cx| cancel_sign_in(&cards, provider, cx))
                 .into_any_element();
-            let waiting = if remote {
+            let waiting = if paired {
                 "Finish signing in in the host PC's browser"
             } else {
                 "Finish signing in in your browser"
@@ -440,7 +450,7 @@ fn content(
                     body(waiting.into(), Some("loader-circle"), false),
                     note("Tjommie notices as soon as you're done.".into()),
                 ],
-                again.into_iter().chain([cancel]).collect(),
+                vec![cancel],
             )
         }
         CardView::SignedIn {
@@ -472,7 +482,7 @@ fn content(
             let mut offered = Vec::new();
             match sandbox {
                 Some(SandboxView::Needed) => {
-                    said.push(sandbox_line(sandbox_needed(remote), None, true));
+                    said.push(sandbox_line(sandbox_needed(paired), None, true));
                     let cards = cards.clone();
                     offered.push(
                         Pill::new("setup.codex.prepare", "Set up Codex's sandbox")
@@ -482,7 +492,7 @@ fn content(
                     );
                 }
                 Some(SandboxView::Preparing) => said.push(sandbox_line(
-                    if remote {
+                    if paired {
                         "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
                     } else {
                         "Setting up Codex's sandbox. Answer the Windows prompt."
@@ -500,7 +510,7 @@ fn content(
                 }
                 Some(SandboxView::Ready) | None => {}
             }
-            if remote {
+            if paired {
                 said.push(
                     div()
                         .mt(r(theme(cx).space.s8))
@@ -640,6 +650,76 @@ fn start_sign_in(cards: &Entity<Cards>, provider: Provider, cx: &mut App) {
     );
 }
 
+/// Whether `account` is the one waiting on `attempt`.
+fn waits_on(account: &AccountInfo, attempt: &str) -> bool {
+    account
+        .sign_in
+        .as_ref()
+        .is_some_and(|sign_in| sign_in.state == SignInState::Waiting && sign_in.attempt == attempt)
+}
+
+/// Cancel (`accounts.cancelSignIn`): the host ends the waiting sign-in, so Sign in works again at once. The card keeps
+/// waiting until it has, and says why if it couldn't.
+fn cancel_sign_in(cards: &Entity<Cards>, provider: Provider, cx: &mut App) {
+    let local = cards.read(cx);
+    let Some(attempt) = local
+        .signing
+        .get(&provider)
+        .map(|sign_in| sign_in.attempt.clone())
+    else {
+        return;
+    };
+    if local.cancelling.contains(&attempt) {
+        return;
+    }
+    // The account waiting on the attempt; before its list says so, the default one, which `setup.signIn` signs in.
+    let id = store::state(cx).accounts.as_deref().and_then(|accounts| {
+        accounts
+            .iter()
+            .find(|account| waits_on(account, &attempt))
+            .or_else(|| accounts_of(accounts, provider).first().copied())
+            .map(|account| account.id.clone())
+    });
+    let Some(id) = id else {
+        // A host from before accounts has none to name: the card only lets go.
+        cards.update(cx, |cards, cx| {
+            cards.signing.remove(&provider);
+            cx.notify();
+        });
+        return;
+    };
+    cards.update(cx, |cards, cx| {
+        cards.cancelling.push(attempt.clone());
+        cards.clear_problem(provider);
+        cx.notify();
+    });
+    let params = AccountAttempt {
+        id,
+        attempt: attempt.clone(),
+    };
+    let cancel = store::request::<method::AccountsCancelSignIn>(cx, params);
+    let list = store::request::<method::AccountsList>(cx, Empty {});
+    let asked = attempt.clone();
+    let call = async move {
+        let Err(why) = cancel.await else {
+            return Ok(());
+        };
+        // The host also refuses when nothing waits any more (the sign-in finished or ran out, or the host restarted):
+        // ask it which it was.
+        match list.await {
+            Ok(accounts) if !accounts.iter().any(|account| waits_on(account, &asked)) => Ok(()),
+            _ => Err(why),
+        }
+    };
+    after(
+        cards,
+        "cancel a provider's sign-in",
+        call,
+        move |cards, done| cards.cancelled(provider, &attempt, done),
+        cx,
+    );
+}
+
 /// Sets up Codex's sandbox (`prepare`): Windows asks for admin permission once.
 fn prepare(cards: &Entity<Cards>, cx: &mut App) {
     cards.update(cx, |cards, cx| {
@@ -711,17 +791,20 @@ fn after<T: 'static, E: std::fmt::Display + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use gpui::{
         App, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
         PlatformInput, Point, TestAppContext, VisualTestContext, Window,
     };
-    use protocol::accounts::SignInStart;
-    use protocol::model::{CodexSandboxReadiness, CodexSetup, ProviderSetup, SetupFields};
-    use protocol::wire::method;
+    use protocol::accounts::{AccountInfo, SignInStart};
+    use protocol::model::{
+        CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup, SetupFields,
+    };
+    use protocol::wire::{Empty, SetupSignInEnded, method};
     use serde_json::{Value, json};
 
+    use crate::model::setup::SignIn;
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::Chrome;
     use crate::ui::testing::{click, draw, node, state, text};
@@ -859,13 +942,14 @@ mod tests {
         );
     }
 
-    /// While signing in, the card says to finish in the browser and offers the page again; Cancel puts it back.
+    /// While signing in, the card says to finish in the browser; Cancel puts it back.
     #[gpui::test]
     fn signing_in_says_to_finish_in_the_browser_and_cancel_puts_it_back(cx: &mut TestAppContext) {
-        let (cx, _) = cards(
+        let (cx, _) = cards_with_accounts(
             cx,
             vec![claude(|_| {}), codex(CodexSandboxReadiness::Ready, |_| {})],
-            started(),
+            accounts(),
+            started().on::<method::AccountsCancelSignIn>(|_| Ok(Empty {})),
         );
         click(cx, "setup.claude.sign_in");
         draw(cx);
@@ -877,9 +961,9 @@ mod tests {
             text("setup.claude.note"),
             "Tjommie notices as soon as you're done."
         );
-        assert_eq!(
-            text("setup.claude.sign_in"),
-            "Open the sign-in window again"
+        assert!(
+            node("setup.claude.sign_in").is_none(),
+            "the host refuses a second sign-in while this one waits, so none is offered"
         );
         assert_eq!(
             text("setup.codex.body"),
@@ -1156,9 +1240,10 @@ mod tests {
         );
     }
 
-    /// Windows paired with another PC keeps 0.7.1's first run (`c29756e`).
+    /// Windows paired with another PC: sign-in opens on that PC, and the card says so. The other words are 0.7.1's
+    /// (`c29756e`). No second try, which is refused.
     #[gpui::test]
-    fn a_windows_client_keeps_071s_first_run(cx: &mut TestAppContext) {
+    fn a_windows_clients_first_run_says_sign_in_opens_on_the_host_pc(cx: &mut TestAppContext) {
         let (cx, _) = first_run_as(
             cx,
             Chrome::Windows,
@@ -1172,7 +1257,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.claude.body"),
-            "Opens Claude's sign-in page in your browser."
+            "Opens Claude's sign-in page in the host PC's browser."
         );
         assert_eq!(
             text("setup.codex.body"),
@@ -1182,16 +1267,16 @@ mod tests {
         draw(cx);
         assert_eq!(
             text("setup.claude.body"),
-            "Finish signing in in your browser"
+            "Finish signing in in the host PC's browser"
         );
-        assert_eq!(
-            text("setup.claude.sign_in"),
-            "Open the sign-in window again"
-        );
+        assert!(node("setup.claude.sign_in").is_none());
+        assert!(node("setup.claude.cancel").is_some());
     }
 
     #[gpui::test]
-    fn a_windows_client_keeps_071s_install_and_codex_sign_in_lines(cx: &mut TestAppContext) {
+    fn a_windows_client_keeps_071s_install_line_and_names_the_host_pc_for_codex_sign_in(
+        cx: &mut TestAppContext,
+    ) {
         first_run_as(
             cx,
             Chrome::Windows,
@@ -1205,16 +1290,74 @@ mod tests {
         );
         assert_eq!(
             text("setup.codex.body"),
+            "Opens OpenAI's sign-in page in the host PC's browser."
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_clients_first_run_says_the_sandbox_prompt_opens_on_the_host_pc(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            Some("pc-1"),
+            signed_in_without_sandbox(),
+            preparing_rpc(),
+        );
+        for key in ["claude", "codex"] {
+            assert_eq!(
+                text(&format!("setup.{key}.signin_note")),
+                "Use a different account opens sign-in in the host PC's browser."
+            );
+        }
+        assert_eq!(
+            text("setup.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once, on the host PC's screen. Someone at that PC must approve it."
+        );
+        assert_eq!(
+            preparing_line(cx),
+            "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
+        );
+    }
+
+    /// A Windows computer's own window keeps 0.7.1's words (`c29756e`) for where sign-in opens.
+    #[gpui::test]
+    fn a_windows_computers_own_first_run_keeps_071s_sign_in_lines(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            signed_out_and_missing(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Opens Claude's sign-in page in your browser."
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_computers_own_first_run_keeps_071s_codex_sign_in_line(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            missing_and_signed_out(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.codex.body"),
             "Opens OpenAI's sign-in page in your browser."
         );
     }
 
     #[gpui::test]
-    fn a_windows_client_keeps_071s_sandbox_lines(cx: &mut TestAppContext) {
+    fn a_windows_computers_own_first_run_keeps_071s_sandbox_lines(cx: &mut TestAppContext) {
         let (cx, _) = first_run_as(
             cx,
             Chrome::Windows,
-            Some("pc-1"),
+            None,
             signed_in_without_sandbox(),
             preparing_rpc(),
         );
@@ -1243,5 +1386,377 @@ mod tests {
         assert!(text("setup.intro").contains("on this PC."));
         assert!(node("setup.claude.signin_note").is_none());
         assert!(!text("setup.codex.sandbox").contains("host PC"));
+    }
+
+    /// An account of `provider`, signing in on `waiting` when given. Invented ids.
+    fn account(id: &str, provider: &str, is_default: bool, waiting: Option<&str>) -> AccountInfo {
+        serde_json::from_value(json!({
+            "id": id, "provider": provider, "label": id, "kind": "subscription", "isDefault": is_default,
+            "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-10-01T00:00:00.000Z",
+            "hasCredential": false, "setup": null, "limits": [],
+            "signIn": waiting.map(|attempt| json!({ "attempt": attempt, "state": "waiting" })),
+            "spending": { "knownUsd": 0, "unknownRows": 0, "capUsd": null, "blocked": false }
+        }))
+        .unwrap()
+    }
+
+    /// Each provider's default account, and a second Claude account listed first.
+    fn accounts() -> Vec<AccountInfo> {
+        vec![
+            account("claude-spare", "claude", false, None),
+            account("claude-main", "claude", true, None),
+            account("codex-main", "codex", true, None),
+        ]
+    }
+
+    fn cards_with_accounts(
+        cx: &mut TestAppContext,
+        setup: Vec<ProviderSetup>,
+        accounts: Vec<AccountInfo>,
+        rpc: FakeRpc,
+    ) -> (&mut VisualTestContext, Arc<FakeRpc>) {
+        let mut connected = state(vec![], vec![], vec![]);
+        connected.setup = Some(setup);
+        connected.accounts = Some(accounts);
+        let calls = cx.update(|cx| crate::ui::store::fake(cx, connected, rpc));
+        let cx = crate::ui::primitives::test_window(cx, super::provider_cards);
+        draw(cx);
+        (cx, calls)
+    }
+
+    fn both_signed_out() -> Vec<ProviderSetup> {
+        vec![claude(|_| {}), codex(CodexSandboxReadiness::Ready, |_| {})]
+    }
+
+    fn refused(message: &str) -> client::RpcError {
+        client::RpcError::Daemon {
+            code: protocol::ErrorCode::BadState,
+            message: message.into(),
+        }
+    }
+
+    /// A host as the daemon behaves: it refuses a sign-in while one waits, until that attempt is cancelled.
+    fn one_attempt_host() -> FakeRpc {
+        let waiting = Arc::new(Mutex::new(None::<String>));
+        let mut made = 0;
+        let (starts, cancels) = (Arc::clone(&waiting), waiting);
+        FakeRpc::new()
+            .on::<method::SetupSignIn>(move |_| {
+                let mut waiting = starts.lock().unwrap();
+                if waiting.is_some() {
+                    return Err(refused("Sign-in is already waiting for this account."));
+                }
+                made += 1;
+                let attempt = format!("attempt-{made}");
+                *waiting = Some(attempt.clone());
+                Ok(SignInStart { url: None, attempt })
+            })
+            .on::<method::AccountsCancelSignIn>(move |params| {
+                let mut waiting = cancels.lock().unwrap();
+                if waiting.as_deref() != params["attempt"].as_str() {
+                    return Err(refused("That sign-in attempt is no longer active."));
+                }
+                *waiting = None;
+                Ok(Empty {})
+            })
+    }
+
+    /// Presses `id` and draws, without running what the press starts.
+    fn press_without_running(cx: &mut VisualTestContext, id: &'static str) {
+        let at = cx.debug_bounds(id).expect(id).center();
+        cx.update(|window, cx| {
+            press_at(at, window, cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// The host says attempt `attempt` of Claude's sign-in is over.
+    fn ended(cx: &mut VisualTestContext, attempt: &str) {
+        let event = protocol::Event::SetupSignInEnded(SetupSignInEnded {
+            provider: Provider::Claude,
+            attempt: attempt.into(),
+        });
+        cx.update(|window, cx| {
+            crate::ui::store::fake_event(cx, &event);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// Cancel ends the attempt on the host: the provider's default account, and the attempt the card holds.
+    #[gpui::test]
+    fn cancel_asks_the_host_to_end_that_attempt(cx: &mut TestAppContext) {
+        let (cx, calls) =
+            cards_with_accounts(cx, both_signed_out(), accounts(), one_attempt_host());
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(
+            asked(&calls, "accounts.cancelSignIn"),
+            [json!({ "id": "claude-main", "attempt": "attempt-1" })]
+        );
+        click(cx, "setup.codex.sign_in");
+        draw(cx);
+        click(cx, "setup.codex.cancel");
+        draw(cx);
+        assert_eq!(
+            asked(&calls, "accounts.cancelSignIn")[1],
+            json!({ "id": "codex-main", "attempt": "attempt-2" })
+        );
+    }
+
+    /// The account that holds the attempt is the one cancelled, even when the default has changed since.
+    #[gpui::test]
+    fn cancel_goes_to_the_account_that_holds_the_attempt(cx: &mut TestAppContext) {
+        let accounts = vec![
+            account("claude-spare", "claude", false, Some("attempt-1")),
+            account("claude-main", "claude", true, None),
+        ];
+        let (cx, calls) = cards_with_accounts(cx, both_signed_out(), accounts, one_attempt_host());
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(
+            asked(&calls, "accounts.cancelSignIn"),
+            [json!({ "id": "claude-spare", "attempt": "attempt-1" })]
+        );
+    }
+
+    #[gpui::test]
+    fn sign_in_right_after_cancel_is_not_refused(cx: &mut TestAppContext) {
+        let (cx, calls) =
+            cards_with_accounts(cx, both_signed_out(), accounts(), one_attempt_host());
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        assert!(node("setup.claude.problem").is_none(), "not refused");
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in your browser"
+        );
+        assert_eq!(asked(&calls, "setup.signIn").len(), 2);
+    }
+
+    /// A paired Mac's Cancel goes to the host too, and Sign in works again.
+    #[gpui::test]
+    fn a_mac_remotes_cancel_ends_the_attempt_on_the_host_pc(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(Chrome::Mac));
+        let mut connected = state(vec![], vec![], vec![]);
+        connected.setup = Some(both_signed_out());
+        connected.accounts = Some(accounts());
+        connected.host = Some("pc-1".into());
+        let calls = cx.update(|cx| crate::ui::store::fake(cx, connected, one_attempt_host()));
+        let cx = crate::ui::primitives::test_window(cx, super::first_run);
+        draw(cx);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(asked(&calls, "accounts.cancelSignIn").len(), 1);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+    }
+
+    /// The card waits for the host's answer, and one Cancel is sent however often it is pressed meanwhile.
+    #[gpui::test]
+    fn a_cancel_on_its_way_keeps_the_card_and_is_sent_once(cx: &mut TestAppContext) {
+        let (cx, calls) =
+            cards_with_accounts(cx, both_signed_out(), accounts(), one_attempt_host());
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        press_without_running(cx, "setup.claude.cancel");
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in your browser",
+            "still waiting until the host has cancelled"
+        );
+        press_without_running(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(asked(&calls, "accounts.cancelSignIn").len(), 1);
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// The host could not close the sign-in and it still waits: the card says so, stays, and Cancel can be tried again.
+    #[gpui::test]
+    fn a_cancel_that_fails_says_so_and_keeps_waiting(cx: &mut TestAppContext) {
+        let mut tries = 0;
+        let rpc = started()
+            .on::<method::AccountsCancelSignIn>(move |_| {
+                tries += 1;
+                if tries == 1 {
+                    Err(refused(
+                        "The sign-in process could not be closed. Try cancelling again.",
+                    ))
+                } else {
+                    Ok(Empty {})
+                }
+            })
+            .on::<method::AccountsList>(|_| {
+                Ok(vec![account(
+                    "claude-main",
+                    "claude",
+                    true,
+                    Some("attempt-1"),
+                )])
+            });
+        let (cx, calls) = cards_with_accounts(cx, both_signed_out(), accounts(), rpc);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(
+            text("setup.claude.problem"),
+            "The sign-in process could not be closed. Try cancelling again."
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in your browser",
+            "it does not pretend to have cancelled"
+        );
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(asked(&calls, "accounts.cancelSignIn").len(), 2);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// When the host can't be asked what is waiting either, the card stays and says why the cancel failed.
+    #[gpui::test]
+    fn a_cancel_that_cannot_be_checked_keeps_the_card(cx: &mut TestAppContext) {
+        let rpc = started()
+            .on::<method::AccountsCancelSignIn>(|_| Err(refused("The host did not answer.")))
+            .on::<method::AccountsList>(|_| Err(refused("The host did not answer.")));
+        let (cx, _) = cards_with_accounts(cx, both_signed_out(), accounts(), rpc);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(text("setup.claude.problem"), "The host did not answer.");
+        assert!(node("setup.claude.cancel").is_some());
+    }
+
+    /// A host that restarted, or whose sign-in already ran out, refuses the cancel because nothing waits: the card lets
+    /// go.
+    #[gpui::test]
+    fn a_cancel_of_a_sign_in_the_host_no_longer_has_lets_the_card_go(cx: &mut TestAppContext) {
+        let rpc = started()
+            .on::<method::AccountsCancelSignIn>(|_| {
+                Err(refused("That sign-in attempt is no longer active."))
+            })
+            .on::<method::AccountsList>(|_| Ok(accounts()));
+        let (cx, _) = cards_with_accounts(cx, both_signed_out(), accounts(), rpc);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// A host from before accounts has no attempt to cancel by account: Cancel puts the card back, as in 0.7.1.
+    #[gpui::test]
+    fn cancel_on_a_host_without_accounts_puts_the_card_back(cx: &mut TestAppContext) {
+        let (cx, calls) = cards(cx, both_signed_out(), started());
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+        assert!(asked(&calls, "accounts.cancelSignIn").is_empty());
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// The sign-in ends by itself while its cancel is on the way: the late refusal shows nothing and revives nothing.
+    #[gpui::test]
+    fn a_late_cancel_refusal_does_not_revive_an_ended_card(cx: &mut TestAppContext) {
+        let rpc = started()
+            .on::<method::AccountsCancelSignIn>(|_| Err(refused("Too late.")))
+            .on::<method::AccountsList>(|_| {
+                Ok(vec![account(
+                    "claude-main",
+                    "claude",
+                    true,
+                    Some("attempt-1"),
+                )])
+            });
+        let (cx, _) = cards_with_accounts(cx, both_signed_out(), accounts(), rpc);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        press_without_running(cx, "setup.claude.cancel");
+        ended(cx, "attempt-1");
+        draw(cx);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// A cancel's answer that arrives after another sign-in has started leaves it waiting, with nothing to say. (The
+    /// test executor answers calls in the order they were made, so this order can't be driven through the view.)
+    #[test]
+    fn a_late_cancel_answer_leaves_a_newer_sign_in_alone() {
+        for done in [Ok(()), Err("Too late.".to_owned())] {
+            let newer = SignIn {
+                since: None,
+                attempt: "attempt-2".into(),
+            };
+            let mut cards = super::Cards::default();
+            cards.signing.insert(Provider::Claude, newer.clone());
+            cards.cancelling.push("attempt-1".into());
+            cards.cancelled(Provider::Claude, "attempt-1", done);
+            assert_eq!(cards.signing.get(&Provider::Claude), Some(&newer));
+            assert!(cards.problem.is_none());
+            assert!(cards.cancelling.is_empty());
+        }
+    }
+
+    /// A failed cancel's reason goes when the sign-in it was about is over.
+    #[gpui::test]
+    fn a_failed_cancels_reason_goes_when_the_sign_in_ends(cx: &mut TestAppContext) {
+        let rpc = started()
+            .on::<method::AccountsCancelSignIn>(|_| Err(refused("Try cancelling again.")))
+            .on::<method::AccountsList>(|_| {
+                Ok(vec![account(
+                    "claude-main",
+                    "claude",
+                    true,
+                    Some("attempt-1"),
+                )])
+            });
+        let (cx, _) = cards_with_accounts(cx, both_signed_out(), accounts(), rpc);
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        click(cx, "setup.claude.cancel");
+        draw(cx);
+        assert!(node("setup.claude.problem").is_some());
+        ended(cx, "attempt-1");
+        draw(cx);
+        assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
+        assert!(node("setup.claude.problem").is_none());
+    }
+
+    /// A Windows computer's own window gets no second try either: its host refuses it the same way.
+    #[gpui::test]
+    fn a_windows_computers_own_waiting_sign_in_offers_only_cancel(cx: &mut TestAppContext) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            signed_out_and_missing(),
+            started(),
+        );
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in your browser"
+        );
+        assert_eq!(
+            text("setup.claude.note"),
+            "Tjommie notices as soon as you're done."
+        );
+        assert!(node("setup.claude.sign_in").is_none());
+        assert_eq!(text("setup.claude.cancel"), "Cancel");
     }
 }

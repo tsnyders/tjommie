@@ -760,7 +760,8 @@ impl Pc {
 
     /// The environment a turn of a new agent on `account` starts its CLI with.
     async fn turn_env(&mut self, account: &str) -> Env {
-        let input = json!({ "name": format!("Agent on {account}"), "color": "blue", "shape": "circle", "provider": "claude",
+        // A bot's name is at most 40 characters, so it can't carry an account id.
+        let input = json!({ "name": "Synthetic agent", "color": "blue", "shape": "circle", "provider": "claude",
             "model": "sonnet", "instructions": "Synthetic", "autonomy": "ask", "browser": false, "accountId": account });
         let bot = self.ok("bots.create", input).await;
         let stored = get_stored_bot(
@@ -1070,6 +1071,47 @@ async fn a_signed_out_account_is_compared_by_the_email_the_daemon_last_saw() {
 }
 
 #[tokio::test]
+async fn checks_that_find_no_sign_in_keep_the_email_a_signed_out_account_is_compared_by() {
+    let mut pc = pc().await;
+    let stray = r#"{"loggedIn":false,"email":"stray@example.test"}"#;
+    // Signed in, then checked signed out, while Claude Code can't answer, and signed out again, once with an address
+    // still named.
+    for status in [
+        signed_in(EMAIL),
+        signed_out(),
+        output(Some(0), "not json", ""),
+        output(Some(1), stray, ""),
+        signed_out(),
+    ] {
+        pc.claude.status("claude-main", status);
+        pc.ok("accounts.check", json!({ "id": "claude-main" }))
+            .await;
+    }
+    let attempt = pc.start().await;
+    assert_eq!(pc.complete(&attempt).await, duplicate_main());
+}
+
+#[tokio::test]
+async fn a_signed_out_account_is_compared_by_the_email_of_its_latest_sign_in() {
+    let mut pc = pc().await;
+    for status in [
+        signed_in("former@example.test"),
+        signed_in(EMAIL),
+        signed_out(),
+    ] {
+        pc.claude.status("claude-main", status);
+        pc.ok("accounts.check", json!({ "id": "claude-main" }))
+            .await;
+    }
+    let attempt = pc.start().await;
+    assert_eq!(pc.complete(&attempt).await, duplicate_main());
+    // The address it was signed in to before that is not its own any more.
+    pc.claude.new_status(signed_in("former@example.test"));
+    let attempt = pc.start().await;
+    assert_eq!(pc.complete(&attempt).await["kind"], "added");
+}
+
+#[tokio::test]
 async fn a_signed_out_account_the_daemon_never_saw_signed_in_cannot_be_compared() {
     let mut pc = pc().await;
     let attempt = pc.start().await;
@@ -1223,6 +1265,19 @@ async fn a_half_copied_or_foreign_code_is_refused_before_anything_is_typed_and_t
     assert_eq!(pc.login(0).typed(), "");
     assert_eq!(pc.claude.kills(), 0);
     assert!(pc.runs("auth logout").is_empty());
+    assert_eq!(pc.complete(&attempt).await["kind"], "added");
+}
+
+#[tokio::test]
+async fn a_pasted_web_address_is_refused_at_once_and_the_attempt_stays_open() {
+    let mut pc = pc().await;
+    let attempt = pc.start().await;
+    // The address of the page that shows the code, which happens to end like this sign-in's code.
+    let code = format!("https://platform.claude.com/oauth/code/callback?code={CODE}#{STATE}");
+    let params = json!({ "attemptId": attempt, "code": code, "label": "Studio Mac" });
+    pc.refused(COMPLETE, params, "bad_state", NOT_WHOLE).await;
+    assert_eq!(pc.login(0).typed(), "");
+    assert_eq!(pc.claude.kills(), 0);
     assert_eq!(pc.complete(&attempt).await["kind"], "added");
 }
 
