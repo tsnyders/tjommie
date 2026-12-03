@@ -24,7 +24,7 @@ use daemon::server::RpcError;
 use daemon::setup::{Account, parse_codex_account_limits};
 use daemon::usage::{CostSource, UsageInput, record_usage};
 use protocol::ErrorCode;
-use protocol::accounts::{AccountKind, SignInStart, UsageStatus};
+use protocol::accounts::{AccountKind, SignInStart, SignInState, UsageStatus};
 use protocol::model::{
     BotColor, BotInput, BotShape, CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup,
     SetupFields,
@@ -114,6 +114,8 @@ struct Ops {
     probe_limit: Script<Result<Option<Vec<LimitSnapshot>>, ()>>,
     login: Login,
     cancels: Mutex<Vec<(String, String)>>,
+    /// Whether the provider could close the sign-in it was asked to cancel.
+    cancel: Script<Result<(), RpcError>>,
     logout: Script<Result<(), RpcError>>,
     /// The setup probe fails outright, as a worker termination does (`probe` throws in TypeScript).
     check_fails: AtomicBool,
@@ -183,7 +185,7 @@ impl AccountOps for Ops {
             .lock()
             .unwrap()
             .push((account.id.clone(), attempt.to_string()));
-        Box::pin(async { Ok(()) })
+        self.cancel.call(account)
     }
 
     fn prepare_sandbox(&self, _account: &Account) -> BoxFuture<'_, Result<(), RpcError>> {
@@ -297,6 +299,7 @@ fn ops() -> Ops {
             ))
         }),
         cancels: Mutex::default(),
+        cancel: Script::new(|_| Ok(())),
         logout: Script::new(|_| Ok(())),
         check_fails: AtomicBool::new(false),
         cli_installed: AtomicBool::new(true),
@@ -1172,6 +1175,145 @@ async fn correlates_sign_in_cancellation_to_the_account_and_attempt_sanitizing_f
         *h.ended.lock().unwrap(),
         [("codex-main".to_string(), "attempt-1".to_string())]
     );
+}
+
+/// A fixture whose sign-ins are `attempt-1`, `attempt-2` and so on, with each one's end for the test to report.
+fn sign_ins() -> (Fixture, Arc<Mutex<Vec<daemon::setup::OnDone>>>) {
+    let ends: Arc<Mutex<Vec<daemon::setup::OnDone>>> = Arc::default();
+    let login: Login = {
+        let ends = Arc::clone(&ends);
+        Box::new(move |_, on_done| {
+            let mut ends = ends.lock().unwrap();
+            ends.push(on_done);
+            Ok(SignInStart {
+                url: None,
+                attempt: format!("attempt-{}", ends.len()),
+            })
+        })
+    };
+    (fixture_with(Ops { login, ..ops() }), ends)
+}
+
+/// The provider reports that sign-in `number` ended.
+async fn end(ends: &Mutex<Vec<daemon::setup::OnDone>>, number: usize, signed_in: bool) {
+    let on_done = Arc::clone(&ends.lock().unwrap()[number - 1]);
+    on_done(signed_in, format!("attempt-{number}"));
+    common_settle().await;
+}
+
+fn could_not_close() -> Result<(), RpcError> {
+    Err(RpcError::new(
+        ErrorCode::Internal,
+        "the job could not be closed",
+    ))
+}
+
+/// The sign-in the Codex account shows.
+fn shown(h: &Fixture) -> Option<(String, SignInState)> {
+    let info = h.runtime.info("codex-main").unwrap();
+    info.sign_in.map(|sign_in| (sign_in.attempt, sign_in.state))
+}
+
+fn waiting_for(attempt: &str) -> Option<(String, SignInState)> {
+    Some((attempt.into(), SignInState::Waiting))
+}
+
+/// What was announced when `attempt-1` ended, once.
+fn first_ended() -> [(String, String); 1] {
+    [("codex-main".into(), "attempt-1".into())]
+}
+
+#[tokio::test]
+async fn a_sign_in_that_could_not_be_cancelled_is_still_heard_when_it_ends() {
+    // Whether or not it says it got through, the account is then read again.
+    for signed_in in [false, true] {
+        let (h, ends) = sign_ins();
+        h.runtime.sign_in("codex-main").await.unwrap();
+        h.ops.cancel.then(could_not_close());
+        let refused = h
+            .runtime
+            .cancel_sign_in("codex-main", "attempt-1")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message.contains("could not be closed"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(shown(&h), waiting_for("attempt-1"));
+        assert_eq!(h.ops.probe.count(), 0);
+
+        end(&ends, 1, signed_in).await;
+        assert_eq!(shown(&h), None, "signed in: {signed_in}");
+        assert_eq!(*h.ended.lock().unwrap(), first_ended());
+        assert_eq!(h.ops.probe.count(), 1);
+
+        h.runtime.sign_in("codex-main").await.unwrap();
+        assert_eq!(shown(&h), waiting_for("attempt-2"));
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ends_while_its_cancel_is_unanswered_ends_once() {
+    // A provider's own cancel ends the attempt before it answers, and so does a sign-in that gets through first.
+    for (signed_in, closed) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("signed in: {signed_in}, closed: {closed}");
+        let (h, ends) = sign_ins();
+        h.runtime.sign_in("codex-main").await.unwrap();
+        let answer = h.ops.cancel.pending();
+        let runtime = h.runtime.clone();
+        let cancelling =
+            tokio::spawn(async move { runtime.cancel_sign_in("codex-main", "attempt-1").await });
+        common_settle().await;
+        end(&ends, 1, signed_in).await;
+        answer
+            .send(if closed { Ok(()) } else { could_not_close() })
+            .unwrap();
+        let cancelled = cancelling.await.unwrap();
+        if closed {
+            cancelled.unwrap();
+        } else {
+            // There is nothing left to try again.
+            let refused = cancelled.unwrap_err().message;
+            assert!(refused.contains("no longer active"), "{case}: {refused}");
+        }
+        common_settle().await;
+        assert_eq!(shown(&h), None, "{case}");
+        assert_eq!(*h.ended.lock().unwrap(), first_ended(), "{case}");
+        assert_eq!(h.ops.probe.count(), 1, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_cancel_closes_a_sign_in_the_first_could_not() {
+    let (h, ends) = sign_ins();
+    h.runtime.sign_in("codex-main").await.unwrap();
+    h.ops.cancel.then(could_not_close());
+    h.runtime
+        .cancel_sign_in("codex-main", "attempt-1")
+        .await
+        .unwrap_err();
+    // As a provider does, the cancel that works ends the attempt, as not signed in, before it answers.
+    let answer = h.ops.cancel.pending();
+    let runtime = h.runtime.clone();
+    let cancelling =
+        tokio::spawn(async move { runtime.cancel_sign_in("codex-main", "attempt-1").await });
+    common_settle().await;
+    end(&ends, 1, false).await;
+    answer.send(Ok(())).unwrap();
+    cancelling.await.unwrap().unwrap();
+    common_settle().await;
+    // Cancelled, not failed.
+    assert_eq!(shown(&h), None);
+    assert_eq!(*h.ended.lock().unwrap(), first_ended());
+    assert_eq!(h.ops.probe.count(), 1);
+
+    // The next sign-in is its own: nobody cancelled it, so its failure shows.
+    h.runtime.sign_in("codex-main").await.unwrap();
+    end(&ends, 1, false).await;
+    assert_eq!(shown(&h), waiting_for("attempt-2"));
+    end(&ends, 2, false).await;
+    assert_eq!(shown(&h), Some(("attempt-2".into(), SignInState::Failed)));
 }
 
 #[tokio::test]
