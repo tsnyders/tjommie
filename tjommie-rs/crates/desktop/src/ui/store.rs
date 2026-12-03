@@ -174,7 +174,11 @@ pub struct StoreLive(LiveSource);
 
 #[derive(Clone)]
 enum LiveSource {
-    Fixed { host: Option<String>, ready: bool },
+    Fixed {
+        host: Option<String>,
+        ready: bool,
+        link: Option<u64>,
+    },
     Live(Arc<Live>),
 }
 
@@ -188,10 +192,27 @@ pub fn live_state(cx: &App) -> StoreLive {
             StoreLive(LiveSource::Fixed {
                 host: state.host.clone(),
                 ready,
+                link: fixed_link(cx),
             })
         }
     }
 }
+
+/// The number of a fixed state's link: 0, or what a view test made it (`set_link`).
+fn fixed_link(cx: &App) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(link) = cx.try_global::<FakeLink>() {
+        return link.0;
+    }
+    let _ = cx;
+    Some(0)
+}
+
+#[cfg(test)]
+struct FakeLink(Option<u64>);
+
+#[cfg(test)]
+impl Global for FakeLink {}
 
 impl crate::model::logins::LiveState for StoreLive {
     fn selected_host(&self) -> Option<String> {
@@ -212,7 +233,7 @@ impl crate::model::logins::LiveState for StoreLive {
 
     fn daemon_generation(&self) -> Option<u64> {
         match &self.0 {
-            LiveSource::Fixed { ready, .. } => ready.then_some(0),
+            LiveSource::Fixed { ready, link, .. } => link.filter(|_| *ready),
             LiveSource::Live(live) => live.link_id(),
         }
     }
@@ -542,6 +563,13 @@ pub fn fake(
 #[cfg(test)]
 pub fn unwire(cx: &mut App) {
     cx.default_global::<Store>().source = Source::None;
+}
+
+/// A view test's link changing by its number while the state reads as before: `None` while there is none.
+#[cfg(test)]
+pub fn set_link(cx: &mut App, link: Option<u64>) {
+    cx.set_global(FakeLink(link));
+    cx.refresh_windows();
 }
 
 #[cfg(test)]
