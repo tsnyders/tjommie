@@ -282,7 +282,10 @@ impl Pc {
         assert_eq!(data(&heard.mac, "settings.changed"), [settings], "the Mac");
     }
 
-    /// Both screens were told the devices changed.
+    /// Both screens were told the devices changed. "At least one" proves it only while nothing but the call under test
+    /// can send `devices.changed` between the two marks: no relay is set, [`Pc::pair`] has read the pairing's own
+    /// announcement, and no step closes or opens a connection. A test that sets a relay address, or revokes a device
+    /// that is connected, needs a tighter check.
     async fn both_get_devices_changed(&mut self, mac: &mut Mac) {
         let heard = self.heard(mac).await;
         assert!(
