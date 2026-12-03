@@ -18,7 +18,8 @@
 //! Kiln on a Mac (`style::liquid`, plan 0.7.LG2; design/macos/liquid/index.html) draws it as one row instead: a round
 //! glass +, a glass field that holds the files, the text, the @ and the model chip, and one round ink button. That
 //! button is Send while there is text, else it finishes a running dictation, else it stops a working agent, else it is
-//! the mic ([`Round`]). Every other theme, and every Windows build, keeps the card with its separate mic and Send.
+//! the mic ([`Round`]). On a device with no dictation (a Mac until M3) it has no mic: with nothing to send or stop it is
+//! an unavailable Send. Every other theme, and every Windows build, keeps the card with its separate mic and Send.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -69,6 +70,7 @@ use crate::ui::primitives::button::{IconButton, IconVariant};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::liquid::{self, Liquid as _, Look};
 use crate::ui::primitives::menu::{Menu, MenuItem};
+use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{
     TypeExt as _, focus_visible, hsla, palette, r, ring_or_reveal, shadows, spacing, theme,
@@ -110,7 +112,7 @@ fn stacks(width: Option<f32>, rem: f32) -> bool {
 }
 
 /// How far the round button's glyph has popped (motion.html "Composer"): whole while there is something to send or to
-/// stop, and at 86 % while there is not. Kiln's one button always has something to do, so its glyph is always whole.
+/// stop, and at 86 % while there is not. Kiln's glyph is always whole: its one button is the mic, or dims.
 fn pop_target(kiln: bool, stop: bool, has_text: bool) -> f32 {
     if kiln || stop || has_text { 1. } else { 0.86 }
 }
@@ -119,7 +121,8 @@ fn pop_target(kiln: bool, stop: bool, has_text: bool) -> f32 {
 /// one id, so it keeps the focus whatever it turns into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Round {
-    /// There is text: send it. A working agent takes it as steering, or queues it.
+    /// There is text: send it. A working agent takes it as steering, or queues it. On a device with no dictation it
+    /// is also what the button is with nothing to send or stop: unavailable, as the card's Send is.
     Send,
     /// A dictation is running: finish it, so its words land in the draft.
     StopDictating,
@@ -131,16 +134,18 @@ enum Round {
 
 impl Round {
     /// The owner's order: text sends; else a running dictation is finished; else a working agent is stopped; else
-    /// the button is the mic.
-    fn now(has_text: bool, dictating: bool, stoppable: bool) -> Round {
+    /// the button is the mic. A device with no dictation (a Mac until M3) has no mic: the button stays Send.
+    fn now(has_text: bool, dictating: bool, stoppable: bool, can_dictate: bool) -> Round {
         if has_text {
             Round::Send
         } else if dictating {
             Round::StopDictating
         } else if stoppable {
             Round::Stop
-        } else {
+        } else if can_dictate {
             Round::Dictate
+        } else {
+            Round::Send
         }
     }
 
@@ -154,6 +159,14 @@ impl Round {
             Round::Stop => ("square", false, format!("Stop {bot}").into()),
             Round::Dictate => ("mic", false, "Start dictation".into()),
         }
+    }
+}
+
+/// What the mic says on a device with no dictation. A Mac is no PC.
+fn no_dictation(chrome: Chrome) -> &'static str {
+    match chrome {
+        Chrome::Windows => "Dictation isn't available on this PC yet.",
+        Chrome::Mac => "Dictation isn't available on this Mac yet.",
     }
 }
 
@@ -1081,7 +1094,7 @@ impl Composer {
     /// The mic: starts dictating where the caret is, or finishes; the words land in the draft.
     fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = voice::backend(cx) else {
-            self.voice_note = Some("Dictation isn't available on this PC yet.".into());
+            self.voice_note = Some(no_dictation(Chrome::of(cx)).into());
             cx.notify();
             return;
         };
@@ -1262,9 +1275,11 @@ impl Render for Composer {
         // Kiln on a Mac draws the one-row composer on its glass and chip recipes (plan 0.7.LG2).
         let glass = crate::ui::style::liquid(cx).map(|set| (set.glass.clone(), set.chip.clone()));
         let kiln = glass.is_some();
+        // Whether this device has dictation: without it Kiln's one button has no mic.
+        let can_dictate = voice::backend(cx).is_some();
 
         // The send button wakes with a snappy pop when there is something to send (motion.html "Composer"). Typing is no
-        // command, so only reduced motion lands it at once. Kiln's round button always has something to do.
+        // command, so only reduced motion lands it at once. Kiln's glyph is always whole: with nothing to do it dims.
         let snappy = theme(cx).motion.spring.snappy.clone();
         let pop = crate::motion::keyed::spring(
             &format!("composer.{}.round.pop", self.bot_id),
@@ -1642,14 +1657,15 @@ impl Render for Composer {
         // Stop and Send are one button under one id, so a focused Stop that turns into Send keeps the focus (M4 review
         // A4). Send with nothing to send is unavailable: no Tab stop, though a focused one keeps the focus.
         let round = if kiln {
-            // Kiln: the same button is also the mic, and always ink. Send waits for the files as the card's does.
+            // Kiln: the same button is also the mic where the device has dictation, and always ink. Send waits for the
+            // files as the card's does, and with nothing to send it is unavailable as the card's is.
             let entity = entity.clone();
-            let action = Round::now(has_text, dictating, stop);
+            let action = Round::now(has_text, dictating, stop, can_dictate);
             let (icon, bold, name) = action.face(&bot.name);
             let button = IconButton::new(format!("composer.{id}.round"), icon, name)
                 .variant(IconVariant::Dark)
                 .large()
-                .disabled(action == Round::Send && held)
+                .disabled(action == Round::Send && (held || !has_text))
                 .on_press(move |window, cx| {
                     let _ = entity.update(cx, |this, cx| match action {
                         Round::Send => this.send(window, cx),
@@ -2152,25 +2168,43 @@ mod tests {
     }
 
     /// Plan 0.7.LG2, the owner's order for Kiln's one round button: text sends; else a running dictation is finished;
-    /// else a working agent is stopped; else it is the mic.
+    /// else a working agent is stopped; else it is the mic. Where the device has no dictation (a Mac until M3) there is
+    /// no mic: with nothing to send or stop the button is Send still, which has nothing to send.
     #[test]
     fn kilns_round_button_sends_else_stops_dictating_else_stops_the_agent_else_dictates() {
-        for (has_text, dictating, stoppable, does) in [
-            (true, false, false, Round::Send),
-            (true, true, false, Round::Send),
-            (true, false, true, Round::Send),
-            (true, true, true, Round::Send),
-            (false, true, false, Round::StopDictating),
-            (false, true, true, Round::StopDictating),
-            (false, false, true, Round::Stop),
-            (false, false, false, Round::Dictate),
-        ] {
-            assert_eq!(
-                Round::now(has_text, dictating, stoppable),
-                does,
-                "text {has_text}, dictating {dictating}, stoppable {stoppable}"
-            );
+        for can_dictate in [true, false] {
+            for (has_text, dictating, stoppable, does) in [
+                (true, false, false, Round::Send),
+                (true, true, false, Round::Send),
+                (true, false, true, Round::Send),
+                (true, true, true, Round::Send),
+                (false, true, false, Round::StopDictating),
+                (false, true, true, Round::StopDictating),
+                (false, false, true, Round::Stop),
+            ] {
+                assert_eq!(
+                    Round::now(has_text, dictating, stoppable, can_dictate),
+                    does,
+                    "text {has_text}, dictating {dictating}, stoppable {stoppable}, dictation {can_dictate}"
+                );
+            }
         }
+        assert_eq!(Round::now(false, false, false, true), Round::Dictate);
+        assert_eq!(Round::now(false, false, false, false), Round::Send);
+    }
+
+    /// What the mic says where the device has no dictation. Windows' words are origin/main's
+    /// (`Composer::toggle_dictation`); a Mac is no PC.
+    #[test]
+    fn a_device_without_dictation_is_called_what_it_is() {
+        assert_eq!(
+            no_dictation(Chrome::Windows),
+            "Dictation isn't available on this PC yet."
+        );
+        assert_eq!(
+            no_dictation(Chrome::Mac),
+            "Dictation isn't available on this Mac yet."
+        );
     }
 
     /// Each thing Kiln's round button does has its own glyph and its own name for a screen reader. Send's arrow is the
@@ -2211,8 +2245,8 @@ mod tests {
     }
 
     /// The round button's glyph: origin/main's `if stop || has_text { 1. } else { 0.86 }` outside Kiln (it rests at 86 %
-    /// with nothing to send or stop, and pops whole when there is), and always whole in Kiln, whose one button always
-    /// has something to do.
+    /// with nothing to send or stop, and pops whole when there is), and always whole in Kiln, whose one button is the
+    /// mic or dims.
     #[test]
     fn the_round_buttons_glyph_rests_at_86_percent_only_outside_kiln_with_nothing_to_do() {
         assert_eq!(pop_target(false, false, false), 0.86);
@@ -3610,6 +3644,30 @@ mod tests {
             }
         }
 
+        /// The card's mic on a device with no dictation says so, and names the device for what it is. Windows' words
+        /// are origin/main's (`Composer::toggle_dictation`). No backend is installed here: the device has none.
+        #[gpui::test]
+        fn the_cards_mic_says_dictation_isnt_on_this_device(cx: &mut TestAppContext) {
+            for (chrome, says) in [
+                (Chrome::Windows, "Dictation isn't available on this PC yet."),
+                (Chrome::Mac, "Dictation isn't available on this Mac yet."),
+            ] {
+                cx.update(|cx| cx.set_global(chrome));
+                let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+                assert!(
+                    cx.update(|_, cx| voice::backend(cx).is_none()),
+                    "{chrome:?}: this device has no dictation"
+                );
+                click(cx, "composer.b1.dictate");
+                assert_eq!(text("composer.b1.voice"), says, "{chrome:?}");
+                assert_eq!(
+                    text("composer.b1.dictate"),
+                    "Start dictation",
+                    "{chrome:?}: nothing started"
+                );
+            }
+        }
+
         /// "Aegis and Windows unchanged" (plan 0.7.LG2, test 6), the card's parts. The expected values are
         /// origin/main's `Composer::render`: the card pads `composer_card` under its 1 px top border; the hint is first
         /// in it, the small type's line with 2 px over it (`pt(s2)`); the files' list pads 4 px (`px(s4)`, `pt(s4)`)
@@ -3785,10 +3843,12 @@ mod tests {
                 draw(cx);
             }
 
+            /// Gives the device dictation, and draws the composer again: its round button reads that as it draws.
             fn dictation(cx: &mut VisualTestContext) -> Rc<FakeVoice> {
                 let fake = Rc::new(FakeVoice::default());
                 let backend: Rc<dyn VoiceBackend> = fake.clone();
                 cx.update(|_, cx| voice::install(backend, cx));
+                draw(cx);
                 fake
             }
 
@@ -3801,6 +3861,9 @@ mod tests {
                 cx: &mut TestAppContext,
             ) {
                 let (cx, _) = kiln_chat(cx, chat(turns(2), false), FakeRpc::new());
+                // A device with dictation: the round button is the mic.
+                dictation(cx);
+                assert_eq!(text("composer.b1.round"), "Start dictation");
                 for (density, sides, top, bottom) in [
                     (Density::Comfortable, 24., 6., 16.),
                     (Density::Compact, 20., 4., 12.),
@@ -3898,15 +3961,16 @@ mod tests {
                 );
             }
 
-            /// Plan 0.7.LG2, tests 1 and 2: empty and idle, the round button is the mic; typing makes it Send (the
-            /// 2 pt arrow) and the keys stay in the field; clearing the text, or leaving only spaces, makes it the
-            /// mic again; a press sends what is typed. With the keys on the button it is still the one button when
-            /// the agent starts and ends a turn, so the focus stays on it.
+            /// Plan 0.7.LG2, tests 1 and 2, on a device with dictation: empty and idle, the round button is the mic;
+            /// typing makes it Send (the 2 pt arrow) and the keys stay in the field; clearing the text, or leaving
+            /// only spaces, makes it the mic again; a press sends what is typed. With the keys on the button it is
+            /// still the one button when the agent starts and ends a turn, so the focus stays on it.
             #[gpui::test]
             fn kilns_round_button_is_the_mic_until_you_type_and_then_sends(
                 cx: &mut TestAppContext,
             ) {
                 let (cx, calls) = kiln_chat(cx, chat(turns(2), false), sends());
+                dictation(cx);
                 let round = node("composer.b1.round").expect("the round button");
                 assert_eq!(round.text, "Start dictation");
                 assert!(round.enabled);
@@ -3962,22 +4026,90 @@ mod tests {
                 }
             }
 
-            /// Plan 0.7.LG2, test 1: the mic starts a dictation; the same button then finishes it ("Stop dictating"),
-            /// while the line above the row says what it is doing and offers Cancel. The words land in the draft and
-            /// the button offers to send them: dictation never sends. With no dictation on this device a press says
-            /// so.
+            /// The owner's choice for a device with no dictation (a Mac until M3): Kiln's round button has no mic.
+            /// Empty and idle it is Send with nothing to send, dimmed and unavailable as 0.7.1's is, with Send's 2 pt
+            /// arrow; a press does nothing and says nothing. Typing makes it Send, and a working agent makes it Stop.
+            /// With the keys on it, it is still the one button when the agent's turn ends, so the focus stays. Once
+            /// the device has dictation the mic is there by itself.
+            #[gpui::test]
+            fn without_dictation_kilns_round_button_is_a_dimmed_send_until_there_is_something_to_do(
+                cx: &mut TestAppContext,
+            ) {
+                let rpc = sends().on::<method::ChatStop>(|_| Ok(protocol::wire::Empty {}));
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), rpc);
+                assert!(
+                    cx.update(|_, cx| voice::backend(cx).is_none()),
+                    "this device has no dictation"
+                );
+                let idle = |cx: &mut VisualTestContext, when: &str| {
+                    let round = node("composer.b1.round").expect("the round button");
+                    assert_eq!(round.text, "Send, unavailable", "{when}");
+                    assert!(!round.enabled, "{when}: nothing to send");
+                    let arrow = rect(cx, "composer.b1.round.icon.200");
+                    assert_eq!((arrow.2, arrow.3), (20., 20.), "{when}: Send's arrow");
+                    assert!(
+                        cx.debug_bounds("composer.b1.round.icon.175").is_none(),
+                        "{when}: no mic"
+                    );
+                };
+                idle(cx, "empty and idle");
+                let round = rect(cx, "composer.b1.round");
+                assert_eq!((round.2, round.3), (40., 40.));
+                assert!(node("composer.b1.dictate").is_none(), "no mic of its own");
+                click(cx, "composer.b1.round");
+                assert!(node("composer.b1.voice").is_none(), "a press says nothing");
+                assert!(node("composer.b1.dictation").is_none());
+                assert!(calls_to(&calls, "chat.send").is_empty());
+                // Typing: Send. Spaces are nothing to send.
+                click(cx, "composer.b1.field");
+                cx.simulate_input("  ");
+                draw(cx);
+                idle(cx, "only spaces");
+                cx.simulate_keystrokes("backspace backspace");
+                cx.simulate_input("Run");
+                draw(cx);
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Send");
+                assert!(round.enabled);
+                click(cx, "composer.b1.round");
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Run");
+                idle(cx, "the draft went");
+                // A working agent: Stop. The keys on the button stay on it when the turn ends.
+                set_state(cx, BotState::Working);
+                assert_eq!(text("composer.b1.round"), "Stop Forge");
+                let found = cx.update(|window, cx| {
+                    crate::ui::primitives::focus_by_id("composer.b1.round", window, cx)
+                });
+                assert!(found);
+                draw(cx);
+                click(cx, "composer.b1.round");
+                assert_eq!(calls_to(&calls, "chat.stop").len(), 1);
+                set_state(cx, BotState::Idle);
+                idle(cx, "the turn ended");
+                assert!(
+                    node("composer.b1.round").unwrap().focused,
+                    "the same button, still focused"
+                );
+                // The device gets dictation: the mic.
+                dictation(cx);
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Start dictation");
+                assert!(round.enabled);
+                assert!(cx.debug_bounds("composer.b1.round.icon.175").is_some());
+            }
+
+            /// Plan 0.7.LG2, test 1, on a device with dictation: the mic starts a dictation; the same button then
+            /// finishes it ("Stop dictating"), while the line above the row says what it is doing and offers Cancel.
+            /// The words land in the draft and the button offers to send them: dictation never sends.
             #[gpui::test]
             fn kilns_mic_starts_a_dictation_and_the_same_button_finishes_it(
                 cx: &mut TestAppContext,
             ) {
                 let (cx, calls) = kiln_chat(cx, chat(turns(2), false), sends());
-                click(cx, "composer.b1.round");
-                assert_eq!(
-                    text("composer.b1.voice"),
-                    "Dictation isn't available on this PC yet."
-                );
-                assert_eq!(text("composer.b1.round"), "Start dictation");
                 let fake = dictation(cx);
+                assert_eq!(text("composer.b1.round"), "Start dictation");
                 click(cx, "composer.b1.round");
                 let session = began(&fake);
                 assert_eq!(text("composer.b1.round"), "Stop dictating");
