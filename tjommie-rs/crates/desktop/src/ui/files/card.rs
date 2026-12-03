@@ -10,8 +10,11 @@
 //! dozen at most, and a forgotten one leaves GPUI's image cache (M2). An animated GIF or WebP is never decoded (C2).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::channel::oneshot::Canceled;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Global, Image, ImageFormat, InteractiveElement as _,
@@ -37,6 +40,7 @@ use crate::model::state::Connection;
 use crate::semantic::{SemanticDisabled as _, SemanticExt as _};
 use crate::ui::primitives::button::{Handler, IconButton, pressable};
 use crate::ui::primitives::focus_handle;
+use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, shadows, theme};
 
@@ -435,6 +439,50 @@ pub(crate) fn saving_for_test(key: &FileKey, signal: Signal, cx: &mut App) {
     set_save(key, Some(signal), None, cx);
 }
 
+/// Where the save dialog starts, for `mac` or Windows, from the environment `var` reads: the person's Downloads folder.
+/// A Mac's is under HOME. Without a rooted HOME it names no folder, and the dialog opens in its own: a relative path
+/// would resolve against wherever the app was started. Windows keeps 0.7.1's, under USERPROFILE.
+fn downloads_folder(mac: bool, var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let home = var(if mac { "HOME" } else { "USERPROFILE" }).map(PathBuf::from);
+    if mac {
+        return home
+            .filter(|home| home.has_root())
+            .map_or_else(PathBuf::new, |home| home.join("Downloads"));
+    }
+    home.unwrap_or_default().join("Downloads")
+}
+
+/// What the card says while the save dialog is open.
+fn choose_words(mac: bool, shortened: bool) -> &'static str {
+    match (shortened, mac) {
+        (false, _) => "Choose where to save…",
+        (true, true) => "Choose where to save… Its name was shortened.",
+        (true, false) => "Choose where to save… Its name was shortened to fit Windows.",
+    }
+}
+
+/// Where the person chose to save, from the save dialog's answer, or what the card says instead. Only the person's own
+/// Cancel is a cancelled download (M4 re-review R3): a dialog that couldn't open says so.
+fn chosen(
+    picked: Result<gpui::Result<Option<PathBuf>>, Canceled>,
+    mac: bool,
+) -> Result<PathBuf, &'static str> {
+    match picked {
+        Ok(Ok(Some(path))) => Ok(path),
+        Ok(Ok(None)) => Err("Download cancelled."),
+        failed => {
+            if let Ok(Err(error)) = failed {
+                log::warn!("The save dialog failed: {error:#}");
+            }
+            Err(if mac {
+                "The save dialog couldn't open. Try again."
+            } else {
+                "Windows couldn't show the save dialog. Try again."
+            })
+        }
+    }
+}
+
 /// Download, or Cancel while one saves: the card's, and the viewer's. The save dialog suggests the file's name, made
 /// safe for Windows; thumbnails hold back until the download ends.
 pub fn download(key: &FileKey, reference: &AttachmentRef, name: &str, cx: &mut App) {
@@ -452,36 +500,20 @@ pub fn download(key: &FileKey, reference: &AttachmentRef, name: &str, cx: &mut A
         set_save(key, None, Some(offline.into()), cx);
         return;
     }
-    let directory = std::env::var_os("USERPROFILE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default()
-        .join("Downloads");
+    let mac = Chrome::of(cx) == Chrome::Mac;
+    let directory = downloads_folder(mac, |name| std::env::var_os(name));
     let (suggested, shortened) = safe_file_name(name);
     let picked = crate::ui::prompt_for_new_path(&directory, Some(&suggested), cx);
     let signal = Signal::new();
-    let choose = if shortened {
-        "Choose where to save… Its name was shortened to fit Windows."
-    } else {
-        "Choose where to save…"
-    };
+    let choose = choose_words(mac, shortened);
     set_save(key, Some(signal.clone()), Some(choose.into()), cx);
     let (queue, tokio, rpc) = (queue(cx), live_tokio(cx), store::rpc(cx));
     let (key, reference) = (key.clone(), reference.clone());
     cx.spawn(async move |cx| {
         guarded_async("download a file", async move {
-            // A dialog that couldn't open says so: only the person's own Cancel is a cancelled download (M4
-            // re-review R3).
-            let path = match picked.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => {
-                    cx.update(|cx| set_save(&key, None, Some("Download cancelled.".into()), cx));
-                    return;
-                }
-                failed => {
-                    if let Ok(Err(error)) = failed {
-                        log::warn!("The save dialog failed: {error:#}");
-                    }
-                    let said = "Windows couldn't show the save dialog. Try again.";
+            let path = match chosen(picked.await, mac) {
+                Ok(path) => path,
+                Err(said) => {
                     cx.update(|cx| set_save(&key, None, Some(said.into()), cx));
                     return;
                 }
@@ -754,8 +786,149 @@ impl RenderOnce for FileCard {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::model::testing::FakeRpc;
     use crate::ui::files::source::testing::{asked, png, reference, serving};
+    use crate::ui::testing::state;
+
+    fn environment<'a>(
+        variables: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |wanted| {
+            variables
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .map(|(_, value)| OsString::from(value))
+        }
+    }
+
+    /// Plan 0.7.S1, ruling R2: a Mac's save dialog starts in HOME's Downloads, whatever else the environment holds.
+    #[test]
+    fn a_macs_downloads_folder_is_homes() {
+        let variables = [("HOME", "/homes/alex"), ("USERPROFILE", "/elsewhere")];
+        assert_eq!(
+            downloads_folder(true, environment(&variables)),
+            Path::new("/homes/alex").join("Downloads")
+        );
+    }
+
+    /// Without a usable HOME the dialog picks its own folder: never one relative to wherever the app was started.
+    #[test]
+    fn a_mac_without_a_usable_home_names_no_folder() {
+        for home in [None, Some(""), Some("alex")] {
+            let mut variables = vec![("USERPROFILE", "/elsewhere")];
+            variables.extend(home.map(|home| ("HOME", home)));
+            assert_eq!(
+                downloads_folder(true, environment(&variables)),
+                PathBuf::new(),
+                "HOME {home:?}"
+            );
+        }
+    }
+
+    /// Windows keeps 0.7.1's folder (`c29756e`): USERPROFILE's Downloads, and a bare "Downloads" without it.
+    #[test]
+    fn windows_keeps_071s_downloads_folder() {
+        let variables = [
+            ("USERPROFILE", r"C:\profiles\alex"),
+            ("HOME", "/homes/alex"),
+        ];
+        assert_eq!(
+            downloads_folder(false, environment(&variables)),
+            PathBuf::from(r"C:\profiles\alex").join("Downloads")
+        );
+        for variables in [[("HOME", "/homes/alex")], [("USERPROFILE", "")]] {
+            assert_eq!(
+                downloads_folder(false, environment(&variables)),
+                PathBuf::from("Downloads")
+            );
+        }
+    }
+
+    /// A dialog that couldn't open (its error, or its answer lost) says so, without naming Windows on a Mac.
+    #[test]
+    fn a_save_dialog_that_fails_says_so_in_the_platforms_words() {
+        for (mac, words) in [
+            (true, "The save dialog couldn't open. Try again."),
+            // `c29756e`'s.
+            (false, "Windows couldn't show the save dialog. Try again."),
+        ] {
+            let broken = std::io::Error::other("no panel");
+            assert_eq!(chosen(Ok(Err(broken.into())), mac), Err(words));
+            assert_eq!(chosen(Err(Canceled), mac), Err(words));
+            assert_eq!(chosen(Ok(Ok(None)), mac), Err("Download cancelled."));
+            let path = PathBuf::from("shared.pdf");
+            assert_eq!(chosen(Ok(Ok(Some(path.clone()))), mac), Ok(path));
+        }
+    }
+
+    /// Presses Download for a file named `name` under `chrome`, then cancels the save dialog. Returns the folder the
+    /// dialog was given and what the card said while it was open.
+    fn asked_where(cx: &mut TestAppContext, chrome: Chrome, name: &str) -> (PathBuf, String) {
+        let key = FileKey {
+            message_id: "m1".into(),
+            index: 0,
+        };
+        let said = cx.update(|cx| {
+            cx.set_global(chrome);
+            store::fake(cx, state(vec![], vec![], vec![]), FakeRpc::new());
+            download(&key, &reference(), name, cx);
+            cx.global::<Files>().saves[&key]
+                .status
+                .clone()
+                .unwrap_or_default()
+                .to_string()
+        });
+        let mut folder = None;
+        cx.simulate_new_path_selection(|directory| {
+            folder = Some(directory.to_path_buf());
+            None
+        });
+        cx.run_until_parked();
+        (folder.expect("it asked where to save"), said)
+    }
+
+    /// This machine's `variable` folder's Downloads, as `c29756e` built it from USERPROFILE.
+    fn downloads_under(variable: &str) -> PathBuf {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("Downloads")
+    }
+
+    #[gpui::test]
+    fn a_macs_save_dialog_starts_in_downloads_and_names_no_other_platform(cx: &mut TestAppContext) {
+        let long = format!("{}.pdf", "a".repeat(300));
+        let (folder, said) = asked_where(cx, Chrome::Mac, &long);
+        // A test machine without a rooted HOME has no folder to name.
+        let home = std::env::var_os("HOME").filter(|home| Path::new(home).has_root());
+        let expected = home.map_or_else(PathBuf::new, |_| downloads_under("HOME"));
+        assert_eq!(folder, expected);
+        assert_eq!(said, "Choose where to save… Its name was shortened.");
+    }
+
+    #[gpui::test]
+    fn a_windows_save_dialog_keeps_071s_folder_and_words(cx: &mut TestAppContext) {
+        let long = format!("{}.pdf", "a".repeat(300));
+        let (folder, said) = asked_where(cx, Chrome::Windows, &long);
+        assert_eq!(folder, downloads_under("USERPROFILE"));
+        assert_eq!(
+            said,
+            "Choose where to save… Its name was shortened to fit Windows."
+        );
+    }
+
+    #[gpui::test]
+    fn a_short_name_just_asks_where_to_save(cx: &mut TestAppContext) {
+        assert_eq!(
+            asked_where(cx, Chrome::Mac, "shared.pdf").1,
+            "Choose where to save…"
+        );
+    }
 
     /// M4 re-review R8: a picture's header is checked once its first chunk is in. A 20-megapixel photo is refused there,
     /// as it was once all of it had been read; the megabytes after its header aren't asked for.

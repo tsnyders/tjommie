@@ -22,6 +22,7 @@ use crate::model::state::AppState;
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::Link;
 use crate::ui::primitives::button::{Pill, PillVariant};
+use crate::ui::shell::Chrome;
 use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
@@ -78,9 +79,33 @@ pub fn wanted(state: &AppState) -> bool {
     state.bots.is_empty()
 }
 
+/// Whether this is a Mac paired with a PC: what opens a window, keeps a secret or has to be installed does so on that
+/// PC, and the screens say so (plan 0.7.S1). Windows keeps 0.7.1's words, paired or not.
+pub(crate) fn remote_mac(cx: &App) -> bool {
+    Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
+}
+
+/// What Codex's card says while its sandbox isn't set up, here and in Settings, Accounts.
+pub(crate) fn sandbox_needed(remote: bool) -> &'static str {
+    if remote {
+        "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission \
+         once, on the host PC's screen. Someone at that PC must approve it."
+    } else {
+        "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission \
+         once."
+    }
+}
+
 /// The first run, in the Agents screen's scroll area: what Tjommie needs, the two cards, and Create your first agent.
 pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
     let cards = provider_cards(window, cx);
+    let intro = if remote_mac(cx) {
+        "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \
+         its own sign-in, separate from how you use these tools yourself, and never sees your password."
+    } else {
+        "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its \
+         own sign-in, separate from how you use these tools yourself, and never sees your password."
+    };
     let theme = theme(cx);
     let colors = palette(cx);
     let paragraph = |id: &'static str, text: &'static str, small: bool| {
@@ -110,15 +135,7 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
                 .text_color(hsla(colors.text.primary))
                 .child("Set up Tjommie"),
         )
-        .child(
-            paragraph(
-                "setup.intro",
-                "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps \
-                 its own sign-in, separate from how you use these tools yourself, and never sees your password.",
-                false,
-            )
-            .mt(r(theme.space.s8)),
-        )
+        .child(paragraph("setup.intro", intro, false).mt(r(theme.space.s8)))
         .child(div().mt(r(theme.space.s32)).child(cards))
         .child(
             div().mt(r(theme.space.s40)).flex().child(
@@ -128,8 +145,12 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
             ),
         )
         .child(
-            paragraph("setup.later", "You can sign in to the other one later in Settings.", true)
-                .mt(r(theme.space.s12)),
+            paragraph(
+                "setup.later",
+                "You can sign in to the other one later in Settings.",
+                true,
+            )
+            .mt(r(theme.space.s12)),
         )
         .into_any_element()
 }
@@ -308,6 +329,7 @@ fn content(
 ) -> (Vec<AnyElement>, Vec<AnyElement>) {
     let key = key_of(provider);
     let claude = provider == Provider::Claude;
+    let remote = remote_mac(cx);
     let body = |text: String, icon: Option<&'static str>, helper: bool| {
         line(format!("setup.{key}.body"), icon, text, helper, cx)
     };
@@ -343,7 +365,12 @@ fn content(
         ),
         CardView::NotInstalled if claude => (
             vec![body(
-                "Install Claude Code from claude.com/claude-code, then check again.".into(),
+                if remote {
+                    "Install Claude Code on the host PC from claude.com/claude-code, then check again."
+                } else {
+                    "Install Claude Code from claude.com/claude-code, then check again."
+                }
+                .into(),
                 None,
                 true,
             )],
@@ -361,10 +388,11 @@ fn content(
         }
         CardView::SignedOut => (
             vec![body(
-                if claude {
-                    "Opens Claude's sign-in page in your browser."
-                } else {
-                    "Opens OpenAI's sign-in page in your browser."
+                match (claude, remote) {
+                    (true, false) => "Opens Claude's sign-in page in your browser.",
+                    (false, false) => "Opens OpenAI's sign-in page in your browser.",
+                    (true, true) => "Opens Claude's sign-in page in the host PC's browser.",
+                    (false, true) => "Opens OpenAI's sign-in page in the host PC's browser.",
                 }
                 .into(),
                 None,
@@ -381,34 +409,38 @@ fn content(
         ),
         CardView::SigningIn => {
             let cards = cards.clone();
+            // A paired Mac gets no second try: the page is on the host PC, and the host refuses another sign-in while
+            // this one waits.
+            let again = (!remote).then(|| {
+                sign_in(
+                    if claude {
+                        "Open the sign-in window again"
+                    } else {
+                        "Open the sign-in page again"
+                    },
+                    false,
+                )
+            });
+            let cancel = Link::new(format!("setup.{key}.cancel"), "Cancel")
+                .quiet()
+                .on_press(move |_, cx| {
+                    cards.update(cx, |cards, cx| {
+                        cards.signing.remove(&provider);
+                        cx.notify();
+                    });
+                })
+                .into_any_element();
+            let waiting = if remote {
+                "Finish signing in in the host PC's browser"
+            } else {
+                "Finish signing in in your browser"
+            };
             (
                 vec![
-                    body(
-                        "Finish signing in in your browser".into(),
-                        Some("loader-circle"),
-                        false,
-                    ),
+                    body(waiting.into(), Some("loader-circle"), false),
                     note("Tjommie notices as soon as you're done.".into()),
                 ],
-                vec![
-                    sign_in(
-                        if claude {
-                            "Open the sign-in window again"
-                        } else {
-                            "Open the sign-in page again"
-                        },
-                        false,
-                    ),
-                    Link::new(format!("setup.{key}.cancel"), "Cancel")
-                        .quiet()
-                        .on_press(move |_, cx| {
-                            cards.update(cx, |cards, cx| {
-                                cards.signing.remove(&provider);
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element(),
-                ],
+                again.into_iter().chain([cancel]).collect(),
             )
         }
         CardView::SignedIn {
@@ -440,12 +472,7 @@ fn content(
             let mut offered = Vec::new();
             match sandbox {
                 Some(SandboxView::Needed) => {
-                    said.push(sandbox_line(
-                        "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for \
-                         admin permission once.",
-                        None,
-                        true,
-                    ));
+                    said.push(sandbox_line(sandbox_needed(remote), None, true));
                     let cards = cards.clone();
                     offered.push(
                         Pill::new("setup.codex.prepare", "Set up Codex's sandbox")
@@ -455,7 +482,11 @@ fn content(
                     );
                 }
                 Some(SandboxView::Preparing) => said.push(sandbox_line(
-                    "Setting up Codex's sandbox. Answer the Windows prompt.",
+                    if remote {
+                        "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
+                    } else {
+                        "Setting up Codex's sandbox. Answer the Windows prompt."
+                    },
                     Some("loader-circle"),
                     false,
                 )),
@@ -468,6 +499,20 @@ fn content(
                     offered.push(check_again());
                 }
                 Some(SandboxView::Ready) | None => {}
+            }
+            if remote {
+                said.push(
+                    div()
+                        .mt(r(theme(cx).space.s8))
+                        .child(line(
+                            format!("setup.{key}.signin_note"),
+                            None,
+                            "Use a different account opens sign-in in the host PC's browser.".to_owned(),
+                            true,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
             }
             // ponytail: hidden while a sign-in request is on its way (Link has no unavailable state); it lasts only
             // until the daemon answers, and then the card is signing in.
@@ -527,16 +572,21 @@ fn line(
 fn install_codex(cx: &App) -> AnyElement {
     let theme = theme(cx);
     let colors = palette(cx);
+    let lead = if remote_mac(cx) {
+        "Install Codex on the host PC with"
+    } else {
+        "Install Codex with"
+    };
     div()
         .semantic("setup.codex.body", Role::Paragraph)
-        .aria_label(format!("Install Codex with {NPM}, then check again."))
+        .aria_label(format!("{lead} {NPM}, then check again."))
         .flex()
         .flex_wrap()
         .items_center()
         .gap(r(theme.space.s4))
         .type_style(&theme.typography.desktop.small)
         .text_color(hsla(colors.text.secondary))
-        .child("Install Codex with")
+        .child(lead)
         .child(
             div()
                 .px(r(theme.space.s4))
@@ -673,6 +723,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
     use crate::ui::testing::{click, draw, node, state, text};
 
     /// An installed, signed-out report, then `edit`ed. Invented versions and accounts.
@@ -946,5 +997,251 @@ mod tests {
             node("setup.claude.check").unwrap().enabled,
             "available again once it answered"
         );
+    }
+
+    /// The first run under `chrome`, on the paired PC `host` or this computer's own Tjommie.
+    fn first_run_as<'a>(
+        cx: &'a mut TestAppContext,
+        chrome: Chrome,
+        host: Option<&str>,
+        setup: Vec<ProviderSetup>,
+        rpc: FakeRpc,
+    ) -> (&'a mut VisualTestContext, Arc<FakeRpc>) {
+        cx.update(|cx| cx.set_global(chrome));
+        let mut connected = state(vec![], vec![], vec![]);
+        connected.setup = Some(setup);
+        connected.host = host.map(str::to_owned);
+        let calls = cx.update(|cx| crate::ui::store::fake(cx, connected, rpc));
+        let cx = crate::ui::primitives::test_window(cx, super::first_run);
+        draw(cx);
+        (cx, calls)
+    }
+
+    /// Claude Code signed out and Codex not installed.
+    fn signed_out_and_missing() -> Vec<ProviderSetup> {
+        vec![
+            claude(|_| {}),
+            codex(CodexSandboxReadiness::NotConfigured, missing),
+        ]
+    }
+
+    /// Claude Code not installed and Codex signed out.
+    fn missing_and_signed_out() -> Vec<ProviderSetup> {
+        vec![
+            ProviderSetup::Claude(fields("", missing)),
+            codex(CodexSandboxReadiness::Ready, |_| {}),
+        ]
+    }
+
+    /// Both signed in, Codex's sandbox not set up.
+    fn signed_in_without_sandbox() -> Vec<ProviderSetup> {
+        let signed_in = |fields: &mut SetupFields| {
+            fields.signed_in = true;
+            fields.account = Some("fixture-account".into());
+        };
+        vec![
+            claude(signed_in),
+            codex(CodexSandboxReadiness::NotConfigured, signed_in),
+        ]
+    }
+
+    fn preparing_rpc() -> FakeRpc {
+        let ready = codex(CodexSandboxReadiness::Ready, |fields| {
+            fields.signed_in = true
+        });
+        FakeRpc::new().on::<method::SetupPrepareCodexSandbox>(move |_| Ok(ready.clone()))
+    }
+
+    /// What Codex's card says between the press on Set up and the host's answer.
+    fn preparing_line(cx: &mut VisualTestContext) -> String {
+        let at = cx
+            .debug_bounds("setup.codex.prepare")
+            .expect("Set up Codex's sandbox")
+            .center();
+        cx.update(|window, cx| {
+            press_at(at, window, cx);
+            window.draw(cx).clear(cx);
+        });
+        text("setup.codex.sandbox")
+    }
+
+    /// Plan 0.7.S1: a Mac paired with a PC with no agents yet reaches the first run, which says every step is the PC's.
+    #[gpui::test]
+    fn a_mac_remotes_first_run_says_the_host_pc_runs_the_agents(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Mac,
+            Some("pc-1"),
+            signed_out_and_missing(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.intro"),
+            "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Opens Claude's sign-in page in the host PC's browser."
+        );
+        assert_eq!(
+            text("setup.codex.body"),
+            "Install Codex on the host PC with npm install -g @openai/codex, then check again."
+        );
+    }
+
+    #[gpui::test]
+    fn a_mac_remotes_first_run_says_where_to_install_claude_code(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Mac,
+            Some("pc-1"),
+            missing_and_signed_out(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Install Claude Code on the host PC from claude.com/claude-code, then check again."
+        );
+        assert_eq!(
+            text("setup.codex.body"),
+            "Opens OpenAI's sign-in page in the host PC's browser."
+        );
+    }
+
+    /// The host refuses a second sign-in while one waits, and its page is on the PC: a paired Mac offers only Cancel.
+    #[gpui::test]
+    fn a_mac_remotes_waiting_sign_in_offers_no_second_try(cx: &mut TestAppContext) {
+        let (cx, calls) = first_run_as(
+            cx,
+            Chrome::Mac,
+            Some("pc-1"),
+            signed_out_and_missing(),
+            started(),
+        );
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        assert_eq!(asked(&calls, "setup.signIn").len(), 1);
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in the host PC's browser"
+        );
+        assert!(node("setup.claude.sign_in").is_none());
+        assert!(node("setup.claude.cancel").is_some());
+    }
+
+    #[gpui::test]
+    fn a_mac_remotes_first_run_says_where_sign_in_and_the_sandbox_prompt_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Mac,
+            Some("pc-1"),
+            signed_in_without_sandbox(),
+            preparing_rpc(),
+        );
+        for key in ["claude", "codex"] {
+            assert_eq!(
+                text(&format!("setup.{key}.signin_note")),
+                "Use a different account opens sign-in in the host PC's browser."
+            );
+        }
+        assert_eq!(
+            text("setup.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once, on the host PC's screen. Someone at that PC must approve it."
+        );
+        assert_eq!(
+            preparing_line(cx),
+            "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
+        );
+    }
+
+    /// Windows paired with another PC keeps 0.7.1's first run (`c29756e`).
+    #[gpui::test]
+    fn a_windows_client_keeps_071s_first_run(cx: &mut TestAppContext) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            Some("pc-1"),
+            signed_out_and_missing(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.intro"),
+            "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Opens Claude's sign-in page in your browser."
+        );
+        assert_eq!(
+            text("setup.codex.body"),
+            "Install Codex with npm install -g @openai/codex, then check again."
+        );
+        click(cx, "setup.claude.sign_in");
+        draw(cx);
+        assert_eq!(
+            text("setup.claude.body"),
+            "Finish signing in in your browser"
+        );
+        assert_eq!(
+            text("setup.claude.sign_in"),
+            "Open the sign-in window again"
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_client_keeps_071s_install_and_codex_sign_in_lines(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Windows,
+            Some("pc-1"),
+            missing_and_signed_out(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Install Claude Code from claude.com/claude-code, then check again."
+        );
+        assert_eq!(
+            text("setup.codex.body"),
+            "Opens OpenAI's sign-in page in your browser."
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_client_keeps_071s_sandbox_lines(cx: &mut TestAppContext) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            Some("pc-1"),
+            signed_in_without_sandbox(),
+            preparing_rpc(),
+        );
+        assert!(node("setup.claude.signin_note").is_none());
+        assert!(node("setup.codex.signin_note").is_none());
+        assert_eq!(
+            text("setup.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once."
+        );
+        assert_eq!(
+            preparing_line(cx),
+            "Setting up Codex's sandbox. Answer the Windows prompt."
+        );
+    }
+
+    /// A Mac's own Tjommie (no paired PC) keeps 0.7.1's first run.
+    #[gpui::test]
+    fn a_macs_own_first_run_has_no_host_words(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Mac,
+            None,
+            signed_in_without_sandbox(),
+            preparing_rpc(),
+        );
+        assert!(text("setup.intro").contains("on this PC."));
+        assert!(node("setup.claude.signin_note").is_none());
+        assert!(!text("setup.codex.sandbox").contains("host PC"));
     }
 }
