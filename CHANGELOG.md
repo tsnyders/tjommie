@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On a Mac paired with your PC, Settings, Devices now shows the relay's status and address and can save, reset or turn it off, asking first because that can disconnect the Mac. It marks the Mac's own row as This device, warns before you revoke it, speaks of your PC where it said this PC, and turns its controls off while the PC can't be reached.
+- On a Mac paired with your PC, Settings, Devices now shows the relay's status and address and can save, reset or turn it off, asking first because that can disconnect the Mac. It marks the Mac's own row as This device, warns before you revoke it, speaks of your PC where it said this PC, and turns its controls off while the PC can't be reached. If the connection closes before the PC answers that revoke, Tjommie waits to hear from the PC and tells you if the Mac is still paired.
 
 ## 0.7.1 — 2026-12-01
 
