@@ -1,10 +1,17 @@
 //! Devices in Settings (Phase 3 plan T5.5; `devices/devices-section.tsx`, `pair-dialog.tsx`, `relay-row.tsx`,
 //! `use-devices.ts`, `pairing.ts`; row 15): the phones and other PCs paired with this one, Pair a device, Rename and
-//! Revoke, and — in this PC's own window — the relay and the firewall note. The list is read when the section opens and
-//! again on `devices.changed`. A pairing code exists only in its dialog: closing the dialog by any route cancels it.
+//! Revoke, and — in this PC's own window, and on a Mac paired with it — the relay and the firewall note. The list is read
+//! when the section opens and again on `devices.changed`. A pairing code exists only in its dialog: closing the dialog by
+//! any route cancels it.
+//!
+//! A Mac paired with the PC (plan 0.7.S1) is not at the PC: it speaks of "your PC", marks and warns about its own row,
+//! asks before a relay change that could cut it off, and turns its controls off while the PC can't be reached. A Windows
+//! window, paired or not, is as it was.
 
 use std::sync::Arc;
 
+use client::RpcError;
+use desktop_host::remote_hosts::HostStore as _;
 use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
@@ -24,6 +31,8 @@ use qrcodegen::{QrCode, QrCodeEcc};
 
 use super::diagnostics::value;
 use crate::guard::{guarded, guarded_async};
+use crate::live::DeviceFile;
+use crate::model::connection::RequestError;
 use crate::model::format::{stamp, time_ago};
 use crate::model::labels::error_text;
 use crate::model::state::Connection;
@@ -31,12 +40,58 @@ use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{TextField, label, problem};
 use crate::ui::primitives::button::{Pill, PillVariant};
 use crate::ui::primitives::dialog::{open_dialog, title};
+use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
 const NOTE: &str = "Every paired device has full control of Tjommie, including pairing and revoking devices. Phones and \
                     other PCs can connect over Wi-Fi or, through the relay, from anywhere. This PC has to be awake. This \
                     PC's own window always works.";
+const FIREWALL: &str =
+    "On the same Wi-Fi, Windows Firewall asks once. If you say no, the relay still works.";
+const NOT_LISTENING: &str = "This PC isn't accepting devices right now.";
+const HOW_TO_PAIR: &str = "Open Tjommie on the phone or other PC, and scan this code or paste it there. It works once \
+                           and lasts ten minutes. Pairing works on the same Wi-Fi as this PC, or over mobile data when \
+                           the relay is on.";
+const REVOKE_NOTE: &str = "It is cut off at once and can't connect again unless you pair it again. Your other devices \
+                           aren't affected.";
+
+// What a Mac paired with the PC says instead.
+const MAC_NOTE: &str = "Every paired device has full control of Tjommie, including pairing and revoking devices. Phones \
+                        and other computers can connect over Wi-Fi or, through the relay, from anywhere. Your PC has to \
+                        be awake. Tjommie's own window on your PC always works.";
+const MAC_FIREWALL: &str = "On the same Wi-Fi, the host PC's Windows Firewall asks once, on that PC's screen. If you \
+                            say no there, the relay still works.";
+const MAC_NOT_LISTENING: &str = "Your PC isn't accepting devices right now.";
+const MAC_HOW_TO_PAIR: &str = "Open Tjommie on the phone or other computer, and scan this code or paste it there. It \
+                               works once and lasts ten minutes. Pairing works on the same Wi-Fi as your PC, or over \
+                               mobile data when the relay is on.";
+const MAC_REVOKE_NOTE: &str = "This Mac is disconnected from your PC at once, and Tjommie here says the PC removed this \
+                               device. To use it again, you must pair this Mac again with a new code from your PC.";
+const MAC_AWAY: &str = "Tjommie isn't connected to your PC, so nothing here can be changed. What you see may be out of \
+                        date.";
+const MAC_RELAY_WARNING: &str = "Changing or turning off the relay address can disconnect this Mac if you are not on \
+                                 the same Wi-Fi as your PC.";
+const MAC_RELAY_UNANSWERED: &str =
+    "The connection closed before your PC answered. The address may or may not have changed.";
+
+/// Whether this is a Mac paired with the PC. A Windows window can be paired with another PC too and stays as it was, so a
+/// saved host alone doesn't say.
+fn paired_mac(cx: &App) -> bool {
+    Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
+}
+
+/// The id the PC this window is on knows this device by: what pairing, and each connection since, saved in
+/// `desktop-ui.json`.
+fn own_device(cx: &App) -> Option<String> {
+    let host = store::state(cx).host.as_deref()?;
+    cx.try_global::<DeviceFile>()?
+        .0
+        .hosts()
+        .into_iter()
+        .find(|saved| saved.id == host)?
+        .device_id
+}
 
 /// "9:41" while there is time, "Expired" once there is none (`countdown`). The code works once and for ten minutes.
 pub fn countdown(expires: &str, now_ms: i64) -> (String, bool) {
@@ -132,6 +187,10 @@ impl Devices {
 fn read(devices: &Entity<Devices>, cx: &mut App) {
     let ready = store::state(cx).connection == Connection::Ready;
     let wanted = (ready, devices.read(cx).tick);
+    if !ready && paired_mac(cx) {
+        // A paired Mac hears of no change while its PC is away: it reads again once it is back.
+        devices.update(cx, |devices, _| devices.read_for = None);
+    }
     if !ready || devices.read(cx).read_for == Some(wanted) {
         return;
     }
@@ -183,6 +242,12 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let devices = window.use_keyed_state("settings.devices.state", cx, |_, cx| Devices::new(cx));
     read(&devices, cx);
     let own_window = store::state(cx).host.is_none();
+    let mac = paired_mac(cx);
+    let ready = store::state(cx).connection == Connection::Ready;
+    let away = mac && !ready;
+    // The relay's address is the PC's setting: a paired Mac changes it only while it can reach the PC and has read it.
+    let relay_usable = !mac || (ready && store::state(cx).settings.is_some());
+    let own = mac.then(|| own_device(cx)).flatten();
     let saved_relay = store::state(cx).settings.as_ref().and_then(|settings| {
         settings
             .relay_url
@@ -197,8 +262,15 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             devices.error.clone(),
         )
     };
-    let relay_status = status.as_ref().map(|status| status.relay.clone());
-    let relay = own_window.then(|| relay_row(saved_relay, relay_status, window, cx));
+    // On a paired Mac that can't reach its PC, or couldn't read it, the devices' controls are off and what was read
+    // earlier about the connections isn't shown as news.
+    let off = away || (mac && error.is_some());
+    let relay_status = status
+        .as_ref()
+        .filter(|_| !off)
+        .map(|status| status.relay.clone());
+    let relay = (own_window || mac)
+        .then(|| relay_row(saved_relay, relay_status, mac, relay_usable, window, cx));
     let now = jiff::Zoned::now();
     let theme = theme(cx);
     let colors = palette(cx);
@@ -211,10 +283,42 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let rows: Vec<AnyElement> = active
         .iter()
         .map(|device| {
-            let connected = status
-                .as_ref()
-                .is_some_and(|status| status.connected_device_ids.contains(&device.id));
+            let connected = !off
+                && status
+                    .as_ref()
+                    .is_some_and(|status| status.connected_device_ids.contains(&device.id));
             let id = &device.id;
+            let this_mac = own.as_ref() == Some(id);
+            let name = div()
+                .truncate()
+                .type_style(&theme.typography.desktop.ui_strong)
+                .text_color(hsla(colors.text.primary))
+                .child(device.name.as_str().to_owned());
+            let name: AnyElement = if this_mac {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(r(theme.space.s8))
+                    .child(name.min_w_0())
+                    .child(
+                        div()
+                            .semantic(format!("settings.devices.{id}.this"), Role::Paragraph)
+                            .aria_label("This device")
+                            .flex_none()
+                            .h(r(22.))
+                            .flex()
+                            .items_center()
+                            .px(r(theme.space.s8))
+                            .rounded_full()
+                            .bg(hsla(colors.surface.sunk))
+                            .type_style(&theme.typography.desktop.meta)
+                            .text_color(hsla(colors.text.primary))
+                            .child("This device"),
+                    )
+                    .into_any_element()
+            } else {
+                name.into_any_element()
+            };
             let (renaming, revoking) = (
                 (device.clone(), devices.clone()),
                 (device.clone(), devices.clone()),
@@ -236,23 +340,11 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                         .flex_none()
                         .text_color(hsla(colors.icon.base)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .type_style(&theme.typography.desktop.ui_strong)
-                                .text_color(hsla(colors.text.primary))
-                                .child(device.name.as_str().to_owned()),
-                        )
-                        .child(value(
-                            format!("settings.devices.{id}.line"),
-                            device_line(device, connected, &now),
-                            cx,
-                        )),
-                )
+                .child(div().flex_1().min_w_0().child(name).child(value(
+                    format!("settings.devices.{id}.line"),
+                    device_line(device, connected, &now),
+                    cx,
+                )))
                 .child(
                     div()
                         .flex()
@@ -261,6 +353,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                             Pill::new(format!("settings.devices.{id}.rename"), "Rename")
                                 .name(format!("Rename {}", device.name.as_str()))
                                 .small()
+                                .disabled(off)
                                 .on_press(move |window, cx| {
                                     open_rename(renaming.0.clone(), renaming.1.clone(), window, cx)
                                 }),
@@ -270,8 +363,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                                 .name(format!("Revoke {}", device.name.as_str()))
                                 .small()
                                 .variant(PillVariant::Danger)
+                                .disabled(off)
                                 .on_press(move |window, cx| {
-                                    open_revoke(revoking.0.clone(), revoking.1.clone(), window, cx)
+                                    let (device, devices) = revoking.clone();
+                                    open_revoke(device, devices, this_mac, window, cx)
                                 }),
                         ),
                 )
@@ -279,7 +374,9 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
         })
         .collect();
     let body: AnyElement = match &list {
-        None if error.is_none() => value("settings.devices.loading", "Loading devices", cx),
+        None if error.is_none() && !away => {
+            value("settings.devices.loading", "Loading devices", cx)
+        }
         None => div().into_any_element(),
         Some(_) if active.is_empty() => {
             value("settings.devices.none", "No devices paired yet.", cx)
@@ -293,21 +390,50 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             .children(rows)
             .into_any_element(),
     };
-    super::frame("devices", "Devices", NOTE, cx)
+    // A paired Mac's line is its own element, as the frame draws the others'.
+    super::frame("devices", "Devices", if mac { "" } else { NOTE }, cx)
+        .children(mac.then(|| {
+            div()
+                .mt(r(theme.space.s8))
+                .child(value("settings.devices.note", MAC_NOTE, cx))
+        }))
+        .children(away.then(|| {
+            div()
+                .mt(r(theme.space.s12))
+                .child(value("settings.devices.offline", MAC_AWAY, cx))
+        }))
         .child(
             div().mt(r(theme.space.s16)).child(
                 Pill::new("settings.devices.pair", "Pair a device")
                     .variant(PillVariant::Primary)
                     .small()
+                    .disabled(off)
                     .on_press(open_pair),
             ),
         )
-        .children(status.as_ref().filter(|status| !status.listening).map(|_| {
-            div().mt(r(theme.space.s12)).child(value(
-                "settings.devices.not_listening",
-                "This PC isn't accepting devices right now.",
-                cx,
-            ))
+        .children(
+            status
+                .as_ref()
+                .filter(|status| !off && !status.listening)
+                .map(|_| {
+                    div().mt(r(theme.space.s12)).child(value(
+                        "settings.devices.not_listening",
+                        if mac {
+                            MAC_NOT_LISTENING
+                        } else {
+                            NOT_LISTENING
+                        },
+                        cx,
+                    ))
+                }),
+        )
+        .children((mac && ready && error.is_some()).then(|| {
+            let devices = devices.clone();
+            div().mt(r(theme.space.s12)).flex().child(
+                Pill::new("settings.devices.retry", "Try again")
+                    .small()
+                    .on_press(move |_, cx| devices.update(cx, |devices, cx| devices.reload(cx))),
+            )
         }))
         .children(error.map(|error| problem("settings.devices.problem", error, cx)))
         .child(div().mt(r(theme.space.s24)).child(body))
@@ -320,7 +446,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(relay)
                 .child(value(
                     "settings.devices.firewall",
-                    "On the same Wi-Fi, Windows Firewall asks once. If you say no, the relay still works.",
+                    if mac { MAC_FIREWALL } else { FIREWALL },
                     cx,
                 ))
         }))
@@ -351,6 +477,7 @@ fn save_relay(relay: &Entity<Relay>, typed: String, cx: &mut App) {
         relay.problem = None;
         cx.notify();
     });
+    let mac = paired_mac(cx);
     let call = store::request::<method::SettingsSet>(
         cx,
         SettingsPatch {
@@ -365,7 +492,13 @@ fn save_relay(relay: &Entity<Relay>, typed: String, cx: &mut App) {
             let _ = cx.update(|cx| {
                 relay.update(cx, |relay, cx| {
                     relay.busy = false;
-                    relay.problem = saved.err().map(|error| error_text(&error).into());
+                    relay.problem = saved.err().map(|error| match error {
+                        // The change itself can take this Mac's link with it before the PC answers.
+                        RequestError::Rpc(RpcError::Closed(_)) if mac => {
+                            MAC_RELAY_UNANSWERED.into()
+                        }
+                        error => error_text(&error).into(),
+                    });
                     cx.notify();
                 })
             });
@@ -375,9 +508,84 @@ fn save_relay(relay: &Entity<Relay>, typed: String, cx: &mut App) {
     .detach();
 }
 
+/// What a relay button does. On a paired Mac (`ask`) a change can take away the Mac's own way to the PC, so it is asked
+/// about first; an address the PC would refuse is said in place and never asked about.
+fn change_relay(
+    relay: &Entity<Relay>,
+    typed: String,
+    action: &'static str,
+    ask: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match relay_address(&typed) {
+        Ok(url) if ask => {
+            relay.update(cx, |relay, cx| {
+                relay.problem = None;
+                cx.notify();
+            });
+            ask_relay(relay.clone(), typed, url.is_none(), action, window, cx);
+        }
+        _ => save_relay(relay, typed, cx),
+    }
+}
+
+/// The paired Mac's question before the relay's address changes. Cancel sends nothing and leaves what was typed.
+fn ask_relay(
+    relay: Entity<Relay>,
+    typed: String,
+    off: bool,
+    action: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_dialog(window, cx, move |dialog, window, cx| {
+        let theme = theme(cx);
+        let confirm = {
+            let (relay, typed) = (relay.clone(), typed.clone());
+            Pill::new("dialog.confirm", if off { "Turn off" } else { action })
+                .variant(PillVariant::Danger)
+                .on_press(move |window, cx| {
+                    window.close_dialog(cx);
+                    save_relay(&relay, typed.clone(), cx);
+                })
+        };
+        dialog
+            .w(window.rem_size() * 20.0)
+            .title(title(
+                if off {
+                    "Turn off the relay?"
+                } else {
+                    "Change the relay address?"
+                },
+                cx,
+            ))
+            // unguarded: returns a constant, nothing in it can panic
+            .on_ok(|_, _, _| false)
+            .child(div().mt(r(theme.space.s16)).child(value(
+                "settings.devices.relay.confirm_note",
+                MAC_RELAY_WARNING,
+                cx,
+            )))
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(r(theme.space.s8))
+                    .child(
+                        Pill::new("dialog.cancel", "Cancel")
+                            .on_press(|window, cx| window.close_dialog(cx)),
+                    )
+                    .child(confirm),
+            )
+    });
+}
+
 fn relay_row(
     saved: Option<String>,
     state: Option<RelayStatus>,
+    mac: bool,
+    usable: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -401,27 +609,56 @@ fn relay_row(
     };
     let typed = draft.read(cx).value().to_string();
     let changed = typed.trim() != saved.as_deref().unwrap_or("");
+    let locked = busy || !usable;
     let theme = theme(cx);
     let save = {
         let (relay, draft) = (relay.clone(), draft.clone());
         Pill::new("settings.devices.relay.save", "Save")
             .variant(PillVariant::Primary)
             .small()
-            .disabled(busy || !changed)
-            .on_press(move |_, cx| {
+            .disabled(locked || !changed)
+            .on_press(move |window, cx| {
                 let typed = draft.read(cx).value().to_string();
-                save_relay(&relay, typed, cx)
+                change_relay(&relay, typed, "Save", mac, window, cx)
             })
     };
     let public = DEFAULT_RELAY_URL
         .filter(|public| saved.as_deref() != Some(*public))
         .map(|public| {
             let relay = relay.clone();
-            Pill::new("settings.devices.relay.public", "Use the public relay")
+            let words = if mac {
+                "Reset to the public relay"
+            } else {
+                "Use the public relay"
+            };
+            Pill::new("settings.devices.relay.public", words)
                 .small()
-                .disabled(busy)
-                .on_press(move |_, cx| save_relay(&relay, public.to_owned(), cx))
+                .disabled(locked)
+                .on_press(move |window, cx| {
+                    change_relay(&relay, public.to_owned(), "Reset", mac, window, cx)
+                })
         });
+    // A paired Mac's own actions: Reset beside Turn off (an emptied address saved does the same).
+    let (public, actions) = if mac {
+        let off = saved.is_some().then(|| {
+            let relay = relay.clone();
+            Pill::new("settings.devices.relay.off", "Turn off")
+                .small()
+                .disabled(locked)
+                .on_press(move |window, cx| {
+                    change_relay(&relay, String::new(), "Turn off", mac, window, cx)
+                })
+        });
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap(r(theme.space.s8))
+            .children(public)
+            .children(off);
+        (None, Some(actions))
+    } else {
+        (public, None)
+    };
     let line = state.map(|relay| value("settings.devices.relay.state", relay_line(&relay), cx));
     super::card(cx)
         .py(r(theme.space.s16))
@@ -456,6 +693,7 @@ fn relay_row(
         )
         .children(failed.map(|said| problem("settings.devices.relay.problem", said, cx)))
         .children(public)
+        .children(actions)
         .into_any_element()
 }
 
@@ -588,7 +826,14 @@ struct Revoke {
     problem: Option<SharedString>,
 }
 
-fn open_revoke(device: Device, devices: Entity<Devices>, window: &mut Window, cx: &mut App) {
+/// `this_mac`: the row is the paired Mac asking, which the PC cuts off.
+fn open_revoke(
+    device: Device,
+    devices: Entity<Devices>,
+    this_mac: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let form = cx.new(|_| Revoke {
         busy: false,
         problem: None,
@@ -601,35 +846,47 @@ fn open_revoke(device: Device, devices: Entity<Devices>, window: &mut Window, cx
         let theme = theme(cx);
         let revoke = {
             let (form, devices, id) = (form.clone(), devices.clone(), device.id.clone());
-            Pill::new("dialog.confirm", if busy { "Revoking…" } else { "Revoke" })
+            let words = match (busy, this_mac) {
+                (true, _) => "Revoking…",
+                (false, true) => "Revoke this Mac",
+                (false, false) => "Revoke",
+            };
+            Pill::new("dialog.confirm", words)
                 .variant(PillVariant::Danger)
                 .disabled(busy)
-                .on_press(move |_, cx| revoke(&form, &devices, id.clone(), handle, cx))
+                .on_press(move |_, cx| revoke(&form, &devices, id.clone(), this_mac, handle, cx))
         };
         dialog
             .w(window.rem_size() * 20.0)
-            .title(title(format!("Revoke {name}?"), cx))
+            .title(title(
+                if this_mac {
+                    "Revoke this Mac?".to_owned()
+                } else {
+                    format!("Revoke {name}?")
+                },
+                cx,
+            ))
             // unguarded: returns a constant, nothing in it can panic
             .on_ok(|_, _, _| false)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(r(theme.space.s16))
-                    .child(value(
-                        "settings.devices.revoke_note",
-                        "It is cut off at once and can't connect again unless you pair it again. Your other devices \
-                         aren't affected.",
-                        cx,
-                    )),
-            )
+            .child(div().flex().flex_col().gap(r(theme.space.s16)).child(value(
+                "settings.devices.revoke_note",
+                if this_mac {
+                    MAC_REVOKE_NOTE
+                } else {
+                    REVOKE_NOTE
+                },
+                cx,
+            )))
             .problem(failed.map(|said| problem("settings.devices.revoke_problem", said, cx)))
             .footer(
                 div()
                     .flex()
                     .justify_end()
                     .gap(r(theme.space.s8))
-                    .child(Pill::new("dialog.cancel", "Cancel").on_press(|window, cx| window.close_dialog(cx)))
+                    .child(
+                        Pill::new("dialog.cancel", "Cancel")
+                            .on_press(|window, cx| window.close_dialog(cx)),
+                    )
                     .child(revoke),
             )
     });
@@ -639,6 +896,7 @@ fn revoke(
     form: &Entity<Revoke>,
     devices: &Entity<Devices>,
     id: String,
+    this_mac: bool,
     window: gpui::AnyWindowHandle,
     cx: &mut App,
 ) {
@@ -657,6 +915,9 @@ fn revoke(
                     let _ = devices.update(cx, |devices, cx| devices.reload(cx));
                     closer(window, cx);
                 }
+                // A PC cuts a device off before it can answer that device's own revoke, so for this Mac the closed link
+                // is the expected end: the app reconnects, and says what became of it.
+                Err(RequestError::Rpc(RpcError::Closed(_))) if this_mac => closer(window, cx),
                 Err(error) => {
                     let _ = form.update(cx, |form, cx| {
                         form.busy = false;
@@ -809,6 +1070,11 @@ fn open_pair(window: &mut Window, cx: &mut App) {
         _ticks: None,
     });
     let closing = pairing.clone();
+    let how = if paired_mac(cx) {
+        MAC_HOW_TO_PAIR
+    } else {
+        HOW_TO_PAIR
+    };
     open_dialog(window, cx, move |dialog, window, cx| {
         let state = pairing.read(cx);
         let now = jiff::Timestamp::now().as_millisecond();
@@ -939,13 +1205,7 @@ fn open_pair(window: &mut Window, cx: &mut App) {
                     .flex()
                     .flex_col()
                     .gap(r(theme.space.s16))
-                    .child(value(
-                        "settings.devices.pair.how",
-                        "Open Tjommie on the phone or other PC, and scan this code or paste it there. It works once \
-                         and lasts ten minutes. Pairing works on the same Wi-Fi as this PC, or over mobile data when \
-                         the relay is on.",
-                        cx,
-                    ))
+                    .child(value("settings.devices.pair.how", how, cx))
                     .child(shown),
             )
             .problem(failed.map(|said| problem("settings.devices.pair.problem", said, cx)))
@@ -961,7 +1221,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{countdown, relay_address, relay_line};
+    use crate::model::state::{AppState, Connection, OfflineReason};
     use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
     use crate::ui::shell::route::{Route, Section};
     use crate::ui::testing::{
         app, click, dialog_fits, dialog_fits_with_problem, draw, node, state, text,
@@ -1397,5 +1659,665 @@ mod tests {
         click(cx, "settings.devices.pair.show");
         assert!(node("settings.devices.pair.qr").is_some(), "the code shows");
         dialog_fits(cx, &close);
+    }
+
+    // A Mac paired with a PC (plan 0.7.S1), and what must not move: Windows, and a window on its own computer. The
+    // chrome is pinned in each, so they run the same on any OS.
+
+    /// The PC the window is paired with, and another this device is also paired with. Invented.
+    const PC: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER_PC: &str = "22222222-2222-4222-8222-222222222222";
+    const CUSTOM: &str = "https://a.test";
+    const WARNING: &str = "Changing or turning off the relay address can disconnect this Mac if you are not on the \
+                           same Wi-Fi as your PC.";
+    // What Windows says, as origin/main (c29756e) has it.
+    const NOTE_071: &str = "Every paired device has full control of Tjommie, including pairing and revoking devices. \
+                            Phones and other PCs can connect over Wi-Fi or, through the relay, from anywhere. This PC \
+                            has to be awake. This PC's own window always works.";
+    const FIREWALL_071: &str =
+        "On the same Wi-Fi, Windows Firewall asks once. If you say no, the relay still works.";
+    const HOW_071: &str = "Open Tjommie on the phone or other PC, and scan this code or paste it there. It works once \
+                           and lasts ten minutes. Pairing works on the same Wi-Fi as this PC, or over mobile data when \
+                           the relay is on.";
+    const NOT_LISTENING_071: &str = "This PC isn't accepting devices right now.";
+    const REVOKE_NOTE_071: &str = "It is cut off at once and can't connect again unless you pair it again. Your other \
+                                   devices aren't affected.";
+
+    fn with_relay(mut state: AppState, relay: Option<&str>) -> AppState {
+        state.settings =
+            Some(serde_json::from_value(json!({ "chainLimit": 5, "relayUrl": relay })).unwrap());
+        state
+    }
+
+    /// A window paired with `PC`, whose relay address is `relay`.
+    fn paired(relay: Option<&str>) -> AppState {
+        let mut state = with_relay(state(vec![], vec![], vec![]), relay);
+        state.host = Some(PC.into());
+        state
+    }
+
+    /// A window on its own computer, whose relay address is `relay`.
+    fn own(relay: Option<&str>) -> AppState {
+        with_relay(state(vec![], vec![], vec![]), relay)
+    }
+
+    fn chrome(cx: &mut TestAppContext, chrome: Chrome) {
+        cx.update(|cx| cx.set_global(chrome));
+    }
+
+    /// This device's settings file: `PC` knows it as `device`, and `OTHER_PC` as `d1`. The folder lives as long as what
+    /// this returns.
+    fn device_file(cx: &mut TestAppContext, device: &str) -> impl Drop + use<> {
+        use desktop_host::remote_hosts::{HostStore as _, RemoteHost};
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let file = crate::live::LocalSettings::load(root.path());
+        let saved = |id: &str, device: &str| RemoteHost {
+            id: id.into(),
+            name: protocol::remote::RemoteName::new("Studio PC").unwrap(),
+            device_id: Some(device.into()),
+            host_key: protocol::remote::RemoteKey::new(format!("AQ{}", "A".repeat(41))).unwrap(),
+            lan: Vec::new(),
+            relay: None,
+        };
+        file.set_hosts(vec![saved(OTHER_PC, "d1"), saved(PC, device)]);
+        cx.update(|cx| cx.set_global(crate::live::DeviceFile(std::sync::Arc::new(file))));
+        root
+    }
+
+    fn two_devices() -> Vec<Device> {
+        vec![
+            device("d1", "Sample Phone", None),
+            device("d2", "Studio Mac", None),
+        ]
+    }
+
+    fn saves_settings(rpc: FakeRpc) -> FakeRpc {
+        rpc.on::<method::SettingsSet>(|_| {
+            Ok(serde_json::from_value(json!({ "chainLimit": 5, "relayUrl": null })).unwrap())
+        })
+    }
+
+    fn closed() -> client::RpcError {
+        client::RpcError::Closed(client::CloseReason {
+            code: 1006,
+            reason: String::new(),
+            opened: true,
+        })
+    }
+
+    fn connection(cx: &mut gpui::VisualTestContext, to: Connection) {
+        cx.update(|_, cx| {
+            crate::ui::store::update(cx, |state| {
+                state.connection = to;
+                true
+            })
+        });
+        draw(cx);
+        draw(cx);
+    }
+
+    fn offline() -> Connection {
+        Connection::Offline {
+            reason: OfflineReason::Unreachable,
+        }
+    }
+
+    fn enabled(id: &str) -> bool {
+        node(id)
+            .unwrap_or_else(|| panic!("{id} is not on screen"))
+            .enabled
+    }
+
+    fn type_address(cx: &mut gpui::VisualTestContext, typed: &str) {
+        click(cx, "settings.devices.relay.address");
+        cx.simulate_input(typed);
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_sees_the_relay_status_and_its_address_controls(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let mut remote = status(&[], true);
+        remote.relay = RelayStatus {
+            url: None,
+            state: RelayState::Online,
+            push: true,
+        };
+        let (_, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            rpc(vec![], remote),
+        );
+        assert_eq!(
+            text("settings.devices.relay.state"),
+            "Connected · Push: available"
+        );
+        assert!(node("settings.devices.relay.address").is_some());
+        assert!(node("settings.devices.relay.save").is_some());
+        assert_eq!(
+            text("settings.devices.relay.public"),
+            "Reset to the public relay"
+        );
+        assert_eq!(text("settings.devices.relay.off"), "Turn off");
+        assert!(enabled("settings.devices.relay.off"));
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_asks_before_saving_the_relay_and_cancel_keeps_what_was_typed(
+        cx: &mut TestAppContext,
+    ) {
+        chrome(cx, Chrome::Mac);
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(None),
+            saves_settings(rpc(vec![], status(&[], true))),
+        );
+        let sent = || calls(&calls_made.calls(), "settings.set");
+        type_address(cx, "https://relay.example.test");
+        click(cx, "settings.devices.relay.save");
+        assert_eq!(text("dialog.title"), "Change the relay address?");
+        assert_eq!(text("settings.devices.relay.confirm_note"), WARNING);
+        assert_eq!(text("dialog.confirm"), "Save");
+        assert!(sent().is_empty(), "nothing before it is confirmed");
+        click(cx, "dialog.cancel");
+        assert!(node("dialog.confirm").is_none());
+        assert!(sent().is_empty(), "Cancel sends nothing");
+        // Escape too.
+        click(cx, "settings.devices.relay.save");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(node("dialog.confirm").is_none());
+        assert!(sent().is_empty(), "Escape sends nothing");
+        // What was typed is still there: confirming now saves it.
+        click(cx, "settings.devices.relay.save");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert!(node("dialog.confirm").is_none(), "the dialog closed");
+        assert_eq!(
+            sent(),
+            [json!({ "relayUrl": "https://relay.example.test" })]
+        );
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_asks_before_reset_turn_off_and_an_emptied_address(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            saves_settings(rpc(vec![], status(&[], true))),
+        );
+        let sent = || calls(&calls_made.calls(), "settings.set");
+        for (button, title, confirm) in [
+            (
+                "settings.devices.relay.public",
+                "Change the relay address?",
+                "Reset",
+            ),
+            (
+                "settings.devices.relay.off",
+                "Turn off the relay?",
+                "Turn off",
+            ),
+        ] {
+            click(cx, button);
+            assert_eq!(text("dialog.title"), title);
+            assert_eq!(text("settings.devices.relay.confirm_note"), WARNING);
+            assert_eq!(text("dialog.confirm"), confirm);
+            click(cx, "dialog.cancel");
+            assert!(sent().is_empty(), "{button}: nothing without a yes");
+        }
+        click(cx, "settings.devices.relay.public");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        click(cx, "settings.devices.relay.off");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        // Saving an emptied address turns it off, and asks as that.
+        click(cx, "settings.devices.relay.address");
+        cx.simulate_keystrokes("end");
+        for _ in 0..CUSTOM.len() {
+            cx.simulate_keystrokes("backspace");
+        }
+        draw(cx);
+        click(cx, "settings.devices.relay.save");
+        assert_eq!(text("dialog.title"), "Turn off the relay?");
+        assert_eq!(sent().len(), 2, "not yet");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert_eq!(
+            sent(),
+            [
+                json!({ "relayUrl": protocol::relay::DEFAULT_RELAY_URL }),
+                json!({ "relayUrl": null }),
+                json!({ "relayUrl": null }),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_refuses_a_bad_relay_address_in_place(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(None),
+            saves_settings(rpc(vec![], status(&[], true))),
+        );
+        type_address(cx, "http://relay.example.test");
+        click(cx, "settings.devices.relay.save");
+        assert_eq!(
+            text("settings.devices.relay.problem"),
+            "Use an https:// address."
+        );
+        assert!(node("dialog.confirm").is_none(), "nothing to confirm");
+        assert!(calls(&calls_made.calls(), "settings.set").is_empty());
+    }
+
+    /// The relay going may well take the Mac's own link with it before the PC answers.
+    #[gpui::test]
+    fn a_paired_mac_says_when_the_link_closed_before_the_relay_was_answered(
+        cx: &mut TestAppContext,
+    ) {
+        chrome(cx, Chrome::Mac);
+        let rpc = rpc(vec![], status(&[], true)).on::<method::SettingsSet>(|_| Err(closed()));
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            rpc,
+        );
+        click(cx, "settings.devices.relay.off");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert_eq!(
+            text("settings.devices.relay.problem"),
+            "The connection closed before your PC answered. The address may or may not have changed."
+        );
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_speaks_of_your_pc_not_this_one(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(None),
+            rpc(vec![], status(&[], false)),
+        );
+        assert_eq!(
+            text("settings.devices.note"),
+            "Every paired device has full control of Tjommie, including pairing and revoking devices. Phones and other \
+             computers can connect over Wi-Fi or, through the relay, from anywhere. Your PC has to be awake. \
+             Tjommie's own window on your PC always works."
+        );
+        assert_eq!(
+            text("settings.devices.firewall"),
+            "On the same Wi-Fi, the host PC's Windows Firewall asks once, on that PC's screen. If you say no there, \
+             the relay still works."
+        );
+        assert_eq!(
+            text("settings.devices.not_listening"),
+            "Your PC isn't accepting devices right now."
+        );
+        click(cx, "settings.devices.pair");
+        assert_eq!(
+            text("settings.devices.pair.how"),
+            "Open Tjommie on the phone or other computer, and scan this code or paste it there. It works once and \
+             lasts ten minutes. Pairing works on the same Wi-Fi as your PC, or over mobile data when the relay is on."
+        );
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_marks_its_own_row_and_no_other(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let _file = device_file(cx, "d2");
+        let (_, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(None),
+            rpc(two_devices(), status(&[], true)),
+        );
+        assert_eq!(text("settings.devices.d2.this"), "This device");
+        assert!(
+            node("settings.devices.d1.this").is_none(),
+            "d1 is this device's name on another PC only"
+        );
+        assert_eq!(text("settings.devices.d2"), "Studio Mac");
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_warns_before_revoking_itself_and_closes_when_the_pc_cuts_it_off(
+        cx: &mut TestAppContext,
+    ) {
+        chrome(cx, Chrome::Mac);
+        let _file = device_file(cx, "d2");
+        // The PC cuts a device off before it could answer its own revoke (`RemoteHost::revoke`).
+        let rpc =
+            rpc(two_devices(), status(&[], true)).on::<method::DevicesRevoke>(|_| Err(closed()));
+        let (cx, calls_made) = app(cx, Route::Settings(Section::Devices), paired(None), rpc);
+        let sent = || calls(&calls_made.calls(), "devices.revoke");
+        click(cx, "settings.devices.d2.revoke");
+        assert_eq!(text("dialog.title"), "Revoke this Mac?");
+        assert_eq!(
+            text("settings.devices.revoke_note"),
+            "This Mac is disconnected from your PC at once, and Tjommie here says the PC removed this device. To use \
+             it again, you must pair this Mac again with a new code from your PC."
+        );
+        assert_eq!(text("dialog.confirm"), "Revoke this Mac");
+        assert!(sent().is_empty());
+        click(cx, "dialog.cancel");
+        assert!(sent().is_empty(), "Cancel sends nothing");
+        // Another device's revoke is the usual question, and a link that closes says so there.
+        click(cx, "settings.devices.d1.revoke");
+        assert_eq!(text("dialog.title"), "Revoke Sample Phone?");
+        assert_eq!(text("settings.devices.revoke_note"), REVOKE_NOTE_071);
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert!(node("settings.devices.revoke_problem").is_some());
+        click(cx, "dialog.cancel");
+        click(cx, "settings.devices.d2.revoke");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert_eq!(sent(), [json!({ "id": "d1" }), json!({ "id": "d2" })]);
+        assert!(
+            node("dialog.confirm").is_none(),
+            "the closed link is this Mac's removal: the dialog goes"
+        );
+        // The PC answers a device's own revoke with nothing but the closed link: no error for it anywhere, nor while the
+        // app reconnects (to be refused, and to say the PC removed this device: `model::connection`).
+        let no_error = || {
+            for id in [
+                "settings.devices.revoke_problem",
+                "settings.devices.problem",
+                "settings.devices.relay.problem",
+            ] {
+                assert!(node(id).is_none(), "{id}");
+            }
+        };
+        no_error();
+        connection(cx, Connection::Reconnecting);
+        no_error();
+    }
+
+    #[gpui::test]
+    fn a_paired_macs_new_dialogs_fit_and_a_refused_self_revoke_says_why(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let _file = device_file(cx, "d2");
+        let rpc = rpc(two_devices(), status(&[], true)).on::<method::DevicesRevoke>(|_| {
+            Err(client::RpcError::Daemon {
+                code: protocol::ErrorCode::Internal,
+                message: "The host said no.".into(),
+            })
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            rpc,
+        );
+        let confirm = ["dialog.cancel", "dialog.confirm"];
+        click(cx, "settings.devices.relay.off");
+        dialog_fits(cx, &confirm);
+        click(cx, "dialog.cancel");
+        click(cx, "settings.devices.d2.revoke");
+        dialog_fits(cx, &confirm);
+        click(cx, "dialog.confirm");
+        dialog_fits_with_problem(cx, "settings.devices.revoke_problem", &confirm);
+    }
+
+    #[gpui::test]
+    fn a_paired_macs_controls_are_off_while_the_pc_is_away(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let mut remote = status(&["d1"], false);
+        remote.relay.state = RelayState::Online;
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            saves_settings(rpc(two_devices(), remote)),
+        );
+        let controls = [
+            "settings.devices.pair",
+            "settings.devices.d1.rename",
+            "settings.devices.d1.revoke",
+            "settings.devices.relay.public",
+            "settings.devices.relay.off",
+        ];
+        assert!(controls.iter().all(|id| enabled(id)));
+        assert!(node("settings.devices.offline").is_none());
+        // A typed change would have turned Save on.
+        type_address(cx, "x");
+        assert!(enabled("settings.devices.relay.save"));
+        connection(cx, offline());
+        assert_eq!(
+            text("settings.devices.offline"),
+            "Tjommie isn't connected to your PC, so nothing here can be changed. What you see may be out of date."
+        );
+        for id in controls.iter().chain(&["settings.devices.relay.save"]) {
+            assert!(!enabled(id), "{id} is off");
+        }
+        for id in [
+            "settings.devices.pair",
+            "settings.devices.d1.revoke",
+            "settings.devices.relay.off",
+            "settings.devices.relay.save",
+        ] {
+            click(cx, id);
+            assert!(node("dialog.title").is_none(), "{id} opens nothing");
+        }
+        assert!(calls(&calls_made.calls(), "settings.set").is_empty());
+        // What was read earlier is no longer news.
+        assert!(node("settings.devices.relay.state").is_none());
+        assert!(node("settings.devices.not_listening").is_none());
+        assert!(!text("settings.devices.d1.line").contains("Connected now"));
+        // Back again: read afresh, since nothing told of changes meanwhile.
+        assert_eq!(calls(&calls_made.calls(), "devices.list").len(), 1);
+        connection(cx, Connection::Ready);
+        assert_eq!(calls(&calls_made.calls(), "devices.list").len(), 2);
+        assert!(node("settings.devices.offline").is_none());
+        assert!(controls.iter().all(|id| enabled(id)));
+        assert!(text("settings.devices.d1.line").ends_with("Connected now"));
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_with_nothing_read_while_offline_does_not_say_it_is_loading(
+        cx: &mut TestAppContext,
+    ) {
+        chrome(cx, Chrome::Mac);
+        let mut away = paired(None);
+        away.connection = offline();
+        away.settings = None;
+        let (_, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            away,
+            rpc(vec![], status(&[], true)),
+        );
+        assert!(node("settings.devices.offline").is_some());
+        assert!(node("settings.devices.loading").is_none());
+        assert!(!enabled("settings.devices.pair"));
+        assert!(!enabled("settings.devices.relay.public"));
+        assert!(calls(&calls_made.calls(), "devices.list").is_empty());
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_leaves_the_relay_alone_until_its_address_is_read(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Mac);
+        let mut unread = paired(None);
+        unread.settings = None;
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            unread,
+            rpc(vec![], status(&[], true)),
+        );
+        type_address(cx, "https://relay.example.test");
+        assert!(!enabled("settings.devices.relay.save"));
+        assert!(!enabled("settings.devices.relay.public"));
+        assert!(enabled("settings.devices.pair"), "the list was read");
+    }
+
+    #[gpui::test]
+    fn a_paired_mac_whose_read_failed_says_so_and_offers_to_try_again(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        chrome(cx, Chrome::Mac);
+        let tries = AtomicUsize::new(0);
+        let rpc = rpc(vec![], status(&[], true)).on::<method::DevicesList>(move |_| {
+            if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Internal,
+                    message: "The host said no.".into(),
+                })
+            } else {
+                Ok(vec![])
+            }
+        });
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            rpc,
+        );
+        assert_eq!(text("settings.devices.problem"), "The host said no.");
+        assert!(!enabled("settings.devices.pair"));
+        assert!(node("settings.devices.relay.state").is_none());
+        click(cx, "settings.devices.retry");
+        draw(cx);
+        draw(cx);
+        assert!(node("settings.devices.problem").is_none());
+        assert!(node("settings.devices.retry").is_none());
+        assert!(enabled("settings.devices.pair"));
+        assert!(node("settings.devices.relay.state").is_some());
+    }
+
+    /// A Windows window paired with another PC is as origin/main (c29756e) has it: no relay, no firewall note, no row
+    /// marked as itself, its own revoke asked as any other's, and nothing turned off while the PC is away.
+    #[gpui::test]
+    fn a_paired_windows_window_is_unchanged(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Windows);
+        let _file = device_file(cx, "d2");
+        let rpc = rpc(two_devices(), status(&["d1"], false))
+            .on::<method::DevicesRevoke>(|_| Err(closed()));
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            paired(Some(CUSTOM)),
+            rpc,
+        );
+        assert_eq!(super::NOTE, NOTE_071);
+        for absent in [
+            "settings.devices.note",
+            "settings.devices.relay.address",
+            "settings.devices.relay.state",
+            "settings.devices.relay.off",
+            "settings.devices.relay.public",
+            "settings.devices.firewall",
+            "settings.devices.d2.this",
+        ] {
+            assert!(node(absent).is_none(), "{absent}");
+        }
+        assert_eq!(text("settings.devices.not_listening"), NOT_LISTENING_071);
+        click(cx, "settings.devices.d2.revoke");
+        assert_eq!(text("dialog.title"), "Revoke Studio Mac?");
+        assert_eq!(text("settings.devices.revoke_note"), REVOKE_NOTE_071);
+        assert_eq!(text("dialog.confirm"), "Revoke");
+        click(cx, "dialog.confirm");
+        draw(cx);
+        assert!(
+            node("settings.devices.revoke_problem").is_some(),
+            "a closed link is said in the dialog"
+        );
+        click(cx, "dialog.cancel");
+        click(cx, "settings.devices.pair");
+        assert_eq!(text("settings.devices.pair.how"), HOW_071);
+        click(cx, "settings.devices.pair.close");
+        connection(cx, offline());
+        assert!(node("settings.devices.offline").is_none());
+        assert!(enabled("settings.devices.pair"));
+        assert!(enabled("settings.devices.d1.revoke"));
+        assert!(text("settings.devices.d1.line").ends_with("Connected now"));
+        connection(cx, Connection::Ready);
+        assert_eq!(calls(&calls_made.calls(), "devices.list").len(), 1);
+    }
+
+    /// Failures on Windows read as origin/main (c29756e) has them: a failed read adds no Try again and turns nothing off,
+    /// and a relay save whose link closed says the client's own reason.
+    #[gpui::test]
+    fn a_windows_windows_failures_are_unchanged(cx: &mut TestAppContext) {
+        chrome(cx, Chrome::Windows);
+        let rpc = rpc(vec![], status(&[], true))
+            .on::<method::DevicesList>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Internal,
+                    message: "The host said no.".into(),
+                })
+            })
+            .on::<method::SettingsSet>(|_| Err(closed()));
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            own(Some(CUSTOM)),
+            rpc,
+        );
+        assert_eq!(text("settings.devices.problem"), "The host said no.");
+        assert!(node("settings.devices.retry").is_none());
+        assert!(enabled("settings.devices.pair"));
+        click(cx, "settings.devices.relay.public");
+        draw(cx);
+        assert_eq!(
+            text("settings.devices.relay.problem"),
+            crate::model::labels::error_text(&closed())
+        );
+    }
+
+    /// A window on its own computer, on Windows or a Mac, is as origin/main (c29756e) has it: the relay saves at once,
+    /// with no question and no Turn off, in the same words.
+    fn own_window_is_unchanged(cx: &mut TestAppContext, on: Chrome) {
+        chrome(cx, on);
+        let _file = device_file(cx, "d2");
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            own(Some(CUSTOM)),
+            saves_settings(rpc(two_devices(), status(&[], false))),
+        );
+        assert_eq!(super::NOTE, NOTE_071);
+        assert!(node("settings.devices.note").is_none());
+        assert!(node("settings.devices.d2.this").is_none());
+        assert!(node("settings.devices.relay.off").is_none());
+        assert_eq!(text("settings.devices.firewall"), FIREWALL_071);
+        assert_eq!(text("settings.devices.not_listening"), NOT_LISTENING_071);
+        assert_eq!(
+            text("settings.devices.relay.public"),
+            "Use the public relay"
+        );
+        click(cx, "settings.devices.relay.public");
+        draw(cx);
+        assert!(node("dialog.title").is_none(), "no question");
+        assert_eq!(
+            calls(&calls_made.calls(), "settings.set"),
+            [json!({ "relayUrl": protocol::relay::DEFAULT_RELAY_URL })]
+        );
+        type_address(cx, "x");
+        click(cx, "settings.devices.relay.save");
+        draw(cx);
+        assert!(node("dialog.title").is_none(), "no question");
+        assert_eq!(calls(&calls_made.calls(), "settings.set").len(), 2);
+        click(cx, "settings.devices.pair");
+        assert_eq!(text("settings.devices.pair.how"), HOW_071);
+    }
+
+    #[gpui::test]
+    fn a_windows_own_window_is_unchanged(cx: &mut TestAppContext) {
+        own_window_is_unchanged(cx, Chrome::Windows);
+    }
+
+    #[gpui::test]
+    fn a_macs_own_window_is_unchanged(cx: &mut TestAppContext) {
+        own_window_is_unchanged(cx, Chrome::Mac);
     }
 }
