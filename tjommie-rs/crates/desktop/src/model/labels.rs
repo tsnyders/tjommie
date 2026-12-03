@@ -100,7 +100,8 @@ pub const UPDATE_PC_FOR_SETTING: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddedIn072 {
     /// The method itself. An older PC answers `UnknownMethod` before it reads any params, so a `BadParams` here comes
-    /// from a PC that has the method, and is about what was sent.
+    /// from a PC that has the method, and is about what was sent. This assumes a current PC never answers
+    /// `UnknownMethod` for that method: one that also used it to turn a caller away would need a check of its own.
     Method,
     /// A parameter of an older method whose params schema in `protocol/manifest.json` is closed
     /// (`additionalProperties: false`): an older PC refuses the key as `BadParams`. A current PC answers that for any
