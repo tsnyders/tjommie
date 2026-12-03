@@ -2,7 +2,9 @@
 //! looks like. The daemon applies both; a client repeats the link rule before it opens one. Rust only: no zod schema says
 //! this.
 
-use protocol::accounts::{SignInCode, claude_sign_in_page, claude_sign_in_state};
+use protocol::accounts::{
+    RemoteClaudeSignIn, RemoteSignInMode, SignInCode, claude_sign_in_page, claude_sign_in_state,
+};
 
 const PAGE: &str = "https://claude.com/cai/oauth/authorize";
 const OTHER_PAGE: &str = "https://claude.ai/oauth/authorize";
@@ -215,6 +217,36 @@ fn reads_a_pasted_code_as_a_code_and_a_state_around_one_hash() {
     ] {
         assert_eq!(parts(&bad), None, "{bad:?}");
     }
+}
+
+#[test]
+fn reads_no_code_from_a_pasted_web_address() {
+    for address in [
+        "https://platform.claude.com/oauth/code/callback?code=abc#ghi",
+        "  https://claude.com/cai/oauth/authorize?code=true#ghi\r\n",
+        "claude://callback#ghi",
+        "abc#https://example.test/",
+    ] {
+        assert_eq!(parts(address), None, "{address:?}");
+    }
+}
+
+#[test]
+fn a_started_sign_in_never_shows_its_link_in_debug_output() {
+    let link = link(PAGE, &parameters());
+    let started = RemoteClaudeSignIn {
+        attempt_id: "synthetic-attempt".into(),
+        authorize_url: link.clone(),
+        mode: RemoteSignInMode::PasteCode,
+    };
+    let shown = format!("{started:?} {started:#?}");
+    assert!(shown.contains("synthetic-attempt"), "{shown}");
+    for secret in ["claude.com", &state(), &challenge()] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    // The client still gets the link.
+    let sent = serde_json::to_value(&started).unwrap();
+    assert_eq!(sent["authorizeUrl"], link.as_str());
 }
 
 #[test]
