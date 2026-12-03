@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac paired with a PC, Settings, Accounts says that sign-in and Codex's sandbox prompt open on that PC, that API keys stay in Windows Credential Manager there, and no longer offers to reopen a sign-in page that only the PC can reach.
+
 ## 0.7.1 — 2026-12-01
 
 - On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.

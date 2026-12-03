@@ -8,22 +8,24 @@
 //! retry by itself.
 
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use client::ClientMethod;
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     Window, div, px, svg,
 };
 use jiff::Zoned;
 use protocol::accounts::{
     AccountAttempt, AccountInfo, AccountKind, AccountPatch, AccountsCheck, AccountsUpdate,
-    UsageAggregate,
+    SignInState, UsageAggregate,
 };
 use protocol::model::{Bot, CodexSandboxReadiness, Provider, ProviderSetup};
 use protocol::wire::{Id, method};
+use url::Host;
 
 use super::account_dialogs;
 use super::usage::meter;
@@ -50,17 +52,63 @@ use crate::ui::primitives::toggle::Toggle;
 use crate::ui::primitives::{focus_by_id, focus_handle};
 use crate::ui::projects::line;
 use crate::ui::routines::editor::local_zone;
+use crate::ui::shell::Chrome;
 use crate::ui::shell::route::{self, AccountAction, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
 const NOTE: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; \
                     Tjommie never sees your password. API keys stay in Windows Credential Manager.";
+/// `NOTE` on a Mac paired with a PC: the keys are in that PC's Credential Manager.
+const NOTE_HOST: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own \
+                         page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the \
+                         host PC.";
+/// What a paired Mac says before anything that starts a sign-in.
+pub(super) const HOST_SIGN_IN: &str = "Opens sign-in in the host PC's browser";
+const HOST_WAITING: &str = "Finish signing in in the host PC's browser";
+const SANDBOX: &str = "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin \
+                       permission once.";
+const SANDBOX_HOST: &str = "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for \
+                            admin permission once, on the host PC's screen. Someone at that PC must approve it.";
 const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// A subscription still unchecked this long offers Check again instead of spinning on (`STUCK_MS`).
 const STUCK: Duration = Duration::from_secs(8);
 /// The cards' clock: limits and their resets are told against the time now.
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// Whether this is a Mac paired with a PC: what opens a window or keeps a secret does so on that PC, and the screens
+/// say so (plan 0.7.S1). Windows keeps 0.7.1's words, paired or not.
+pub(super) fn remote_mac(cx: &App) -> bool {
+    Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
+}
+
+/// Whether a sign-in page's address answers only on the computer that gave it: its host, as parsed, is 127.0.0.1,
+/// localhost or [::1].
+fn on_loopback(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| match url.host() {
+        Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(address)) => address == Ipv4Addr::LOCALHOST,
+        Some(Host::Ipv6(address)) => address == Ipv6Addr::LOCALHOST,
+        None => false,
+    })
+}
+
+/// The section's title and note. A paired Mac's note names the host PC, and is read as an element of its own.
+fn frame(cx: &App) -> Div {
+    if !remote_mac(cx) {
+        return super::frame("accounts", "Accounts", NOTE, cx);
+    }
+    let theme = theme(cx);
+    super::frame("accounts", "Accounts", "", cx).child(
+        div()
+            .semantic("settings.accounts.note", Role::Paragraph)
+            .aria_label(NOTE_HOST)
+            .mt(r(theme.space.s8))
+            .type_style(&theme.typography.desktop.ui)
+            .text_color(hsla(palette(cx).text.secondary))
+            .child(NOTE_HOST),
+    )
+}
 
 /// The provider's short name, as the cards and dialogs say it ("Claude", "Codex").
 pub(super) fn short_name(provider: Provider) -> &'static str {
@@ -461,6 +509,8 @@ struct CardData<'a> {
     stuck: bool,
     usage: String,
     more: Option<FocusHandle>,
+    /// A Mac paired with a PC (`remote_mac`).
+    remote: bool,
 }
 
 /// A card's button: a pill, unavailable while it can't be pressed.
@@ -642,13 +692,18 @@ fn card_menu(data: &CardData<'_>, accounts: &Entity<Accounts>) -> Option<AnyElem
         .is_some_and(|setup| report_of(setup).signed_in);
     if account.kind == AccountKind::Subscription && signed_in && !data.busy {
         let (accounts, id) = (accounts.clone(), id.clone());
-        menu = menu.item(MenuItem::new(
+        let different = MenuItem::new(
             item("different"),
             "Use a different account",
             move |_, cx| {
                 sign_in(&accounts, &id, cx);
             },
-        ));
+        );
+        menu = menu.item(if data.remote {
+            different.detail(HOST_SIGN_IN)
+        } else {
+            different
+        });
     }
     if account.kind == AccountKind::ApiKey {
         let (replace, cap) = (
@@ -688,7 +743,7 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
     let colors = palette(cx);
     let account = data.account;
     let id = account.id.as_str();
-    let status = status_line(
+    let mut status = status_line(
         account,
         data.now,
         StatusFlags {
@@ -696,6 +751,17 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
             can_reopen: data.reopen.is_some(),
         },
     );
+    let waiting = account
+        .sign_in
+        .as_ref()
+        .is_some_and(|sign_in| sign_in.state == SignInState::Waiting);
+    if data.remote && waiting {
+        status.text = HOST_WAITING.to_owned();
+    }
+    let signs_in = status
+        .actions
+        .iter()
+        .any(|action| matches!(action, StatusAction::SignIn | StatusAction::TryAgain));
     let api_key = account.kind == AccountKind::ApiKey;
 
     let header = div()
@@ -933,6 +999,14 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
                 )),
         )
         .child(status_row)
+        .children((data.remote && signs_in).then(|| {
+            line(
+                format!("settings.accounts.{id}.signin_note"),
+                Role::Paragraph,
+                format!("{HOST_SIGN_IN}."),
+                cx,
+            )
+        }))
         .children(status.actions.contains(&StatusAction::RetryLimit).then(|| {
             line(
                 format!("settings.accounts.{id}.retry_caption"),
@@ -1025,6 +1099,7 @@ struct GroupData<'a> {
     add: Option<FocusHandle>,
     sandbox_busy: bool,
     sandbox_problem: Option<String>,
+    remote: bool,
 }
 
 /// A provider's accounts (`Group`): its version and Add, what to install or set up first, and its cards.
@@ -1126,14 +1201,21 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             .text_color(hsla(colors.text.secondary))
     });
 
-    let sandbox_row = (installed && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready)).then(|| {
-        let said = "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin \
-                    permission once.";
+    let sandbox_row = (installed
+        && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready))
+    .then(|| {
+        let said = if data.remote { SANDBOX_HOST } else { SANDBOX };
         let set_up = data.mine.first().map(|first| {
             let (accounts, id) = (accounts.clone(), first.id.clone());
-            pill(format!("settings.accounts.{key}.sandbox_setup"), "Set up Codex's sandbox", true, !data.sandbox_busy, move |_, cx| {
-                prepare_sandbox(&accounts, id.clone(), cx);
-            })
+            pill(
+                format!("settings.accounts.{key}.sandbox_setup"),
+                "Set up Codex's sandbox",
+                true,
+                !data.sandbox_busy,
+                move |_, cx| {
+                    prepare_sandbox(&accounts, id.clone(), cx);
+                },
+            )
         });
         div()
             .mt(r(theme.space.s12))
@@ -1141,7 +1223,12 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             .flex_wrap()
             .items_center()
             .gap(r(theme.space.s12))
-            .child(div().min_w_0().flex_1().child(line(format!("settings.accounts.{key}.sandbox"), Role::Paragraph, said, cx)))
+            .child(div().min_w_0().flex_1().child(line(
+                format!("settings.accounts.{key}.sandbox"),
+                Role::Paragraph,
+                said,
+                cx,
+            )))
             .children(set_up)
     });
     let sandbox_problem = (provider == Provider::Codex)
@@ -1213,7 +1300,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             cx,
         );
         let space = theme(cx).space.s32;
-        return super::frame("accounts", "Accounts", NOTE, cx)
+        return frame(cx)
             .child(div().mt(r(space)).child(loading))
             .into_any_element();
     };
@@ -1283,6 +1370,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let cx = &*cx;
     let theme = theme(cx);
     let state = accounts.read(cx);
+    let remote = remote_mac(cx);
     let groups: Vec<AnyElement> = PROVIDERS
         .iter()
         .map(|provider| {
@@ -1298,10 +1386,16 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                         now: &now,
                         busy: kept.is_some_and(|card| card.busy),
                         problem: kept.and_then(|card| card.problem.clone()),
-                        reopen: state.urls.get(&account.id).cloned(),
+                        // A paired Mac can't reach a page that answers only on the host PC.
+                        reopen: state
+                            .urls
+                            .get(&account.id)
+                            .filter(|url| !(remote && on_loopback(url)))
+                            .cloned(),
                         stuck: stuck.get(&account.id).copied().unwrap_or(false),
                         usage: usage_lines.get(&account.id).cloned().unwrap_or_default(),
                         more: mores.get(&account.id).cloned(),
+                        remote,
                     };
                     card(data, &accounts, cx)
                 })
@@ -1317,11 +1411,12 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                 add: adds.get(key_of(*provider)).cloned(),
                 sandbox_busy: state.sandbox_busy,
                 sandbox_problem: state.sandbox_problem.clone(),
+                remote,
             };
             group(data, &accounts, cx)
         })
         .collect();
-    super::frame("accounts", "Accounts", NOTE, cx)
+    frame(cx)
         .children(state.problem.clone().map(|said| {
             div()
                 .mt(r(theme.space.s12))
@@ -1343,6 +1438,7 @@ mod tests {
 
     use crate::model::state::AppState;
     use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
     use crate::ui::shell::route::{AccountAction, Route, Section};
     use crate::ui::testing::{
         app, bot, click, dialog_fits, dialog_fits_with_problem, draw, ids, node, state, text,
@@ -1804,5 +1900,249 @@ mod tests {
         click(cx, "settings.accounts.a1.remove");
         assert_eq!(text("dialog.title"), "Can't remove Claude (Personal)");
         dialog_fits(cx, &["account_remove.ok"]);
+    }
+
+    const HOST_SIGN_IN: &str = "Opens sign-in in the host PC's browser.";
+
+    /// Accounts under `chrome`, on the paired PC `host` or this computer's own Tjommie.
+    fn open_as<'a>(
+        cx: &'a mut TestAppContext,
+        chrome: Chrome,
+        host: Option<&str>,
+        accounts: Vec<AccountInfo>,
+        rpc: FakeRpc,
+    ) -> (&'a mut VisualTestContext, Arc<FakeRpc>) {
+        cx.update(|cx| cx.set_global(chrome));
+        app(
+            cx,
+            settings(),
+            AppState {
+                host: host.map(str::to_owned),
+                accounts: Some(accounts),
+                ..state(vec![scout()], vec![], vec![])
+            },
+            rpc,
+        )
+    }
+
+    fn failed_sign_in() -> AccountInfo {
+        let attempt = json!({ "attempt": "t1", "state": "failed" });
+        sub(json!({ "id": "a2", "isDefault": false, "signIn": attempt }))
+    }
+
+    /// Plan 0.7.S1: on a Mac paired with a PC, the keys' home reads as that PC's, in the section and both key dialogs.
+    #[gpui::test]
+    fn a_mac_remote_says_keys_stay_on_the_host_pc(cx: &mut TestAppContext) {
+        let (cx, _) = open_as(cx, Chrome::Mac, Some("pc-1"), vec![key(json!({}))], rpc());
+        assert_eq!(
+            text("settings.accounts.note"),
+            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
+        );
+        click(cx, "settings.accounts.codex.add");
+        click(cx, "settings.accounts.codex.add.key");
+        assert_eq!(
+            text("account_form.key_help"),
+            "Stored in Windows Credential Manager on the host PC and given only to the Codex process."
+        );
+        click(cx, "account_form.cancel");
+        click(cx, "settings.accounts.k1.more");
+        click(cx, "settings.accounts.k1.remove");
+        assert_eq!(
+            text("account_form.note"),
+            "The key is removed from Windows Credential Manager on the host PC. Usage history stays."
+        );
+    }
+
+    /// Every way to start a sign-in says, before it's pressed, that the page opens on the host PC.
+    #[gpui::test]
+    fn a_mac_remote_says_sign_in_opens_on_the_host_pc(cx: &mut TestAppContext) {
+        let signed_in = sub(json!({ "id": "a3", "isDefault": false }));
+        let accounts = vec![signed_out(), failed_sign_in(), signed_in, key(json!({}))];
+        let (cx, calls_made) = open_as(cx, Chrome::Mac, Some("pc-1"), accounts, rpc());
+        assert_eq!(text("settings.accounts.a1.signin_note"), HOST_SIGN_IN);
+        assert_eq!(text("settings.accounts.a2.signin_note"), HOST_SIGN_IN);
+        assert!(node("settings.accounts.a3.signin_note").is_none());
+        assert!(node("settings.accounts.k1.signin_note").is_none());
+        for id in ["settings.accounts.a1.signin", "settings.accounts.a2.signin"] {
+            assert!(node(id).unwrap().enabled, "{id}");
+        }
+        click(cx, "settings.accounts.a3.more");
+        assert_eq!(
+            text("settings.accounts.a3.different"),
+            "Use a different account, Opens sign-in in the host PC's browser"
+        );
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        click(cx, "settings.accounts.claude.add");
+        click(cx, "settings.accounts.claude.add.subscription");
+        assert_eq!(
+            text("account_form.note"),
+            "Opens sign-in in the host PC's browser. Tjommie never sees your password."
+        );
+        assert!(calls(&calls_made, "accounts.signIn").is_empty());
+    }
+
+    /// Codex's sandbox setup raises the admin prompt on the host PC's screen, and says so before it's pressed.
+    #[gpui::test]
+    fn a_mac_remote_says_the_sandbox_prompt_is_on_the_host_pc(cx: &mut TestAppContext) {
+        open_as(cx, Chrome::Mac, Some("pc-1"), vec![unsandboxed()], rpc());
+        assert_eq!(
+            text("settings.accounts.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once, on the host PC's screen. Someone at that PC must approve it."
+        );
+        assert!(
+            node("settings.accounts.codex.sandbox_setup")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    fn unsandboxed() -> AccountInfo {
+        let codex = json!({ "provider": "codex", "sandbox": "notConfigured" });
+        sub(
+            json!({ "id": "c1", "provider": "codex", "label": "Codex (Personal)", "setup": setup(codex), "limits": [] }),
+        )
+    }
+
+    /// A card waiting on a sign-in whose page address is `url`.
+    fn waiting_on(cx: &mut TestAppContext, chrome: Chrome, url: &str) -> bool {
+        let started = json!({ "url": url, "attempt": "t1" });
+        let rpc = rpc().on::<method::AccountsSignIn>(move |_| {
+            Ok(serde_json::from_value(started.clone()).unwrap())
+        });
+        let (cx, _) = open_as(cx, chrome, Some("pc-1"), vec![signed_out()], rpc);
+        click(cx, "settings.accounts.a1.signin");
+        draw(cx);
+        cx.update(|_, cx| {
+            let attempt =
+                serde_json::from_value(json!({ "attempt": "t1", "state": "waiting" })).unwrap();
+            let waiting = AccountInfo {
+                sign_in: Some(attempt),
+                ..signed_out()
+            };
+            crate::ui::store::fake_event(cx, &protocol::Event::AccountsChanged(vec![waiting]));
+        });
+        draw(cx);
+        assert!(node("settings.accounts.a1.cancel").is_some());
+        let expected = if chrome == Chrome::Mac {
+            "Finish signing in in the host PC's browser"
+        } else {
+            "Finish signing in in your browser"
+        };
+        assert_eq!(text("settings.accounts.a1.status"), expected);
+        node("settings.accounts.a1.open_again").is_some()
+    }
+
+    /// A loopback page answers only on the host PC, so a Mac paired with it never offers to open one, however the host
+    /// is spelled.
+    #[gpui::test]
+    fn a_mac_remote_hides_a_127_0_0_1_page(cx: &mut TestAppContext) {
+        assert!(!waiting_on(cx, Chrome::Mac, "http://127.0.0.1:1455/auth"));
+    }
+
+    #[gpui::test]
+    fn a_mac_remote_hides_a_localhost_page(cx: &mut TestAppContext) {
+        assert!(!waiting_on(
+            cx,
+            Chrome::Mac,
+            "http://LocalHost:1455/auth?x=1"
+        ));
+    }
+
+    #[gpui::test]
+    fn a_mac_remote_hides_an_ipv6_loopback_page(cx: &mut TestAppContext) {
+        assert!(!waiting_on(
+            cx,
+            Chrome::Mac,
+            "http://user@[0:0:0:0:0:0:0:1]:1455/auth"
+        ));
+    }
+
+    /// Only the URL's host counts: a loopback name elsewhere in the address keeps the link.
+    #[gpui::test]
+    fn a_mac_remote_keeps_a_page_that_only_mentions_localhost(cx: &mut TestAppContext) {
+        assert!(waiting_on(
+            cx,
+            Chrome::Mac,
+            "https://auth.example.test/authorize?redirect_uri=http://localhost:1455/cb&h=127.0.0.1"
+        ));
+    }
+
+    #[gpui::test]
+    fn a_mac_remote_keeps_a_host_that_starts_with_localhost(cx: &mut TestAppContext) {
+        assert!(waiting_on(
+            cx,
+            Chrome::Mac,
+            "https://localhost.example.test/signin"
+        ));
+    }
+
+    /// Windows keeps 0.7.1's link, loopback or not.
+    #[gpui::test]
+    fn a_windows_client_keeps_a_loopback_page(cx: &mut TestAppContext) {
+        assert!(waiting_on(
+            cx,
+            Chrome::Windows,
+            "http://127.0.0.1:1455/auth"
+        ));
+    }
+
+    /// Windows paired with another PC keeps 0.7.1's words (`c29756e`) and gains no note.
+    #[gpui::test]
+    fn a_windows_client_keeps_071s_account_words(cx: &mut TestAppContext) {
+        let signed_in = sub(json!({ "id": "a3", "isDefault": false }));
+        let accounts = vec![signed_out(), signed_in, key(json!({})), unsandboxed()];
+        let (cx, _) = open_as(cx, Chrome::Windows, Some("pc-1"), accounts, rpc());
+        assert!(node("settings.accounts.note").is_none());
+        assert!(node("settings.accounts.a1.signin_note").is_none());
+        assert_eq!(
+            text("settings.accounts.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once."
+        );
+        click(cx, "settings.accounts.a3.more");
+        assert_eq!(
+            text("settings.accounts.a3.different"),
+            "Use a different account"
+        );
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        click(cx, "settings.accounts.claude.add");
+        click(cx, "settings.accounts.claude.add.subscription");
+        assert_eq!(
+            text("account_form.note"),
+            "Signing in opens the provider's own page in your browser. Tjommie never sees your password."
+        );
+        click(cx, "account_form.cancel");
+        click(cx, "settings.accounts.codex.add");
+        click(cx, "settings.accounts.codex.add.key");
+        assert_eq!(
+            text("account_form.key_help"),
+            "Stored in Windows Credential Manager and given only to the Codex process."
+        );
+        click(cx, "account_form.cancel");
+        click(cx, "settings.accounts.k1.more");
+        click(cx, "settings.accounts.k1.remove");
+        assert_eq!(
+            text("account_form.note"),
+            "The key is removed from Windows Credential Manager. Usage history stays."
+        );
+    }
+
+    /// A Mac's own Tjommie (no paired PC) is this computer: no host words.
+    #[gpui::test]
+    fn a_macs_own_accounts_have_no_host_words(cx: &mut TestAppContext) {
+        open_as(cx, Chrome::Mac, None, vec![signed_out()], rpc());
+        assert!(node("settings.accounts.note").is_none());
+        assert!(node("settings.accounts.a1.signin_note").is_none());
+        assert!(node("settings.accounts.a1.signin").is_some());
+    }
+
+    /// The Accounts note Windows draws is `c29756e`'s, word for word.
+    #[test]
+    fn the_accounts_note_off_a_paired_mac_is_071s() {
+        assert_eq!(
+            super::NOTE,
+            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager."
+        );
     }
 }

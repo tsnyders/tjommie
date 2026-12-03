@@ -16,7 +16,7 @@ use protocol::accounts::{
 use protocol::model::{Bot, Provider};
 use protocol::wire::{Id, method};
 
-use super::accounts::{Accounts, short_name};
+use super::accounts::{Accounts, HOST_SIGN_IN, remote_mac, short_name};
 use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{bots_on, key_ready, money, parse_cap, remember_url, take_key};
 use crate::model::labels::error_text;
@@ -160,8 +160,13 @@ fn key_field(
     } else {
         ("eye", "Show key")
     };
+    let on_host = if remote_mac(cx) {
+        " on the host PC"
+    } else {
+        ""
+    };
     let help = format!(
-        "Stored in Windows Credential Manager and given only to the {} process.",
+        "Stored in Windows Credential Manager{on_host} and given only to the {} process.",
         provider_name(provider)
     );
     let input =
@@ -277,7 +282,12 @@ pub(super) fn open_add_subscription(
     open_dialog(window, cx, move |surface, window, cx| {
         let state = dialog.read(cx);
         let ready = !state.name.read(cx).value().trim().is_empty() && !state.form.busy;
-        let note = "Signing in opens the provider's own page in your browser. Tjommie never sees your password.";
+        let opens = if remote_mac(cx) {
+            format!("{HOST_SIGN_IN}.")
+        } else {
+            "Signing in opens the provider's own page in your browser.".to_owned()
+        };
+        let note = format!("{opens} Tjommie never sees your password.");
         let save = {
             let (dialog, accounts) = (dialog.clone(), accounts.clone());
             move |_: &mut Window, cx: &mut App| {
@@ -854,6 +864,9 @@ pub(super) fn open_remove(
     let epoch = open_epoch(&accounts, cx);
     let handle = window.window_handle();
     let what = match account.kind {
+        AccountKind::ApiKey if remote_mac(cx) => {
+            "The key is removed from Windows Credential Manager on the host PC."
+        }
         AccountKind::ApiKey => "The key is removed from Windows Credential Manager.",
         AccountKind::Subscription => "Disconnects this account from Tjommie.",
     };
