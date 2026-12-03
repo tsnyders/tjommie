@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 107);
+    assert_eq!(METHODS.len(), 110);
 }
 
 #[test]
@@ -196,6 +196,10 @@ fn bad_params_messages_never_echo_what_was_sent() {
             json!({ "clientId": "https://evil.test", "clientSecret": secret }),
         ),
         ("device.registerPush", json!({ "token": secret.repeat(50) })),
+        (
+            "accounts.completeRemoteClaudeSignIn",
+            json!({ "attemptId": "attempt-1", "code": secret.repeat(50), "label": "Work" }),
+        ),
     ] {
         let Err(DecodeError::BadParams(message)) = Request::decode(method, params) else {
             panic!("{method} accepted bad params");
@@ -314,4 +318,23 @@ fn api_keys_never_show_in_debug_output() {
     }
     // The key itself still reaches the wire.
     assert!(serde_json::to_string(&input).unwrap().contains(key));
+}
+
+#[test]
+fn sign_in_codes_never_show_in_debug_output() {
+    use protocol::accounts::{RemoteClaudeSignInCompletion, SignInCode};
+    let code = "synthetic-code-123#synthetic-state-456";
+    let completion = RemoteClaudeSignInCompletion {
+        attempt_id: "attempt-1".into(),
+        code: SignInCode::new(code).unwrap(),
+        label: "Work".into(),
+    };
+    let request = Request::AccountsCompleteRemoteClaudeSignIn(completion.clone());
+    for shown in [format!("{completion:?}"), format!("{request:?}")] {
+        assert!(!shown.contains("synthetic-code"), "{shown}");
+        assert!(!shown.contains("synthetic-state"), "{shown}");
+        assert!(shown.contains("SignInCode([redacted])"), "{shown}");
+    }
+    // The code itself still reaches the wire.
+    assert!(serde_json::to_string(&completion).unwrap().contains(code));
 }

@@ -346,6 +346,7 @@ fn account_of(stored: &StoredAccount) -> Account {
     Account {
         id: stored.id.clone(),
         provider: stored.provider,
+        kind: stored.kind,
         label: stored.label.clone(),
         folder: stored.folder.clone(),
     }

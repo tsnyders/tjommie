@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use protocol::ErrorCode;
-use protocol::accounts::SignInStart;
+use protocol::accounts::{AccountKind, SignInStart};
 use protocol::model::{
     CodexSandboxReadiness, CodexSetup, ModelInfo, Provider, ProviderSetup, SetupFields,
 };
@@ -37,6 +37,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Account {
     pub id: String,
     pub provider: Provider,
+    /// A subscription's folder holds its own sign-in; an API key account is given its key at each launch.
+    pub kind: AccountKind,
     pub label: String,
     pub folder: String,
 }
@@ -503,6 +505,7 @@ impl Setup {
             let account = Account {
                 id: account.id,
                 provider: account.provider,
+                kind: account.kind,
                 label: account.label,
                 folder: account.folder,
             };
@@ -527,6 +530,7 @@ impl Setup {
             .map(|account| Account {
                 id: account.id,
                 provider: account.provider,
+                kind: account.kind,
                 label: account.label,
                 folder: account.folder,
             })
@@ -552,6 +556,7 @@ impl Setup {
         Ok(self.mapped(&Account {
             id: account.id,
             provider,
+            kind: account.kind,
             label: account.label,
             folder: account.folder,
         }))

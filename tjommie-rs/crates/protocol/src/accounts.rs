@@ -25,6 +25,101 @@ refined_string!(
     "Expected one API key of at most 2560 UTF-8 bytes"
 );
 
+/// What a person pasted from Claude's sign-in page, of at most 4096 characters. [`SignInCode::parts`] judges its shape,
+/// so that a half-copied code gets a message that says what to do.
+fn sign_in_code(value: &str) -> Option<String> {
+    (value.chars().count() <= 4096).then(|| value.to_owned())
+}
+
+refined_string!(
+    /// A one-time sign-in code. `Debug` shows `SignInCode([redacted])`, never the code.
+    secret SignInCode,
+    sign_in_code,
+    "Expected a sign-in code of at most 4096 characters"
+);
+
+impl SignInCode {
+    /// The code and the state: `code#state`, exactly one `#`, neither half empty, printable ASCII without spaces, at
+    /// most 2048 characters. Space around it is ignored.
+    pub fn parts(&self) -> Option<(&str, &str)> {
+        let text = self.0.trim();
+        if text.len() > 2048 || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return None;
+        }
+        let (code, state) = text.split_once('#')?;
+        (!code.is_empty() && !state.is_empty() && !state.contains('#')).then_some((code, state))
+    }
+}
+
+/// The pages Claude Code asks a person to approve a sign-in on.
+const CLAUDE_SIGN_IN_PAGES: [&str; 2] = [
+    "https://claude.com/cai/oauth/authorize",
+    "https://claude.ai/oauth/authorize",
+];
+/// Where a sign-in that ends in a pasted code sends the browser.
+const CLAUDE_CODE_CALLBACK: &str = "https://platform.claude.com/oauth/code/callback";
+
+/// Whether `link` is a Claude sign-in page: the rule a client repeats before it opens one. Nothing is normalised. The
+/// address has to begin with one of the two pages exactly, so no other scheme, host, port, user or path passes, and it
+/// holds only printable ASCII, at most 2048 characters, without a fragment or a backslash.
+pub fn claude_sign_in_page(link: &str) -> bool {
+    link.len() <= 2048
+        && link
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'#' && byte != b'\\')
+        && CLAUDE_SIGN_IN_PAGES.iter().any(|page| {
+            link.strip_prefix(page)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('?'))
+        })
+}
+
+/// The `state` of a full sign-in link that ends in a pasted code. `None` for anything else: another page, Claude Code's
+/// packed short link, or parameters that aren't the ones such a sign-in has.
+pub fn claude_sign_in_state(link: &str) -> Option<String> {
+    if !claude_sign_in_page(link) {
+        return None;
+    }
+    let (_, query) = link.split_once('?')?;
+    // A parameter given twice is no parameter: which one counts would be the page's choice.
+    let once = |name: &str| {
+        let mut values = url::form_urlencoded::parse(query.as_bytes())
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value);
+        let first = values.next()?;
+        values.next().is_none().then_some(first)
+    };
+    // 32 random bytes as unpadded base64url.
+    let random = |value: &str| {
+        value.len() == 43
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    };
+    let uuid = |value: &str| {
+        value.len() == 36
+            && value.bytes().enumerate().all(|(at, byte)| match at {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+    };
+    let expected = [
+        ("code", "true"),
+        ("response_type", "code"),
+        ("redirect_uri", CLAUDE_CODE_CALLBACK),
+        ("code_challenge_method", "S256"),
+    ];
+    if !expected
+        .iter()
+        .all(|(name, value)| once(name).is_some_and(|found| found == *value))
+        || !once("client_id").is_some_and(|value| uuid(&value))
+        || !once("code_challenge").is_some_and(|value| random(&value))
+    {
+        return None;
+    }
+    let state = once("state")?;
+    random(&state).then(|| state.into_owned())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LimitState {
@@ -364,6 +459,67 @@ pub struct AccountAttempt {
 pub struct SignInStart {
     pub url: Option<String>,
     pub attempt: String,
+}
+
+/// `accounts.startRemoteClaudeSignIn` params: the name the account will get, if it is already known.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteClaudeSignInRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// How a sign-in from another computer is finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteSignInMode {
+    /// The page shows a code, which is sent back with `accounts.completeRemoteClaudeSignIn`.
+    PasteCode,
+}
+
+/// A sign-in the daemon is holding open. `authorize_url` is for the client's own browser, after
+/// [`claude_sign_in_page`] has passed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteClaudeSignIn {
+    pub attempt_id: String,
+    pub authorize_url: String,
+    pub mode: RemoteSignInMode,
+}
+
+/// `accounts.completeRemoteClaudeSignIn` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteClaudeSignInCompletion {
+    pub attempt_id: String,
+    pub code: SignInCode,
+    pub label: String,
+}
+
+/// `accounts.cancelRemoteClaudeSignIn` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteClaudeSignInAttempt {
+    pub attempt_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum RemoteClaudeSignInOutcome {
+    Added {
+        account: Box<AccountInfo>,
+    },
+    /// Another Claude subscription already uses that email: nothing was added or replaced.
+    Duplicate {
+        existing_account_id: String,
+        existing_label: String,
+        /// `Some(true)` when Claude didn't confirm that the unused sign-in was revoked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revoke_unconfirmed: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

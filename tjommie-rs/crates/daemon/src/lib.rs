@@ -66,6 +66,7 @@ pub mod relay_identity;
 pub mod remote;
 pub mod remote_host;
 pub mod remote_identity;
+pub mod remote_sign_in;
 pub mod rooms;
 pub mod routines;
 pub mod runner;

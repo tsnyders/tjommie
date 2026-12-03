@@ -629,6 +629,15 @@ fn serve<P, Fut>(
     move |params, _| handler(accounts.clone(), params)
 }
 
+/// `serve` for a handler that needs to know who asked, and when they go.
+fn serve_asker<P, Fut>(
+    accounts: &Accounts,
+    handler: impl Fn(Accounts, P, Option<RequestContext>) -> Fut + Send + Sync + 'static,
+) -> impl Fn(P, Option<RequestContext>) -> Fut + Send + Sync + 'static {
+    let accounts = accounts.clone();
+    move |params, context| handler(accounts.clone(), params, context)
+}
+
 /// The `accounts.*`, `usage.query`, `setup.*` and `models.list` methods.
 pub fn register(handlers: Handlers, context: &Context) -> Handlers {
     let accounts = &context.accounts;
@@ -662,6 +671,21 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         }))
         .on::<method::AccountsPrepareCodexSandbox, _>(serve(accounts, |a, Id { id }| async move {
             a.prepare_codex_sandbox(id).await
+        }))
+        .on::<method::AccountsStartRemoteClaudeSignIn, _>(serve_asker(
+            accounts,
+            |a, request, context| async move {
+                a.start_remote_claude_sign_in(request, context).await
+            },
+        ))
+        .on::<method::AccountsCompleteRemoteClaudeSignIn, _>(serve_asker(
+            accounts,
+            |a, completion, context| async move {
+                a.complete_remote_claude_sign_in(completion, context).await
+            },
+        ))
+        .on::<method::AccountsCancelRemoteClaudeSignIn, _>(serve(accounts, |a, attempt| async move {
+            a.cancel_remote_claude_sign_in(attempt).await
         }))
         .on::<method::UsageQuery, _>(serve(accounts, |a, query| async move {
             query_usage(&a.db(), &query)
