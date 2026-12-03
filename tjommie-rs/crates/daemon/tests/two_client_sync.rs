@@ -185,7 +185,8 @@ impl Pc {
         response["result"].clone()
     }
 
-    /// A device that is paired but not connected.
+    /// A device that is paired but not connected. Only after [`Pc::pair`]: the first pairing code makes this PC's
+    /// identity, and a PC that lists devices but has none stored refuses to make a new one (`remote_identity.rs`).
     fn offline_device(&self, key: u8, name: &str) -> String {
         add_device(&self.db.lock().unwrap(), &key_of(key), name)
             .unwrap()
@@ -275,7 +276,7 @@ impl Pc {
         let heard = self.heard(mac).await;
         assert_eq!(
             data(&heard.window, "settings.changed"),
-            [settings.clone()],
+            std::slice::from_ref(&settings),
             "the PC's window"
         );
         assert_eq!(data(&heard.mac, "settings.changed"), [settings], "the Mac");
@@ -445,8 +446,8 @@ async fn an_account_added_or_changed_on_either_screen_reaches_both() {
 #[tokio::test]
 async fn a_device_renamed_on_either_screen_reaches_both() {
     let mut pc = Pc::start().await;
-    let spare = pc.offline_device(9, "Spare phone");
     let mut mac = pc.pair("Studio Mac").await;
+    let spare = pc.offline_device(9, "Spare phone");
     mac.call(
         "devices.rename",
         json!({ "id": spare, "name": "Kitchen phone" }),
@@ -470,10 +471,10 @@ async fn a_device_renamed_on_either_screen_reaches_both() {
 #[tokio::test]
 async fn a_device_revoked_on_either_screen_reaches_both() {
     let mut pc = Pc::start().await;
+    let mut mac = pc.pair("Studio Mac").await;
     // Offline, so nothing but the revocation itself can announce it: no connection closes.
     let spare = pc.offline_device(9, "Spare phone");
     let tablet = pc.offline_device(10, "Old tablet");
-    let mut mac = pc.pair("Studio Mac").await;
     mac.call("devices.revoke", json!({ "id": spare })).await;
     pc.both_get_devices_changed(&mut mac).await;
     let listed = pc.call("devices.list", json!({})).await;
