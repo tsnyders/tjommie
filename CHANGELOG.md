@@ -8,6 +8,7 @@
 - On a Mac paired with a PC, Settings, General lists every section that belongs to the PC, including Logins, and Settings, Files no longer mentions Windows or Android save dialogs.
 - Diagnostics now shows file transfers as available.
 - On a Mac, saving a shared file starts in your Downloads folder, and the card's messages while saving no longer mention Windows.
+- On a Mac, clicking Tjommie in the Dock while a full-screen window you just closed is still leaving full screen now keeps the window, instead of letting it hide a moment later.
 
 ## 0.7.1 — 2026-12-01
 

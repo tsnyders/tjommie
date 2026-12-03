@@ -22,7 +22,7 @@
 //! On macOS (plan M1.6) the toasts are `UNUserNotificationCenter`'s (`MacNotifications`; a click shows the window and goes
 //! to the notice's chat or room, as on Windows), the window is shown and hidden through GPUI (`activate_window`,
 //! `App::activate`, `App::hide`), and there is no registry: the login item is off until M3 and its stand-in reads nothing.
-//! A full-screen window closed with Keep running leaves full screen before the app hides.
+//! A full-screen window closed with Keep running leaves full screen before the app hides; a Dock click meanwhile keeps it.
 //! Every notification is shown off the UI thread: `MacNotifications` waits for the notification center's answers.
 
 use std::cell::{Cell, RefCell};
@@ -749,6 +749,8 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
         |link, cx| clicked_toast(&link, cx),
         cx,
     );
+    #[cfg(target_os = "macos")]
+    follow_the_macs_dock(cx);
 }
 
 /// Moves what a std channel's receiver gets onto an async stream: a thread of its own waits, since the tray's and the
@@ -814,6 +816,60 @@ pub fn tray_event(event: TrayEvent, cx: &mut App) {
     }
 }
 
+/// Follows the Dock's clicks on an app that still has a window up, which GPUI does not pass on (`app::run`'s
+/// `on_reopen` hears only the clicks on an app with none). `watch` is given what to call for each; a parameter, so a test
+/// stands in for AppKit.
+#[cfg(any(target_os = "macos", test))]
+fn follow_dock_clicks(
+    watch: impl FnOnce(Box<dyn Fn() + Send + Sync>) -> Result<(), String>,
+    cx: &mut App,
+) {
+    let (clicked, clicks) = unbounded::<()>();
+    // AppKit asks in the middle of its own event handling, so a click is only sent on here, and applied by the app.
+    let watched = watch(Box::new(move || {
+        let _ = clicked.unbounded_send(());
+    }));
+    if let Err(error) = watched {
+        log::warn!(
+            "A Dock click will not keep a closed window that is still leaving full screen: {error}"
+        );
+        return;
+    }
+    pump("follow the Dock", clicks, |(), cx| dock_clicked(cx), cx);
+}
+
+/// The Dock (or Finder, or Launchpad) asked for the app while a window of it was up. macOS brings the app forward itself;
+/// the one thing left to do is for a closed window that is still leaving full screen: its hide is called off and it is
+/// shown, as from the menu bar. With no hide waiting, nothing is done.
+#[cfg(any(target_os = "macos", test))]
+fn dock_clicked(cx: &mut App) {
+    if !pending_hide(cx).is_some_and(|then_hide| then_hide.get()) {
+        return;
+    }
+    if let Some(services) = services(cx) {
+        log::info!("The Dock was clicked while a closed window was leaving full screen: it stays.");
+        show_window(services.window, cx);
+    }
+}
+
+/// Follows a Mac's Dock: through AppKit (`desktop_host::shell::reopen`), or in a test or e2e run through the fakes.
+#[cfg(target_os = "macos")]
+fn follow_the_macs_dock(cx: &mut App) {
+    #[cfg(any(test, feature = "test-driver"))]
+    if let Some(fakes) = services(cx).and_then(|services| services.fakes) {
+        follow_dock_clicks(
+            move |clicked| {
+                let mut dock = fakes.dock.lock().map_err(|error| error.to_string())?;
+                *dock = Some(clicked);
+                Ok(())
+            },
+            cx,
+        );
+        return;
+    }
+    follow_dock_clicks(desktop_host::shell::reopen::watch, cx);
+}
+
 /// How often a window leaving full screen is looked at.
 const FULL_SCREEN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// How many looks (5 s) before it is taken that the window will not leave.
@@ -826,9 +882,8 @@ const FULL_SCREEN_SETTLE: std::time::Duration = std::time::Duration::from_secs(1
 /// for that holds the only strong reference, so the wait is pending only while the task (before there is one, the call
 /// starting it) is alive. Dropping that reference is the guard: it happens however the task ends, a panic included.
 ///
-/// The hide is called off by `show_window` (the menu bar's Show, a notification, a second launch) and by a quit starting.
-/// A Dock click during the exit does not call it off: GPUI calls `on_reopen` only when no window is visible
-/// (`applicationShouldHandleReopen:hasVisibleWindows:`), so the window is still hidden once it is out.
+/// The hide is called off by `show_window` (the menu bar's Show, a notification, a second launch), by a Dock click (the
+/// window is still up then, so it is `follow_dock_clicks` that hears it, not GPUI's `on_reopen`) and by a quit starting.
 struct LeavingFullScreen(std::rc::Weak<Cell<bool>>);
 
 impl Global for LeavingFullScreen {}
@@ -1494,6 +1549,9 @@ mod fakes {
         pub focused: AtomicBool,
         /// A quit waits, once the daemon has stopped, for this to be cleared (the app is alive to be looked at).
         pub hold_quit: Arc<AtomicBool>,
+        /// What a Mac's services asked to be called with for a Dock click, where AppKit would be.
+        #[cfg(target_os = "macos")]
+        pub dock: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     }
 }
 
@@ -2462,8 +2520,7 @@ mod tests {
     }
 
     /// Plan 0.7.C1: a window `show_window` is asked for (the menu bar's Show, a notification, a second launch) while it is
-    /// leaving full screen is not hidden afterwards; closing it once more is. A Dock click during the exit is not one of
-    /// these (see `LeavingFullScreen`).
+    /// leaving full screen is not hidden afterwards; closing it once more is.
     #[gpui::test]
     fn a_window_shown_while_leaving_full_screen_is_not_hidden(cx: &mut gpui::TestAppContext) {
         let it = Closing::new(cx, "asked-again", crate::ui::shell::Chrome::Mac);
@@ -2597,6 +2654,185 @@ mod tests {
             .unwrap();
         pass(cx, FULL_SCREEN_POLL);
         the_next_close_tries_again(&it, cx);
+    }
+
+    /// A Dock click, as `follow_dock_clicks` is told of it.
+    type DockClick = Box<dyn Fn() + Send + Sync>;
+
+    /// Follows the Dock through a stand-in for AppKit; what comes back clicks it.
+    fn follow_a_dock(cx: &mut gpui::TestAppContext) -> DockClick {
+        let mut asked = None;
+        cx.update(|cx| {
+            follow_dock_clicks(
+                |clicked| {
+                    asked = Some(clicked);
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        asked.expect("the Dock's clicks are followed")
+    }
+
+    /// Puts another app in front of the window.
+    fn leave_the_app(window: gpui::WindowHandle<Blank>, cx: &mut gpui::TestAppContext) {
+        gpui::VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        assert!(!in_front(window, cx));
+    }
+
+    fn in_front(window: gpui::WindowHandle<Blank>, cx: &mut gpui::TestAppContext) -> bool {
+        window
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap()
+    }
+
+    /// 0.7.1 follow-up (plan 0.7.C1): a Dock click while a closed window is still leaving full screen calls the hide off
+    /// and brings the window up, both while AppKit animates and while the window settles. A close after the click is the
+    /// last word, as ever.
+    #[gpui::test]
+    fn a_dock_click_while_leaving_full_screen_keeps_the_window(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "dock-leaving", crate::ui::shell::Chrome::Mac);
+        let click = follow_a_dock(cx);
+        let hides = Rc::new(Cell::new(0));
+
+        // While AppKit is still animating.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        leave_the_app(it.window, cx);
+        click();
+        cx.run_until_parked();
+        assert!(in_front(it.window, cx), "the window was not brought up");
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(
+            hides.get(),
+            0,
+            "the window asked for in the Dock was hidden"
+        );
+
+        // Out of full screen, while it settles.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        cx.run_until_parked();
+        pass(cx, FULL_SCREEN_POLL);
+        assert_eq!(hides.get(), 0);
+        click();
+        cx.run_until_parked();
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "hidden after a Dock click while settling");
+
+        // Clicked for, then closed again, all while on the way out: the close is the last word.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        click();
+        cx.run_until_parked();
+        assert!(!close_counting(it.window, cx, &hides));
+        it.flip_full_screen(cx);
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1, "the close after the click did not hide");
+        assert!(!cx.update(|cx| cx.has_global::<Quit>()));
+    }
+
+    /// A Dock click with no hide waiting (a window that is simply up, or one whose wait is over) is macOS's own to answer:
+    /// the app does nothing, so nothing is shown that was not asked of it, and a later close hides as ever.
+    #[gpui::test]
+    fn a_dock_click_with_no_hide_waiting_is_left_to_macos(cx: &mut gpui::TestAppContext) {
+        let it = Closing::new(cx, "dock-idle", crate::ui::shell::Chrome::Mac);
+        let click = follow_a_dock(cx);
+        let hides = Rc::new(Cell::new(0));
+
+        leave_the_app(it.window, cx);
+        click();
+        cx.run_until_parked();
+        assert!(!in_front(it.window, cx), "acted on with nothing waiting");
+
+        // A full-screen close whose wait has run its course: the window is hidden, and a click is no longer for it.
+        it.flip_full_screen(cx);
+        assert!(!close_counting(it.window, cx, &hides));
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 1);
+        leave_the_app(it.window, cx);
+        click();
+        cx.run_until_parked();
+        assert!(!in_front(it.window, cx), "acted on after the wait was over");
+    }
+
+    /// The services follow the Dock from their start (a Mac's, where the fakes stand in for AppKit).
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_services_follow_the_dock_from_their_start(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Tokio(runtime.handle().clone()));
+            cx.set_global(crate::live::DataRoot(root.path().to_path_buf()));
+            cx.set_global(crate::ui::style::Appearance::default());
+            cx.set_global(crate::ui::style::LessTransparency(false));
+            cx.set_global(crate::ui::shell::Chrome::Mac);
+        });
+        let window = cx.add_window(|_, _| Blank);
+        window
+            .update(cx, |_, window, cx| start(&E2E, window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let fakes = cx
+            .update(|cx| cx.global::<Services>().fakes.clone())
+            .expect("a test run's fakes");
+        let click = fakes
+            .dock
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the services follow the Dock");
+
+        let hides = Rc::new(Cell::new(0));
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        assert!(!close_counting(window, cx, &hides));
+        click();
+        cx.run_until_parked();
+        pass(cx, LONG);
+        assert_eq!(hides.get(), 0, "a Dock click did not call the hide off");
+    }
+
+    /// The pinned GPUI's own delegate class, which `desktop_host::shell::reopen` wraps: it answers a reopen itself, so
+    /// it can be watched; and asked with a window up it only says yes, reading nothing of the app (`should_handle_reopen`),
+    /// so it can be asked here with no app running.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_pinned_gpuis_delegate_can_be_watched_for_a_reopen() {
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+        let class =
+            AnyClass::get(c"GPUIApplicationDelegate").expect("GPUI registers its delegate class");
+        // SAFETY: an NSResponder subclass, whose `new` is NSObject's.
+        let delegate: Retained<AnyObject> = unsafe { objc2::msg_send![class, new] };
+        let heard = Arc::new(AtomicUsize::new(0));
+        let hearing = heard.clone();
+        // SAFETY: GPUI declares the method with AppKit's signature.
+        unsafe {
+            desktop_host::shell::reopen::wrap(&delegate, move || {
+                hearing.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+        .unwrap();
+        let app: *mut AnyObject = std::ptr::null_mut();
+        // SAFETY: AppKit's own question, with a window up (yes), where GPUI's implementation reads neither the app nor
+        // the platform the delegate was never given.
+        let answer: Bool = unsafe {
+            objc2::msg_send![&*delegate, applicationShouldHandleReopen: app, hasVisibleWindows: Bool::YES]
+        };
+        assert!(answer.as_bool(), "GPUI's answer is AppKit's still");
+        assert_eq!(heard.load(Ordering::SeqCst), 1);
     }
 
     /// Windows unchanged: a full-screen window with a tray hides at once and stays full screen.
