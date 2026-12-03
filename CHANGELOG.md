@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, clicking Tjommie in the Dock while a full-screen window you just closed is still leaving full screen now keeps the window, instead of letting it hide a moment later.
+
 ## 0.7.1 — 2026-12-01
 
 - On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.
