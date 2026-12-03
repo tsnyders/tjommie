@@ -1971,6 +1971,7 @@ mod tests {
         let kept: Rc<RefCell<Vec<Entity<MacClaude>>>> = Rc::default();
         let keep = kept.clone();
         screen.cx.update(|_, cx| {
+            // unguarded: test only, keeps a handle on the dialog
             cx.observe_new(move |_: &mut MacClaude, _, cx| keep.borrow_mut().push(cx.entity()))
                 .detach();
         });
