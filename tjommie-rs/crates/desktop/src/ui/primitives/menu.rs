@@ -107,6 +107,7 @@ pub struct Menu {
     entries: Vec<Entry>,
     anchor: Anchor,
     offset: Pixels,
+    shrinks: bool,
 }
 
 impl Menu {
@@ -121,7 +122,15 @@ impl Menu {
             entries: Vec::new(),
             anchor: Anchor::TopLeft,
             offset: px(0.),
+            shrinks: false,
         }
+    }
+
+    /// Lets the trigger give way in a row too narrow for it (Kiln's model chip, plan 0.7.LG2): the menu's own frame
+    /// around the trigger may then be narrower than what the trigger says, so a trigger that truncates its text does.
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
+        self
     }
 
     /// Which corner of the menu meets the trigger: the top left (below it) by default, `BottomLeft` to open above.
@@ -186,6 +195,11 @@ impl RenderOnce for Menu {
         let popover = match focuses.iter().flatten().next() {
             Some(first) => popover.track_focus(first),
             None => popover,
+        };
+        let popover = if self.shrinks {
+            popover.min_w_0()
+        } else {
+            popover
         };
         popover
             .anchor(self.anchor)

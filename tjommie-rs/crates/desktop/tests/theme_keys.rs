@@ -1222,6 +1222,105 @@ fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'s
             4.5,
         ),
     ]);
+    // Plan 0.7.LG2: Kiln's composer has no card, so what the card said around its field is said on the pane. A file
+    // keeps 0.7.1's fill (the panel's) on the field's glass: on the chip recipe's fill, dark, "Couldn't upload" was
+    // 4.37:1.
+    rows.extend([
+        (
+            "The composer's hint and its dictation and voice lines",
+            "text.secondary",
+            &[] as &[&str],
+            4.5,
+        ),
+        ("A link in one of those lines", "text.primary", &[], 4.5),
+        (
+            "The dot beside \"is waiting for your approval\"",
+            "accent.marker",
+            &[],
+            3.,
+        ),
+        (
+            "Keyboard focus around the composer's field",
+            "state.focus",
+            &[],
+            3.,
+        ),
+        (
+            "A file in the field: its name",
+            "text.primary",
+            &["liquid.glass.fill", "surface.panel"],
+            4.5,
+        ),
+        (
+            "A file in the field: how its upload is going",
+            "text.secondary",
+            &["liquid.glass.fill", "surface.panel"],
+            4.5,
+        ),
+        (
+            "A file in the field that couldn't upload",
+            "danger.text",
+            &["liquid.glass.fill", "surface.panel"],
+            4.5,
+        ),
+        (
+            "A file's icon, its Remove and its Retry",
+            "icon.base",
+            &["liquid.glass.fill", "surface.panel"],
+            3.,
+        ),
+        (
+            "A file's Remove or Retry, hovered",
+            "icon.base",
+            &["liquid.glass.fill", "surface.panel", "state.hover"],
+            3.,
+        ),
+        // The ring around a file's Remove is as tall as its chip: the rest of it lies on the field's glass, which
+        // "Keyboard focus inside a capsule's slot" reads.
+        (
+            "Keyboard focus around a file's Remove or Retry",
+            "state.focus",
+            &["liquid.glass.fill", "surface.panel"],
+            3.,
+        ),
+        // While a file is dragged over the field its glass is the hovered one.
+        (
+            "A file's name, with another dragged over the field",
+            "text.primary",
+            &["liquid.glass.hover", "surface.panel"],
+            4.5,
+        ),
+        (
+            "How a file's upload is going, with another dragged over the field",
+            "text.secondary",
+            &["liquid.glass.hover", "surface.panel"],
+            4.5,
+        ),
+        (
+            "A file that couldn't upload, with another dragged over the field",
+            "danger.text",
+            &["liquid.glass.hover", "surface.panel"],
+            4.5,
+        ),
+        (
+            "A file's icon, with another dragged over the field",
+            "icon.base",
+            &["liquid.glass.hover", "surface.panel"],
+            3.,
+        ),
+        (
+            "Keyboard focus inside the model chip",
+            "state.focus",
+            &["liquid.glass.fill", "liquid.chip.fill"],
+            3.,
+        ),
+        (
+            "Keyboard focus inside the model chip, its menu open",
+            "state.focus",
+            &["liquid.glass.fill", "liquid.chip.hover"],
+            3.,
+        ),
+    ]);
     rows
 }
 
@@ -1235,7 +1334,7 @@ fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'s
 fn kilns_liquid_controls_clear_aa_over_any_wallpaper() {
     let kiln = Theme::kiln().unwrap();
     let rows = where_liquid_content_sits();
-    assert_eq!(rows.len(), 63, "every row the app draws");
+    assert_eq!(rows.len(), 79, "every row the app draws");
     let mut under = Vec::new();
     for (mode, colours, fills, set) in [
         (

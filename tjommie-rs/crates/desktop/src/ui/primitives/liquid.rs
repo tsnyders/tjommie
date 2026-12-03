@@ -23,6 +23,12 @@ pub const SLOT: (f32, f32) = (36., 34.);
 pub const SEGMENT: f32 = 30.;
 /// The icon on a 36 pt control.
 pub const ICON: f32 = 18.;
+/// The composer's round glass + and its round ink button (`IconButton::large`): 40 pt, as high as its field.
+pub const LARGE: f32 = 40.;
+/// The icon on a 40 pt control.
+pub const LARGE_ICON: f32 = 20.;
+/// A ghost button inside the composer's field (`IconButton::ghost`: the @), and the model chip beside it: 28 pt.
+pub const GHOST: f32 = 28.;
 /// The fill's size while pressed, about its centre.
 pub const PRESS_SCALE: f32 = 0.97;
 /// An unavailable control's opacity, as every Tjommie control's.
@@ -130,6 +136,25 @@ pub fn ring_or_reveal_inside(focus: &FocusHandle, window: &Window, cx: &App) -> 
     }
     super::scroll::wants_reveal(focus, window, cx)
         .then(|| super::scroll::reveal().into_any_element())
+}
+
+/// Keyboard focus around a Liquid control that draws its recipe's 1 pt border (a glass field, the search capsule): the
+/// app's ring, 2 pt clear of the control's edge as the design's outline is. `style::focus_ring` measures from inside
+/// an element's border, so on these it would sit a point too close; this one starts that point further out. `radius`
+/// is the control's own corner. Add it to the `relative()` control while `style::focus_visible`.
+pub fn ring_around(radius: f32, cx: &App) -> Div {
+    let size = &theme(cx).size;
+    let outset = size.focus_ring + size.focus_offset + 1.;
+    div()
+        .absolute()
+        .top(px(-outset))
+        .left(px(-outset))
+        .right(px(-outset))
+        .bottom(px(-outset))
+        .rounded(r(radius + outset - 1.))
+        .border(px(size.focus_ring))
+        .border_color(hsla(palette(cx).state.focus))
+        .child(super::scroll::reveal())
 }
 
 /// The fade over the top of a thread, [`FADE`] high: `paper` at the header's edge, clear below. Rows scroll out under

@@ -221,6 +221,8 @@ pub struct IconButton {
     icon_scale: f32,
     slot: Option<bool>,
     bold: bool,
+    large: bool,
+    ghost: bool,
 }
 
 /// What an icon button's fill is.
@@ -303,6 +305,31 @@ fn drawn(
     }
 }
 
+/// An icon button's outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Frame {
+    /// The 36 px round button every theme has.
+    Round,
+    /// The composer's 40 pt round button.
+    Large,
+    /// One action in a capsule: 36 x 34 pt.
+    Slot,
+    /// A 28 pt round button inside a field.
+    Ghost,
+}
+
+/// The outline an icon button takes. Only a window that draws Liquid controls (`liquid`) has slots, ghosts and large
+/// buttons: in any other, whatever is asked, the button is the round one. A ghost or a slot is never large.
+fn frame(slot: bool, ghost: bool, large: bool, liquid: bool) -> Frame {
+    match (liquid, slot, ghost, large) {
+        (false, ..) => Frame::Round,
+        (true, true, true, _) => Frame::Ghost,
+        (true, true, false, _) => Frame::Slot,
+        (true, false, _, true) => Frame::Large,
+        (true, false, _, false) => Frame::Round,
+    }
+}
+
 /// The stroke an icon button's icon is drawn in, as its folder under `icons/i`: the 2 pt one for a `bold` icon in a
 /// window that draws Liquid controls, and everywhere else the 1.75 pt one every icon button has always had.
 fn stroke(bold: bool, liquid: bool) -> &'static str {
@@ -327,7 +354,24 @@ impl IconButton {
             icon_scale: 1.,
             slot: None,
             bold: false,
+            large: false,
+            ghost: false,
         }
+    }
+
+    /// The composer's size (Kiln on a Mac, plan 0.7.LG2): 40 pt round with a 20 pt icon, as high as the field it
+    /// stands beside. Only a window that draws Liquid controls takes it: anywhere else the button is the 36 px one.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// A small round button inside a Liquid field, as the composer's @ is (Kiln on a Mac, plan 0.7.LG2): 28 pt, clear
+    /// on the field's glass until the pointer is on it, as a capsule's slot is, with the focus ring inside its edge.
+    /// Only a window that draws Liquid controls has one: anywhere else this changes nothing.
+    pub fn ghost(mut self) -> Self {
+        self.ghost = true;
+        self
     }
 
     /// The icon in its 2 pt stroke, where Kiln's design asks for it (the filled + and Back, plan 0.7.LG1). Only a
@@ -387,14 +431,23 @@ impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus_handle(&self.id, window, cx).tab_stop(!self.disabled);
         let held = *press_state(&self.id, window, cx).read(cx);
-        let (look, in_slot, stroke) = {
+        let (look, frame, stroke) = {
             let liquid = crate::ui::style::liquid(cx);
-            let slot = self.slot.filter(|_| liquid.is_some());
+            // A ghost is a slot that nothing has chosen, at its own size.
+            let slot =
+                (if self.ghost { Some(false) } else { self.slot }).filter(|_| liquid.is_some());
             let look = drawn(self.variant, slot, held, palette(cx), theme(cx), liquid);
             let stroke = stroke(self.bold, liquid.is_some());
-            (look, slot.is_some(), stroke)
+            let frame = frame(slot.is_some(), self.ghost, self.large, liquid.is_some());
+            (look, frame, stroke)
         };
-        let (icon, icon_size) = (look.icon, look.icon_size);
+        let in_slot = matches!(frame, Frame::Slot | Frame::Ghost);
+        let icon = look.icon;
+        let icon_size = if frame == Frame::Large {
+            liquid::LARGE_ICON
+        } else {
+            look.icon_size
+        };
         let spinner = self
             .busy
             .then(|| crate::ui::shell::connection::spinner(icon_size, window, cx));
@@ -452,12 +505,11 @@ impl RenderOnce for IconButton {
             .when_some(self.expanded, |button, open| button.aria_expanded(open))
             .semantic_disabled(self.disabled)
             .track_focus(&focus)
-            .map(|button| {
-                if in_slot {
-                    button.w(r(liquid::SLOT.0)).h(r(liquid::SLOT.1))
-                } else {
-                    button.size(r(size))
-                }
+            .map(|button| match frame {
+                Frame::Round => button.size(r(size)),
+                Frame::Large => button.size(r(liquid::LARGE)),
+                Frame::Slot => button.w(r(liquid::SLOT.0)).h(r(liquid::SLOT.1)),
+                Frame::Ghost => button.size(r(liquid::GHOST)),
             })
             .flex_none()
             .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
@@ -757,6 +809,157 @@ mod tests {
             for weight in ["175", "200"] {
                 let path = format!("icons/i/{weight}/{icon}.svg");
                 assert!(crate::assets::icon(&path).is_some(), "{path}");
+            }
+        }
+    }
+
+    /// Plan 0.7.LG2: the composer's round buttons are large and its @ a ghost, in a window that draws Liquid controls
+    /// only. Everywhere else, whatever is asked, a button has the one outline 0.7.1 gave it (origin/main's
+    /// `IconButton::render`: `.size(r(theme.size.icon_button))`).
+    #[test]
+    fn large_ghost_and_slot_are_outlines_of_liquid_controls_only() {
+        use super::{Frame, frame};
+        for slot in [false, true] {
+            for ghost in [false, true] {
+                for large in [false, true] {
+                    assert_eq!(frame(slot, ghost, large, false), Frame::Round);
+                }
+            }
+        }
+        assert_eq!(frame(false, false, false, true), Frame::Round);
+        assert_eq!(frame(false, false, true, true), Frame::Large);
+        assert_eq!(frame(true, false, false, true), Frame::Slot);
+        assert_eq!(frame(true, true, false, true), Frame::Ghost);
+        // Neither a slot nor a ghost grows when asked to be large.
+        assert_eq!(frame(true, false, true, true), Frame::Slot);
+        assert_eq!(frame(true, true, true, true), Frame::Ghost);
+        assert_eq!(
+            (liquid::LARGE, liquid::LARGE_ICON, liquid::GHOST),
+            (40., 20., 28.)
+        );
+    }
+
+    /// A large glass button, a large ink one and a ghost; a press of the ghost is counted.
+    fn large_and_ghost(
+        cx: &mut gpui::TestAppContext,
+        pressed: Rc<Cell<u32>>,
+    ) -> &mut gpui::VisualTestContext {
+        use gpui::Styled as _;
+        crate::ui::primitives::keyboard_window(cx, move |_, _| {
+            let pressed = pressed.clone();
+            div()
+                .flex()
+                .child(
+                    IconButton::new("test.large", "plus", "Attach files")
+                        .variant(IconVariant::Grey)
+                        .large(),
+                )
+                .child(
+                    IconButton::new("test.ink", "mic", "Start dictation")
+                        .variant(IconVariant::Dark)
+                        .large(),
+                )
+                .child(
+                    IconButton::new("test.ghost", "at-sign", "Mention an agent")
+                        .variant(IconVariant::Grey)
+                        .ghost()
+                        .on_press(move |_, _| pressed.set(pressed.get() + 1)),
+                )
+                .into_any_element()
+        })
+    }
+
+    /// The size on screen of `id`, and of its icon in the 1.75 pt stroke.
+    fn button_and_icon(
+        cx: &mut gpui::VisualTestContext,
+        id: &'static str,
+        icon: &'static str,
+    ) -> ((f32, f32), Option<(f32, f32)>) {
+        let size = cx.debug_bounds(id).expect("the button").size;
+        (
+            (f32::from(size.width), f32::from(size.height)),
+            icon_drawn(cx, icon),
+        )
+    }
+
+    /// Plan 0.7.LG2 (design/macos/liquid: `.lq.round.lg`, `.lq.field .ghost`): in Kiln on a Mac a large button is 40 pt
+    /// round with a 20 pt icon, and a ghost 28 pt round with an 18 pt icon. A ghost is a button like any other: Tab
+    /// reaches it, Enter and a click press it, and it says its name.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_large_buttons_are_40_pt_and_a_ghost_is_28_pt(cx: &mut gpui::TestAppContext) {
+        use desktop_host::device_settings::Theme as Mode;
+        let pressed = Rc::new(Cell::new(0));
+        let cx = large_and_ghost(cx, pressed.clone());
+        liquid::show_kiln(cx, Mode::Light);
+        for (id, icon) in [
+            ("test.large", "test.large.icon.175"),
+            ("test.ink", "test.ink.icon.175"),
+        ] {
+            assert_eq!(
+                button_and_icon(cx, id, icon),
+                ((40., 40.), Some((20., 20.))),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            button_and_icon(cx, "test.ghost", "test.ghost.icon.175"),
+            ((28., 28.), Some((18., 18.)))
+        );
+        let ghost = node("test.ghost").expect("the ghost");
+        assert_eq!(
+            (ghost.role.as_str(), ghost.text.as_str()),
+            ("Button", "Mention an agent")
+        );
+        for _ in 0..3 {
+            cx.simulate_keystrokes("tab");
+            draw(cx);
+        }
+        assert!(node("test.ghost").unwrap().focused, "Tab reaches a ghost");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(pressed.get(), 1, "Enter presses it");
+        click(cx, "test.ghost");
+        assert_eq!(pressed.get(), 2, "a click presses it");
+    }
+
+    /// "Aegis and Windows unchanged": outside Kiln on a Mac a button asked to be large, or a ghost, is the 36 px round
+    /// button with its 20 px icon that origin/main's `IconButton::render` draws for every icon button.
+    #[gpui::test]
+    fn outside_kiln_on_a_mac_large_and_ghost_buttons_are_the_36_px_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        for (chrome, skin) in [
+            (Chrome::Mac, ThemeSkin::Aegis),
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Windows, ThemeSkin::Kiln),
+        ] {
+            let cx = large_and_ghost(cx, Rc::default());
+            cx.update(|_, cx| {
+                cx.set_global(chrome);
+                cx.set_global(LessTransparency(false));
+                show_appearance(
+                    Appearance {
+                        skin,
+                        mode: Mode::Light,
+                        ..Appearance::default()
+                    },
+                    cx,
+                );
+            });
+            draw(cx);
+            for (id, icon) in [
+                ("test.large", "test.large.icon.175"),
+                ("test.ink", "test.ink.icon.175"),
+                ("test.ghost", "test.ghost.icon.175"),
+            ] {
+                assert_eq!(
+                    button_and_icon(cx, id, icon),
+                    ((36., 36.), Some((20., 20.))),
+                    "{chrome:?} {skin:?} {id}"
+                );
             }
         }
     }

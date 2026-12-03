@@ -33,7 +33,7 @@ use crate::ui::primitives::liquid::{self, Liquid as _};
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store::{self, History};
-use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
+use crate::ui::style::{TypeExt as _, focus_visible, hsla, palette, r, theme};
 
 /// The filters in the order they show (`FILTERS`).
 const FILTERS: [(OverviewFilter, &str, &str); 4] = [
@@ -484,7 +484,10 @@ impl AgentsScreen {
                 ),
             )
             .when(ring, |capsule| {
-                capsule.child(focus_ring(liquid::CONTROL / 2., cx))
+                capsule.child(
+                    liquid::ring_around(liquid::CONTROL / 2., cx)
+                        .debug_selector(|| "agents.search.ring".to_owned()),
+                )
             })
             .into_any_element()
     }

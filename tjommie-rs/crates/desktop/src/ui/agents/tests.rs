@@ -430,6 +430,17 @@ fn kilns_search_is_a_capsule_across_the_page_that_is_always_there(cx: &mut TestA
     cx.simulate_keystrokes("tab");
     draw(cx);
     assert!(node("agents.search").unwrap().focused, "{:?}", focused());
+    // Reached by the keyboard, it shows the app's ring, 2 pt clear of the glass's edge.
+    let ring = cx.debug_bounds("agents.search.ring").expect("the ring");
+    assert_eq!(
+        (
+            f32::from(ring.origin.x),
+            f32::from(ring.origin.y),
+            f32::from(ring.size.width),
+            f32::from(ring.size.height)
+        ),
+        (at.x - 4., at.y - 4., at.width + 8., at.height + 8.)
+    );
 
     // A press on the magnifier, 20 pt in from the capsule's left end, puts the caret in the field too.
     click(cx, "agents.filter.all");
