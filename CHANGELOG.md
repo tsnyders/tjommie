@@ -11,6 +11,7 @@
 - On a Mac, the microphone in Aegis's message box now says dictation isn't available on this Mac. It said this PC.
 - On a Mac, Pair & Connect on the Pair with your PC screen is no longer cut off in a narrow window with larger text or zoom. The form takes more of the window's width there, and at the largest sizes the button's words take two lines. While Tjommie waits for Keychain permission, that note now wraps instead of running under the buttons.
 - On a Mac, in a narrow window with larger text or zoom, a room's members panel shows Agents settings as its gear alone, so there is still room in its top bar to drag the window.
+- On a Mac, the menu bar shows Tjommie's own mark, its three agents, instead of a speech bubble. It follows a light or dark menu bar.
 
 ## 0.7.1 — 2026-12-01
 
