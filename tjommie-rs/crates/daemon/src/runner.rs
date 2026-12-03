@@ -2309,6 +2309,7 @@ impl Core<'_> {
                     self.deps().setup.account_env(&crate::setup::Account {
                         id: account.id.clone(),
                         provider: bot.provider,
+                        kind: account.kind,
                         label: String::new(),
                         folder: account.folder.clone(),
                     })

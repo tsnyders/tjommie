@@ -21,6 +21,7 @@ use daemon::setup::{
     Account, Setup, parse_claude_status, parse_codex_account_limits, parse_version,
 };
 use protocol::ErrorCode;
+use protocol::accounts::AccountKind;
 use protocol::model::{CodexSandboxReadiness, Provider, ProviderSetup, SetupFields};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -395,6 +396,7 @@ async fn the_full_usage_probe_retains_credit_metadata_and_permission_denial_with
     let account = Account {
         id: "selected".into(),
         provider: Provider::Codex,
+        kind: AccountKind::Subscription,
         label: "Synthetic".into(),
         folder: text(&f.root.path().join("selected")),
     };
@@ -515,6 +517,7 @@ async fn uses_only_a_bounded_metadata_rpc_in_the_selected_account_and_awaits_own
     let account = Account {
         id: "selected".into(),
         provider: Provider::Codex,
+        kind: AccountKind::Subscription,
         label: "Selected".into(),
         folder: text(folder.path()),
     };

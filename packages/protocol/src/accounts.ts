@@ -146,6 +146,18 @@ export const UsageReport = z.object({
 });
 export type UsageReport = z.infer<typeof UsageReport>;
 
+// "Use this Mac's Claude account": the daemon signs a new Claude subscription in on its own computer, the client opens the
+// page, and the person pastes the code the page shows. A Rust client also checks the link before opening it.
+const SignInCode = z.string().max(4096); // The daemon judges the shape, so that it can say what to do about it.
+export const RemoteClaudeSignIn = z.object({ attemptId: Id, authorizeUrl: z.string().min(1).max(2048), mode: z.literal("paste_code") });
+export type RemoteClaudeSignIn = z.infer<typeof RemoteClaudeSignIn>;
+// A duplicate adds nothing. `revokeUnconfirmed`: Claude didn't confirm that the unused sign-in was revoked.
+export const RemoteClaudeSignInOutcome = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("added"), account: AccountInfo }),
+  z.object({ kind: z.literal("duplicate"), existingAccountId: Id, existingLabel: z.string(), revokeUnconfirmed: z.boolean().optional() }),
+]);
+export type RemoteClaudeSignInOutcome = z.infer<typeof RemoteClaudeSignInOutcome>;
+
 export const accountMethods = {
   "accounts.list": { params: z.strictObject({}), result: z.array(AccountInfo) },
   "accounts.create": { params: AccountInput, result: AccountInfo },
@@ -156,6 +168,9 @@ export const accountMethods = {
   "accounts.signIn": { params: z.strictObject({ id: Id }), result: z.object({ url: z.string().nullable(), attempt: Id }) },
   "accounts.cancelSignIn": { params: z.strictObject({ id: Id, attempt: Id }), result: z.object({}) },
   "accounts.prepareCodexSandbox": { params: z.strictObject({ id: Id }), result: AccountInfo },
+  "accounts.startRemoteClaudeSignIn": { params: z.strictObject({ label: createFields.label.optional() }), result: RemoteClaudeSignIn },
+  "accounts.completeRemoteClaudeSignIn": { params: z.strictObject({ attemptId: Id, code: SignInCode, label: createFields.label }), result: RemoteClaudeSignInOutcome },
+  "accounts.cancelRemoteClaudeSignIn": { params: z.strictObject({ attemptId: Id }), result: z.object({}) },
   "usage.query": { params: UsageQuery, result: UsageReport },
 } as const;
 export const accountEvents = {
