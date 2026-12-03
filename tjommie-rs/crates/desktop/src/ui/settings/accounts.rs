@@ -1193,6 +1193,18 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             .text_color(hsla(colors.text.secondary))
     });
 
+    // A Mac paired with a PC can add its own Claude subscription there too (plan 0.7.A2).
+    let mac_account = (provider == Provider::Claude && data.remote).then(|| {
+        let accounts = accounts.clone();
+        div().mt(r(theme.space.s12)).flex().child(pill(
+            format!("settings.accounts.{key}.mac_account"),
+            "Use this Mac's Claude account",
+            false,
+            installed,
+            move |window, cx| account_dialogs::open_mac_claude(accounts.clone(), window, cx),
+        ))
+    });
+
     let sandbox_row = (installed
         && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready))
     .then(|| {
@@ -1273,6 +1285,7 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
                 .child(add),
         )
         .children(install)
+        .children(mac_account)
         .children(sandbox_row)
         .children(
             sandbox_problem
