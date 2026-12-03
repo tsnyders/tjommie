@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- If Tjommie on your PC can't close a sign-in you cancel, the account no longer stays stuck waiting on it until Tjommie restarts: once that sign-in ends, you can sign in again.
 - Signing in to or removing a Claude account in Tjommie on your PC now keeps to that account's own folder, so it can't sign Claude Code itself out.
 
 ## 0.7.1 — 2026-12-01

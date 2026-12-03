@@ -19,7 +19,7 @@ use protocol::accounts::{
     RemoteClaudeSignInCompletion, RemoteClaudeSignInOutcome, RemoteClaudeSignInRequest,
     RemoteSignInMode, claude_sign_in_state,
 };
-use protocol::model::{Provider, ProviderSetup};
+use protocol::model::Provider;
 use protocol::wire::Empty;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -330,14 +330,6 @@ fn identity(output: &io::Result<CliOutput>) -> Identity {
 fn normalised(email: &str) -> Option<String> {
     let email = email.trim().to_lowercase();
     (!email.is_empty()).then_some(email)
-}
-
-/// The email an account's last check saw.
-fn checked_email(setup: ProviderSetup) -> Option<String> {
-    match setup {
-        ProviderSetup::Claude(fields) => fields.account.as_deref().and_then(normalised),
-        ProviderSetup::Codex(_) => None,
-    }
 }
 
 fn subscription(id: &str, folder: String) -> Account {
@@ -761,7 +753,7 @@ impl Accounts {
 
     /// The Claude subscription Tjommie already has for `email`: its id and name. Only emails are compared. An account
     /// that can't be asked who it is fails the whole check unless another one matches. One that is signed out is
-    /// compared by the email its last check saw, if any.
+    /// compared by the email its last signed-in check named, if there has been one since the daemon started.
     async fn same_account(
         &self,
         command: &CliCommand,
@@ -773,12 +765,14 @@ impl Accounts {
                 account.provider == Provider::Claude && account.kind == AccountKind::Subscription
             })
             .collect();
-        // What was seen last is read first: the status asked now no longer names a signed-out account.
+        // A signed-out account's status no longer names it, so the remembered email stands in.
         let others: Vec<(StoredAccount, Option<String>, Env)> = subscriptions
             .into_iter()
             .map(|account| {
-                let info = self.runtime.info(&account.id).ok();
-                let seen = info.and_then(|info| info.setup).and_then(checked_email);
+                let seen = self
+                    .runtime
+                    .last_email(&account.id)
+                    .and_then(|email| normalised(&email));
                 let env = self
                     .setup
                     .account_env(&subscription(&account.id, account.folder.clone()));

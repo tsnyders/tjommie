@@ -247,6 +247,9 @@ struct Permit {
 #[derive(Default)]
 struct State {
     setups: HashMap<String, ProviderSetup>,
+    /// The email each subscription's last signed-in check named. A later check that names nobody leaves it. Kept in
+    /// memory only.
+    emails: HashMap<String, String>,
     provider_usage: HashMap<String, AccountProviderUsage>,
     attempts: HashMap<String, AccountSignIn>,
     revisions: HashMap<String, u64>,
@@ -257,6 +260,8 @@ struct State {
     next_task: u64,
     closed: bool,
     login_epochs: HashMap<String, u64>,
+    /// The sign-ins their owner asked to cancel: by account, the login epoch of that sign-in.
+    cancels: HashMap<String, u64>,
     quota_versions: HashMap<String, u64>,
     limit_retries: HashMap<String, Permit>,
 }
@@ -274,6 +279,12 @@ impl State {
         self.attempts
             .get(id)
             .is_some_and(|attempt| attempt.state == SignInState::Waiting)
+    }
+
+    fn waiting_on(&self, id: &str, attempt: &str) -> bool {
+        self.attempts.get(id).is_some_and(|running| {
+            running.attempt == attempt && running.state == SignInState::Waiting
+        })
     }
 
     fn in_use(&self, id: &str) -> bool {
@@ -512,6 +523,11 @@ impl AccountRuntime {
         })
     }
 
+    /// The email the account's last signed-in check named, since the daemon started.
+    pub fn last_email(&self, id: &str) -> Option<String> {
+        self.state().emails.get(id).cloned()
+    }
+
     pub fn info(&self, id: &str) -> Result<AccountInfo, RpcError> {
         let db = self.db();
         let state = self.state();
@@ -598,7 +614,13 @@ impl AccountRuntime {
         };
         if current {
             let signed_in = fields(&setup).signed_in;
-            self.state().setups.insert(id.into(), setup);
+            {
+                let mut state = self.state();
+                if signed_in && let Some(email) = &fields(&setup).account {
+                    state.emails.insert(id.into(), email.clone());
+                }
+                state.setups.insert(id.into(), setup);
+            }
             if stored.kind == AccountKind::Subscription && signed_in {
                 let before = self.quota_mark(id)?;
                 let ops = &self.0.options.ops;
@@ -917,12 +939,13 @@ impl AccountRuntime {
             let Some(runtime) = runtime.upgrade().map(AccountRuntime) else {
                 return;
             };
-            {
+            let cancelled = {
                 let mut state = runtime.state();
                 if state.closed || state.login_epochs.get(&id) != Some(&epoch) {
                     return;
                 }
-                if ok {
+                let cancelled = state.cancels.get(&id) == Some(&epoch);
+                if ok || cancelled {
                     state.attempts.remove(&id);
                 } else {
                     let message = if provider == Provider::Claude {
@@ -937,47 +960,69 @@ impl AccountRuntime {
                     };
                     state.attempts.insert(id.clone(), failed);
                 }
+                cancelled
+            };
+            if cancelled {
+                runtime.changed(&id);
+            } else {
+                runtime.notify(&id);
             }
-            runtime.notify(&id);
             if let Some(on_ended) = &runtime.0.options.on_sign_in_ended {
                 on_ended(&runtime, &id, &attempt);
             }
-            if ok {
+            // A sign-in can get through while it is being cancelled and still be reported as not.
+            if ok || cancelled {
                 drop(runtime.check(&id)); // The check is spawned; a failure only shows in the next check.
             }
         })
     }
 
     pub async fn cancel_sign_in(&self, id: &str, attempt: &str) -> Result<(), RpcError> {
+        const OVER: &str = "That sign-in attempt is no longer active.";
         let account = account_of(&get_account(&self.db(), id, false)?);
         {
             let mut state = self.state();
-            let active = state.attempts.get(id).is_some_and(|running| {
-                running.attempt == attempt && running.state == SignInState::Waiting
-            });
-            if !active {
-                return Err(fail("That sign-in attempt is no longer active."));
+            if !state.waiting_on(id, attempt) {
+                return Err(fail(OVER));
             }
-            *state.login_epochs.entry(id.into()).or_default() += 1;
+            // The login epoch stays until the provider has closed the sign-in: until then the sign-in's own report
+            // of its end must still be heard, or an attempt that could not be closed would wait for ever.
+            let epoch = state.login_epochs.get(id).copied().unwrap_or_default();
+            state.cancels.insert(id.into(), epoch);
         }
-        if self
+        let closed = self
             .0
             .options
             .ops
             .cancel_sign_in(&account, attempt)
             .await
-            .is_err()
-        {
-            return Err(fail(
+            .is_ok();
+        // Whether the sign-in is still to be ended here, or has reported its own end meanwhile.
+        let waiting = {
+            let mut state = self.state();
+            let waiting = state.waiting_on(id, attempt);
+            if closed && waiting {
+                state.attempts.remove(id);
+                // Whatever it reports from now on is stale.
+                *state.login_epochs.entry(id.into()).or_default() += 1;
+            }
+            waiting
+        };
+        match (closed, waiting) {
+            (true, true) => {
+                self.changed(id);
+                if let Some(on_ended) = &self.0.options.on_sign_in_ended {
+                    on_ended(self, id, attempt);
+                }
+                Ok(())
+            }
+            // Its own report ended it and announced that.
+            (true, false) => Ok(()),
+            (false, true) => Err(fail(
                 "The sign-in process could not be closed. Try cancelling again.",
-            ));
+            )),
+            (false, false) => Err(fail(OVER)),
         }
-        self.state().attempts.remove(id);
-        self.changed(id);
-        if let Some(on_ended) = &self.0.options.on_sign_in_ended {
-            on_ended(self, id, attempt);
-        }
-        Ok(())
     }
 
     pub async fn prepare_sandbox(&self, id: &str) -> Result<(), RpcError> {
