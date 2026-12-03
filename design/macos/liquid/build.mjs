@@ -117,6 +117,20 @@ const CHECKS = [
   ["Round ochre button: glyph", "on.accent", ["accent.fill"], 3],
   ["Round ochre button: glyph, hovered", "on.accent", ["accent.hover"], 3],
   ...each("Round ink button: glyph", "on.primary", [], 3, "ink"),
+  // 0.7.2, LG1: what the app also draws, and its test checks (theme_keys.rs). On a card (surface.raised): a stepper's
+  // glass buttons and a round ink button.
+  ...each("Glass icons on a card (a stepper's)", "icon.base", [...ON_PANE, "surface.raised"], 3, "glass"),
+  ...each("Round ink button on a card: glyph", "on.primary", [...ON_PANE, "surface.raised"], 3, "ink"),
+  // The keyboard's focus ring (state.focus) against the fill it is drawn over.
+  ["Keyboard focus inside a capsule's slot", "state.focus", [...ON_PANE, "glass.fill"], 3],
+  ["Keyboard focus inside an open slot", "state.focus", [...ON_PANE, "glass.fill", "state.hover"], 3],
+  ["Keyboard focus inside a pressed slot", "state.focus", [...ON_PANE, "glass.fill", "state.hover", "state.hover"], 3],
+  ["Keyboard focus around a segment, on the pane", "state.focus", [...ON_PANE, "track.fill"], 3],
+  ["Keyboard focus around a segment, on a card", "state.focus", [...ON_PANE, "surface.raised", "track.fill"], 3],
+  // Selected text has state.pressed under it; a field on a card shows its placeholder on the card's fill.
+  ["Search capsule: selected text", "text.primary", [...ON_PANE, "glass.fill", "state.pressed"], 4.5],
+  ["A field on a card: selected text", "text.primary", [...ON_PANE, "surface.raised", "state.pressed"], 4.5],
+  ["A field on a card: placeholder", "text.tertiary", [...ON_PANE, "surface.raised"], 4.5],
 ];
 const results = CHECKS.map(([label, role, layers, min]) => {
   const r = Object.fromEntries(["light", "dark"].map((m) => {
