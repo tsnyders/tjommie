@@ -146,8 +146,9 @@ pub fn fade(paper: Rgba) -> Div {
 }
 
 /// Shows Kiln on a Mac in `mode`, with full transparency, as a person's choice in Settings does: what a view test of
-/// the Liquid controls starts from. Call it once the window is made (the test windows start on Aegis).
-#[cfg(test)]
+/// the Liquid controls starts from. Call it once the window is made (the test windows start on Aegis). Only a Mac
+/// draws Kiln, so only a Mac's tests have a use for it.
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn show_kiln(
     cx: &mut gpui::VisualTestContext,
     mode: desktop_host::device_settings::Theme,
