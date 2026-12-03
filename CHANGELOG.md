@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a Mac paired with a PC, Settings, Logins says that unlocking, adding, editing or deleting a login opens a window on that PC's screen, and says what to check on the PC when the window fails or isn't answered.
 - On a Mac paired with a PC, Settings, Accounts says that sign-in and Codex's sandbox prompt open on that PC, that API keys stay in Windows Credential Manager there, and no longer offers to reopen a sign-in page that only the PC can reach.
 
 ## 0.7.1 — 2026-12-01
