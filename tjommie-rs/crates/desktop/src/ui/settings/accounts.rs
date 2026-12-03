@@ -8,7 +8,6 @@
 //! retry by itself.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use client::ClientMethod;
@@ -25,7 +24,6 @@ use protocol::accounts::{
 };
 use protocol::model::{Bot, CodexSandboxReadiness, Provider, ProviderSetup};
 use protocol::wire::{Id, method};
-use url::Host;
 
 use super::account_dialogs;
 use super::usage::meter;
@@ -52,61 +50,47 @@ use crate::ui::primitives::toggle::Toggle;
 use crate::ui::primitives::{focus_by_id, focus_handle};
 use crate::ui::projects::line;
 use crate::ui::routines::editor::local_zone;
-use crate::ui::shell::Chrome;
+pub(super) use crate::ui::setup::remote_mac;
+use crate::ui::setup::sandbox_needed;
 use crate::ui::shell::route::{self, AccountAction, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
-const NOTE: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; \
-                    Tjommie never sees your password. API keys stay in Windows Credential Manager.";
-/// `NOTE` on a Mac paired with a PC: the keys are in that PC's Credential Manager.
-const NOTE_HOST: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own \
-                         page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the \
-                         host PC.";
 /// What a paired Mac says before anything that starts a sign-in.
 pub(super) const HOST_SIGN_IN: &str = "Opens sign-in in the host PC's browser";
 const HOST_WAITING: &str = "Finish signing in in the host PC's browser";
-const SANDBOX: &str = "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin \
-                       permission once.";
-const SANDBOX_HOST: &str = "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for \
-                            admin permission once, on the host PC's screen. Someone at that PC must approve it.";
 const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// A subscription still unchecked this long offers Check again instead of spinning on (`STUCK_MS`).
 const STUCK: Duration = Duration::from_secs(8);
 /// The cards' clock: limits and their resets are told against the time now.
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// Whether this is a Mac paired with a PC: what opens a window or keeps a secret does so on that PC, and the screens
-/// say so (plan 0.7.S1). Windows keeps 0.7.1's words, paired or not.
-pub(super) fn remote_mac(cx: &App) -> bool {
-    Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
+/// The section's note. A paired Mac's names the host PC: the keys are in that PC's Credential Manager.
+fn note(remote: bool) -> &'static str {
+    if remote {
+        "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+         never sees your password. API keys stay in Windows Credential Manager on the host PC."
+    } else {
+        "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+         never sees your password. API keys stay in Windows Credential Manager."
+    }
 }
 
-/// Whether a sign-in page's address answers only on the computer that gave it: its host, as parsed, is 127.0.0.1,
-/// localhost or [::1].
-fn on_loopback(url: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|url| match url.host() {
-        Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address == Ipv4Addr::LOCALHOST,
-        Some(Host::Ipv6(address)) => address == Ipv6Addr::LOCALHOST,
-        None => false,
-    })
-}
-
-/// The section's title and note. A paired Mac's note names the host PC, and is read as an element of its own.
+/// The section's title and note. A paired Mac's note is read as an element of its own.
 fn frame(cx: &App) -> Div {
-    if !remote_mac(cx) {
-        return super::frame("accounts", "Accounts", NOTE, cx);
+    let remote = remote_mac(cx);
+    if !remote {
+        return super::frame("accounts", "Accounts", note(remote), cx);
     }
     let theme = theme(cx);
     super::frame("accounts", "Accounts", "", cx).child(
         div()
             .semantic("settings.accounts.note", Role::Paragraph)
-            .aria_label(NOTE_HOST)
+            .aria_label(note(remote))
             .mt(r(theme.space.s8))
             .type_style(&theme.typography.desktop.ui)
             .text_color(hsla(palette(cx).text.secondary))
-            .child(NOTE_HOST),
+            .child(note(remote)),
     )
 }
 
@@ -1161,35 +1145,43 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
     };
 
     let install = (!installed).then(|| {
+        // A paired Mac says where: the agents' tools have to be on the host PC.
+        let on_host = if data.remote { " on the host PC" } else { "" };
         let (said, row) = match provider {
-            Provider::Claude => (
-                "Install Claude Code from claude.com/claude-code, then check again.",
-                div()
-                    .child("Install Claude Code from ")
-                    .child(
-                        Link::new(
-                            format!("settings.accounts.{key}.install_link"),
-                            "claude.com/claude-code",
+            Provider::Claude => {
+                let lead = format!("Install Claude Code{on_host} from ");
+                (
+                    format!("{lead}claude.com/claude-code, then check again."),
+                    div()
+                        .child(lead)
+                        .child(
+                            Link::new(
+                                format!("settings.accounts.{key}.install_link"),
+                                "claude.com/claude-code",
+                            )
+                            .quiet()
+                            .on_press(|_, _| super::about::open("https://claude.com/claude-code")),
                         )
-                        .quiet()
-                        .on_press(|_, _| super::about::open("https://claude.com/claude-code")),
-                    )
-                    .child(", then check again."),
-            ),
-            Provider::Codex => (
-                "Install Codex with npm install -g @openai/codex, then check again.",
-                div()
-                    .child("Install Codex with ")
-                    .child(
-                        div()
-                            .px(r(theme.space.s4))
-                            .rounded(r(theme.radius.xs))
-                            .bg(hsla(colors.surface.sunk))
-                            .type_style(&theme.typography.desktop.code)
-                            .child("npm install -g @openai/codex"),
-                    )
-                    .child(", then check again."),
-            ),
+                        .child(", then check again."),
+                )
+            }
+            Provider::Codex => {
+                let lead = format!("Install Codex{on_host} with ");
+                (
+                    format!("{lead}npm install -g @openai/codex, then check again."),
+                    div()
+                        .child(lead)
+                        .child(
+                            div()
+                                .px(r(theme.space.s4))
+                                .rounded(r(theme.radius.xs))
+                                .bg(hsla(colors.surface.sunk))
+                                .type_style(&theme.typography.desktop.code)
+                                .child("npm install -g @openai/codex"),
+                        )
+                        .child(", then check again."),
+                )
+            }
         };
         row.semantic(format!("settings.accounts.{key}.install"), Role::Paragraph)
             .aria_label(said)
@@ -1204,7 +1196,7 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
     let sandbox_row = (installed
         && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready))
     .then(|| {
-        let said = if data.remote { SANDBOX_HOST } else { SANDBOX };
+        let said = sandbox_needed(data.remote);
         let set_up = data.mine.first().map(|first| {
             let (accounts, id) = (accounts.clone(), first.id.clone());
             pill(
@@ -1386,12 +1378,9 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                         now: &now,
                         busy: kept.is_some_and(|card| card.busy),
                         problem: kept.and_then(|card| card.problem.clone()),
-                        // A paired Mac can't reach a page that answers only on the host PC.
-                        reopen: state
-                            .urls
-                            .get(&account.id)
-                            .filter(|url| !(remote && on_loopback(url)))
-                            .cloned(),
+                        // The sign-in page returns to a port on the PC that started it, so a paired Mac can't finish
+                        // one.
+                        reopen: state.urls.get(&account.id).filter(|_| !remote).cloned(),
                         stuck: stuck.get(&account.id).copied().unwrap_or(false),
                         usage: usage_lines.get(&account.id).cloned().unwrap_or_default(),
                         more: mores.get(&account.id).cloned(),
@@ -2033,58 +2022,70 @@ mod tests {
         node("settings.accounts.a1.open_again").is_some()
     }
 
-    /// A loopback page answers only on the host PC, so a Mac paired with it never offers to open one, however the host
-    /// is spelled.
+    /// The page Codex gives: the provider's own sign-in site, which then sends the browser to a port on the computer
+    /// that started the sign-in.
+    const CODEX_PAGE: &str = "https://auth.example.test/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback";
+
+    /// That page can only finish on the host PC, so a Mac paired with it never offers to open it.
     #[gpui::test]
-    fn a_mac_remote_hides_a_127_0_0_1_page(cx: &mut TestAppContext) {
-        assert!(!waiting_on(cx, Chrome::Mac, "http://127.0.0.1:1455/auth"));
+    fn a_mac_remote_never_offers_the_sign_in_page_again(cx: &mut TestAppContext) {
+        assert!(!waiting_on(cx, Chrome::Mac, CODEX_PAGE));
     }
 
-    #[gpui::test]
-    fn a_mac_remote_hides_a_localhost_page(cx: &mut TestAppContext) {
-        assert!(!waiting_on(
-            cx,
-            Chrome::Mac,
-            "http://LocalHost:1455/auth?x=1"
-        ));
-    }
-
-    #[gpui::test]
-    fn a_mac_remote_hides_an_ipv6_loopback_page(cx: &mut TestAppContext) {
-        assert!(!waiting_on(
-            cx,
-            Chrome::Mac,
-            "http://user@[0:0:0:0:0:0:0:1]:1455/auth"
-        ));
-    }
-
-    /// Only the URL's host counts: a loopback name elsewhere in the address keeps the link.
-    #[gpui::test]
-    fn a_mac_remote_keeps_a_page_that_only_mentions_localhost(cx: &mut TestAppContext) {
-        assert!(waiting_on(
-            cx,
-            Chrome::Mac,
-            "https://auth.example.test/authorize?redirect_uri=http://localhost:1455/cb&h=127.0.0.1"
-        ));
-    }
-
-    #[gpui::test]
-    fn a_mac_remote_keeps_a_host_that_starts_with_localhost(cx: &mut TestAppContext) {
-        assert!(waiting_on(
-            cx,
-            Chrome::Mac,
-            "https://localhost.example.test/signin"
-        ));
-    }
-
-    /// Windows keeps 0.7.1's link, loopback or not.
+    /// Windows keeps 0.7.1's link.
     #[gpui::test]
     fn a_windows_client_keeps_a_loopback_page(cx: &mut TestAppContext) {
-        assert!(waiting_on(
-            cx,
-            Chrome::Windows,
-            "http://127.0.0.1:1455/auth"
-        ));
+        assert!(waiting_on(cx, Chrome::Windows, CODEX_PAGE));
+    }
+
+    /// Both providers, neither installed on the computer that runs the agents.
+    fn uninstalled() -> Vec<AccountInfo> {
+        let missing = |provider: &str| json!({ "provider": provider, "installed": false, "signedIn": false, "account": null, "plan": null, "version": null });
+        let codex = with(missing("codex"), json!({ "sandbox": "unavailable" }));
+        vec![
+            sub(json!({ "setup": setup(missing("claude")), "limits": [] })),
+            sub(
+                json!({ "id": "c1", "provider": "codex", "label": "Codex (Personal)", "setup": setup(codex), "limits": [] }),
+            ),
+        ]
+    }
+
+    fn install_lines(cx: &mut TestAppContext, chrome: Chrome, host: Option<&str>) -> [String; 2] {
+        open_as(cx, chrome, host, uninstalled(), rpc());
+        [
+            text("settings.accounts.claude.install"),
+            text("settings.accounts.codex.install"),
+        ]
+    }
+
+    /// `c29756e`'s two install lines.
+    const INSTALL_071: [&str; 2] = [
+        "Install Claude Code from claude.com/claude-code, then check again.",
+        "Install Codex with npm install -g @openai/codex, then check again.",
+    ];
+
+    #[gpui::test]
+    fn a_mac_remote_says_to_install_on_the_host_pc(cx: &mut TestAppContext) {
+        assert_eq!(
+            install_lines(cx, Chrome::Mac, Some("pc-1")),
+            [
+                "Install Claude Code on the host PC from claude.com/claude-code, then check again.",
+                "Install Codex on the host PC with npm install -g @openai/codex, then check again.",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_client_keeps_071s_install_lines(cx: &mut TestAppContext) {
+        assert_eq!(
+            install_lines(cx, Chrome::Windows, Some("pc-1")),
+            INSTALL_071
+        );
+    }
+
+    #[gpui::test]
+    fn a_macs_own_accounts_keep_071s_install_lines(cx: &mut TestAppContext) {
+        assert_eq!(install_lines(cx, Chrome::Mac, None), INSTALL_071);
     }
 
     /// Windows paired with another PC keeps 0.7.1's words (`c29756e`) and gains no note.
@@ -2137,12 +2138,16 @@ mod tests {
         assert!(node("settings.accounts.a1.signin").is_some());
     }
 
-    /// The Accounts note Windows draws is `c29756e`'s, word for word.
+    /// The note drawn off a paired Mac is `c29756e`'s, word for word; on one it names the host PC.
     #[test]
-    fn the_accounts_note_off_a_paired_mac_is_071s() {
+    fn the_accounts_note_is_071s_off_a_paired_mac_and_names_the_host_pc_on_one() {
         assert_eq!(
-            super::NOTE,
+            super::note(false),
             "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager."
+        );
+        assert_eq!(
+            super::note(true),
+            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
         );
     }
 }

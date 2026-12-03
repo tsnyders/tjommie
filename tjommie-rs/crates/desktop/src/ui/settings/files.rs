@@ -14,10 +14,6 @@ use crate::ui::primitives::button::Pill;
 use crate::ui::primitives::settings_row::SettingsRow;
 use crate::ui::style::{TypeExt as _, hsla, palette, theme};
 
-const LOCATION: &str = "Ask where to save each file, using Save As or Android's system document picker. No folder \
-                        permission is needed in advance.";
-/// `LOCATION` on a Mac paired with a PC (plan 0.7.S1).
-const LOCATION_MAC: &str = "Ask where to save each file.";
 const TEMPORARY: &str = "Cancels unfinished downloads on this device. Saved downloads, delivered host files, chats, \
                          accounts and worktrees are kept.";
 
@@ -32,10 +28,20 @@ fn value(id: &'static str, text: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Where downloads go. A paired Mac's row has its own words, and is read as an element of its own.
+/// How a download's place is chosen. A paired Mac's words name no other platform (plan 0.7.S1).
+fn location_text(remote: bool) -> &'static str {
+    if remote {
+        "Ask where to save each file."
+    } else {
+        "Ask where to save each file, using Save As or Android's system document picker. No folder permission is \
+         needed in advance."
+    }
+}
+
+/// Where downloads go. A paired Mac's row is read as an element of its own.
 fn download_location(remote: bool, cx: &App) -> AnyElement {
     let title = "Download location";
-    let said = if remote { LOCATION_MAC } else { LOCATION };
+    let said = location_text(remote);
     let row = SettingsRow::new(title).description(said).control(value(
         "settings.files.location",
         "Ask each time",
@@ -204,12 +210,13 @@ mod tests {
         assert_eq!(download_row(cx, Chrome::Mac, None), None);
     }
 
-    /// The Download location words Windows draws are `c29756e`'s.
+    /// The Download location words drawn off a paired Mac are `c29756e`'s; on one they name no other platform.
     #[test]
-    fn the_download_location_off_a_paired_mac_is_071s() {
+    fn the_download_location_is_071s_off_a_paired_mac_and_plain_on_one() {
         assert_eq!(
-            super::LOCATION,
+            super::location_text(false),
             "Ask where to save each file, using Save As or Android's system document picker. No folder permission is needed in advance."
         );
+        assert_eq!(super::location_text(true), "Ask where to save each file.");
     }
 }

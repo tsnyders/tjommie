@@ -28,10 +28,6 @@ use crate::ui::primitives::toggle::Toggle;
 use crate::ui::shell::Chrome;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
-const HOST_SETTINGS: &str = "Agents, Accounts, Usage and Devices refer to the selected host PC. Switching PCs changes those sections.";
-/// `HOST_SETTINGS` on a Mac paired with a PC: every section that PC owns (plan 0.7.S1).
-const HOST_SETTINGS_MAC: &str = "Logins, Agents, Accounts, Usage and Devices belong to the selected host PC, and \
-    Diagnostics checks it too. Switching PCs changes those sections.";
 const LOGIN_MAC: &str = "Start Tjommie when you log in to this Mac";
 const LOGIN_WINDOWS: &str = "Start Tjommie when you sign in to Windows";
 const CLOSING_WINDOWS: &str =
@@ -305,14 +301,20 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     .into_any_element()
 }
 
-/// Which sections belong to the host. A paired Mac's row names them all, and is read as an element of its own.
+/// The sections that belong to the host. A paired Mac's row names them all (plan 0.7.S1).
+fn host_settings_text(remote: bool) -> &'static str {
+    if remote {
+        "Logins, Agents, Accounts, Usage and Devices belong to the selected host PC, and Diagnostics checks it too. \
+         Switching PCs changes those sections."
+    } else {
+        "Agents, Accounts, Usage and Devices refer to the selected host PC. Switching PCs changes those sections."
+    }
+}
+
+/// Which sections belong to the host. A paired Mac's row is read as an element of its own.
 fn host_settings(remote: bool) -> AnyElement {
     let title = "Connected host settings";
-    let said = if remote {
-        HOST_SETTINGS_MAC
-    } else {
-        HOST_SETTINGS
-    };
+    let said = host_settings_text(remote);
     let row = SettingsRow::new(title).description(said).ruled();
     if !remote {
         return row.into_any_element();
@@ -1892,12 +1894,16 @@ mod tests {
         assert_eq!(connected_host_row(cx, Chrome::Mac, None), None);
     }
 
-    /// The Connected host settings words Windows draws are `c29756e`'s.
+    /// The Connected host settings words drawn off a paired Mac are `c29756e`'s; on one they list every host section.
     #[test]
-    fn the_host_row_off_a_paired_mac_is_071s() {
+    fn the_host_row_is_071s_off_a_paired_mac_and_lists_every_host_section_on_one() {
         assert_eq!(
-            super::HOST_SETTINGS,
+            super::host_settings_text(false),
             "Agents, Accounts, Usage and Devices refer to the selected host PC. Switching PCs changes those sections."
+        );
+        assert_eq!(
+            super::host_settings_text(true),
+            "Logins, Agents, Accounts, Usage and Devices belong to the selected host PC, and Diagnostics checks it too. Switching PCs changes those sections."
         );
     }
 }
