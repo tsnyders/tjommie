@@ -6,7 +6,7 @@
 - On a Mac paired with a PC, Settings, Accounts says that sign-in and Codex's sandbox prompt open on that PC, that API keys stay in Windows Credential Manager there and that Claude Code and Codex are installed there, and no longer offers Open the page again, because that page can only finish on the PC.
 - On a Mac paired with a PC, first-run setup says that Claude Code, Codex, their sign-in pages and the sandbox prompt are on that PC, and no longer offers to open a waiting sign-in again.
 - On a Mac paired with a PC, Settings, General lists every section that belongs to the PC, including Logins, and Settings, Files no longer mentions Windows or Android save dialogs.
-- On a Mac, the diagnostic report now says that file saving is available.
+- Diagnostics now shows file transfers as available.
 
 ## 0.7.1 — 2026-12-01
 

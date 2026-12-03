@@ -23,7 +23,6 @@ use crate::semantic::SemanticExt as _;
 use crate::ui::fields::problem;
 use crate::ui::primitives::button::Pill;
 use crate::ui::primitives::settings_row::SettingsRow;
-use crate::ui::shell::Chrome;
 use crate::ui::shell::data::ShellData;
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
@@ -138,8 +137,9 @@ pub(super) fn report(info: &SystemInfo, cx: &App) -> String {
         connection: connection_value(&state.connection),
         paired: state.host.is_some(),
         platform: PLATFORM,
-        // A Mac saves downloads and uploads files, and its report says so (plan 0.7.S1). Windows keeps 0.7.1's value.
-        attachments: Chrome::of(cx) == Chrome::Mac,
+        // The desktop saves downloads (`ui::files::card::download`) and attaches files (the chat composer) on every
+        // platform it ships on (plan 0.7.S1, ruling R1).
+        attachments: true,
     })
 }
 
@@ -700,15 +700,14 @@ mod tests {
         report()["device"]["fileBridge"].clone()
     }
 
-    /// Plan 0.7.S1: the Mac saves downloads and uploads files, and its report says so.
+    /// The desktop saves downloads and attaches files on both platforms it ships on, and its report says so on both.
     #[gpui::test]
     fn a_macs_report_has_a_file_bridge(cx: &mut TestAppContext) {
         assert_eq!(file_bridge(cx, Chrome::Mac), "present");
     }
 
-    /// Windows keeps 0.7.1's value (`c29756e`: `attachments: false`) under the byte-identical rule.
     #[gpui::test]
-    fn windows_report_keeps_071s_file_bridge(cx: &mut TestAppContext) {
-        assert_eq!(file_bridge(cx, Chrome::Windows), "unavailable");
+    fn a_windows_report_has_a_file_bridge(cx: &mut TestAppContext) {
+        assert_eq!(file_bridge(cx, Chrome::Windows), "present");
     }
 }
