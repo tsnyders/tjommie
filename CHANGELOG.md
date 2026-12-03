@@ -8,6 +8,9 @@
 - On a Mac paired with a PC, Settings, General lists every section that belongs to the PC, including Logins, and Settings, Files no longer mentions Windows or Android save dialogs.
 - Diagnostics now shows file transfers as available.
 - On a Mac, saving a shared file starts in your Downloads folder, and the card's messages while saving no longer mention Windows.
+- Cancelling a sign-in during setup now lets you sign in again straight away.
+- First-run setup no longer offers to open a waiting sign-in again, which was always refused: cancel, then sign in again.
+- On a Windows PC paired with another PC, Settings, Accounts no longer offers Open the page again, because that page can only finish on the other PC.
 
 ## 0.7.1 — 2026-12-01
 
