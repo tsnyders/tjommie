@@ -1363,6 +1363,8 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = theme(cx);
     let state = accounts.read(cx);
     let remote = remote_mac(cx);
+    // A client paired with another computer, on either platform.
+    let paired = store::state(cx).host.is_some();
     let groups: Vec<AnyElement> = PROVIDERS
         .iter()
         .map(|provider| {
@@ -1378,9 +1380,9 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                         now: &now,
                         busy: kept.is_some_and(|card| card.busy),
                         problem: kept.and_then(|card| card.problem.clone()),
-                        // The sign-in page returns to a port on the PC that started it, so a paired Mac can't finish
-                        // one.
-                        reopen: state.urls.get(&account.id).filter(|_| !remote).cloned(),
+                        // The sign-in page returns to a port on the computer that started it, so a paired client can't
+                        // finish one.
+                        reopen: state.urls.get(&account.id).filter(|_| !paired).cloned(),
                         stuck: stuck.get(&account.id).copied().unwrap_or(false),
                         usage: usage_lines.get(&account.id).cloned().unwrap_or_default(),
                         more: mores.get(&account.id).cloned(),
@@ -1993,13 +1995,14 @@ mod tests {
         )
     }
 
-    /// A card waiting on a sign-in whose page address is `url`.
-    fn waiting_on(cx: &mut TestAppContext, chrome: Chrome, url: &str) -> bool {
+    /// A card waiting on a sign-in whose page address is `url`, on the paired PC `host` or this computer's own Tjommie:
+    /// whether it offers to open that page again.
+    fn waiting_on(cx: &mut TestAppContext, chrome: Chrome, host: Option<&str>, url: &str) -> bool {
         let started = json!({ "url": url, "attempt": "t1" });
         let rpc = rpc().on::<method::AccountsSignIn>(move |_| {
             Ok(serde_json::from_value(started.clone()).unwrap())
         });
-        let (cx, _) = open_as(cx, chrome, Some("pc-1"), vec![signed_out()], rpc);
+        let (cx, _) = open_as(cx, chrome, host, vec![signed_out()], rpc);
         click(cx, "settings.accounts.a1.signin");
         draw(cx);
         cx.update(|_, cx| {
@@ -2013,7 +2016,7 @@ mod tests {
         });
         draw(cx);
         assert!(node("settings.accounts.a1.cancel").is_some());
-        let expected = if chrome == Chrome::Mac {
+        let expected = if chrome == Chrome::Mac && host.is_some() {
             "Finish signing in in the host PC's browser"
         } else {
             "Finish signing in in your browser"
@@ -2029,13 +2032,19 @@ mod tests {
     /// That page can only finish on the host PC, so a Mac paired with it never offers to open it.
     #[gpui::test]
     fn a_mac_remote_never_offers_the_sign_in_page_again(cx: &mut TestAppContext) {
-        assert!(!waiting_on(cx, Chrome::Mac, CODEX_PAGE));
+        assert!(!waiting_on(cx, Chrome::Mac, Some("pc-1"), CODEX_PAGE));
     }
 
-    /// Windows keeps 0.7.1's link.
+    /// Nor does a Windows computer paired with another: the page returns to a port on the other PC.
     #[gpui::test]
-    fn a_windows_client_keeps_a_loopback_page(cx: &mut TestAppContext) {
-        assert!(waiting_on(cx, Chrome::Windows, CODEX_PAGE));
+    fn a_windows_client_never_offers_the_sign_in_page_again(cx: &mut TestAppContext) {
+        assert!(!waiting_on(cx, Chrome::Windows, Some("pc-1"), CODEX_PAGE));
+    }
+
+    /// A Windows computer's own window keeps 0.7.1's link (`c29756e`): the page returns to this computer.
+    #[gpui::test]
+    fn a_windows_computers_own_window_keeps_the_sign_in_page(cx: &mut TestAppContext) {
+        assert!(waiting_on(cx, Chrome::Windows, None, CODEX_PAGE));
     }
 
     /// Both providers, neither installed on the computer that runs the agents.
