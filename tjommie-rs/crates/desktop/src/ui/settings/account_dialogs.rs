@@ -1566,7 +1566,7 @@ mod tests {
     use std::sync::{Arc, Mutex, Once};
 
     use client::{CloseReason, RpcError};
-    use gpui::{ParentElement as _, Role, TestAppContext, VisualTestContext};
+    use gpui::{ClipboardItem, ParentElement as _, Role, TestAppContext, VisualTestContext};
     use gpui_kit::component::WindowExt as _;
     use protocol::ErrorCode;
     use protocol::accounts::{
@@ -1738,10 +1738,17 @@ mod tests {
             draw(self.cx);
         }
 
+        /// Pastes `code` into its field and presses Connect. A real paste is one edit: typing a code of thousands of
+        /// characters draws the window once for each, which held a whole run for minutes.
         fn paste(&mut self, code: &str) {
             self.click("mac_claude.code");
-            self.cx.simulate_input(code);
-            draw(self.cx);
+            let item = ClipboardItem::new_string(code.to_owned());
+            self.cx.update(|_, cx| cx.write_to_clipboard(item));
+            self.press(if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-v"
+            });
             self.click("mac_claude.connect");
             draw(self.cx);
         }
