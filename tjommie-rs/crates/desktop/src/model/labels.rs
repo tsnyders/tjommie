@@ -1,7 +1,9 @@
 //! Port of `packages/ui/lib/labels.ts`: names and one-line descriptions of bots, models, states and errors. The
 //! TypeScript `STATE_TEXT` (Tailwind class names) is a styling choice and is left to the screens (M5).
 
+use client::RpcError;
 use jiff::tz::TimeZone;
+use protocol::ErrorCode;
 use protocol::model::{Autonomy, Bot, BotState, Provider};
 
 use super::format::clock;
@@ -89,8 +91,52 @@ pub fn error_text(error: &impl std::fmt::Display) -> String {
     }
 }
 
+/// What a setting says when the PC is too old for it. It names the Mac and nothing here checks the platform (a Windows
+/// desktop paired to another PC gets the same errors), so the caller shows it only under `Chrome::Mac`.
+pub const UPDATE_PC_FOR_SETTING: &str =
+    "Update Tjommie on your PC to use this setting from your Mac.";
+
+/// What 0.7.2 added to a call. An older PC refuses the two differently, so the caller says which it is making.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddedIn072 {
+    /// The method itself. An older PC answers `UnknownMethod` before it reads any params, so a `BadParams` here comes
+    /// from a PC that has the method, and is about what was sent.
+    Method,
+    /// A parameter of an older method whose params schema in `protocol/manifest.json` is closed
+    /// (`additionalProperties: false`): an older PC refuses the key as `BadParams`. A current PC answers that for any
+    /// bad value too, so the caller must already have checked everything else it sends.
+    ///
+    /// Not for an open schema (`settings.set`, `devices.rename`): an older PC accepts the call and ignores the new key,
+    /// so no error ever arrives. Compare the value it answers with instead.
+    ClosedSchemaParameter,
+}
+
+/// Whether `code`, answering a call that uses `added`, means the PC needs updating. Never ask this of a call with
+/// nothing new in it.
+pub fn pc_needs_update(code: ErrorCode, added: AddedIn072) -> bool {
+    match added {
+        AddedIn072::Method => code == ErrorCode::UnknownMethod,
+        AddedIn072::ClosedSchemaParameter => {
+            matches!(code, ErrorCode::UnknownMethod | ErrorCode::BadParams)
+        }
+    }
+}
+
+/// The error of a call that uses `added` as a sentence: `update_sentence` ([`UPDATE_PC_FOR_SETTING`], or the caller's
+/// own) when the PC needs updating ([`pc_needs_update`]), else [`error_text`].
+pub fn pc_update_error_text(error: &RpcError, added: AddedIn072, update_sentence: &str) -> String {
+    match error {
+        RpcError::Daemon { code, .. } if pc_needs_update(*code, added) => {
+            update_sentence.to_owned()
+        }
+        _ => error_text(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use client::CloseReason;
+
     use super::*;
 
     fn bot(id: &str, name: &str) -> Bot {
@@ -135,5 +181,106 @@ mod tests {
             "Scout is still working"
         );
         assert_eq!(error_text(&"No code here"), "No code here");
+    }
+
+    /// Every error code, and whether it is how an older PC refuses a method added in 0.7.2, and a parameter added in
+    /// 0.7.2 to a method with a closed params schema.
+    const TOO_OLD: [(ErrorCode, bool, bool); 14] = [
+        (ErrorCode::BadParams, false, true),
+        (ErrorCode::NotFound, false, false),
+        (ErrorCode::Busy, false, false),
+        (ErrorCode::NameTaken, false, false),
+        (ErrorCode::AlreadyAnswered, false, false),
+        (ErrorCode::BadState, false, false),
+        (ErrorCode::NotInstalled, false, false),
+        (ErrorCode::NoAccount, false, false),
+        (ErrorCode::UnknownMethod, true, true),
+        (ErrorCode::Internal, false, false),
+        (ErrorCode::Forbidden, false, false),
+        (ErrorCode::Unavailable, false, false),
+        (ErrorCode::Expired, false, false),
+        (ErrorCode::Corrupt, false, false),
+    ];
+
+    const BOTH: [AddedIn072; 2] = [AddedIn072::Method, AddedIn072::ClosedSchemaParameter];
+
+    fn refused(code: ErrorCode) -> RpcError {
+        RpcError::Daemon {
+            code,
+            message: "The PC's own words".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_new_method_means_updating_the_pc_only_when_the_pc_does_not_know_it() {
+        assert_eq!(TOO_OLD.map(|(code, ..)| code), ErrorCode::ALL);
+        for (code, method, _) in TOO_OLD {
+            assert_eq!(
+                pc_needs_update(code, AddedIn072::Method),
+                method,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_parameter_means_updating_the_pc_when_the_pc_refuses_it_or_the_method() {
+        assert_eq!(TOO_OLD.map(|(code, ..)| code), ErrorCode::ALL);
+        for (code, _, parameter) in TOO_OLD {
+            assert_eq!(
+                pc_needs_update(code, AddedIn072::ClosedSchemaParameter),
+                parameter,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_newer_calls_error_says_to_update_the_pc_or_else_reads_as_any_error_does() {
+        assert_eq!(
+            UPDATE_PC_FOR_SETTING,
+            "Update Tjommie on your PC to use this setting from your Mac."
+        );
+        let own = "Update Tjommie on your PC to add this Mac's Claude account.";
+        for (code, method, parameter) in TOO_OLD {
+            for (added, too_old) in BOTH.into_iter().zip([method, parameter]) {
+                for sentence in [UPDATE_PC_FOR_SETTING, own] {
+                    let expected = if too_old {
+                        sentence
+                    } else {
+                        "The PC's own words"
+                    };
+                    assert_eq!(
+                        pc_update_error_text(&refused(code), added, sentence),
+                        expected,
+                        "{code:?} {added:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_the_pc_never_answered_with_does_not_blame_its_version() {
+        let dropped = RpcError::Closed(CloseReason {
+            code: 1006,
+            reason: String::new(),
+            opened: true,
+        });
+        // The client's own `BadParams`: the request never left this computer.
+        let unsent = RpcError::BadParams("a map key must be a string".to_owned());
+        let unread = RpcError::BadResult("missing field `id`".to_owned());
+        for added in BOTH {
+            let text = |error| pc_update_error_text(error, added, UPDATE_PC_FOR_SETTING);
+            assert_eq!(text(&dropped), "WebSocket closed (code 1006, reason: none)");
+            assert_eq!(
+                text(&unsent),
+                "Couldn't write the params: a map key must be a string"
+            );
+            assert_eq!(
+                text(&unread),
+                "Couldn't read the result: missing field `id`"
+            );
+        }
     }
 }
