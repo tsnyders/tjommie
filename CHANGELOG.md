@@ -12,6 +12,7 @@
 - Cancelling a sign-in during setup now lets you sign in again straight away.
 - First-run setup no longer offers to open a waiting sign-in again, which was always refused: cancel, then sign in again.
 - On a Windows PC paired with another PC, Settings, Accounts no longer offers Open the page again, because that page can only finish on the other PC.
+- Signing in to or removing a Claude account in Tjommie on your PC now keeps to that account's own folder, so it can't sign Claude Code itself out.
 
 ## 0.7.1 — 2026-12-01
 

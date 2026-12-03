@@ -189,6 +189,13 @@ pub fn get_fallback_account(
         .find(|entry| entry.provider == provider && entry.is_fallback))
 }
 
+/// What is wrong with an account name, if anything.
+pub fn label_problem(label: &str) -> Option<&'static str> {
+    let label = label.trim();
+    (label.is_empty() || label.encode_utf16().count() > 60)
+        .then_some("Choose an account name of 1 to 60 characters")
+}
+
 fn validate(
     label: &str,
     kind: AccountKind,
@@ -196,9 +203,8 @@ fn validate(
     is_fallback: bool,
     credential_ref: Option<&str>,
 ) -> Result<(), RpcError> {
-    let label = label.trim();
-    if label.is_empty() || label.encode_utf16().count() > 60 {
-        return Err(bad("Choose an account name of 1 to 60 characters"));
+    if let Some(problem) = label_problem(label) {
+        return Err(bad(problem));
     }
     if cap.is_some_and(|cap| !cap.is_finite() || cap <= 0.0 || cap > 1_000_000.0) {
         return Err(bad(

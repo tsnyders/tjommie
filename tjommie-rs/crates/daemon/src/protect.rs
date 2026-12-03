@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use protocol::ErrorCode;
+use protocol::model::Provider;
 use rusqlite::Connection;
 use tokio::time::Instant;
 
 use crate::bots::list_stored_bots;
 use crate::context::Db;
+use crate::remote_sign_in::pending_folders;
 use crate::server::RpcError;
 use crate::win::acl::{BotHome, ProtectedAccount, ProtectedPaths, Protection, protect_codex_data};
 
@@ -111,6 +113,7 @@ impl FolderProtection {
             return Ok(());
         }
         let (db, list_accounts) = (self.db.clone(), self.list_accounts.clone());
+        let accounts_dir = self.paths.accounts.clone();
         let (mut homes, accounts) = blocking(move || -> Result<_, RpcError> {
             let db = db.lock().unwrap_or_else(PoisonError::into_inner);
             let homes: Vec<BotHome> = list_stored_bots(&db)?
@@ -121,7 +124,19 @@ impl FolderProtection {
                     provider: bot.provider,
                 })
                 .collect();
-            Ok((homes, list_accounts(&db)?))
+            let mut accounts = list_accounts(&db)?;
+            drop(db);
+            // A sign-in finished from another device has a folder, and soon a login in it, before it has an account.
+            for (id, folder) in pending_folders(&accounts_dir) {
+                if accounts.iter().all(|account| account.id != id) {
+                    accounts.push(ProtectedAccount {
+                        id,
+                        provider: Provider::Claude,
+                        folder,
+                    });
+                }
+            }
+            Ok((homes, accounts))
         })
         .await??;
         if let Some(over) = &override_home {

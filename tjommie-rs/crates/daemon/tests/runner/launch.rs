@@ -100,3 +100,26 @@ async fn starts_each_providers_session_through_its_host() {
     }
     assert_eq!(*recorded(&launches), ["claude.exe", "codex.exe"]);
 }
+
+/// Without an account runtime the runner builds a turn's environment itself, from the same builder as everything else.
+#[tokio::test]
+async fn a_turn_without_an_account_runtime_keeps_to_the_claude_account_folder() {
+    let captured: Recorded<StartOptions> = Arc::default();
+    let h = harness_with(Setup {
+        factory: capturing(&captured),
+        ..Setup::default()
+    });
+    let bot = h.bot(json!({}));
+    h.runner.submit(&bot.id, "First", &[]).unwrap();
+    wait_for(|| !recorded(&captured).is_empty()).await;
+    let env = recorded(&captured)[0].env.clone();
+    let folder = h.root.0.join("accounts").join("claude-main");
+    assert_eq!(
+        env.get("CLAUDE_CONFIG_DIR"),
+        Some(&folder.display().to_string())
+    );
+    assert_eq!(
+        env.get("ANTHROPIC_CONFIG_DIR"),
+        Some(&folder.join("anthropic-profile").display().to_string())
+    );
+}

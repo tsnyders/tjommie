@@ -1245,6 +1245,7 @@ async fn bounds_startup_checks_to_three_concurrent_probes_and_does_not_start_que
         let _ = sender.send(healthy(&Account {
             id,
             provider,
+            kind: AccountKind::Subscription,
             label: String::new(),
             folder: String::new(),
         }));
