@@ -6,13 +6,16 @@
 //! A radio group is one tab stop, as Base UI's is: Tab reaches the chosen option, the arrow keys move the choice (and
 //! the focus with it), and a click picks one. A list (`arrows`) keeps each item a tab stop and lets the arrow keys
 //! step through them too, staying inside the list.
+//!
+//! In Kiln on a Mac (`style::liquid`, plan 0.7.LG1) the segmented control is a glass track with the chosen option on a
+//! light pill. Its size, its keys and its names are the same in every theme.
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    ParentElement as _, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Toggled, Window, div, px, svg,
 };
 use gpui_kit::component::input::Input;
@@ -21,8 +24,10 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use crate::guard::guarded;
 use crate::keymap::{self, Next, Prev};
 use crate::semantic::{SemanticDisabled as _, SemanticExt as _, SemanticFocus as _};
+use crate::theme::{Palette, Recipe};
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
+use crate::ui::primitives::liquid::{self, Liquid as _};
 use crate::ui::style::{
     TypeExt as _, focus_ring, focus_visible, hsla, palette, r, ring_or_reveal, theme,
 };
@@ -287,6 +292,10 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         let values: Vec<V> = self.choices.iter().map(|choice| choice.value).collect();
         let chosen = values.iter().position(|value| *value == self.value);
         let segmented = self.look == Look::Segmented;
+        // Kiln on a Mac: the track's recipe and the chosen pill's (a segmented control only).
+        let glass = crate::ui::style::liquid(cx)
+            .filter(|_| segmented)
+            .map(|set| (set.track.clone(), set.on.clone()));
         // A drawn choice's corners, and its focus ring's: a card's, or round.
         let corner = if self.look == Look::Cards {
             theme.radius.card
@@ -298,14 +307,19 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
             .aria_label(self.label)
             .flex()
             .items_center();
-        group = if segmented {
-            group
+        group = match (&glass, segmented) {
+            // 2 px inside the track's 1 px border: the same 36 px as the 3 px of padding below.
+            (Some((track, _)), _) => group
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded_full()
+                .liquid(track, liquid::Look::Rest),
+            (None, true) => group
                 .p(px(3.))
                 .gap(px(2.))
                 .rounded_full()
-                .bg(hsla(colors.surface.sunk))
-        } else {
-            group.gap(r(theme.space.s10)).flex_wrap()
+                .bg(hsla(colors.surface.sunk)),
+            (None, false) => group.gap(r(theme.space.s10)).flex_wrap(),
         };
         let moves = |by: isize| {
             let handles = handles.clone();
@@ -355,9 +369,34 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .map(|option| match &choice.draw {
-                    Some(draw) => option.rounded(r(corner)).child(draw(on, cx)),
-                    None => option
+                .map(|option| match (&choice.draw, &glass) {
+                    (Some(draw), _) => option.rounded(r(corner)).child(draw(on, cx)),
+                    (None, Some((track, pill))) => {
+                        let option = option
+                            .h(px(30.))
+                            .px(r(theme.space.s14))
+                            .rounded_full()
+                            .type_style(&theme.typography.desktop.button);
+                        let text = option_text(on, Some((track, pill)), colors);
+                        let option = if on {
+                            let pressed = liquid::gradient(pill.pressed);
+                            let compressed = liquid::shadows(pill, true);
+                            option
+                                .liquid(pill, liquid::Look::Rest)
+                                .active(move |style| style.bg(pressed).shadow(compressed))
+                        } else {
+                            // The pill's 1 px border, clear, so a label stays put when its option is chosen.
+                            let once = colors.state.hover;
+                            let twice = liquid::wash(once, true);
+                            option
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .hover(move |style| style.bg(hsla(once)))
+                                .active(move |style| style.bg(hsla(twice)))
+                        };
+                        option.text_color(hsla(text)).child(choice.label.clone())
+                    }
+                    (None, None) => option
                         .h(px(30.))
                         .px(r(theme.space.s14))
                         .rounded_full()
@@ -367,11 +406,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                                 .bg(hsla(colors.surface.raised))
                                 .shadow(crate::ui::style::shadows(&theme.shadow.light.card))
                         })
-                        .text_color(hsla(if on {
-                            colors.text.primary
-                        } else {
-                            colors.text.secondary
-                        }))
+                        .text_color(hsla(option_text(on, None, colors)))
                         .when(!on, |option| {
                             option.hover(|style| style.bg(hsla(colors.state.hover)))
                         })
@@ -388,6 +423,18 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
             pressable(option, press).into_any_element()
         });
         group.children(options)
+    }
+}
+
+/// A segmented option's text colour. On Kiln's glass (`glass`: the track's recipe and the chosen pill's) it is the
+/// recipe's own content colour, the pill's for the chosen option and the track's for the rest. Everywhere else it is
+/// what it always was: primary for the chosen option, secondary for the rest.
+fn option_text(on: bool, glass: Option<(&Recipe, &Recipe)>, colors: &Palette) -> Rgba {
+    match (glass, on) {
+        (Some((_, pill)), true) => pill.content,
+        (Some((track, _)), false) => track.content,
+        (None, true) => colors.text.primary,
+        (None, false) => colors.text.secondary,
     }
 }
 
@@ -636,6 +683,180 @@ mod tests {
         cx.simulate_keystrokes("up");
         draw(cx);
         assert_eq!(picked.get(), Size::Huge);
+    }
+
+    /// A segmented control of three sizes, the choice kept in `picked`. Beside it, for a width to measure against, is
+    /// the option 0.7.1 drew for "Small" (origin/main's `RadioGroup::render`: 30 px high, 14 pt of padding each side,
+    /// the button type, and nothing else that takes room).
+    fn sizes<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        picked: &Rc<Cell<Size>>,
+    ) -> &'a mut gpui::VisualTestContext {
+        let shown = picked.clone();
+        let cx = keyboard_window(cx, move |_, cx| {
+            let set = shown.clone();
+            let theme = theme(cx);
+            let as_0_7_1 = div()
+                .debug_selector(|| "test.size.small.as_0_7_1".into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(30.))
+                .px(r(theme.space.s14))
+                .rounded_full()
+                .type_style(&theme.typography.desktop.button)
+                .child("Small");
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    RadioGroup::new("test.size", "Size", shown.get())
+                        .choice(Size::Small, "small", "Small")
+                        .choice(Size::Large, "large", "Large")
+                        .choice(Size::Huge, "huge", "Huge")
+                        .on_choose(move |value, _, _| set.set(value)),
+                )
+                .child(as_0_7_1)
+                .into_any_element()
+        });
+        draw(cx);
+        cx
+    }
+
+    /// The track's height, and "Small"'s place in it: its left and top inset, its height, and how much wider it is
+    /// than 0.7.1's option.
+    fn track_and_small(cx: &mut gpui::VisualTestContext) -> (f32, (f32, f32, f32, f32)) {
+        let track = node("test.size").expect("the group").bounds;
+        let small = node("test.size.small").expect("Small").bounds;
+        let was = cx
+            .debug_bounds("test.size.small.as_0_7_1")
+            .expect("0.7.1's option");
+        (
+            track.height,
+            (
+                small.x - track.x,
+                small.y - track.y,
+                small.height,
+                small.width - f32::from(was.size.width),
+            ),
+        )
+    }
+
+    /// Plan 0.7.LG1: in Kiln on a Mac the segmented control is a glass track, 36 pt high as it is in every theme, with
+    /// its options 30 pt high inside the track's 1 pt border and 2 pt of padding. Each option carries the chosen
+    /// pill's 1 pt border (clear until it is chosen), so a label doesn't move when its option is picked. A click and
+    /// the arrow keys choose exactly as before, under the same names.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_segmented_control_is_a_glass_track_that_chooses_as_before(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::testing::click;
+        use desktop_host::device_settings::Theme as Mode;
+        let picked = Rc::new(Cell::new(Size::Large));
+        let cx = sizes(cx, &picked);
+        for mode in [Mode::Light, Mode::Dark] {
+            crate::ui::primitives::liquid::show_kiln(cx, mode);
+            let (height, small) = track_and_small(cx);
+            assert_eq!(height, 36., "{mode:?}");
+            assert_eq!(small, (3., 3., 30., 2.), "{mode:?}");
+            // Chosen or not, an option is the same size: the pill's border is always there.
+            let large = node("test.size.large").unwrap().bounds;
+            assert_eq!(
+                (large.y, large.height),
+                (3. + node("test.size").unwrap().bounds.y, 30.)
+            );
+        }
+        let group = node("test.size").unwrap();
+        assert_eq!(
+            (group.role.as_str(), group.text.as_str()),
+            ("RadioGroup", "Size")
+        );
+        let large = node("test.size.large").unwrap();
+        assert_eq!(
+            (large.role.as_str(), large.text.as_str(), large.toggled),
+            ("RadioButton", "Large", true)
+        );
+        assert!(!node("test.size.small").unwrap().toggled);
+
+        // A click picks; the pill moves and no label does.
+        let before = node("test.size.huge").unwrap().bounds;
+        click(cx, "test.size.small");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Small);
+        assert!(node("test.size.small").unwrap().toggled);
+        assert!(!node("test.size.large").unwrap().toggled);
+        let after = node("test.size.huge").unwrap().bounds;
+        assert_eq!((before.x, before.width), (after.x, after.width));
+
+        // Tab reaches the chosen option; the arrows move the choice and the focus, wrapping at the ends.
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        assert!(node("test.size.small").unwrap().focused);
+        cx.simulate_keystrokes("left");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Huge);
+        assert!(node("test.size.huge").unwrap().focused);
+        cx.simulate_keystrokes("down");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Small);
+    }
+
+    /// "Aegis and Windows unchanged": outside Kiln on a Mac the segmented control is 0.7.1's, to the pixel: 36 px
+    /// high, its options 30 px high behind 3 px of padding, and each option exactly as wide as 0.7.1's (no border).
+    #[gpui::test]
+    fn outside_kiln_on_a_mac_the_segmented_control_is_0_7_1s(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        let picked = Rc::new(Cell::new(Size::Large));
+        let cx = sizes(cx, &picked);
+        for (chrome, skin) in [
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Windows, ThemeSkin::Kiln),
+            (Chrome::Mac, ThemeSkin::Aegis),
+        ] {
+            for mode in [Mode::Light, Mode::Dark] {
+                cx.update(|_, cx| {
+                    cx.set_global(chrome);
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                draw(cx);
+                let (height, small) = track_and_small(cx);
+                assert_eq!(height, 36., "{chrome:?} {skin:?} {mode:?}");
+                assert_eq!(small, (3., 3., 30., 0.), "{chrome:?} {skin:?} {mode:?}");
+            }
+        }
+    }
+
+    /// The chosen option's text is the pill's own colour on Kiln's glass and the rest take the track's; with no glass
+    /// they are primary and secondary, as origin/main's `RadioGroup::render` has them.
+    #[test]
+    fn a_segmented_options_text_is_the_recipes_on_glass_and_0_7_1s_elsewhere() {
+        let kiln = crate::theme::Theme::kiln().unwrap();
+        for (set, colors) in [
+            (&kiln.liquid.light, &kiln.color.light),
+            (&kiln.liquid.dark, &kiln.color.dark),
+        ] {
+            let glass = Some((&set.track, &set.on));
+            assert_eq!(option_text(true, glass, colors), set.on.content);
+            assert_eq!(option_text(false, glass, colors), set.track.content);
+            assert_ne!(set.on.content, set.track.content);
+        }
+        let aegis = crate::theme::Theme::aegis().unwrap();
+        for colors in [&aegis.color.light, &aegis.color.dark, &kiln.color.light] {
+            assert_eq!(option_text(true, None, colors), colors.text.primary);
+            assert_eq!(option_text(false, None, colors), colors.text.secondary);
+        }
     }
 
     #[gpui::test]

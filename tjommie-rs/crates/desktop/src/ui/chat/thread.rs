@@ -6,13 +6,17 @@
 //! The list measures what it draws each frame, so a message that grows while it streams needs nothing here. The rows
 //! are rebuilt only when the conversation's shape changes (a message added or dropped, an older page, the newest one
 //! ending, a new day); the list is then told which rows were replaced.
+//!
+//! In Kiln on a Mac (plan 0.7.LG1) the rows fade out under the header, and a round floating button shows while you are
+//! scrolled up from the newest message: pressing it brings the thread back there, following again.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FollowMode, IntoElement, ListAlignment, ListState, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, list, px,
+    AnyElement, App, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, list, px,
 };
 use jiff::Zoned;
 use jiff::civil::Date;
@@ -22,8 +26,20 @@ use super::message_view::{self, MessageContext, shown};
 use super::notices;
 use crate::model::timeline::{TimelineItem, timeline};
 use crate::semantic::SemanticExt as _;
+use crate::ui::primitives::button::{IconButton, IconVariant};
+use crate::ui::primitives::liquid;
 use crate::ui::store;
-use crate::ui::style::{Spacing, r, spacing};
+use crate::ui::style::{Spacing, palette, r, spacing};
+
+/// The floating button's distance from the thread's bottom edge (design/macos/liquid: 14 pt).
+const NEWEST_BOTTOM: f32 = 14.;
+
+/// Whether `list` is scrolled up from its newest row: it has stopped following its end, and its top is a row, not the
+/// end. (A thread too short to scroll, and one scrolled back down, are at their end.) Right before a frame is laid out
+/// and after it, except in the frame that brings a list back to within a pixel of its end: `settles` covers that one.
+fn scrolled_up(list: &ListState) -> bool {
+    !list.is_following_tail() && list.logical_scroll_top().item_ix < list.item_count()
+}
 
 /// How much the list draws beyond what shows (spike criterion 1).
 const OVERDRAW: f32 = 400.;
@@ -277,16 +293,66 @@ impl Thread {
             },
         )
         .size_full();
-        div()
+        let thread = div()
             .semantic("chat.thread", Role::Log)
             .aria_label("Messages")
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .child(list)
+            .child(list);
+        // Only Kiln on a Mac has the fade and the floating button; every other theme, and Windows, has the list alone.
+        if crate::ui::style::liquid(cx).is_none() {
+            return thread.into_any_element();
+        }
+        let up = scrolled_up(&self.list);
+        let newest = up.then(|| {
+            let list = self.list.clone();
+            let field = format!("composer.{}.field", self.conversation_id);
+            div()
+                .absolute()
+                .right(r(side))
+                .bottom(r(NEWEST_BOTTOM))
+                .child(
+                    IconButton::new(
+                        "chat.thread.newest",
+                        "chevron-down",
+                        "Scroll to the newest message",
+                    )
+                    .variant(IconVariant::Float)
+                    .on_press(move |window, cx| {
+                        // Following again puts the thread at its end. The button goes, so the keys go to the field.
+                        list.set_follow_mode(FollowMode::Tail);
+                        let _ = crate::ui::primitives::focus_by_id(&field, window, cx);
+                        window.refresh();
+                    }),
+                )
+        });
+        thread
+            .relative()
+            .child(
+                liquid::fade(palette(cx).surface.paper)
+                    .debug_selector(|| "chat.thread.fade".to_owned()),
+            )
+            .children(newest)
+            .child(settles(self.list.clone(), up))
             .into_any_element()
     }
+}
+
+/// Draws nothing. Once the list is laid out for this frame it knows whether it is back at its end, which `drawn_up`
+/// (what this frame showed) could only guess: if they differ, the next frame draws the thread again.
+fn settles(list: ListState, drawn_up: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            if scrolled_up(&list) != drawn_up {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 trait LastPad: gpui::Styled + Sized {
@@ -611,5 +677,232 @@ mod tests {
             m.stamp_top,
             m.header_bottom
         );
+    }
+
+    /// Forge's chat with `count` messages, yours and Forge's in turn, a minute apart: "m0" the oldest.
+    fn chat_of(count: usize) -> crate::model::state::AppState {
+        let messages = (0..count)
+            .map(|n| {
+                let author = if n % 2 == 0 { "you" } else { "b1" };
+                let at = format!("2026-11-15T{:02}:{:02}:00.000Z", 8 + n / 60, n % 60);
+                message(&format!("m{n}"), author, &at)
+            })
+            .collect();
+        let mut s = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        s.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages,
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        s
+    }
+
+    /// Turns the wheel over the thread by `dy` px (up the thread when positive), draws, and lets the thread settle.
+    fn wheel(cx: &mut gpui::VisualTestContext, dy: f32) {
+        wheel_as_the_app_draws_it(cx, dy);
+        crate::ui::testing::draw(cx);
+    }
+
+    /// Turns the wheel as [`wheel`] does, and then draws only what the app itself asks for: the frame the scroll
+    /// prompts and any frame that one asks for. No draw is forced, so a frame the app forgot to ask for stays missing.
+    fn wheel_as_the_app_draws_it(cx: &mut gpui::VisualTestContext, dy: f32) {
+        use crate::ui::testing::next_frame;
+        use gpui::{Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+        let at = cx.debug_bounds("chat.thread").expect("the thread").center();
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        for _ in 0..3 {
+            if !next_frame(cx) {
+                break;
+            }
+        }
+    }
+
+    /// Forge's chat of `count` messages in Kiln on a Mac, light.
+    #[cfg(target_os = "macos")]
+    fn kiln_chat(cx: &mut TestAppContext, count: usize) -> &mut gpui::VisualTestContext {
+        cx.update(|cx| cx.set_global(Chrome::Mac));
+        let (cx, _) = app(cx, Route::Chat("b1".into()), chat_of(count), FakeRpc::new());
+        cx.update(|window, _| window.activate_window());
+        crate::ui::primitives::liquid::show_kiln(cx, desktop_host::device_settings::Theme::Light);
+        cx
+    }
+
+    /// Plan 0.7.LG1: in Kiln the thread's rows fade out over the 20 pt under the header, across the thread's width.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_thread_fades_out_under_the_header(cx: &mut TestAppContext) {
+        let cx = kiln_chat(cx, 120);
+        let thread = cx.debug_bounds("chat.thread").expect("the thread");
+        let fade = cx.debug_bounds("chat.thread.fade").expect("the fade");
+        assert_eq!(fade.origin, thread.origin);
+        assert_eq!(fade.size.width, thread.size.width);
+        assert_eq!(f32::from(fade.size.height), 20.);
+        // Paint only: the rows under it still take the pointer (the wheel scrolls the thread from there).
+        assert!(
+            node("chat.thread.fade").is_none(),
+            "nothing to press or read"
+        );
+    }
+
+    /// Plan 0.7.LG1: the floating button shows only while the thread is scrolled up from its newest message. It is
+    /// 36 pt round, 32 pt from the thread's right edge and 14 pt from its bottom, and says what it does. Pressing it
+    /// brings the newest message back and gives the keys to the message field; scrolling back down hides it too.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_scroll_to_newest_shows_only_when_scrolled_up_and_brings_the_newest_back(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::testing::click;
+        let cx = kiln_chat(cx, 120);
+        assert!(node("prose.m119").is_some(), "the newest message shows");
+        assert!(
+            node("chat.thread.newest").is_none(),
+            "at the newest: no button"
+        );
+
+        wheel(cx, 2000.);
+        assert!(node("prose.m119").is_none(), "scrolled up from the newest");
+        let button = node("chat.thread.newest").expect("the floating button");
+        assert_eq!(
+            (button.role.as_str(), button.text.as_str()),
+            ("Button", "Scroll to the newest message")
+        );
+        let thread = node("chat.thread").expect("the thread").bounds;
+        let bounds = button.bounds;
+        assert_eq!((bounds.width, bounds.height), (36., 36.));
+        assert!(((thread.x + thread.width) - (bounds.x + bounds.width) - 32.).abs() < 0.5);
+        assert!(((thread.y + thread.height) - (bounds.y + bounds.height) - 14.).abs() < 0.5);
+
+        // A reply that arrives while you read further up doesn't pull the thread down, and the button stays.
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                let messages = &mut state.conversations.get_mut("b1").unwrap().messages;
+                messages.push(message("m120", "b1", "2026-11-15T10:00:00.000Z"));
+                true
+            });
+        });
+        wheel(cx, 1.);
+        assert!(node("prose.m120").is_none());
+        assert!(node("chat.thread.newest").is_some());
+
+        click(cx, "chat.thread.newest");
+        wheel(cx, 0.);
+        assert!(node("prose.m120").is_some(), "the newest message is back");
+        assert!(
+            node("chat.thread.newest").is_none(),
+            "and the button is gone"
+        );
+        assert!(
+            node("composer.b1.field").expect("the field").focused,
+            "the keys go to the message field"
+        );
+
+        // Scrolled up, then all the way back down with the wheel: the button goes when the thread is at its end.
+        wheel(cx, 2000.);
+        assert!(node("chat.thread.newest").is_some());
+        wheel(cx, -100_000.);
+        assert!(node("prose.m120").is_some());
+        assert!(node("chat.thread.newest").is_none(), "back at the newest");
+    }
+
+    /// A nudge of the wheel of under a pixel leaves the thread at its end: GPUI takes it back there as it lays the
+    /// frame out, after the frame was told it was scrolled up. The thread then draws once more by itself, so no button
+    /// is left over a thread that is at its newest message, even when nothing else in the window moves.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_scroll_to_newest_goes_when_a_nudge_leaves_the_thread_at_its_end(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::testing::{draw, next_frame};
+        let cx = kiln_chat(cx, 120);
+        // With motion reduced nothing else in the window moves, so nothing else would draw the thread again.
+        cx.update(|_, cx| crate::motion::reduced::set_for_test(true, cx));
+        draw(cx);
+        while next_frame(cx) {}
+        assert!(node("chat.thread.newest").is_none());
+        assert!(!next_frame(cx), "the window is still");
+
+        wheel_as_the_app_draws_it(cx, 0.5);
+        assert!(node("prose.m119").is_some(), "the newest message shows");
+        assert!(
+            node("chat.thread.newest").is_none(),
+            "still at the newest: no button"
+        );
+        // And the thread still follows new messages.
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                let messages = &mut state.conversations.get_mut("b1").unwrap().messages;
+                messages.push(message("m120", "b1", "2026-11-15T10:00:00.000Z"));
+                true
+            });
+        });
+        draw(cx);
+        assert!(node("prose.m120").is_some(), "the reply that arrived shows");
+        assert!(node("chat.thread.newest").is_none());
+    }
+
+    /// A thread too short to scroll has nowhere to go: turning the wheel shows no button.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_scroll_to_newest_never_shows_in_a_thread_too_short_to_scroll(cx: &mut TestAppContext) {
+        let cx = kiln_chat(cx, 3);
+        for dy in [600., -600., 600.] {
+            wheel(cx, dy);
+            assert!(node("chat.thread.newest").is_none(), "after {dy}");
+        }
+    }
+
+    /// "Aegis and Windows unchanged": outside Kiln on a Mac the thread has no fade and no floating button, scrolled up
+    /// or not, as in 0.7.1 (origin/main's `Thread::render` draws the list alone).
+    #[gpui::test]
+    fn outside_kiln_on_a_mac_the_thread_has_no_fade_and_no_floating_button(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::style::{LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        for (chrome, skin) in [
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Windows, ThemeSkin::Kiln),
+            (Chrome::Mac, ThemeSkin::Aegis),
+        ] {
+            cx.update(|cx| cx.set_global(chrome));
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat_of(120), FakeRpc::new());
+            cx.update(|window, cx| {
+                window.activate_window();
+                cx.set_global(LessTransparency(false));
+                show_appearance(
+                    Appearance {
+                        skin,
+                        mode: Mode::Light,
+                        ..Appearance::default()
+                    },
+                    cx,
+                );
+            });
+            wheel(cx, 2000.);
+            assert!(
+                node("prose.m119").is_none(),
+                "{chrome:?} {skin:?}: scrolled up"
+            );
+            assert!(
+                node("chat.thread.newest").is_none(),
+                "{chrome:?} {skin:?}: no button"
+            );
+            assert!(
+                cx.debug_bounds("chat.thread.fade").is_none(),
+                "{chrome:?} {skin:?}: no fade"
+            );
+        }
     }
 }

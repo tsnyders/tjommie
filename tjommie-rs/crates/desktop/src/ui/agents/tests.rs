@@ -355,3 +355,204 @@ fn the_needs_you_count_shows_on_arrival_and_rolls_when_it_changes(cx: &mut TestA
     draw(cx);
     assert!(next_frame(cx), "a change rolls");
 }
+
+/// Three agents: Forge waiting, Scout working, Ledger idle.
+fn three() -> crate::model::state::AppState {
+    state(
+        vec![
+            bot("b1", "Forge", BotState::Waiting),
+            bot("b2", "Scout", BotState::Working),
+            bot("b3", "Ledger", BotState::Idle),
+        ],
+        vec![],
+        vec![],
+    )
+}
+
+/// Agents in Kiln on a Mac, light.
+#[cfg(target_os = "macos")]
+fn kiln_agents(cx: &mut TestAppContext) -> &mut gpui::VisualTestContext {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+    let (cx, _) = app(cx, Route::Agents, three(), FakeRpc::new());
+    crate::ui::primitives::liquid::show_kiln(cx, desktop_host::device_settings::Theme::Light);
+    cx
+}
+
+/// The id of the control the keyboard is on.
+#[cfg(target_os = "macos")]
+fn focused() -> Option<String> {
+    crate::test_driver::nodes()
+        .into_iter()
+        .rev()
+        .find(|node| node.focused)
+        .map(|node| node.id)
+}
+
+/// Plan 0.7.LG1: in Kiln on a Mac the search is always there, a glass capsule 36 pt high across the page, 16 pt under
+/// the title row. Nothing opens it. A press anywhere on it (its magnifier too) puts the caret in the field, Tab reaches
+/// it after the + button, and what you type narrows the cards as it always did.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn kilns_search_is_a_capsule_across_the_page_that_is_always_there(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let cx = kiln_agents(cx);
+    assert!(node("agents.search.open").is_none(), "nothing to open");
+    let search = node("agents.search").expect("the search");
+    assert_eq!(
+        (search.role.as_str(), search.text.as_str(), search.focused),
+        ("TextInput", "Search agents", false)
+    );
+    let title = cx.debug_bounds("agents.drag").expect("the title column");
+    let new = node("agents.new").expect("the + button").bounds;
+    let at = search.bounds;
+    assert_eq!(at.height, 36.);
+    assert_eq!(
+        at.x,
+        f32::from(title.origin.x),
+        "from the title's left edge"
+    );
+    assert_eq!(
+        at.x + at.width,
+        new.x + new.width,
+        "to the + button's right edge"
+    );
+    assert_eq!(
+        at.y,
+        f32::from(title.origin.y + title.size.height) + 16.,
+        "16 pt under the title row"
+    );
+
+    // Tab goes on from the + button to the search.
+    click(cx, "agents.filter.all");
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert_eq!(focused().as_deref(), Some("agents.new"));
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(node("agents.search").unwrap().focused, "{:?}", focused());
+
+    // A press on the magnifier, 20 pt in from the capsule's left end, puts the caret in the field too.
+    click(cx, "agents.filter.all");
+    assert!(!node("agents.search").unwrap().focused);
+    cx.simulate_click(
+        point(px(at.x + 20.), px(at.y + at.height / 2.)),
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert!(node("agents.search").unwrap().focused);
+
+    cx.simulate_input("led");
+    draw(cx);
+    assert_eq!(cards(), ["agents.card.b3"]);
+    cx.simulate_input("zzz");
+    draw(cx);
+    assert!(cards().is_empty());
+    assert_eq!(text("agents.empty"), "No agents match.");
+    assert_eq!(
+        node("agents.search").unwrap().bounds,
+        at,
+        "the capsule stays where it was"
+    );
+}
+
+/// Plan 0.7.LG1: in Kiln on a Mac New agent is a round ink + beside the filter, 36 pt, under its 0.7.1 name and id,
+/// and it opens New agent. The filter beside it still narrows the cards, and the title column still moves the window
+/// with no control in it.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn kilns_new_agent_is_a_round_button_beside_the_filter(cx: &mut TestAppContext) {
+    use crate::ui::testing::drag_areas_in_top_band;
+    let cx = kiln_agents(cx);
+    let new = node("agents.new").expect("the + button");
+    assert_eq!(
+        (new.role.as_str(), new.text.as_str(), new.enabled),
+        ("Button", "New agent", true)
+    );
+    assert_eq!((new.bounds.width, new.bounds.height), (36., 36.));
+    let filter = node("agents.filter").expect("the filter").bounds;
+    assert_eq!(filter.height, 36.);
+    assert_eq!(
+        filter.y, new.bounds.y,
+        "the track and the button are one height, in one row"
+    );
+    assert_eq!(new.bounds.x - (filter.x + filter.width), 8.);
+
+    let (areas, inside) = drag_areas_in_top_band(cx, &["agents.drag"]);
+    assert!(!areas.is_empty(), "the title column moves the window");
+    assert!(inside.is_empty(), "no control lies in it: {inside:?}");
+
+    click(cx, "agents.filter.working");
+    assert_eq!(cards(), ["agents.card.b2"]);
+    click(cx, "agents.new");
+    assert_eq!(cx.update(|_, cx| route::current(cx)), Route::NewBot);
+}
+
+/// "Aegis and Windows unchanged": outside Kiln on a Mac the header is 0.7.1's (origin/main's `AgentsScreen::header`):
+/// a round Search agents button that opens a 200 px field in its place, and New agent as a small pill, 32 px high,
+/// with its words.
+#[gpui::test]
+fn outside_kiln_on_a_mac_agents_keeps_its_search_button_and_its_new_agent_pill(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::shell::Chrome;
+    use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+    use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+    for (chrome, skin) in [
+        (Chrome::Windows, ThemeSkin::Aegis),
+        (Chrome::Windows, ThemeSkin::Kiln),
+        (Chrome::Mac, ThemeSkin::Aegis),
+    ] {
+        cx.update(|cx| cx.set_global(chrome));
+        let (cx, _) = app(cx, Route::Agents, three(), FakeRpc::new());
+        cx.update(|_, cx| {
+            cx.set_global(LessTransparency(false));
+            show_appearance(
+                Appearance {
+                    skin,
+                    mode: Mode::Light,
+                    ..Appearance::default()
+                },
+                cx,
+            );
+        });
+        draw(cx);
+        let said = format!("{chrome:?} {skin:?}");
+        assert!(node("agents.search").is_none(), "{said}: no field yet");
+        let open = node("agents.search.open").expect("the search button");
+        assert_eq!(
+            (open.role.as_str(), open.text.as_str()),
+            ("Button", "Search agents"),
+            "{said}"
+        );
+        assert_eq!(
+            (open.bounds.width, open.bounds.height),
+            (36., 36.),
+            "{said}"
+        );
+        let new = node("agents.new").expect("the pill");
+        assert_eq!(new.text, "New agent", "{said}");
+        assert_eq!(new.bounds.height, 32., "{said}");
+        assert!(
+            new.bounds.width > 100.,
+            "{said}: the pill carries its words"
+        );
+        assert_eq!(
+            new.bounds.x - (open.bounds.x + open.bounds.width),
+            8.,
+            "{said}"
+        );
+
+        click(cx, "agents.search.open");
+        assert!(node("agents.search.open").is_none(), "{said}");
+        let field = node("agents.search").expect("the field");
+        assert_eq!(
+            (field.bounds.width, field.bounds.height),
+            (200., 40.),
+            "{said}"
+        );
+        assert!(field.focused, "{said}");
+        cx.simulate_input("led");
+        draw(cx);
+        assert_eq!(cards(), ["agents.card.b3"], "{said}");
+    }
+}

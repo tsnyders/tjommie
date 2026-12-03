@@ -7,10 +7,13 @@
 //! compressed shadow and springs the fill in to [`PRESS_SCALE`], keyboard focus is the app's ring (2 px, 2 px off; inside
 //! the edge of a capsule's slot), and an unavailable control is at [`DISABLED`] opacity.
 
-use gpui::{Background, BoxShadow, Rgba, Styled, linear_color_stop, linear_gradient, point, px};
+use gpui::{
+    AnyElement, App, Background, BoxShadow, Div, FocusHandle, IntoElement as _, ParentElement as _,
+    Rgba, Styled, Window, div, linear_color_stop, linear_gradient, point, px,
+};
 
 use crate::theme::{Recipe, Shadow};
-use crate::ui::style::hsla;
+use crate::ui::style::{focus_visible, hsla, palette, r, theme};
 
 /// A round glass or ink button, the header's capsule, the search capsule and the segmented track: 36 pt.
 pub const CONTROL: f32 = 36.;
@@ -84,11 +87,93 @@ pub trait Liquid: Styled + Sized {
 
 impl<E: Styled> Liquid for E {}
 
+/// The wash a capsule's slot or a segment takes over its glass: `hover` (the theme's `state.hover`) once when the
+/// pointer is on it or it is the one chosen, twice when it is pressed. Twice is the same colour laid over itself.
+pub fn wash(hover: Rgba, twice: bool) -> Rgba {
+    if twice {
+        Rgba {
+            a: 1. - (1. - hover.a) * (1. - hover.a),
+            ..hover
+        }
+    } else {
+        hover
+    }
+}
+
+/// A capsule that groups actions, as the chat header's does: [`CONTROL`] high with round ends, in `recipe` (glass). Its
+/// children are slots (`IconButton::slot`), side by side; each hovers, presses and takes the focus on its own.
+pub fn capsule(recipe: &Recipe) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(r(CONTROL))
+        .rounded_full()
+        .liquid(recipe, Look::Rest)
+}
+
+/// Keyboard focus on a capsule's slot: the app's ring, drawn just inside the slot's edge, because the capsule's border
+/// and the next slot leave it no room outside. Like `style::ring_or_reveal`, it brings the slot into view.
+pub fn ring_or_reveal_inside(focus: &FocusHandle, window: &Window, cx: &App) -> Option<AnyElement> {
+    if focus_visible(focus, window) {
+        let ring = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .rounded_full()
+            .border(px(theme(cx).size.focus_ring))
+            .border_color(hsla(palette(cx).state.focus))
+            .child(super::scroll::reveal());
+        return Some(ring.into_any_element());
+    }
+    super::scroll::wants_reveal(focus, window, cx)
+        .then(|| super::scroll::reveal().into_any_element())
+}
+
+/// The fade over the top of a thread, [`FADE`] high: `paper` at the header's edge, clear below. Rows scroll out under
+/// it. It takes no pointer events: it is paint only.
+pub fn fade(paper: Rgba) -> Div {
+    let clear = Rgba { a: 0., ..paper };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(r(FADE))
+        .bg(gradient([paper, clear]))
+}
+
+/// Shows Kiln on a Mac in `mode`, with full transparency, as a person's choice in Settings does: what a view test of
+/// the Liquid controls starts from. Call it once the window is made (the test windows start on Aegis).
+#[cfg(test)]
+pub(crate) fn show_kiln(
+    cx: &mut gpui::VisualTestContext,
+    mode: desktop_host::device_settings::Theme,
+) {
+    use crate::ui::style::{Appearance, LessTransparency, appearance, show_appearance};
+    cx.update(|_, cx| {
+        cx.set_global(crate::ui::shell::Chrome::Mac);
+        // Pinned, not read from this machine: Reduce transparency off.
+        cx.set_global(LessTransparency(false));
+        show_appearance(
+            Appearance {
+                skin: desktop_host::device_settings::ThemeSkin::Kiln,
+                mode,
+                ..appearance(cx)
+            },
+            cx,
+        );
+    });
+    crate::ui::testing::draw(cx);
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Hsla, px};
 
-    use super::{CONTROL, Look, SEGMENT, SLOT, gradient, shadows};
+    use super::{CONTROL, Look, SEGMENT, SLOT, gradient, shadows, wash};
     use crate::theme::Theme;
     use crate::ui::style::hsla;
 
@@ -173,5 +258,22 @@ mod tests {
             "a pill, the track's padding and its border"
         );
         let _ = Look::Rest;
+    }
+
+    /// A slot's wash is the theme's hover once, and for a press the same colour laid over itself: over any colour
+    /// under it, two layers at 5 % are one at 9.75 %.
+    #[test]
+    fn a_pressed_wash_is_the_hover_laid_over_itself() {
+        let kiln = Theme::kiln().unwrap();
+        let hover = kiln.color.light.state.hover;
+        assert_eq!(wash(hover, false), hover);
+        let twice = wash(hover, true);
+        assert_eq!((twice.r, twice.g, twice.b), (hover.r, hover.g, hover.b));
+        let over = |top: gpui::Rgba, under: f32| top.a * top.r + (1. - top.a) * under;
+        for under in [0., 0.4, 1.] {
+            let layered = over(hover, over(hover, under));
+            assert!((over(twice, under) - layered).abs() < 1e-6);
+        }
+        assert!(twice.a > hover.a && twice.a < 2. * hover.a);
     }
 }

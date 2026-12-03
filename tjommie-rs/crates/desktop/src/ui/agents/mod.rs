@@ -5,30 +5,35 @@
 //! Each card reads its agent's newest messages, and a room's card its newest posts: the screen loads their
 //! conversations once (`ui::store::load_conversation`), and events keep them current, as the TypeScript's digests and
 //! `useRoomPosts` did.
+//!
+//! In Kiln on a Mac (plan 0.7.LG1) the header is the Liquid one: the filter and a round ink + beside the title, and
+//! the search always there, a glass capsule across the page under it.
 
 pub(crate) mod cards;
 
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, svg,
 };
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use protocol::model::{Bot, BotState};
 
 use crate::guard::guarded;
 use crate::model::overview::{OverviewFilter, matches, overview_summary};
 use crate::model::state::{AppState, Connection, ConversationStatus};
 use crate::motion::digits::Rolling;
-use crate::semantic::SemanticExt as _;
+use crate::semantic::{SemanticExt as _, SemanticFocus as _};
 use crate::ui::fields::{Look, RadioGroup, TextField};
 use crate::ui::primitives::button::{IconButton, IconVariant, Pill, PillVariant};
+use crate::ui::primitives::liquid::{self, Liquid as _};
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store::{self, History};
-use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
+use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
 /// The filters in the order they show (`FILTERS`).
 const FILTERS: [(OverviewFilter, &str, &str); 4] = [
@@ -312,6 +317,9 @@ impl AgentsScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Kiln on a Mac: the search capsule under the title, and a round ink + in place of the pill.
+        let glass = crate::ui::style::liquid(cx).map(|set| set.glass.clone());
+        let capsule = glass.map(|glass| self.search_capsule(&glass, window, cx));
         let theme = theme(cx);
         let colors = palette(cx);
         let chrome = crate::ui::shell::Chrome::of(cx);
@@ -327,31 +335,50 @@ impl AgentsScreen {
                 cx.notify();
             });
         });
-        let search: AnyElement = if self.searching {
-            div()
-                .w(r(200.))
-                .child(TextField::new(
-                    "agents.search",
-                    "Search agents",
-                    &self.search,
-                ))
-                .into_any_element()
+        let search: Option<AnyElement> = if capsule.is_some() {
+            None
+        } else if self.searching {
+            Some(
+                div()
+                    .w(r(200.))
+                    .child(TextField::new(
+                        "agents.search",
+                        "Search agents",
+                        &self.search,
+                    ))
+                    .into_any_element(),
+            )
         } else {
             let open = screen.clone();
             let field = self.search.clone();
-            IconButton::new("agents.search.open", "search", "Search agents")
-                .variant(IconVariant::Grey)
-                .on_press(move |window, cx| {
-                    open.update(cx, |this, cx| {
-                        this.searching = true;
-                        cx.notify();
-                    });
-                    field.update(cx, |field, cx| field.focus(window, cx));
-                })
+            Some(
+                IconButton::new("agents.search.open", "search", "Search agents")
+                    .variant(IconVariant::Grey)
+                    .on_press(move |window, cx| {
+                        open.update(cx, |this, cx| {
+                            this.searching = true;
+                            cx.notify();
+                        });
+                        field.update(cx, |field, cx| field.focus(window, cx));
+                    })
+                    .into_any_element(),
+            )
+        };
+        let new: AnyElement = if capsule.is_some() {
+            IconButton::new("agents.new", "plus", "New agent")
+                .variant(IconVariant::Dark)
+                .bold()
+                .on_press(|_, cx| cx.navigate(Route::NewBot))
+                .into_any_element()
+        } else {
+            Pill::new("agents.new", "New agent")
+                .variant(PillVariant::Primary)
+                .small()
+                .icon("plus")
+                .on_press(|_, cx| cx.navigate(Route::NewBot))
                 .into_any_element()
         };
-        let _ = window;
-        div()
+        let row = div()
             .flex()
             .items_end()
             .gap(r(theme.space.s16))
@@ -385,15 +412,80 @@ impl AgentsScreen {
                     .items_center()
                     .gap(r(theme.space.s8))
                     .child(filter)
-                    .child(search)
-                    .child(
-                        Pill::new("agents.new", "New agent")
-                            .variant(PillVariant::Primary)
-                            .small()
-                            .icon("plus")
-                            .on_press(|_, cx| cx.navigate(Route::NewBot)),
-                    ),
+                    .children(search)
+                    .child(new),
+            );
+        match capsule {
+            Some(capsule) => div()
+                .flex()
+                .flex_col()
+                .gap(r(theme.space.s16))
+                .child(row)
+                .child(capsule)
+                .into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+
+    /// Kiln's search (plan 0.7.LG1): a glass capsule as wide as the page, the magnifier and the field in it. It is
+    /// always there, so nothing opens or closes. A press anywhere on it puts the caret in the field.
+    fn search_capsule(
+        &self,
+        glass: &crate::theme::Recipe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focus = self.search.focus_handle(cx);
+        let ring = focus_visible(&focus, window);
+        let field = self.search.clone();
+        let theme = theme(cx);
+        let colors = palette(cx);
+        let (hover, pressed) = (
+            liquid::gradient(glass.hover),
+            liquid::gradient(glass.pressed),
+        );
+        let compressed = liquid::shadows(glass, true);
+        div()
+            .semantic("agents.search", Role::TextInput)
+            .aria_label("Search agents")
+            .semantic_focus(&focus)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(r(theme.space.s8))
+            .h(r(liquid::CONTROL))
+            .pl(r(theme.space.s12))
+            .pr(r(theme.space.s14))
+            .rounded_full()
+            .liquid(glass, liquid::Look::Rest)
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(pressed).shadow(compressed))
+            .type_style(&theme.typography.desktop.ui)
+            .text_color(hsla(colors.text.primary))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                guarded("put the caret in the search", || {
+                    field.update(cx, |field, cx| field.focus(window, cx));
+                    // The field has the keys now: nothing this capsule sits in may take them on the same press.
+                    window.prevent_default();
+                });
+            })
+            .child(
+                svg()
+                    .path("icons/i/175/search.svg")
+                    .size(r(16.))
+                    .flex_none()
+                    .text_color(hsla(colors.icon.muted)),
             )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.search)
+                        .appearance(false)
+                        .aria_label("Search agents"),
+                ),
+            )
+            .when(ring, |capsule| {
+                capsule.child(focus_ring(liquid::CONTROL / 2., cx))
+            })
             .into_any_element()
     }
 }

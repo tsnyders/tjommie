@@ -257,6 +257,8 @@ fn role(palette: &Palette, path: &str) -> Option<gpui::Rgba> {
         "surface.panel" => palette.surface.panel,
         "state.sunkHover" => palette.state.sunk_hover,
         "state.hover" => palette.state.hover,
+        "state.pressed" => palette.state.pressed,
+        "state.focus" => palette.state.focus,
         "state.panelHover" => palette.state.panel_hover,
         "danger.text" => palette.danger.text,
         "glass.selection" => palette.glass.selection,
@@ -966,7 +968,7 @@ macro_rules! states {
 /// Every text and icon the app draws on a Liquid recipe (plan 0.7.LG1 and LG2), in each state it can be read in, as the
 /// Contrast tab of design/macos/liquid/index.html lists them. The layers go on the pane (the test lays the pane on each
 /// frame). A capsule's slot and a segment hover with `state.hover` over their glass and press with it twice. Text needs
-/// 4.5:1, icons 3:1.
+/// 4.5:1; icons and the keyboard's focus ring need 3:1.
 fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'static str], f32)> {
     let mut rows = Vec::new();
     rows.extend(states!(
@@ -1153,6 +1155,73 @@ fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'s
         "ink",
         3.
     ));
+    // What the app draws beyond the design's table: the same controls on a card, the keyboard's ring where it lies on
+    // a recipe, and selected text in a field. A segment's ring lies on the track, 2 pt clear of its own pill: the
+    // chosen option is the one the keys are on (the arrows move both), so the ring is not read against a pill.
+    rows.extend(states!(
+        "Glass icons on a card: a stepper's, a composer's",
+        "liquid.glass.content",
+        ["surface.raised"],
+        "glass",
+        3.
+    ));
+    rows.extend(states!(
+        "The round ink button's glyph, on a card",
+        "liquid.ink.content",
+        ["surface.raised"],
+        "ink",
+        3.
+    ));
+    rows.extend([
+        (
+            "Keyboard focus inside a capsule's slot",
+            "state.focus",
+            &["liquid.glass.fill"] as &[&str],
+            3.,
+        ),
+        (
+            "Keyboard focus inside an open slot",
+            "state.focus",
+            &["liquid.glass.fill", "state.hover"],
+            3.,
+        ),
+        (
+            "Keyboard focus inside a pressed slot",
+            "state.focus",
+            &["liquid.glass.fill", "state.hover", "state.hover"],
+            3.,
+        ),
+        (
+            "Keyboard focus around a segment, on the pane",
+            "state.focus",
+            &["liquid.track.fill"],
+            3.,
+        ),
+        (
+            "Keyboard focus around a segment, on a card",
+            "state.focus",
+            &["surface.raised", "liquid.track.fill"],
+            3.,
+        ),
+        (
+            "The search capsule's selected text",
+            "text.primary",
+            &["liquid.glass.fill", "state.pressed"],
+            4.5,
+        ),
+        (
+            "A field's selected text",
+            "text.primary",
+            &["surface.raised", "state.pressed"],
+            4.5,
+        ),
+        (
+            "A field's placeholder",
+            "text.tertiary",
+            &["surface.raised"],
+            4.5,
+        ),
+    ]);
     rows
 }
 
@@ -1166,7 +1235,7 @@ fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'s
 fn kilns_liquid_controls_clear_aa_over_any_wallpaper() {
     let kiln = Theme::kiln().unwrap();
     let rows = where_liquid_content_sits();
-    assert_eq!(rows.len(), 49, "every row the app draws");
+    assert_eq!(rows.len(), 63, "every row the app draws");
     let mut under = Vec::new();
     for (mode, colours, fills, set) in [
         (

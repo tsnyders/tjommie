@@ -313,3 +313,179 @@ fn dialog_fits_every_agent_confirmation(cx: &mut TestAppContext) {
     assert_eq!(text("dialog.title"), "Let Forge work without asking?");
     dialog_fits(cx, &confirm);
 }
+
+/// Agent settings for Scout, in Kiln on a Mac, light.
+#[cfg(target_os = "macos")]
+fn kiln_settings(cx: &mut TestAppContext) -> &mut gpui::VisualTestContext {
+    cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+    let (cx, _) = app(
+        cx,
+        Route::BotSettings("b1".into()),
+        state(vec![made("b1", "Scout")], vec![], vec![]),
+        FakeRpc::new(),
+    );
+    crate::ui::primitives::liquid::show_kiln(cx, desktop_host::device_settings::Theme::Light);
+    cx
+}
+
+/// The chip's bounds, and how far its name (the page's heading) sits from its left and right ends.
+fn chip_and_name(
+    cx: &mut gpui::VisualTestContext,
+    heading: &str,
+) -> (crate::test_driver::UiBounds, (f32, f32)) {
+    let chip = cx.debug_bounds("bots.chip").expect("the chip");
+    let name = node(heading).expect("the heading").bounds;
+    let chip = crate::test_driver::UiBounds {
+        x: f32::from(chip.origin.x),
+        y: f32::from(chip.origin.y),
+        width: f32::from(chip.size.width),
+        height: f32::from(chip.size.height),
+    };
+    let insets = (name.x - chip.x, chip.x + chip.width - (name.x + name.width));
+    (chip, insets)
+}
+
+/// Plan 0.7.LG1: in Kiln on a Mac, Back on Agent settings and on New agent is a round glass button, 36 pt, still named
+/// "Back" under its 0.7.1 id, and it still goes to Agents. The agent's chip is 40 pt high in the middle of the page
+/// (as much room is left free after it as Back takes before it), and the room around it still moves the window with
+/// no control in it.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn kilns_back_is_a_round_button_and_the_chip_sits_in_the_middle(cx: &mut TestAppContext) {
+    use crate::ui::testing::drag_areas_in_top_band;
+    let cx = kiln_settings(cx);
+    for (route, back, drag, heading) in [
+        (
+            Route::BotSettings("b1".into()),
+            "bot_settings.back",
+            "bot_settings.drag",
+            "screen.bot_settings",
+        ),
+        (Route::NewBot, "new_bot.back", "new_bot.drag", "screen.new"),
+    ] {
+        cx.update(|_, cx| {
+            use crate::ui::shell::route::Navigate as _;
+            cx.navigate(route.clone());
+        });
+        draw(cx);
+        let button = node(back).unwrap_or_else(|| panic!("{back}"));
+        assert_eq!(
+            (button.role.as_str(), button.text.as_str(), button.enabled),
+            ("Button", "Back", true),
+            "{back}"
+        );
+        assert_eq!(
+            (button.bounds.width, button.bounds.height),
+            (36., 36.),
+            "{back}"
+        );
+
+        // Back starts at the header's 40 pt of padding, and the chip is in the middle of the header.
+        let header = cx.debug_bounds("bots.header").expect("the header");
+        assert_eq!(button.bounds.x, f32::from(header.origin.x) + 40., "{back}");
+        let page = f32::from(header.center().x);
+        let (chip, _) = chip_and_name(cx, heading);
+        assert_eq!(chip.height, 40., "{heading}");
+        assert!(
+            (chip.x + chip.width / 2. - page).abs() <= 0.5,
+            "{heading}: the chip's middle {} is the header's {page}",
+            chip.x + chip.width / 2.
+        );
+
+        let (areas, inside) = drag_areas_in_top_band(cx, &[drag]);
+        assert!(!areas.is_empty(), "{drag} moves the window");
+        assert!(inside.is_empty(), "no control lies in {drag}: {inside:?}");
+
+        click(cx, back);
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Agents,
+            "{back}"
+        );
+    }
+}
+
+/// The design's glass chip (`.lq.bchip`): inside its 1 pt border, 10 pt before the 24 pt avatar, 8 pt to the name, and
+/// 16 pt after the last word.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn kilns_agent_chip_has_the_designs_padding(cx: &mut TestAppContext) {
+    let cx = kiln_settings(cx);
+    cx.update(|_, cx| {
+        use crate::ui::shell::route::Navigate as _;
+        cx.navigate(Route::NewBot);
+    });
+    draw(cx);
+    assert_eq!(text("screen.new"), "New agent");
+    let (chip, insets) = chip_and_name(cx, "screen.new");
+    assert_eq!(chip.height, 40.);
+    assert_eq!(insets, (1. + 10. + 24. + 8., 16. + 1.));
+}
+
+/// "Aegis and Windows unchanged": outside Kiln on a Mac, Back is the quiet link 0.7.1 drew (origin/main's
+/// `bots::header`: `Link::new(back, "Back").quiet().icon("arrow-left")`), its word beside its arrow, and the chip is
+/// 0.7.1's (origin/main's `bots::chip`: 40 px high, 14 px each side, the 24 px avatar, 8 px, the name).
+#[gpui::test]
+fn outside_kiln_on_a_mac_back_is_the_link_and_the_chip_is_the_one_it_was(cx: &mut TestAppContext) {
+    use crate::ui::shell::Chrome;
+    use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+    use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+    for (chrome, skin) in [
+        (Chrome::Windows, ThemeSkin::Aegis),
+        (Chrome::Windows, ThemeSkin::Kiln),
+        (Chrome::Mac, ThemeSkin::Aegis),
+    ] {
+        cx.update(|cx| cx.set_global(chrome));
+        let (cx, _) = app(
+            cx,
+            Route::NewBot,
+            state(vec![made("b1", "Scout")], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.update(|_, cx| {
+            cx.set_global(LessTransparency(false));
+            show_appearance(
+                Appearance {
+                    skin,
+                    mode: Mode::Light,
+                    ..Appearance::default()
+                },
+                cx,
+            );
+        });
+        draw(cx);
+        let said = format!("{chrome:?} {skin:?}");
+        let back = node("new_bot.back").expect("Back");
+        assert_eq!(
+            (back.role.as_str(), back.text.as_str()),
+            ("Button", "Back"),
+            "{said}"
+        );
+        // A link: an 18 px line over its 1 px gap and 1 px underline, the word beside a 16 px arrow.
+        assert_eq!(back.bounds.height, 20., "{said}");
+        assert!(back.bounds.width > 36., "{said}: the word shows");
+
+        let (chip, insets) = chip_and_name(cx, "screen.new");
+        assert_eq!(chip.height, 40., "{said}");
+        assert_eq!(insets, (14. + 24. + 8., 14.), "{said}");
+        // Nothing is left free after the chip: its room runs from 16 px after Back to the header's 40 px of padding.
+        let header = cx.debug_bounds("bots.header").expect("the header");
+        let room = (
+            back.bounds.x + back.bounds.width + 16.,
+            f32::from(header.origin.x + header.size.width) - 40.,
+        );
+        let middle = (room.0 + room.1) / 2.;
+        assert!(
+            (chip.x + chip.width / 2. - middle).abs() <= 0.5,
+            "{said}: the chip's middle {} is the middle {middle} of the room after Back, as it was",
+            chip.x + chip.width / 2.
+        );
+
+        click(cx, "new_bot.back");
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Agents,
+            "{said}"
+        );
+    }
+}
