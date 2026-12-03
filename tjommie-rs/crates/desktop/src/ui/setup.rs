@@ -103,7 +103,7 @@ pub fn wanted(state: &AppState) -> bool {
 }
 
 /// Whether this is a Mac paired with a PC: what opens a window, keeps a secret or has to be installed does so on that
-/// PC, and the screens say so (plan 0.7.S1). Windows keeps 0.7.1's words, paired or not.
+/// PC, and the screens say so (plan 0.7.S1). Windows keeps 0.7.1's words under this gate, paired or not.
 pub(crate) fn remote_mac(cx: &App) -> bool {
     Chrome::of(cx) == Chrome::Mac && store::state(cx).host.is_some()
 }
@@ -361,6 +361,8 @@ fn content(
     let key = key_of(provider);
     let claude = provider == Provider::Claude;
     let remote = remote_mac(cx);
+    // Sign-in and its prompts open on the paired computer, whatever this one runs.
+    let paired = store::state(cx).host.is_some();
     let body = |text: String, icon: Option<&'static str>, helper: bool| {
         line(format!("setup.{key}.body"), icon, text, helper, cx)
     };
@@ -415,7 +417,7 @@ fn content(
         }
         CardView::SignedOut => (
             vec![body(
-                match (claude, remote) {
+                match (claude, paired) {
                     (true, false) => "Opens Claude's sign-in page in your browser.",
                     (false, false) => "Opens OpenAI's sign-in page in your browser.",
                     (true, true) => "Opens Claude's sign-in page in the host PC's browser.",
@@ -438,7 +440,7 @@ fn content(
                 .quiet()
                 .on_press(move |_, cx| cancel_sign_in(&cards, provider, cx))
                 .into_any_element();
-            let waiting = if remote {
+            let waiting = if paired {
                 "Finish signing in in the host PC's browser"
             } else {
                 "Finish signing in in your browser"
@@ -480,7 +482,7 @@ fn content(
             let mut offered = Vec::new();
             match sandbox {
                 Some(SandboxView::Needed) => {
-                    said.push(sandbox_line(sandbox_needed(remote), None, true));
+                    said.push(sandbox_line(sandbox_needed(paired), None, true));
                     let cards = cards.clone();
                     offered.push(
                         Pill::new("setup.codex.prepare", "Set up Codex's sandbox")
@@ -490,7 +492,7 @@ fn content(
                     );
                 }
                 Some(SandboxView::Preparing) => said.push(sandbox_line(
-                    if remote {
+                    if paired {
                         "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
                     } else {
                         "Setting up Codex's sandbox. Answer the Windows prompt."
@@ -508,7 +510,7 @@ fn content(
                 }
                 Some(SandboxView::Ready) | None => {}
             }
-            if remote {
+            if paired {
                 said.push(
                     div()
                         .mt(r(theme(cx).space.s8))
@@ -1238,9 +1240,10 @@ mod tests {
         );
     }
 
-    /// Windows paired with another PC keeps 0.7.1's first run (`c29756e`), less the second try, which is refused.
+    /// Windows paired with another PC: sign-in opens on that PC, and the card says so. The other words are 0.7.1's
+    /// (`c29756e`). No second try, which is refused.
     #[gpui::test]
-    fn a_windows_client_keeps_071s_first_run(cx: &mut TestAppContext) {
+    fn a_windows_clients_first_run_says_sign_in_opens_on_the_host_pc(cx: &mut TestAppContext) {
         let (cx, _) = first_run_as(
             cx,
             Chrome::Windows,
@@ -1254,7 +1257,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.claude.body"),
-            "Opens Claude's sign-in page in your browser."
+            "Opens Claude's sign-in page in the host PC's browser."
         );
         assert_eq!(
             text("setup.codex.body"),
@@ -1264,14 +1267,16 @@ mod tests {
         draw(cx);
         assert_eq!(
             text("setup.claude.body"),
-            "Finish signing in in your browser"
+            "Finish signing in in the host PC's browser"
         );
         assert!(node("setup.claude.sign_in").is_none());
         assert!(node("setup.claude.cancel").is_some());
     }
 
     #[gpui::test]
-    fn a_windows_client_keeps_071s_install_and_codex_sign_in_lines(cx: &mut TestAppContext) {
+    fn a_windows_client_keeps_071s_install_line_and_names_the_host_pc_for_codex_sign_in(
+        cx: &mut TestAppContext,
+    ) {
         first_run_as(
             cx,
             Chrome::Windows,
@@ -1285,16 +1290,74 @@ mod tests {
         );
         assert_eq!(
             text("setup.codex.body"),
+            "Opens OpenAI's sign-in page in the host PC's browser."
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_clients_first_run_says_the_sandbox_prompt_opens_on_the_host_pc(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            Some("pc-1"),
+            signed_in_without_sandbox(),
+            preparing_rpc(),
+        );
+        for key in ["claude", "codex"] {
+            assert_eq!(
+                text(&format!("setup.{key}.signin_note")),
+                "Use a different account opens sign-in in the host PC's browser."
+            );
+        }
+        assert_eq!(
+            text("setup.codex.sandbox"),
+            "Codex's sandbox isn't set up yet. Codex agents at Own folder need it, and Windows asks for admin permission once, on the host PC's screen. Someone at that PC must approve it."
+        );
+        assert_eq!(
+            preparing_line(cx),
+            "Setting up Codex's sandbox. Answer the Windows prompt on the host PC."
+        );
+    }
+
+    /// A Windows computer's own window keeps 0.7.1's words (`c29756e`) for where sign-in opens.
+    #[gpui::test]
+    fn a_windows_computers_own_first_run_keeps_071s_sign_in_lines(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            signed_out_and_missing(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.claude.body"),
+            "Opens Claude's sign-in page in your browser."
+        );
+    }
+
+    #[gpui::test]
+    fn a_windows_computers_own_first_run_keeps_071s_codex_sign_in_line(cx: &mut TestAppContext) {
+        first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            missing_and_signed_out(),
+            started(),
+        );
+        assert_eq!(
+            text("setup.codex.body"),
             "Opens OpenAI's sign-in page in your browser."
         );
     }
 
     #[gpui::test]
-    fn a_windows_client_keeps_071s_sandbox_lines(cx: &mut TestAppContext) {
+    fn a_windows_computers_own_first_run_keeps_071s_sandbox_lines(cx: &mut TestAppContext) {
         let (cx, _) = first_run_as(
             cx,
             Chrome::Windows,
-            Some("pc-1"),
+            None,
             signed_in_without_sandbox(),
             preparing_rpc(),
         );
