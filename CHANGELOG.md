@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Signing in to or removing a Claude account in Tjommie on your PC now keeps to that account's own folder, so it can't sign Claude Code itself out.
+
 ## 0.7.1 — 2026-12-01
 
 - On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.

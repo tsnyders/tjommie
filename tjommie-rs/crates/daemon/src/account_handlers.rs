@@ -28,6 +28,7 @@ use crate::bots::list_stored_bots;
 use crate::context::{BotView, Context, Db};
 use crate::ids::new_id;
 use crate::protect::FolderProtection;
+use crate::remote_sign_in::RemoteSignIn;
 use crate::runner::Runner;
 use crate::server::{Broadcaster, Handlers, RequestContext, RpcError};
 use crate::setup::Setup;
@@ -274,10 +275,14 @@ pub struct AccountsOptions {
 pub struct Accounts {
     pub runtime: AccountRuntime,
     pub setup: Setup,
-    accounts_dir: PathBuf,
+    /// The data root and its `accounts` folder.
+    pub(crate) root: PathBuf,
+    pub(crate) accounts_dir: PathBuf,
     /// Accounts with a change in flight: one change per account at a time (`changingAccounts`).
     changing: Arc<Mutex<HashSet<String>>>,
     feed: Feed,
+    /// The Claude sign-in finished from another device, when one is open.
+    pub(crate) remote: RemoteSignIn,
 }
 
 /// One account change in flight. Dropping it ends the change, then releases its hold.
@@ -310,7 +315,7 @@ impl Accounts {
         let (changed, ended, cap) = (feed.clone(), feed.clone(), feed.clone());
         let runtime = AccountRuntime::new(AccountRuntimeOptions {
             db: options.db,
-            root: options.root,
+            root: options.root.clone(),
             accounts: options.accounts_dir.clone(),
             credentials: options.credentials,
             ops: options.ops,
@@ -337,9 +342,11 @@ impl Accounts {
         Accounts {
             runtime,
             setup: options.setup,
+            root: options.root,
             accounts_dir: options.accounts_dir,
             changing: Arc::default(),
             feed,
+            remote: RemoteSignIn::default(),
         }
     }
 
@@ -424,7 +431,7 @@ impl Accounts {
         })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         lock(&self.feed.db)
     }
 
@@ -630,7 +637,7 @@ fn serve<P, Fut>(
 }
 
 /// `serve` for a handler that needs to know who asked, and when they go.
-fn serve_asker<P, Fut>(
+fn serve_caller<P, Fut>(
     accounts: &Accounts,
     handler: impl Fn(Accounts, P, Option<RequestContext>) -> Fut + Send + Sync + 'static,
 ) -> impl Fn(P, Option<RequestContext>) -> Fut + Send + Sync + 'static {
@@ -672,18 +679,13 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         .on::<method::AccountsPrepareCodexSandbox, _>(serve(accounts, |a, Id { id }| async move {
             a.prepare_codex_sandbox(id).await
         }))
-        .on::<method::AccountsStartRemoteClaudeSignIn, _>(serve_asker(
+        .on::<method::AccountsStartRemoteClaudeSignIn, _>(serve_caller(
             accounts,
-            |a, request, context| async move {
-                a.start_remote_claude_sign_in(request, context).await
-            },
+            |a, request, caller| async move { a.start_remote_claude_sign_in(request, caller).await },
         ))
-        .on::<method::AccountsCompleteRemoteClaudeSignIn, _>(serve_asker(
-            accounts,
-            |a, completion, context| async move {
-                a.complete_remote_claude_sign_in(completion, context).await
-            },
-        ))
+        .on::<method::AccountsCompleteRemoteClaudeSignIn, _>(serve(accounts, |a, completion| async move {
+            a.complete_remote_claude_sign_in(completion).await
+        }))
         .on::<method::AccountsCancelRemoteClaudeSignIn, _>(serve(accounts, |a, attempt| async move {
             a.cancel_remote_claude_sign_in(attempt).await
         }))
