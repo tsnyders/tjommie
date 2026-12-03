@@ -486,23 +486,24 @@ pub fn show_appearance(chosen: Appearance, cx: &mut App) {
             desktop_host::shell::transparency::reduced(),
         ));
     }
-    let shown = shown(&base, is_dark(chosen.mode, cx), less_transparency(cx));
+    let dark = is_dark(chosen.mode, cx);
+    let shown = shown(&base, dark, less_transparency(cx));
     let before = appearance(cx).text_scale();
     cx.set_global(shown);
     cx.set_global(chosen);
     show_type_scale(cx);
-    show_field_text(cx);
+    show_field_text(dark, cx);
     let kit = gpui_kit::component::Theme::global_mut(cx);
     kit.font_size *= chosen.text_scale() / before;
     cx.refresh_windows();
     give_windows_the_backdrop(cx);
 }
 
-/// The colours gpui-kit's own text fields draw with (what is typed, the placeholder, the caret, the selection), as the
-/// kit starts with them. The app never set them, so every theme's fields had the kit's.
+/// The colours gpui-kit's own text fields take from the kit's theme (the placeholder, the caret, the selection), as
+/// the kit starts with them. What is typed is not among them: a field draws it in the colour of the element it sits
+/// in, which every field of the app sets to the theme's primary text.
 #[derive(Clone, Copy)]
 struct KitFieldText {
-    foreground: Hsla,
     muted_foreground: Hsla,
     caret: Hsla,
     selection: Hsla,
@@ -510,17 +511,20 @@ struct KitFieldText {
 
 impl Global for KitFieldText {}
 
-/// Gives the kit's text fields Kiln's own colours while Kiln's Liquid controls show (plan 0.7.LG1: the search capsule
-/// is glass, where the kit's fixed greys don't clear AA, and in dark Kiln the kit's near-black typed text can't be
-/// read): the theme's primary text, its tertiary for the placeholder, and the composer's selection. Every other
-/// theme, and every Windows build, keeps the kit's colours exactly as before: they are put back when Kiln goes.
-fn show_field_text(cx: &mut App) {
+/// Gives the kit's text fields the theme's colours where the kit's own can't be read. The kit keeps its light theme
+/// whatever the app shows, so its caret is near-black and its placeholder one fixed grey.
+/// - In dark mode, in every theme and on Windows too, the caret is the theme's primary text and the placeholder its
+///   tertiary: the kit's are 1.3:1 and 3.2:1 on a dark field.
+/// - While Kiln's Liquid controls show (plan 0.7.LG1), in light and dark, those two and the composer's selection:
+///   the search capsule is glass, where the kit's fixed grey doesn't clear AA.
+///
+/// Light Aegis keeps the kit's colours exactly as before, and the kit's own are put back when the mode or Kiln goes.
+fn show_field_text(dark: bool, cx: &mut App) {
     let kit = gpui_kit::component::Theme::global(cx);
     let own = match cx.try_global::<KitFieldText>() {
         Some(own) => *own,
         None => {
             let own = KitFieldText {
-                foreground: kit.foreground,
                 muted_foreground: kit.muted_foreground,
                 caret: kit.caret,
                 selection: kit.selection,
@@ -529,19 +533,23 @@ fn show_field_text(cx: &mut App) {
             own
         }
     };
+    let colors = palette(cx);
     let text = if liquid(cx).is_some() {
-        let colors = palette(cx);
         KitFieldText {
-            foreground: hsla(colors.text.primary),
             muted_foreground: hsla(colors.text.tertiary),
             caret: hsla(colors.text.primary),
             selection: hsla(colors.state.pressed),
+        }
+    } else if dark {
+        KitFieldText {
+            muted_foreground: hsla(colors.text.tertiary),
+            caret: hsla(colors.text.primary),
+            ..own
         }
     } else {
         own
     };
     let kit = gpui_kit::component::Theme::global_mut(cx);
-    kit.foreground = text.foreground;
     kit.muted_foreground = text.muted_foreground;
     kit.caret = text.caret;
     kit.selection = text.selection;
@@ -929,7 +937,8 @@ mod tests {
         });
     }
 
-    /// The colours the kit's text fields draw with: what you typed, the placeholder, the caret and the selection.
+    /// The colours the kit's theme holds for its text fields: the kit's own text colour (which the app's fields
+    /// never draw with), the placeholder, the caret and the selection.
     fn kit_field_text(cx: &mut TestAppContext) -> [gpui::Hsla; 4] {
         cx.update(|cx| {
             let kit = gpui_kit::component::Theme::global(cx);
@@ -942,57 +951,105 @@ mod tests {
         })
     }
 
-    /// "Aegis and Windows unchanged": the app never set the colours of the kit's text fields (origin/main's
-    /// `show_appearance` touches the kit's font size only), so outside Kiln on a Mac they are the kit's own, whatever
-    /// theme and mode show.
+    /// "Aegis and Windows unchanged" in light mode: the app never set the colours of the kit's text fields
+    /// (origin/main's `show_appearance` touches the kit's font size only), so in light mode outside Kiln on a Mac
+    /// they are the kit's own. In dark mode the kit's caret and placeholder can't be read on a field, so those two
+    /// are the dark theme's primary and tertiary text, on Windows too; the selection and the kit's own text colour
+    /// stay. Back in light, the kit's own are back.
     #[gpui::test]
-    fn outside_kiln_on_a_mac_text_fields_keep_the_kits_own_colours(cx: &mut TestAppContext) {
+    fn outside_kiln_on_a_mac_text_fields_keep_the_kits_colours_in_light_and_can_be_read_in_dark(
+        cx: &mut TestAppContext,
+    ) {
+        use super::hsla;
         start(false, cx);
         let own = kit_field_text(cx);
-        for mode in [Mode::Light, Mode::Dark] {
+        let [text, _, _, selection] = own;
+        let aegis = Theme::aegis().unwrap().color.dark;
+        for _ in 0..2 {
             for (chrome, skin) in [
                 (Chrome::Windows, ThemeSkin::Aegis),
                 (Chrome::Windows, ThemeSkin::Kiln),
                 (Chrome::Mac, ThemeSkin::Aegis),
             ] {
-                show(cx, chrome, skin, mode);
-                assert_eq!(kit_field_text(cx), own, "{chrome:?} {skin:?} {mode:?}");
+                show(cx, chrome, skin, Mode::Light);
+                assert_eq!(kit_field_text(cx), own, "{chrome:?} {skin:?} light");
+                show(cx, chrome, skin, Mode::Dark);
+                // The dark colours shown: Aegis's, or Kiln's where a Kiln choice shows Kiln (a Mac).
+                let dark = cx.update(|cx| palette(cx).clone());
+                if skin == ThemeSkin::Aegis {
+                    assert_eq!(dark, aegis, "{chrome:?}: Aegis shows its dark colours");
+                }
+                assert_eq!(
+                    kit_field_text(cx),
+                    [
+                        text,
+                        hsla(dark.text.tertiary),
+                        hsla(dark.text.primary),
+                        selection
+                    ],
+                    "{chrome:?} {skin:?} dark"
+                );
+                assert_ne!(kit_field_text(cx), own, "{chrome:?} {skin:?} dark");
             }
         }
+        show(cx, Chrome::Windows, ThemeSkin::Aegis, Mode::Light);
+        assert_eq!(kit_field_text(cx), own, "light after dark");
     }
 
     /// Plan 0.7.LG1: while Kiln's Liquid controls show, the kit's text fields (the search capsule, and every field on
-    /// a card) write in Kiln's colours, light and dark: primary text and caret, the tertiary placeholder and the
-    /// composer's selection. They go back to the kit's own the moment Kiln doesn't show.
+    /// a card) take Kiln's colours, light and dark: the tertiary placeholder, the primary caret and the composer's
+    /// selection. The kit's own text colour is left alone: no field draws with it. They go back to the kit's own the
+    /// moment Kiln doesn't show (in light; in dark, to the dark theme's placeholder and caret).
     #[cfg(target_os = "macos")]
     #[gpui::test]
-    fn kilns_text_fields_write_in_kilns_colours_and_give_the_kits_back(cx: &mut TestAppContext) {
+    fn kilns_text_fields_take_kilns_colours_and_give_the_kits_back(cx: &mut TestAppContext) {
         use super::hsla;
         let kiln = Theme::kiln().unwrap();
+        let aegis = Theme::aegis().unwrap();
         for less in [false, true] {
             start(less, cx);
             let own = kit_field_text(cx);
+            let [text, _, _, selection] = own;
+            let aegis_dark = [
+                text,
+                hsla(aegis.color.dark.text.tertiary),
+                hsla(aegis.color.dark.text.primary),
+                selection,
+            ];
             for (mode, colors) in [
                 (Mode::Light, &kiln.color.light),
                 (Mode::Dark, &kiln.color.dark),
             ] {
+                // Without Kiln's controls: the kit's own in light, the dark theme's placeholder and caret in dark.
+                let outside = if mode == Mode::Dark { aegis_dark } else { own };
+                // Kiln's colours under Windows chrome (a test's combination: no Windows build shows Kiln).
+                let unglazed = if mode == Mode::Dark {
+                    [
+                        text,
+                        hsla(colors.text.tertiary),
+                        hsla(colors.text.primary),
+                        selection,
+                    ]
+                } else {
+                    own
+                };
                 show(cx, Chrome::Mac, ThemeSkin::Kiln, mode);
                 assert_eq!(
                     kit_field_text(cx),
                     [
-                        hsla(colors.text.primary),
+                        text,
                         hsla(colors.text.tertiary),
                         hsla(colors.text.primary),
                         hsla(colors.state.pressed),
                     ],
                     "{mode:?}, less {less}"
                 );
-                assert_ne!(kit_field_text(cx), own);
+                assert_ne!(kit_field_text(cx), outside);
                 show(cx, Chrome::Mac, ThemeSkin::Aegis, mode);
-                assert_eq!(kit_field_text(cx), own, "Aegis after Kiln, {mode:?}");
+                assert_eq!(kit_field_text(cx), outside, "Aegis after Kiln, {mode:?}");
                 show(cx, Chrome::Mac, ThemeSkin::Kiln, mode);
                 show(cx, Chrome::Windows, ThemeSkin::Kiln, mode);
-                assert_eq!(kit_field_text(cx), own, "Windows chrome after Kiln");
+                assert_eq!(kit_field_text(cx), unglazed, "Windows chrome after Kiln");
             }
         }
     }

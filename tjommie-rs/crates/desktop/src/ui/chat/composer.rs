@@ -2296,6 +2296,74 @@ mod tests {
             })
         }
 
+        /// Checkpoint A's question for the message box, answered from what is painted: what you type, the placeholder
+        /// and the caret are the theme's own in light and in dark, each readable on the card. The box takes the
+        /// placeholder's and the caret's colours when its chat opens; Settings is another screen, so the chat opens
+        /// again after a mode is chosen there, which is the way taken here.
+        #[test]
+        fn the_message_boxs_text_hint_and_caret_can_be_read_in_light_and_dark() {
+            use crate::ui::primitives::painted::{PaintedText, caret_in, contrast, fill_under};
+            use crate::ui::shell::route::{Navigate as _, Section};
+            use crate::ui::style::{LessTransparency, hsla, palette};
+            for chrome in [Chrome::Windows, Chrome::Mac] {
+                PaintedText::test(move |cx, painted| {
+                    cx.update(|cx| {
+                        cx.set_global(chrome);
+                        cx.set_global(LessTransparency(false));
+                    });
+                    let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+                    for (choice, dark) in [
+                        ("settings.appearance.theme.dark", true),
+                        ("settings.appearance.theme.light", false),
+                    ] {
+                        let why = format!("{chrome:?}, dark {dark}");
+                        cx.update(|_, cx| cx.navigate(Route::Settings(Section::Appearance)));
+                        draw(cx);
+                        click(cx, choice);
+                        cx.update(|_, cx| cx.navigate(Route::Chat("b1".into())));
+                        draw(cx);
+                        let (primary, tertiary) = cx.update(|_, cx| {
+                            let colors = palette(cx);
+                            (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                        });
+                        assert_eq!(
+                            primary.l > 0.5,
+                            dark,
+                            "{why}: the mode chosen is the mode shown"
+                        );
+                        painted.forget();
+                        draw(cx);
+                        let fill = fill_under(cx, "composer.b1.card");
+                        let hint = painted.colour_of("Message Forge");
+                        // A caret shows in the window that has the keys.
+                        cx.update(|window, _| window.activate_window());
+                        click(cx, "composer.b1.field");
+                        cx.simulate_input("ζζζ");
+                        painted.forget();
+                        draw(cx);
+                        let typed = painted.colour_of("ζζζ");
+                        let caret = caret_in(cx, "composer.b1.field");
+                        assert_eq!(typed, primary, "{why}: what is typed");
+                        assert_eq!(hint, tertiary, "{why}: the placeholder");
+                        assert_eq!(caret, primary, "{why}: the caret");
+                        for (what, ink, least) in [
+                            ("typed", typed, 4.5),
+                            ("placeholder", hint, 4.5),
+                            ("caret", caret, 3.),
+                        ] {
+                            let ratio = contrast(ink, fill);
+                            assert!(
+                                ratio >= least,
+                                "{why}: the {what} is {ratio:.2}:1 on the card"
+                            );
+                        }
+                        // Nothing typed is left for the next mode.
+                        cx.simulate_keystrokes("backspace backspace backspace");
+                    }
+                });
+            }
+        }
+
         #[gpui::test]
         fn enter_sends_once(cx: &mut TestAppContext) {
             let (cx, calls) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());

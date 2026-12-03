@@ -5,7 +5,8 @@
 - On a Mac, the Kiln theme has new glass controls. The chat header's buttons sit together in one glass capsule, round buttons such as Back are glass, choices such as Light, Dark and System sit on a glass track with a light pill on the one chosen, and New agent on the Agents screen is a round dark + button. Aegis looks as it did.
 - On a Mac in Kiln, the Agents screen's search is always there: a glass bar across the page under the title.
 - On a Mac in Kiln, a round button appears at the bottom right of a chat when you scroll up; press it to go back to the newest message. The top of the chat fades out under the header.
-- On a Mac in Kiln, text fields use Kiln's own colours for what you type, the placeholder, the caret and the selection, in light and dark.
+- On a Mac in Kiln, text fields use Kiln's own colours for the placeholder, the caret and the selection, in light and dark.
+- In dark mode, the caret in a text field is now light, so you can see where you are typing, and the placeholder text is easier to read. This covers every text field, such as a name, a pairing code and a room's message box. A chat's message box was already right.
 - On a Mac in Kiln, the message box is one row: a round glass + for files, a glass field with @ and the model inside it, and one round dark button. That button sends once you have typed something, and with nothing typed it stops a working agent. Dictation is not on a Mac yet, so the button has no microphone there: with nothing to send or stop it is dimmed. Hints and status lines sit above the row. In a narrow window @ and the model move under your text, and in the narrowest window with Larger text and zoom the two round buttons move under the field. Aegis keeps its message box.
 - On a Mac, the microphone in Aegis's message box now says dictation isn't available on this Mac. It said this PC.
 

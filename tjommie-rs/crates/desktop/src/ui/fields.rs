@@ -859,6 +859,317 @@ mod tests {
         }
     }
 
+    /// One text field in a window (its placeholder "ξψω"), and its state.
+    fn one_field(
+        cx: &mut gpui::TestAppContext,
+    ) -> (&mut gpui::VisualTestContext, Entity<InputState>) {
+        use gpui::AppContext as _;
+        use std::cell::RefCell;
+        let made: Rc<RefCell<Option<Entity<InputState>>>> = Rc::default();
+        let keep = made.clone();
+        let cx = crate::ui::primitives::test_window(cx, move |window, cx| {
+            let state = keep
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("ξψω")))
+                .clone();
+            TextField::new("test.field", "Name", &state).into_any_element()
+        });
+        let state = made.borrow().clone().expect("the field");
+        (cx, state)
+    }
+
+    /// The colours the kit's text fields have as the kit starts (its light theme's): the placeholder and the caret.
+    /// Read before the app shows an appearance, they are what origin/main's fields drew with in every mode.
+    fn the_kits_own(cx: &mut gpui::VisualTestContext) -> (gpui::Hsla, gpui::Hsla) {
+        cx.update(|_, cx| {
+            let kit = gpui_kit::component::Theme::global(cx);
+            (kit.muted_foreground, kit.caret)
+        })
+    }
+
+    /// What `field` shows, read from what GPUI painted: its placeholder (`hint`), then "ζζζ" typed into it, then its
+    /// caret, and the fill they are all on.
+    fn painted_in(
+        cx: &mut gpui::VisualTestContext,
+        painted: &crate::ui::primitives::painted::PaintedText,
+        field: &'static str,
+        hint: &str,
+    ) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Rgba) {
+        use crate::ui::primitives::painted::{caret_in, fill_under};
+        painted.forget();
+        draw(cx);
+        let fill = fill_under(cx, field);
+        let hint = painted.colour_of(hint);
+        // A caret shows in the window that has the keys.
+        cx.update(|window, _| window.activate_window());
+        crate::ui::testing::click(cx, field);
+        cx.simulate_input("ζζζ");
+        painted.forget();
+        draw(cx);
+        (hint, painted.colour_of("ζζζ"), caret_in(cx, field), fill)
+    }
+
+    /// Checkpoint A's question, answered from what is painted: is a field's text near-black on a dark field? What you
+    /// type is not: every field sets its own text colour, the theme's primary, in each mode. But the kit keeps its
+    /// light theme whatever the app shows, so in dark mode its caret was near-black (1.3:1 on the field) and its
+    /// placeholder a fixed grey (3.2:1). In dark mode both are now the theme's, on Windows too; light Aegis keeps the
+    /// kit's own, which is what origin/main drew with.
+    #[test]
+    fn a_text_fields_text_hint_and_caret_can_be_read_in_light_and_dark() {
+        use crate::ui::primitives::painted::{PaintedText, contrast};
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        for chrome in [Chrome::Windows, Chrome::Mac] {
+            for mode in [Mode::Light, Mode::Dark] {
+                PaintedText::test(move |cx, painted| {
+                    let why = format!("{chrome:?} {mode:?}");
+                    cx.update(|cx| cx.set_global(chrome));
+                    let (cx, _) = one_field(cx);
+                    let (kit_hint, kit_caret) = the_kits_own(cx);
+                    cx.update(|_, cx| {
+                        cx.set_global(LessTransparency(false));
+                        show_appearance(
+                            Appearance {
+                                skin: ThemeSkin::Aegis,
+                                mode,
+                                ..Appearance::default()
+                            },
+                            cx,
+                        );
+                    });
+                    let (hint, typed, caret, fill) = painted_in(cx, painted, "test.field", "ξψω");
+                    let (primary, tertiary) = cx.update(|_, cx| {
+                        let colors = palette(cx);
+                        (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                    });
+                    assert_eq!(typed, primary, "{why}: what is typed");
+                    let dark = mode == Mode::Dark;
+                    assert_eq!(
+                        hint,
+                        if dark { tertiary } else { kit_hint },
+                        "{why}: the placeholder"
+                    );
+                    assert_eq!(
+                        caret,
+                        if dark { primary } else { kit_caret },
+                        "{why}: the caret"
+                    );
+                    for (what, ink, least) in [
+                        ("typed", typed, 4.5),
+                        ("placeholder", hint, 4.5),
+                        ("caret", caret, 3.),
+                    ] {
+                        let ratio = contrast(ink, fill);
+                        assert!(
+                            ratio >= least,
+                            "{why}: the {what} is {ratio:.2}:1 on its field"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// Kiln on a Mac gives the kit's fields its own placeholder and caret in light and dark (plan 0.7.LG1). What is
+    /// typed needs nothing from the kit: it is the field's own colour, Kiln's primary.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kilns_text_field_is_painted_in_kilns_colours() {
+        use crate::ui::primitives::painted::{PaintedText, caret_in};
+        use desktop_host::device_settings::Theme as Mode;
+        for mode in [Mode::Light, Mode::Dark] {
+            PaintedText::test(move |cx, painted| {
+                let (cx, state) = one_field(cx);
+                crate::ui::primitives::liquid::show_kiln(cx, mode);
+                let (primary, tertiary) = cx.update(|_, cx| {
+                    let colors = palette(cx);
+                    (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                });
+                painted.forget();
+                draw(cx);
+                assert_eq!(
+                    painted.colour_of("ξψω"),
+                    tertiary,
+                    "{mode:?}: the placeholder"
+                );
+                cx.update(|window, cx| {
+                    window.activate_window();
+                    state.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.set_value("ζζζ", window, cx);
+                    });
+                });
+                painted.forget();
+                draw(cx);
+                assert_eq!(painted.colour_of("ζζζ"), primary, "{mode:?}: what is typed");
+                assert_eq!(caret_in(cx, "test.field"), primary, "{mode:?}: the caret");
+            });
+        }
+    }
+
+    /// The same in a room's message box, which is the kit's field too: in dark mode its hint and its caret are the
+    /// theme's, readable on the card.
+    #[test]
+    fn a_rooms_message_box_shows_its_hint_and_caret_in_dark_mode() {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::primitives::painted::{PaintedText, contrast};
+        use crate::ui::shell::Chrome;
+        use crate::ui::shell::route::Route;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use crate::ui::testing::{app, bot, room, state};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        use protocol::model::BotState;
+        for chrome in [Chrome::Windows, Chrome::Mac] {
+            PaintedText::test(move |cx, painted| {
+                cx.update(|cx| cx.set_global(chrome));
+                let sample = state(
+                    vec![bot("b1", "Forge", BotState::Idle)],
+                    vec![room("r1", "Growth", &["b1"])],
+                    vec![],
+                );
+                let (cx, _) = app(cx, Route::Room("r1".into()), sample, FakeRpc::new());
+                cx.update(|_, cx| {
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin: ThemeSkin::Aegis,
+                            mode: Mode::Dark,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                let (hint, typed, caret, fill) = painted_in(
+                    cx,
+                    painted,
+                    "room.composer.field",
+                    "Message Growth. Type @ to mention an agent.",
+                );
+                let (primary, tertiary) = cx.update(|_, cx| {
+                    let colors = palette(cx);
+                    (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                });
+                assert_eq!(
+                    (hint, typed, caret),
+                    (tertiary, primary, primary),
+                    "{chrome:?}"
+                );
+                assert!(
+                    contrast(hint, fill) >= 4.5,
+                    "{chrome:?}: {:.2}",
+                    contrast(hint, fill)
+                );
+                assert!(
+                    contrast(caret, fill) >= 3.,
+                    "{chrome:?}: {:.2}",
+                    contrast(caret, fill)
+                );
+            });
+        }
+    }
+
+    /// In dark mode no screen paints text in the kit's own colours (its near-black, its grey), which are made for a
+    /// light surface: every text the app draws takes a colour of the theme shown. Aegis under both chromes, and Kiln
+    /// on a Mac.
+    #[test]
+    fn in_dark_mode_no_screen_paints_text_in_the_kits_own_colours() {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::primitives::painted::PaintedText;
+        use crate::ui::shell::Chrome;
+        use crate::ui::shell::route::{Navigate as _, Route, Section};
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use crate::ui::testing::{app, bot, room, state};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        use protocol::model::BotState;
+        let mut looks = vec![
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Mac, ThemeSkin::Aegis),
+        ];
+        if cfg!(target_os = "macos") {
+            looks.push((Chrome::Mac, ThemeSkin::Kiln));
+        }
+        for (chrome, skin) in looks {
+            PaintedText::test(move |cx, painted| {
+                cx.update(|cx| cx.set_global(chrome));
+                let sample = state(
+                    vec![
+                        bot("b1", "Forge", BotState::Idle),
+                        bot("b2", "Scout", BotState::Working),
+                    ],
+                    vec![room("r1", "Growth", &["b1", "b2"])],
+                    vec![],
+                );
+                let (cx, _) = app(cx, Route::Agents, sample, FakeRpc::new());
+                let kit = cx.update(|_, cx| {
+                    let kit = gpui_kit::component::Theme::global(cx);
+                    [kit.foreground, kit.muted_foreground]
+                });
+                cx.update(|_, cx| {
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode: Mode::Dark,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                    assert_eq!(
+                        crate::ui::style::liquid(cx).is_some(),
+                        skin == ThemeSkin::Kiln,
+                        "{chrome:?} {skin:?}"
+                    );
+                });
+                let mut routes = vec![
+                    Route::Agents,
+                    Route::Chat("b1".into()),
+                    Route::Rooms,
+                    Route::Room("r1".into()),
+                    Route::Projects,
+                    Route::Routines,
+                    Route::NewBot,
+                    Route::BotSettings("b1".into()),
+                ];
+                routes.extend(
+                    [
+                        Section::General,
+                        Section::Appearance,
+                        Section::Notifications,
+                        Section::Files,
+                        Section::Voice,
+                        Section::Logins,
+                        Section::Bots,
+                        Section::Accounts,
+                        Section::Usage,
+                        Section::Devices,
+                        Section::Diagnostics,
+                        Section::About,
+                    ]
+                    .map(Route::Settings),
+                );
+                for route in routes {
+                    cx.update(|_, cx| cx.navigate(route.clone()));
+                    draw(cx);
+                    painted.forget();
+                    draw(cx);
+                    let colours = painted.colours();
+                    assert!(
+                        !colours.is_empty(),
+                        "{chrome:?} {skin:?} {route:?} paints text"
+                    );
+                    for (colour, text) in colours {
+                        assert!(
+                            !kit.contains(&colour),
+                            "{chrome:?} {skin:?} {route:?} paints {text:?} in the kit's {:?}",
+                            gpui::Rgba::from(colour)
+                        );
+                    }
+                }
+            });
+        }
+    }
+
     #[gpui::test]
     fn a_link_is_a_button_that_enter_presses(cx: &mut gpui::TestAppContext) {
         let pressed = Rc::new(Cell::new(0));
