@@ -11,7 +11,7 @@ use crate::assets::{DISPLAY_FAMILY, MONO_FAMILY, TEXT_FAMILY};
 use crate::guard::guarded;
 #[cfg(target_os = "macos")]
 use crate::guard::guarded_async;
-use crate::theme::{FontRole, Palette, Shadow, TextStyle, Theme, TypeScale};
+use crate::theme::{FontRole, LiquidSet, Palette, Shadow, TextStyle, Theme, TypeScale};
 use crate::ui::shell::Chrome;
 
 pub fn theme(cx: &App) -> &Theme {
@@ -374,15 +374,27 @@ pub fn shown_palette(base: &Theme, dark: bool, solid: bool) -> Palette {
     }
 }
 
-/// `base` as shown: its colours as `shown_palette` makes them and, in dark mode, its dark shadows, both where the light
-/// ones were (every view reads those).
+/// `base` as shown: its colours as `shown_palette` makes them and, in dark mode, its dark shadows and Liquid recipes, all
+/// where the light ones were (every view reads those).
 pub fn shown(base: &Theme, dark: bool, solid: bool) -> Theme {
     let mut shown = base.clone();
     shown.color.light = shown_palette(base, dark, solid);
     if dark {
         shown.shadow.light = shown.shadow.dark.clone();
+        shown.liquid.light = shown.liquid.dark.clone();
     }
     shown
+}
+
+/// Kiln's Liquid Glass controls (plan 0.7.LG0; design/macos/liquid/index.html): the recipes this window draws its
+/// controls with, in the mode shown. `None` unless the window has a Mac's chrome and Kiln is the theme shown, so Aegis
+/// (on a Mac too) and every Windows build draw the controls they always did. There is no setting: Kiln is the frosted
+/// window with Liquid controls, always. With less transparency the recipes stay and sit on Kiln's solid fills.
+pub fn liquid(cx: &App) -> Option<&LiquidSet> {
+    let kiln_shown = Chrome::of(cx) == Chrome::Mac
+        && shown_skin(appearance(cx).skin) == ThemeSkin::Kiln
+        && cx.has_global::<Kiln>();
+    kiln_shown.then(|| &theme(cx).liquid.light)
 }
 
 /// Whether `mode` shows dark now: System follows the app mode of Windows or macOS.
@@ -643,8 +655,8 @@ mod tests {
 
     use super::{
         Appearance, GivenBackdrop, Insets3, LessTransparency, Spacing, backdrop_for, card_gap,
-        palette, r, set_less_transparency, show_appearance, show_type_scale, shown, shown_skin,
-        spacing, theme, type_scale, window_background,
+        liquid, palette, r, set_less_transparency, show_appearance, show_type_scale, shown,
+        shown_skin, spacing, theme, type_scale, window_background,
     };
     use crate::theme::Theme;
     use crate::ui::shell::Chrome;
@@ -791,6 +803,80 @@ mod tests {
             mac.then_some(WindowBackgroundAppearance::Blurred),
             "a Mac's window takes it; Windows' windows are left as they are"
         );
+    }
+
+    /// Shows `skin` in `mode` under `chrome`, as the app does at start and when Appearance changes.
+    fn show(cx: &mut TestAppContext, chrome: Chrome, skin: ThemeSkin, mode: Mode) {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            show_appearance(
+                Appearance {
+                    mode,
+                    skin,
+                    ..Appearance::default()
+                },
+                cx,
+            );
+        });
+    }
+
+    /// Plan 0.7.LG0: only Kiln on a Mac draws Liquid controls. Aegis on a Mac has none, and a window with Windows'
+    /// chrome has none whatever is chosen, so both draw the controls 0.7.1 drew. (Off macOS a Kiln choice shows Aegis,
+    /// so there are none there either.)
+    #[gpui::test]
+    fn only_kiln_on_a_mac_has_liquid_controls(cx: &mut TestAppContext) {
+        start(false, cx);
+        for mode in [Mode::Light, Mode::Dark] {
+            show(cx, Chrome::Mac, ThemeSkin::Aegis, mode);
+            cx.update(|cx| assert!(liquid(cx).is_none(), "Aegis on a Mac, {mode:?}"));
+            for skin in [ThemeSkin::Aegis, ThemeSkin::Kiln] {
+                show(cx, Chrome::Windows, skin, mode);
+                cx.update(|cx| assert!(liquid(cx).is_none(), "Windows chrome, {skin:?} {mode:?}"));
+            }
+            show(cx, Chrome::Mac, ThemeSkin::Kiln, mode);
+            cx.update(|cx| {
+                assert_eq!(
+                    liquid(cx).is_some(),
+                    cfg!(target_os = "macos"),
+                    "Kiln on a Mac, {mode:?}"
+                );
+            });
+        }
+    }
+
+    /// The recipes shown are the mode's: Kiln's light ones in light and its dark ones in dark, and with less
+    /// transparency too (the controls keep their recipes on Kiln's solid fills).
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_liquid_recipes_follow_the_mode_and_stay_with_less_transparency(
+        cx: &mut TestAppContext,
+    ) {
+        let kiln = Theme::kiln().unwrap();
+        for less in [false, true] {
+            start(less, cx);
+            show(cx, Chrome::Mac, ThemeSkin::Kiln, Mode::Light);
+            cx.update(|cx| assert_eq!(liquid(cx), Some(&kiln.liquid.light), "light, less {less}"));
+            show(cx, Chrome::Mac, ThemeSkin::Kiln, Mode::Dark);
+            cx.update(|cx| assert_eq!(liquid(cx), Some(&kiln.liquid.dark), "dark, less {less}"));
+            show(cx, Chrome::Mac, ThemeSkin::Kiln, Mode::Light);
+            cx.update(|cx| assert_eq!(liquid(cx), Some(&kiln.liquid.light), "light again"));
+        }
+    }
+
+    /// A Kiln choice whose theme never loaded shows Aegis, so it has no Liquid controls: the gate follows the theme
+    /// shown, not the choice alone.
+    #[gpui::test]
+    fn a_kiln_choice_that_shows_aegis_has_no_liquid_controls(cx: &mut TestAppContext) {
+        start(false, cx);
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            // The choice alone, as a test or a failed load leaves it: Aegis's colours are the ones shown.
+            cx.set_global(Appearance {
+                skin: ThemeSkin::Kiln,
+                ..Appearance::default()
+            });
+            assert!(liquid(cx).is_none());
+        });
     }
 
     /// Sets the globals `spacing`, `type_scale` and `card_gap` read: the theme, the window chrome and the density.

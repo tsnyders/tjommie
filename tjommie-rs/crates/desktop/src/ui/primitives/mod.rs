@@ -4,6 +4,7 @@
 pub mod avatar;
 pub mod button;
 pub mod dialog;
+pub mod liquid;
 pub mod menu;
 pub mod scroll;
 pub mod settings_row;

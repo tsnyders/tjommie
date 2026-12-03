@@ -62,6 +62,9 @@ tokens! {
         size: Size,
         shadow: Shadows,
         motion: Motion,
+        /// Kiln's Liquid Glass controls (plan 0.7.LG0). Only Kiln on a Mac draws with them (`style::liquid`); Aegis fills
+        /// the same keys from the controls it draws today.
+        liquid: Liquids,
     }
 
     Colors { light: Palette, dark: Palette, bot: BotColors }
@@ -216,6 +219,25 @@ tokens! {
         raised_focus: Vec<Shadow>,
     }
     Shadow { x: f32, y: f32, blur: f32, spread: f32, color: Rgba }
+
+    Liquids { light: LiquidSet, dark: LiquidSet }
+    /// One mode's recipes (design/macos/liquid/index.html, Recipes): glass for round buttons, the header's capsule, the
+    /// search capsule and the composer's field; float for what floats over the thread; the segmented control's sunk
+    /// track and its light chosen pill; the composer's model chip; and ink, the round filled button.
+    LiquidSet { glass: Recipe, float: Recipe, track: Recipe, on: Recipe, chip: Recipe, ink: Recipe }
+    /// What GPUI draws for one kind of control: `fill`, `hover` and `pressed` are the top and bottom stops of a
+    /// 180 degree gradient, `border` a 1 px border, `content` the icon or label on it, `inset` the lit rims inside
+    /// its edge, and `drop` its shadow (`pressed_drop` while pressed).
+    Recipe {
+        fill: [Rgba; 2],
+        hover: [Rgba; 2],
+        pressed: [Rgba; 2],
+        border: Rgba,
+        content: Rgba,
+        inset: Vec<Shadow>,
+        drop: Vec<Shadow>,
+        pressed_drop: Vec<Shadow>,
+    }
 
     Motion {
         duration: Durations,

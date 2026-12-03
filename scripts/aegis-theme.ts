@@ -41,6 +41,25 @@ const AEGIS_GLASS: Record<string, string> = {
 // near full keeps the marker's colour. (In Kiln the needs-you dot must be dark to show on the frame, and a bar that dark
 // is 1.55:1 from a normal one; plan 0.7.1.)
 const AEGIS_PASSED: Record<string, string> = { "accent.meter": "accent.marker" };
+// Kiln's Liquid Glass controls (plan 0.7.LG0; design/macos/liquid/index.html): a recipe is what GPUI draws for one kind
+// of control. `fill`, `hover` and `pressed` are the [top, bottom] stops of a 180 degree gradient, `border` the 1 px
+// border, `content` the icon or label on it, and `inset`, `drop` and `pressedDrop` box shadows. Kiln's come from
+// kiln-tokens.json. Aegis fills the same keys from the control it draws today (a plain icon button, a raised card, the
+// segmented control's track and chosen option, the model pill, the near-black button), flat and with its card shadow
+// where today's has one. Only Kiln on a Mac draws with them, so Aegis and Windows look as they did.
+const AEGIS_LIQUID: Record<string, { fill: string; hover: string; content: string; card?: true }> = {
+  glass: { fill: "surface.raisedClear", hover: "state.hover", content: "icon.base" },
+  float: { fill: "surface.raised", hover: "surface.raised", content: "icon.base", card: true },
+  track: { fill: "surface.sunk", hover: "surface.sunk", content: "text.secondary" },
+  on: { fill: "surface.raised", hover: "surface.raised", content: "text.primary", card: true },
+  chip: { fill: "surface.panel", hover: "state.panelHover", content: "text.secondary" },
+  ink: { fill: "action.primary", hover: "ink.hover", content: "on.primary" },
+};
+const RECIPE_STOPS = ["fill", "hover", "pressed"];
+const RECIPE_COLOURS = ["border", "content"];
+const RECIPE_SHADOWS = ["inset", "drop", "pressedDrop"];
+const RECIPE_KEYS = ["fill", "hover", "pressed", "border", "content", "inset", "drop", "pressedDrop"];
+const SHADOW_KEYS = ["x", "y", "blur", "spread", "color"];
 // The fills that turn solid when macOS asks for less transparency (Reduce transparency or Increase contrast). Kiln gives
 // each a solid colour; Aegis's are solid already, so it passes its own through.
 const SOLID_ROLES = ["surface.background", "surface.paper", "surface.card", "surface.frame", "surface.panel", "surface.raised", "glass.frameNeed", "glass.frameInactive"];
@@ -186,6 +205,44 @@ function colours(path: string, shape: Json, kiln: unknown, solid: boolean): Json
   return Object.fromEntries(Object.entries(shape).map(([key, child]) => [key, colours(`${path}.${key}`, child, kiln[key], solid)]));
 }
 
+// One of Kiln's Liquid recipes, checked: exactly a recipe's keys, two gradient stops per state, colours where colours
+// go and box shadows with numbers. Emitted in the one key order.
+function recipe(path: string, value: unknown): Json {
+  if (!isObject(value)) return fail(path, "missing");
+  for (const key of Object.keys(value)) if (!RECIPE_KEYS.includes(key)) fail(`${path}.${key}`, "is not a recipe key");
+  const colour = (at: string, candidate: unknown): string =>
+    typeof candidate === "string" && COLOR.test(candidate) ? candidate : fail(at, "expected #rrggbb or #rrggbbaa");
+  const out: JsonObject = {};
+  for (const key of RECIPE_KEYS) {
+    const field = value[key], at = `${path}.${key}`;
+    if (RECIPE_STOPS.includes(key)) {
+      out[key] = Array.isArray(field) && field.length === 2 ? field.map((stop) => colour(at, stop)) : fail(at, "expected two gradient stops");
+    } else if (RECIPE_COLOURS.includes(key)) {
+      out[key] = colour(at, field);
+    } else if (RECIPE_SHADOWS.includes(key)) {
+      out[key] = Array.isArray(field) ? field.map((layer: unknown) => {
+        if (!isObject(layer) || Object.keys(layer).length !== SHADOW_KEYS.length || SHADOW_KEYS.some((name) => !(name in layer))) {
+          return fail(at, `expected shadows of ${SHADOW_KEYS.join(", ")}`);
+        }
+        return { x: num(at, layer.x), y: num(at, layer.y), blur: num(at, layer.blur), spread: num(at, layer.spread), color: colour(at, layer.color) };
+      }) : fail(at, "expected a list of shadows");
+    }
+  }
+  return out;
+}
+
+// Kiln's Liquid recipes: each mode has exactly the recipes Aegis has, in its order.
+function liquid(shape: Json | undefined, kiln: unknown): Json {
+  if (!isObject(kiln)) return fail("liquid", "missing");
+  return Object.fromEntries(MODES.map((mode) => {
+    const names = Object.keys(isObject(shape) && isObject(shape[mode]) ? shape[mode] : fail(`liquid.${mode}`, "Aegis has no recipes"));
+    const recipes = kiln[mode];
+    if (!isObject(recipes)) return fail(`liquid.${mode}`, "missing");
+    for (const name of Object.keys(recipes)) if (!names.includes(name)) fail(`liquid.${mode}.${name}`, "is not a recipe Aegis has");
+    return [mode, Object.fromEntries(names.map((name) => [name, recipe(`liquid.${mode}.${name}`, recipes[name])]))];
+  }));
+}
+
 /** Aegis, with the roles only Kiln draws with passed through from its own; and Kiln, Aegis in Kiln's colours. */
 export function themes(aegisTokens: unknown, kilnTokens: unknown, macTokens: unknown = MAC_TYPE_SCALE): { aegis: JsonObject; kiln: JsonObject } {
   const aegis = aegisTheme(aegisTokens).theme;
@@ -198,10 +255,23 @@ export function themes(aegisTokens: unknown, kilnTokens: unknown, macTokens: unk
     for (const [name, from] of Object.entries(AEGIS_PASSED)) set(aegis, `color.${mode}.${name}`, role(aegis, mode, from));
     for (const name of SOLID_ROLES) set(aegis, `reduceTransparency.${mode}.${name}`, role(aegis, mode, name));
   }
+  // After everything else, so no existing key moves in aegis.json.
+  for (const mode of MODES) {
+    const clear = role(aegis, mode, "surface.raisedClear");
+    for (const [name, from] of Object.entries(AEGIS_LIQUID)) {
+      const fill = role(aegis, mode, from.fill), hover = role(aegis, mode, from.hover);
+      const shadow = (): Json => from.card ? structuredClone(at(aegis, `shadow.${mode}.card`) ?? fail(`shadow.${mode}.card`, "Aegis has no such shadow")) : [];
+      set(aegis, `liquid.${mode}.${name}`, {
+        fill: [fill, fill], hover: [hover, hover], pressed: [hover, hover], border: clear, content: role(aegis, mode, from.content),
+        inset: [], drop: shadow(), pressedDrop: shadow(),
+      });
+    }
+  }
   const kiln: JsonObject = structuredClone(aegis);
   const tokens = isObject(kilnTokens) ? kilnTokens : fail("kiln-tokens.json", "expected an object");
   kiln.color = colours("color", aegis.color ?? {}, tokens.color, false);
   kiln.reduceTransparency = colours("reduceTransparency", aegis.reduceTransparency ?? {}, tokens.reduceTransparency, true);
+  kiln.liquid = liquid(aegis.liquid, tokens.liquid);
   return { aegis, kiln };
 }
 

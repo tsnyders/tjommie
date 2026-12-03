@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use desktop::theme::{AEGIS, KILN, Palette, Theme};
+use desktop::theme::{AEGIS, KILN, LiquidSet, Palette, Recipe, Shadow, Theme};
 
 /// Every leaf path of a JSON document. Objects are walked; anything else, arrays included, is a leaf.
 fn leaves(value: &serde_json::Value, path: &str, out: &mut BTreeSet<String>) {
@@ -705,4 +705,505 @@ fn kiln_clears_wcag_aa_over_any_wallpaper() {
             );
         }
     }
+}
+
+/// A colour as the theme files write it: `#RRGGBB`, or `#RRGGBBAA` when translucent.
+fn hex(color: gpui::Rgba) -> String {
+    let byte = |channel: f32| (channel * 255.).round() as u8;
+    let (r, g, b, a) = (byte(color.r), byte(color.g), byte(color.b), byte(color.a));
+    if a == 255 {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    }
+}
+
+/// A recipe as the design's Recipes tab writes one: its stops, border and content, and its shadows as x y blur spread
+/// colour.
+fn said(name: &str, recipe: &Recipe) -> String {
+    let stops = |stops: [gpui::Rgba; 2]| format!("{} {}", hex(stops[0]), hex(stops[1]));
+    let shadows = |layers: &[Shadow]| {
+        if layers.is_empty() {
+            return "none".to_owned();
+        }
+        layers
+            .iter()
+            .map(|layer| {
+                format!(
+                    "{} {} {} {} {}",
+                    layer.x,
+                    layer.y,
+                    layer.blur,
+                    layer.spread,
+                    hex(layer.color)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "{name}: fill {}; hover {}; pressed {}; border {}; content {}; inset {}; drop {}; pressedDrop {}",
+        stops(recipe.fill),
+        stops(recipe.hover),
+        stops(recipe.pressed),
+        hex(recipe.border),
+        hex(recipe.content),
+        shadows(&recipe.inset),
+        shadows(&recipe.drop),
+        shadows(&recipe.pressed_drop),
+    )
+}
+
+fn recipes(set: &LiquidSet) -> [(&'static str, &Recipe); 6] {
+    [
+        ("glass", &set.glass),
+        ("float", &set.float),
+        ("track", &set.track),
+        ("on", &set.on),
+        ("chip", &set.chip),
+        ("ink", &set.ink),
+    ]
+}
+
+/// Kiln's Liquid recipes in light mode, from the Recipes tab of design/macos/liquid/index.html: each rgba() there as a
+/// token colour (alpha x 255, rounded half up, as every Kiln token is). Dark glass hovers at 17 %, not the first
+/// design's 18 %: see `kilns_liquid_controls_clear_aa_over_any_wallpaper`.
+const KILN_LIQUID_LIGHT: [&str; 6] = [
+    "glass: fill #FFFFFFB3 #FFFFFF70; hover #FFFFFFD6 #FFFFFF94; pressed #FFFFFF7A #FFFFFF52; border #46321A1F; content #4A4339; inset 0 1 0 0 #FFFFFFE6, 0 -1 0 0 #FFFFFF4D; drop 0 1 2 0 #3C2C141A, 0 4 12 -4 #3C2C1429; pressedDrop 0 1 1 0 #3C2C1414",
+    "float: fill #FFFFFFEB #FFFFFFCC; hover #FFFFFFFA #FFFFFFE0; pressed #FFFFFFCC #FFFFFFAD; border #46321A24; content #4A4339; inset 0 1 0 0 #FFFFFF, 0 -1 0 0 #FFFFFF66; drop 0 1 2 0 #3C2C141F, 0 6 16 -4 #3C2C1438; pressedDrop 0 1 1 0 #3C2C141A",
+    "track: fill #46321A17 #46321A0D; hover #46321A17 #46321A0D; pressed #46321A17 #46321A0D; border #00000000; content #40392F; inset 0 1 2 0 #46321A1A, 0 -1 0 0 #FFFFFF8C; drop none; pressedDrop none",
+    "on: fill #FFFFFF #FAF6EE; hover #FFFFFF #FAF6EE; pressed #F6F1E8 #F0EADF; border #46321A1A; content #1F1B15; inset 0 1 0 0 #FFFFFF; drop 0 1 2 0 #3C2C141F, 0 2 6 -1 #3C2C1424; pressedDrop 0 1 1 0 #3C2C141A",
+    "chip: fill #46321A12 #46321A12; hover #46321A1C #46321A1C; pressed #46321A24 #46321A24; border #00000000; content #40392F; inset none; drop none; pressedDrop none",
+    "ink: fill #2A2B2E #141517; hover #36373B #1E1F22; pressed #141517 #0C0D0E; border #00000000; content #F2F2EF; inset 0 1 0 0 #FFFFFF2E; drop 0 1 2 0 #3C2C1433, 0 4 10 -3 #3C2C144D; pressedDrop 0 1 1 0 #3C2C1433",
+];
+
+const KILN_LIQUID_DARK: [&str; 6] = [
+    "glass: fill #FFF0D721 #FFF0D712; hover #FFF0D72B #FFF0D71C; pressed #FFF0D717 #FFF0D70D; border #FFF0D71A; content #D3CABC; inset 0 1 0 0 #FFF0D742, 0 -1 0 0 #FFF0D714; drop 0 1 2 0 #00000047, 0 4 12 -4 #00000066; pressedDrop 0 1 1 0 #0000003D",
+    "float: fill #423A2EF0 #362F25F0; hover #4A4134F0 #3D352AF0; pressed #383127F0 #2E281FF0; border #FFF0D71F; content #D3CABC; inset 0 1 0 0 #FFF0D73D, 0 -1 0 0 #FFF0D70F; drop 0 1 2 0 #00000059, 0 6 16 -4 #00000080; pressedDrop 0 1 1 0 #0000004D",
+    "track: fill #FFF0D71A #FFF0D70F; hover #FFF0D71A #FFF0D70F; pressed #FFF0D71A #FFF0D70F; border #FFF0D714; content #DAD2C5; inset 0 1 0 0 #FFF0D72E, 0 -1 0 0 #00000033; drop none; pressedDrop none",
+    "on: fill #EFE8DC #DED5C6; hover #EFE8DC #DED5C6; pressed #E2DACD #D2C9B9; border #00000000; content #141412; inset 0 1 0 0 #FFFFFF99; drop 0 1 2 0 #00000059, 0 2 6 -1 #0000004D; pressedDrop 0 1 1 0 #0000004D",
+    "chip: fill #00000038 #00000038; hover #0000004D #0000004D; pressed #0000005C #0000005C; border #00000000; content #DAD2C5; inset none; drop none; pressedDrop none",
+    "ink: fill #FBF7F0 #E8E1D5; hover #FFFFFF #EFE9DE; pressed #E6DFD2 #D6CEC0; border #00000000; content #141412; inset 0 1 0 0 #FFFFFFCC; drop 0 1 2 0 #00000059, 0 4 10 -3 #00000073; pressedDrop 0 1 1 0 #0000004D",
+];
+
+/// Plan 0.7.LG0: every value of every Liquid recipe, light and dark, is the design's. No ochre button: the owner chose
+/// ink, and ochre stays "needs you".
+#[test]
+fn kilns_liquid_recipes_are_the_designs() {
+    let kiln = Theme::kiln().unwrap();
+    for (mode, set, expected) in [
+        ("light", &kiln.liquid.light, KILN_LIQUID_LIGHT),
+        ("dark", &kiln.liquid.dark, KILN_LIQUID_DARK),
+    ] {
+        let drawn: Vec<String> = recipes(set)
+            .iter()
+            .map(|(name, recipe)| said(name, recipe))
+            .collect();
+        assert_eq!(drawn, expected, "Kiln's {mode} recipes");
+    }
+    // The content on each recipe is a role of Kiln's own, so a recoloured role can't leave a control behind.
+    for (set, palette) in [
+        (&kiln.liquid.light, &kiln.color.light),
+        (&kiln.liquid.dark, &kiln.color.dark),
+    ] {
+        assert_eq!(set.glass.content, palette.icon.base);
+        assert_eq!(set.float.content, palette.icon.base);
+        assert_eq!(set.track.content, palette.text.secondary);
+        assert_eq!(set.chip.content, palette.text.secondary);
+        assert_eq!(set.ink.content, palette.on.primary);
+    }
+    assert_eq!(kiln.liquid.light.on.content, kiln.color.light.text.primary);
+    assert_eq!(kiln.liquid.dark.on.content, kiln.color.dark.on.primary);
+}
+
+/// Aegis has the recipes too (theme lockstep), filled from the controls it draws today: flat fills from its own roles,
+/// no rims, and its card shadow where today's control has one. Nothing draws with them off Kiln on a Mac
+/// (`style::liquid`), so this only holds that Aegis stays Aegis if something ever did.
+#[test]
+fn aegis_fills_the_liquid_recipes_from_the_controls_it_draws_today() {
+    let aegis = Theme::aegis().unwrap();
+    for (set, palette, shadow) in [
+        (&aegis.liquid.light, &aegis.color.light, &aegis.shadow.light),
+        (&aegis.liquid.dark, &aegis.color.dark, &aegis.shadow.dark),
+    ] {
+        let flat = |fill: gpui::Rgba, hover: gpui::Rgba, content: gpui::Rgba, card: bool| Recipe {
+            fill: [fill, fill],
+            hover: [hover, hover],
+            pressed: [hover, hover],
+            border: palette.surface.raised_clear,
+            content,
+            inset: Vec::new(),
+            drop: if card {
+                shadow.card.clone()
+            } else {
+                Vec::new()
+            },
+            pressed_drop: if card {
+                shadow.card.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        let (surface, state) = (&palette.surface, &palette.state);
+        assert_eq!(
+            set.glass,
+            flat(surface.raised_clear, state.hover, palette.icon.base, false)
+        );
+        assert_eq!(
+            set.float,
+            flat(surface.raised, surface.raised, palette.icon.base, true)
+        );
+        assert_eq!(
+            set.track,
+            flat(surface.sunk, surface.sunk, palette.text.secondary, false)
+        );
+        assert_eq!(
+            set.on,
+            flat(surface.raised, surface.raised, palette.text.primary, true)
+        );
+        assert_eq!(
+            set.chip,
+            flat(
+                surface.panel,
+                state.panel_hover,
+                palette.text.secondary,
+                false
+            )
+        );
+        assert_eq!(
+            set.ink,
+            flat(
+                palette.action.primary,
+                palette.ink.hover,
+                palette.on.primary,
+                false
+            )
+        );
+    }
+}
+
+/// A layer of a Liquid row: a palette role (one colour), or `liquid.<recipe>.<fill|hover|pressed>`, whose two gradient
+/// stops are both tried.
+fn stops(palette: &Palette, set: &LiquidSet, layer: &str) -> Vec<gpui::Rgba> {
+    let Some(rest) = layer.strip_prefix("liquid.") else {
+        return vec![role(palette, layer).unwrap()];
+    };
+    let (name, state) = rest.split_once('.').unwrap();
+    let recipe = recipes(set)
+        .into_iter()
+        .find(|(recipe, _)| *recipe == name)
+        .unwrap()
+        .1;
+    // A state the recipes don't have is a mistake in the row: it stops the test here.
+    let stops = match state {
+        "fill" => Some(recipe.fill),
+        "hover" => Some(recipe.hover),
+        "pressed" => Some(recipe.pressed),
+        _ => None,
+    };
+    stops.unwrap().to_vec()
+}
+
+/// What a Liquid row draws: a palette role, or `liquid.<recipe>.content`.
+fn content(palette: &Palette, set: &LiquidSet, what: &str) -> gpui::Rgba {
+    match what.strip_prefix("liquid.") {
+        Some(rest) => {
+            let name = rest.strip_suffix(".content").unwrap();
+            recipes(set)
+                .into_iter()
+                .find(|(recipe, _)| *recipe == name)
+                .unwrap()
+                .1
+                .content
+        }
+        None => role(palette, what).unwrap(),
+    }
+}
+
+/// The worst contrast of `text` on `layers` (bottom first) over a pure white and a pure black wallpaper, with every
+/// combination of the gradients' stops (Kiln's method, as `worst`).
+fn worst_liquid(palette: &Palette, set: &LiquidSet, text: &str, layers: &[&str]) -> f32 {
+    let label = text;
+    let text = content(palette, set, text);
+    let mut unders = vec![WHITE, BLACK];
+    for layer in layers {
+        unders = unders
+            .iter()
+            .flat_map(|under| {
+                stops(palette, set, layer)
+                    .into_iter()
+                    .map(move |stop| over(stop, *under))
+            })
+            .collect();
+    }
+    // As in `worst`: the two wallpapers bound every other only while the text is lighter, or darker, than all of them.
+    let lighter: Vec<bool> = unders
+        .iter()
+        .map(|under| luminance(over(text, *under)) > luminance(*under))
+        .collect();
+    let first = lighter.first().copied();
+    assert!(
+        lighter.iter().all(|is| Some(*is) == first),
+        "{label} on {layers:?} sits between its composites"
+    );
+    unders
+        .into_iter()
+        .map(|under| contrast(over(text, under), under))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// One state of a recipe, as a layer.
+macro_rules! states {
+    ($label:literal, $text:literal, [$($under:literal),*], $recipe:literal, $min:literal) => {
+        [
+            ($label, $text, &[$($under,)* concat!("liquid.", $recipe, ".fill")] as &[&str], $min),
+            (concat!($label, ", hovered"), $text, &[$($under,)* concat!("liquid.", $recipe, ".hover")], $min),
+            (concat!($label, ", pressed"), $text, &[$($under,)* concat!("liquid.", $recipe, ".pressed")], $min),
+        ]
+    };
+}
+
+/// Every text and icon the app draws on a Liquid recipe (plan 0.7.LG1 and LG2), in each state it can be read in, as the
+/// Contrast tab of design/macos/liquid/index.html lists them. The layers go on the pane (the test lays the pane on each
+/// frame). A capsule's slot and a segment hover with `state.hover` over their glass and press with it twice. Text needs
+/// 4.5:1, icons 3:1.
+fn where_liquid_content_sits() -> Vec<(&'static str, &'static str, &'static [&'static str], f32)> {
+    let mut rows = Vec::new();
+    rows.extend(states!(
+        "Glass icons: the header's capsule, back, +",
+        "liquid.glass.content",
+        [],
+        "glass",
+        3.
+    ));
+    rows.extend([
+        (
+            "A capsule's slot, hovered or open",
+            "liquid.glass.content",
+            &["liquid.glass.fill", "state.hover"] as &[&str],
+            3.,
+        ),
+        (
+            "A capsule's slot, pressed",
+            "liquid.glass.content",
+            &["liquid.glass.fill", "state.hover", "state.hover"],
+            3.,
+        ),
+    ]);
+    rows.extend(states!(
+        "The search capsule's placeholder",
+        "text.tertiary",
+        [],
+        "glass",
+        4.5
+    ));
+    rows.extend(states!(
+        "The search capsule's and the composer's text",
+        "text.primary",
+        [],
+        "glass",
+        4.5
+    ));
+    rows.extend(states!(
+        "The search capsule's magnifier",
+        "icon.muted",
+        [],
+        "glass",
+        3.
+    ));
+    rows.extend([
+        (
+            "The composer's @, hovered",
+            "icon.base",
+            &["liquid.glass.fill", "state.hover"] as &[&str],
+            3.,
+        ),
+        (
+            "The composer's @, pressed",
+            "icon.base",
+            &["liquid.glass.fill", "state.hover", "state.hover"],
+            3.,
+        ),
+        (
+            "An agent's chip: its name",
+            "text.primary",
+            &["liquid.glass.fill"],
+            4.5,
+        ),
+        (
+            "An agent's chip: its state",
+            "text.tertiary",
+            &["liquid.glass.fill"],
+            4.5,
+        ),
+    ]);
+    rows.extend(states!(
+        "The model chip's provider",
+        "liquid.chip.content",
+        ["liquid.glass.fill"],
+        "chip",
+        4.5
+    ));
+    rows.extend(states!(
+        "The model chip's model",
+        "text.primary",
+        ["liquid.glass.fill"],
+        "chip",
+        4.5
+    ));
+    rows.extend(states!(
+        "The model chip's chevron",
+        "icon.muted",
+        ["liquid.glass.fill"],
+        "chip",
+        3.
+    ));
+    rows.extend(states!(
+        "Scroll to newest, over the thread",
+        "liquid.float.content",
+        [],
+        "float",
+        3.
+    ));
+    rows.extend(states!(
+        "Scroll to newest, over your bubble",
+        "liquid.float.content",
+        ["surface.sunk"],
+        "float",
+        3.
+    ));
+    rows.extend(states!(
+        "Scroll to newest, over a card",
+        "liquid.float.content",
+        ["surface.raised"],
+        "float",
+        3.
+    ));
+    rows.extend([
+        (
+            "A chosen segment, on a card",
+            "liquid.on.content",
+            &["surface.raised", "liquid.track.fill", "liquid.on.fill"] as &[&str],
+            4.5,
+        ),
+        (
+            "A chosen segment, on a card, pressed",
+            "liquid.on.content",
+            &["surface.raised", "liquid.track.fill", "liquid.on.pressed"],
+            4.5,
+        ),
+        (
+            "Another segment, on a card",
+            "liquid.track.content",
+            &["surface.raised", "liquid.track.fill"],
+            4.5,
+        ),
+        (
+            "Another segment, on a card, hovered",
+            "liquid.track.content",
+            &["surface.raised", "liquid.track.fill", "state.hover"],
+            4.5,
+        ),
+        (
+            "Another segment, on a card, pressed",
+            "liquid.track.content",
+            &[
+                "surface.raised",
+                "liquid.track.fill",
+                "state.hover",
+                "state.hover",
+            ],
+            4.5,
+        ),
+        (
+            "A chosen segment, on the pane",
+            "liquid.on.content",
+            &["liquid.track.fill", "liquid.on.fill"],
+            4.5,
+        ),
+        (
+            "A chosen segment, on the pane, pressed",
+            "liquid.on.content",
+            &["liquid.track.fill", "liquid.on.pressed"],
+            4.5,
+        ),
+        (
+            "Another segment, on the pane",
+            "liquid.track.content",
+            &["liquid.track.fill"],
+            4.5,
+        ),
+        (
+            "Another segment, on the pane, hovered",
+            "liquid.track.content",
+            &["liquid.track.fill", "state.hover"],
+            4.5,
+        ),
+        (
+            "Another segment, on the pane, pressed",
+            "liquid.track.content",
+            &["liquid.track.fill", "state.hover", "state.hover"],
+            4.5,
+        ),
+    ]);
+    rows.extend(states!(
+        "The round ink button's glyph",
+        "liquid.ink.content",
+        [],
+        "ink",
+        3.
+    ));
+    rows
+}
+
+/// Plan 0.7.LG0 and LG1: in Kiln, light and dark, on glass and on the solid fills (Reduce transparency, Increase
+/// contrast), on each frame the shell paints and on both of the pane's fills, every text and icon on a Liquid control
+/// clears AA over any wallpaper, at rest, hovered and pressed. Every row under its minimum is named.
+///
+/// The first design's dark glass hovered at 18 %: the search capsule's magnifier was then 2.98:1 over a white wallpaper.
+/// It hovers at 17 % now (design/macos/liquid/recipes.mjs).
+#[test]
+fn kilns_liquid_controls_clear_aa_over_any_wallpaper() {
+    let kiln = Theme::kiln().unwrap();
+    let rows = where_liquid_content_sits();
+    assert_eq!(rows.len(), 49, "every row the app draws");
+    let mut under = Vec::new();
+    for (mode, colours, fills, set) in [
+        (
+            "light",
+            &kiln.color.light,
+            &kiln.reduce_transparency.light,
+            &kiln.liquid.light,
+        ),
+        (
+            "dark",
+            &kiln.color.dark,
+            &kiln.reduce_transparency.dark,
+            &kiln.liquid.dark,
+        ),
+    ] {
+        let solid = colours.clone().solid(fills);
+        for (fill, palette) in [("glass", colours), ("solid", &solid)] {
+            for frame in FRAMES {
+                for pane in ["surface.paper", "surface.panel"] {
+                    for &(label, text, layers, min) in &rows {
+                        let mut on = vec![frame, pane];
+                        on.extend_from_slice(layers);
+                        let ratio = worst_liquid(palette, set, text, &on);
+                        if ratio < min {
+                            under.push(format!(
+                                "{mode} {fill}, on {frame} and {pane}: {label} is {ratio:.2}:1, under {min}:1"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        under.is_empty(),
+        "{} Liquid rows are under AA:\n{}",
+        under.len(),
+        under.join("\n")
+    );
 }
