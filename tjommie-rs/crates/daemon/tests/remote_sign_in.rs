@@ -17,13 +17,16 @@ use daemon::accounts_store::{StoredAccount, get_account, list_accounts};
 use daemon::bots::get_stored_bot;
 use daemon::cli::{
     BoxFuture, ChildExit, CliChild, CliCommand, CliExit, CliHost, CliOutput, Env, KillTree,
-    LaunchOptions,
+    LaunchOptions, WorkerTermination,
 };
 use daemon::context::{Context, handlers};
+use daemon::protect::FolderProtection;
 use daemon::providers::ProviderError;
 use daemon::providers::codex_rpc::{CodexServer, JsonRpcLines};
 use daemon::server::{Handlers, Principal, RequestContext, RpcError, Server, ServerOptions};
 use daemon::setup::{Account, Setup};
+use daemon::win::acl::{ProtectedAccount, ProtectedPaths, Protection};
+use futures_util::FutureExt;
 use protocol::ErrorCode;
 use protocol::accounts::claude_sign_in_state;
 use protocol::model::Provider;
@@ -320,6 +323,10 @@ fn codex_server() -> CodexServer {
 struct Claude {
     installed: AtomicBool,
     fail_launch: AtomicBool,
+    /// A worker launch whose process tree may still run.
+    unended_launch: AtomicBool,
+    /// Logins whose worker can't prove their whole process tree has gone.
+    unproven: AtomicBool,
     script: Mutex<Script>,
     /// How many kills fail before one works.
     failing_kills: Arc<AtomicUsize>,
@@ -340,6 +347,8 @@ impl Claude {
         Claude {
             installed: AtomicBool::new(true),
             fail_launch: AtomicBool::new(false),
+            unended_launch: AtomicBool::new(false),
+            unproven: AtomicBool::new(false),
             script: Mutex::default(),
             failing_kills: Arc::default(),
             kills: Arc::default(),
@@ -393,6 +402,9 @@ impl CliHost for Claude {
             if self.fail_launch.load(Ordering::SeqCst) {
                 return Err(io::Error::other("synthetic launch failure"));
             }
+            if self.unended_launch.load(Ordering::SeqCst) {
+                return Err(io::Error::other(WorkerTermination));
+            }
             let (stdin, stdin_end) = duplex(1 << 16);
             let (stdout_end, stdout) = duplex(1 << 18);
             let (stderr_end, stderr) = duplex(1 << 16);
@@ -445,7 +457,11 @@ impl CliHost for Claude {
                 stderr: Box::new(stderr),
                 exit,
                 kill_tree,
-                retirement: None,
+                retirement: self.unproven.load(Ordering::SeqCst).then(|| {
+                    let proof: BoxFuture<'static, Result<(), String>> =
+                        Box::pin(async { Err("synthetic containment failure".to_string()) });
+                    proof.shared()
+                }),
             })
         })
     }
@@ -1617,6 +1633,93 @@ async fn inside_a_worker_the_sign_in_runs_in_the_workers_copy_and_both_folders_g
     let id = added["account"]["id"].as_str().unwrap();
     assert_eq!(pc.row(id).folder, text(&pc.accounts_dir().join(id)));
     assert!(mapped.join(".credentials.json").is_file());
+}
+
+#[tokio::test]
+async fn a_worker_that_cannot_prove_the_whole_login_is_gone_keeps_the_folder() {
+    let mut pc = pc().await;
+    pc.claude.unproven.store(true, Ordering::SeqCst);
+    let attempt = pc.start().await;
+    let folder = pc.folder();
+    pc.refused(
+        CANCEL,
+        json!({ "attemptId": attempt }),
+        "bad_state",
+        STILL_RUNNING,
+    )
+    .await;
+    assert!(folder.join(MARKER).is_file());
+    assert!(pc.runs("auth logout").is_empty());
+}
+
+#[tokio::test]
+async fn a_launch_the_worker_could_not_end_keeps_its_folder() {
+    let mut pc = pc().await;
+    pc.claude.unended_launch.store(true, Ordering::SeqCst);
+    pc.refused(START, json!({}), "unavailable", NO_LINK).await;
+    let kept: Vec<PathBuf> = std::fs::read_dir(pc.accounts_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|folder| folder.join(MARKER).is_file())
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert!(pc.runs("auth logout").is_empty());
+}
+
+/// A protection pass: the account folders it covered, and how many logins had started by then.
+type Covered = (Vec<PathBuf>, usize);
+
+/// A Codex agent must not be able to read the new login, and its folder has no account row until Claude says who it is.
+#[tokio::test]
+async fn the_new_folder_is_protected_before_claude_signs_in_to_it() {
+    let mut pc = pc().await;
+    let passes: Arc<Mutex<Vec<Covered>>> = Arc::default();
+    let record = {
+        let (passes, claude) = (Arc::clone(&passes), Arc::clone(&pc.claude));
+        Arc::new(
+            move |_: &ProtectedPaths, _: &[_], accounts: Option<&[ProtectedAccount]>| {
+                let folders = accounts
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|account| account.folder.clone())
+                    .collect();
+                passes.lock().unwrap().push((folders, claude.logins()));
+                Protection::Ready
+            },
+        )
+    };
+    let rows = Arc::new(|db: &rusqlite::Connection| {
+        Ok(list_accounts(db, false)?
+            .into_iter()
+            .map(|account| ProtectedAccount {
+                id: account.id,
+                provider: account.provider,
+                folder: PathBuf::from(account.folder),
+            })
+            .collect())
+    });
+    pc.context
+        .accounts
+        .attach_protection(FolderProtection::with_pass(
+            ProtectedPaths::new(&pc.root.0),
+            pc.context.db.clone(),
+            rows,
+            Protection::Ready,
+            record,
+        ));
+    let attempt = pc.start().await;
+    let folder = pc.folder();
+    assert!(
+        passes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(folders, logins)| *logins == 0 && folders.contains(&folder))
+    );
+    pc.ok(CANCEL, json!({ "attemptId": attempt })).await;
+    // Once the folder is gone a last pass no longer expects it.
+    let last = passes.lock().unwrap().last().unwrap().0.clone();
+    assert!(!last.contains(&folder), "{last:?}");
 }
 
 #[tokio::test]
