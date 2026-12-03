@@ -32,7 +32,8 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
     {
         let reopened = main_window.clone();
         // Plan 0.7.C1: clicking the Dock icon while the window is hidden (`applicationShouldHandleReopen`) brings it
-        // back.
+        // back. GPUI calls this only with no window up; the services follow the clicks with one up (a closed window
+        // still leaving full screen).
         app.on_reopen(move |cx| {
             guarded("reopen the window", || {
                 if let Some(window) = reopened.get() {

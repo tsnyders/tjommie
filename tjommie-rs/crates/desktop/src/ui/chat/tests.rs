@@ -998,6 +998,7 @@ mod file_card {
     /// Cancel is a cancelled download.
     #[gpui::test]
     fn a_long_name_is_shortened_and_the_card_says_so(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
         let name = format!("{}.pdf", "a".repeat(300));
         let (cx, _) = app(
             cx,

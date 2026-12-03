@@ -137,8 +137,9 @@ pub(super) fn report(info: &SystemInfo, cx: &App) -> String {
         connection: connection_value(&state.connection),
         paired: state.host.is_some(),
         platform: PLATFORM,
-        // No file session in this app yet (Settings, Files).
-        attachments: false,
+        // The desktop saves downloads (`ui::files::card::download`) and attaches files (the chat composer) on every
+        // platform it ships on (plan 0.7.S1, ruling R1).
+        attachments: true,
     })
 }
 
@@ -483,6 +484,7 @@ mod tests {
     use super::{APP_VERSION, PLATFORM};
     use crate::model::state::AppState;
     use crate::model::testing::FakeRpc;
+    use crate::ui::shell::Chrome;
     use crate::ui::shell::data::{SavedHost, ShellData};
     use crate::ui::shell::route::{Route, Section};
     use crate::ui::testing::{app, click, draw, node, state, text};
@@ -684,5 +686,28 @@ mod tests {
         assert_eq!(report["host"]["storage"], "unknown");
         assert!(!text("settings.diagnostics.preview.body").contains("SYNTHETIC_SECRET"));
         assert_eq!(text("settings.diagnostics.storage"), "Unknown");
+    }
+
+    fn file_bridge(cx: &mut TestAppContext, chrome: Chrome) -> Value {
+        cx.update(|cx| cx.set_global(chrome));
+        let rpc = FakeRpc::new().on::<method::DiagnosticsGet>(|_| Ok(host("0.3.2")));
+        app(
+            cx,
+            Route::Settings(Section::Diagnostics),
+            on_a_paired_pc(),
+            rpc,
+        );
+        report()["device"]["fileBridge"].clone()
+    }
+
+    /// The desktop saves downloads and attaches files on both platforms it ships on, and its report says so on both.
+    #[gpui::test]
+    fn a_macs_report_has_a_file_bridge(cx: &mut TestAppContext) {
+        assert_eq!(file_bridge(cx, Chrome::Mac), "present");
+    }
+
+    #[gpui::test]
+    fn a_windows_report_has_a_file_bridge(cx: &mut TestAppContext) {
+        assert_eq!(file_bridge(cx, Chrome::Windows), "present");
     }
 }

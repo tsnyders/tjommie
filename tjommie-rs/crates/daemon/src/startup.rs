@@ -291,6 +291,8 @@ impl Daemon {
     /// accounts' feed and the task service hold the runner until then (see `tests/shutdown.rs`).
     pub async fn close(self) {
         self.server.stop_requests();
+        // A sign-in from another device ends with the daemon. Its folder is swept at the next start.
+        self.accounts.close_remote_sign_in().await;
         self.m6.close_hosts();
         self.remote.close().await;
         self.m4.stop();
@@ -464,6 +466,11 @@ async fn start_with(
     // answers, below.)
     if fixtures_on && started.is_ok() && accounts.runtime.check_all().await.is_err() {
         eprintln!("The fixture accounts could not be checked.");
+    }
+    // Claude sign-ins from another device that an earlier run didn't finish. Their folders are listed now, before a new
+    // one can start, and signed out and removed in the background.
+    if started.is_ok() {
+        tokio::spawn(accounts.sweep_remote_sign_ins());
     }
     let activated =
         started.and_then(|()| server.activate_with(token, handlers, routes).map_err(rpc));

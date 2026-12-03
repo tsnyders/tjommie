@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use client::{ClientMethod, Rpc, RpcError};
+use futures::channel::oneshot;
 use protocol::ErrorCode;
 use serde_json::Value;
 
@@ -18,6 +19,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct FakeRpc {
     answers: Mutex<HashMap<&'static str, Answer>>,
     calls: Mutex<Vec<(&'static str, Value)>>,
+    held: Mutex<HashMap<&'static str, oneshot::Receiver<()>>>,
 }
 
 impl FakeRpc {
@@ -36,6 +38,14 @@ impl FakeRpc {
         });
         locked(&self.answers).insert(M::NAME, boxed);
         self
+    }
+
+    /// Holds back the answer to the next call of `M` until the returned sender sends (or is dropped), so a test can
+    /// act while that call is still on its way. The call is recorded, and its answer worked out, when it is made.
+    pub fn hold<M: ClientMethod>(&self) -> oneshot::Sender<()> {
+        let (release, gate) = oneshot::channel();
+        locked(&self.held).insert(M::NAME, gate);
+        release
     }
 
     /// Every call so far, in order: the method's name and its params as JSON.
@@ -67,7 +77,13 @@ impl Rpc for FakeRpc {
                 serde_json::from_value(value)
                     .map_err(|error| RpcError::BadResult(error.to_string()))
             });
-        async move { outcome }
+        let gate = locked(&self.held).remove(M::NAME);
+        async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            outcome
+        }
     }
 }
 

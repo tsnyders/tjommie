@@ -1778,6 +1778,7 @@ dependencies = [
  "libc",
  "log",
  "markdown",
+ "objc2 0.6.5",
  "protocol",
  "qrcodegen",
  "raw-window-handle",
