@@ -20,6 +20,7 @@ use crate::ui::primitives::avatar::BotAvatar;
 use crate::ui::primitives::button::{IconButton, pressable};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
+use crate::ui::shell::Chrome;
 use crate::ui::shell::route::{Navigate as _, Route, Section};
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
@@ -31,6 +32,15 @@ pub fn chain_line(limit: u32) -> String {
 
 /// The members panel's width beside the posts.
 const WIDTH: f32 = 320.;
+
+/// The narrowest panel whose bar holds "Agents settings" in words and still 44 to move the window by: the link (about
+/// 140), Hide (36), 16 at each side, and the 44.
+const ROOMY: f32 = 252.;
+
+/// On a Mac, a narrower panel shows the link's gear alone, so that some of the bar is left to drag the window by.
+fn gear_alone(chrome: Chrome, panel: f32) -> bool {
+    chrome == Chrome::Mac && panel < ROOMY
+}
 
 /// Whether the members sit beside the posts: not in a narrow window, nor where the posts would keep less than the
 /// panel's own width beside it (at the 640 threshold, a sliver: a letter a line); then the panel is a sheet over them.
@@ -95,7 +105,21 @@ pub fn panel(
             .into_any_element()
         })
         .collect();
-    let chrome = crate::ui::shell::Chrome::of(cx);
+    let chrome = Chrome::of(cx);
+    // As a sheet the panel is as wide as the room; beside the posts the room is far wider than `ROOMY` (see `beside`).
+    let gear = gear_alone(chrome, crate::ui::shell::room(window, cx));
+    let open_settings = |_: &mut Window, cx: &mut App| cx.navigate(Route::Settings(Section::Bots));
+    let to_settings = if gear {
+        IconButton::new("room.members.settings", "settings", "Agents settings")
+            .on_press(open_settings)
+            .into_any_element()
+    } else {
+        Link::new("room.members.settings", "Agents settings")
+            .quiet()
+            .icon("settings")
+            .on_press(open_settings)
+            .into_any_element()
+    };
     let bar = div()
         .h(r(56.))
         .flex_none()
@@ -103,15 +127,10 @@ pub fn panel(
         .items_center()
         .justify_between()
         .px(r(theme(cx).space.s16))
-        .child(
-            Link::new("room.members.settings", "Agents settings")
-                .quiet()
-                .icon("settings")
-                .on_press(|_, cx| cx.navigate(Route::Settings(Section::Bots))),
-        )
+        .child(to_settings)
         // plan 0.7.K0.4: on a Mac, the empty space in the 56 pt bar moves the window (crucial when the panel
         // opens as a narrow full-pane sheet covering `room.drag`); Windows adds no element at all.
-        .when(chrome == crate::ui::shell::Chrome::Mac, |bar| {
+        .when(chrome == Chrome::Mac, |bar| {
             bar.child(crate::ui::shell::drags_the_window(
                 div().flex_1().min_w_0().h_full(),
                 chrome,
@@ -217,5 +236,161 @@ pub fn panel(
             .focus_trap("room.members.trap", &trap)
             .into_any_element(),
         None => panel.into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use desktop_host::device_settings::TextSize;
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use protocol::model::BotState;
+
+    use super::*;
+    use crate::model::testing::FakeRpc;
+    use crate::test_driver::{UiBounds, UiNode};
+    use crate::ui::shell::route;
+    use crate::ui::testing::{app, bot, click, draw, node, room, scale, scales, state, text};
+
+    /// A room with its members sheet asked for, in a window of `chrome`'s narrowest.
+    fn narrow_sheet(cx: &mut TestAppContext, chrome: Chrome) -> &mut VisualTestContext {
+        cx.update(|cx| cx.set_global(chrome));
+        let world = state(
+            vec![bot("b1", "Forge", BotState::Idle)],
+            vec![room("r1", "Growth", &["b1"])],
+            vec![],
+        );
+        let (cx, _) = app(cx, Route::Room("r1".into()), world, FakeRpc::new());
+        cx.simulate_resize(size(px(chrome.min_width()), px(600.)));
+        draw(cx);
+        click(cx, "room.panel");
+        draw(cx);
+        cx
+    }
+
+    fn shown(id: &str) -> UiNode {
+        node(id).unwrap_or_else(|| panic!("{id} is drawn"))
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1.
+    }
+
+    /// How many times 16 px the window's rem is.
+    fn factor(cx: &mut VisualTestContext) -> f32 {
+        cx.update(|window, _| f32::from(window.rem_size()) / 16.)
+    }
+
+    /// All of "Agents settings" is drawn, under its own name.
+    fn settings_link(at: &str) -> UiBounds {
+        let link = shown("room.members.settings");
+        assert_eq!(text("room.members.settings"), "Agents settings", "{at}");
+        let b = link.bounds;
+        assert!(
+            link.visible
+                .is_some_and(|v| close(v.width, b.width) && close(v.height, b.height)),
+            "{at}: all of Agents settings shows ({b:?})"
+        );
+        b
+    }
+
+    #[gpui::test]
+    fn on_a_macs_narrowest_window_the_members_sheet_can_always_be_dragged(cx: &mut TestAppContext) {
+        let cx = narrow_sheet(cx, Chrome::Mac);
+        for (text_size, steps) in scales() {
+            scale(cx, text_size, steps);
+            let at = format!("{text_size:?} text, {steps} steps of zoom");
+            let k = factor(cx);
+            let link = settings_link(&at);
+            let drag = cx.debug_bounds("room.members.drag").expect("the drag area");
+            assert!(
+                f32::from(drag.size.width) >= 44. * k - 0.5,
+                "{at}: {drag:?} leaves 44 to move the window by (Agents settings {link:?})"
+            );
+            // The words where they fit; else the gear, a whole round button.
+            if !close(link.width, 36. * k) {
+                assert!(link.width > 100. * k, "{at}: {link:?}");
+            } else {
+                assert!(close(link.height, 36. * k), "{at}: {link:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_members_bar_keeps_the_words_where_they_fit_and_the_gear_opens_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = narrow_sheet(cx, Chrome::Mac);
+        let words = |cx: &mut VisualTestContext| {
+            let k = factor(cx);
+            settings_link("words or gear").width > 100. * k
+        };
+        for steps in [0, 1] {
+            scale(cx, TextSize::System, steps);
+            assert!(
+                words(cx),
+                "the narrowest sheet at {steps} steps of zoom holds the words"
+            );
+        }
+        // Beside the posts the panel always holds them.
+        cx.simulate_resize(size(px(1600.), px(600.)));
+        scale(cx, TextSize::Larger, 3);
+        assert!(words(cx), "beside the posts");
+        cx.simulate_resize(size(px(Chrome::Mac.min_width()), px(600.)));
+        scale(cx, TextSize::System, 3);
+        assert!(!words(cx), "150 % leaves room for the gear only");
+        click(cx, "room.members.settings");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Settings(Section::Bots)
+        );
+    }
+
+    #[test]
+    fn only_a_macs_narrow_panel_shows_the_gear_alone() {
+        assert!(gear_alone(Chrome::Mac, ROOMY - 0.5));
+        assert!(!gear_alone(Chrome::Mac, ROOMY));
+        assert!(!gear_alone(Chrome::Mac, WIDTH));
+        assert!(!gear_alone(Chrome::Windows, ROOMY - 0.5));
+        assert!(!gear_alone(Chrome::Windows, 0.));
+    }
+
+    /// Windows chrome keeps 0.7.1's bar at every text size and zoom: the words, 16 in from the sheet's left edge and
+    /// its border, 18 of line over a 1 px rule and its 1 px gap, and Hide 16 in from the right.
+    #[gpui::test]
+    fn under_windows_chrome_the_members_bar_is_as_0_7_1_drew_it(cx: &mut TestAppContext) {
+        let cx = narrow_sheet(cx, Chrome::Windows);
+        for (text_size, steps) in scales() {
+            // The link's own width: what it has beside the posts.
+            cx.simulate_resize(size(px(1600.), px(600.)));
+            scale(cx, text_size, steps);
+            let own = shown("room.members.settings").bounds.width;
+            cx.simulate_resize(size(px(Chrome::Windows.min_width()), px(600.)));
+            scale(cx, text_size, steps);
+            let at = format!("{text_size:?} text, {steps} steps of zoom");
+            let k = factor(cx);
+            let (panel, link, hide) = (
+                shown("room.members").bounds,
+                shown("room.members.settings").bounds,
+                shown("room.members.hide").bounds,
+            );
+            assert!(
+                own > 100. * k && close(link.width, own),
+                "{at}: {link:?}, own width {own}"
+            );
+            assert!(close(link.height, 18. * k + 2.), "{at}: {link:?}");
+            assert!(
+                close(link.x, panel.x + 1. + 16. * k),
+                "{at}: {link:?} in {panel:?}"
+            );
+            assert!(close(hide.width, 36. * k), "{at}: {hide:?}");
+            assert!(cx.debug_bounds("room.members.drag").is_none(), "{at}");
+        }
+        scale(cx, TextSize::System, 0);
+        let link = shown("room.members.settings").bounds;
+        assert_eq!(
+            [link.x, link.y, link.width, link.height],
+            [73., 51., 149., 20.]
+        );
     }
 }

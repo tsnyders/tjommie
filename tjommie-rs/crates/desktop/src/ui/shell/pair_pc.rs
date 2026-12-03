@@ -706,7 +706,7 @@ mod tests {
     use super::*;
     use crate::test_driver::{UiBounds, UiNode};
     use crate::ui::primitives::test_window;
-    use crate::ui::testing::{click, draw, node, text};
+    use crate::ui::testing::{click, draw, node, scale, scales, text};
 
     thread_local! {
         /// A test's word on how long a Mac's key store has kept a call waiting, in place of this machine's store.
@@ -742,20 +742,6 @@ mod tests {
         cx
     }
 
-    /// Shows the window at a rem a person can reach: a text size (Settings, Appearance) and `steps` of zoom over 100 %.
-    fn scale(cx: &mut gpui::VisualTestContext, text: TextSize, steps: usize) {
-        cx.update(|_, cx| {
-            cx.set_global(crate::ui::style::Appearance {
-                text,
-                ..crate::ui::style::appearance(cx)
-            });
-            let zoom = (0..steps).fold(crate::zoom::Zoom::default(), |zoom, _| zoom.zoom_in());
-            crate::ui::shell::set_rem(zoom, cx);
-            cx.refresh_windows();
-        });
-        draw(cx);
-    }
-
     /// Says, while it lives, that a Mac's key store has kept a call waiting two seconds.
     struct Waited;
 
@@ -770,14 +756,6 @@ mod tests {
         fn drop(&mut self) {
             KEY_STORE_WAITED.set(None);
         }
-    }
-
-    /// Every text size with every zoom from 100 % up: the scales that leave the screen less room.
-    fn scales() -> Vec<(TextSize, usize)> {
-        [TextSize::System, TextSize::Large, TextSize::Larger]
-            .into_iter()
-            .flat_map(|text| (0..4).map(move |steps| (text, steps)))
-            .collect()
     }
 
     fn shown(id: &str) -> UiNode {

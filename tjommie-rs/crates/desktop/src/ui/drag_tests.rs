@@ -787,7 +787,7 @@ fn a_mac_narrow_members_sheet_has_a_drag_handle_in_its_top_band(cx: &mut TestApp
 }
 
 /// K0.4: at the 386 pt minimum width under 150% zoom or Larger text + 125% zoom, `room.members.drag` has zero margin
-/// so it never pushes `room.members.hide` further right than 0.7.0.
+/// so it never pushes `room.members.hide` further right than 0.7.0, and still has width to move the window by.
 #[gpui::test]
 fn a_mac_zoomed_narrow_members_sheet_adds_no_margin_pushing_hide(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(Chrome::Mac));
@@ -849,9 +849,8 @@ fn a_mac_zoomed_narrow_members_sheet_adds_no_margin_pushing_hide(cx: &mut TestAp
             inside.is_empty(),
             "{label}: no control inside room.members.drag: {inside:?}"
         );
-        if drag_width > 0. {
-            assert_eq!(areas.len(), 1, "{label}: positive handle is in top band");
-        }
+        assert!(drag_width > 0., "{label}: there is bar left to drag");
+        assert_eq!(areas.len(), 1, "{label}: the handle is in the top band");
     }
     larger_text_and_zoom(cx, false);
 }

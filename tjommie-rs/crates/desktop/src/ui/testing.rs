@@ -243,6 +243,33 @@ pub fn larger_text_and_zoom(cx: &mut VisualTestContext, on: bool) {
     });
 }
 
+/// Shows the window at a rem a person can reach: a text size (Settings, Appearance) and `steps` of zoom over 100 %.
+pub fn scale(
+    cx: &mut VisualTestContext,
+    text: desktop_host::device_settings::TextSize,
+    steps: usize,
+) {
+    cx.update(|_, cx| {
+        cx.set_global(crate::ui::style::Appearance {
+            text,
+            ..crate::ui::style::appearance(cx)
+        });
+        let zoom = (0..steps).fold(crate::zoom::Zoom::default(), |zoom, _| zoom.zoom_in());
+        crate::ui::shell::set_rem(zoom, cx);
+        cx.refresh_windows();
+    });
+    draw(cx);
+}
+
+/// Every text size with every zoom from 100 % up: the scales that leave a screen less room.
+pub fn scales() -> Vec<(desktop_host::device_settings::TextSize, usize)> {
+    use desktop_host::device_settings::TextSize;
+    [TextSize::System, TextSize::Large, TextSize::Larger]
+        .into_iter()
+        .flat_map(|text| (0..4).map(move |steps| (text, steps)))
+        .collect()
+}
+
 /// A connected state with these bots, rooms and routines.
 pub fn state(bots: Vec<Bot>, rooms: Vec<Room>, routines: Vec<Routine>) -> AppState {
     AppState {
