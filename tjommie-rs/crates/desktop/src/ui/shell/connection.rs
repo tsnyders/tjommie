@@ -156,13 +156,23 @@ pub(super) fn screen(
         None
     };
     // No PC yet on a device that reaches only saved PCs: the pairing form, on the stone card of a form.
-    let pairing = (data.connection == Connection::Outside && pair_pc::remote_only(cx)).then(|| {
+    let pairs = data.connection == Connection::Outside && pair_pc::remote_only(cx);
+    // 0.7.1 follow-up: where a Mac's window leaves the form's card less than its button needs, the screen and the card
+    // keep 8 at their sides (0.7.1's 32 and 20 where there is room), so the form has the width.
+    let cramped = pairs && pair_pc::cramped(window, cx);
+    let pairing = pairs.then(|| {
         let theme = theme(cx);
+        let side = if cramped {
+            theme.space.s8
+        } else {
+            theme.space.s20
+        };
         div()
             .w_full()
             .max_w(r(440.))
             .mt(r(theme.space.s8))
-            .p(r(theme.space.s20))
+            .py(r(theme.space.s20))
+            .px(r(side))
             .rounded(r(theme.radius.card))
             .bg(hsla(palette(cx).surface.raised))
             .shadow(shadows(&theme.shadow.light.card))
@@ -182,7 +192,11 @@ pub(super) fn screen(
             .flex_col()
             .items_center()
             .gap(r(theme.space.s12))
-            .px(r(theme.space.s32))
+            .px(r(if cramped {
+                theme.space.s8
+            } else {
+                theme.space.s32
+            }))
             .children(spinner)
             .child(
                 div()

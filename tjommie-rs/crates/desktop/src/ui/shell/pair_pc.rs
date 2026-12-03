@@ -30,6 +30,7 @@ use crate::semantic::{SemanticExt as _, SemanticFocus as _};
 use crate::ui::fields::{TextField, label, problem};
 use crate::ui::primitives::button::{Pill, PillVariant};
 use crate::ui::primitives::dialog::{self, title};
+use crate::ui::shell::Chrome;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
 /// What the first screen asks of the person, on their PC.
@@ -351,6 +352,10 @@ fn code_field(state: &Entity<InputState>, bad: bool, window: &Window, cx: &App) 
 
 /// The form's actions: while it pairs, the spinner and, once the key store has kept it waiting, why; Cancel in a dialog;
 /// and Pair & Connect.
+///
+/// On a Mac's pair screen the row wraps (0.7.1 follow-up): what the card has no room for goes to the next line, the
+/// progress first and the button under it, and a button wider than the card narrows to it and takes two lines. With
+/// room it is 0.7.1's row. Windows and the dialog keep that row at every width.
 fn actions(
     form: Entity<PairForm>,
     busy: bool,
@@ -360,6 +365,7 @@ fn actions(
     cx: &mut App,
 ) -> AnyElement {
     let spinner = busy.then(|| crate::ui::shell::connection::spinner(16., window, cx));
+    let wraps = !in_dialog && Chrome::of(cx) == Chrome::Mac;
     let theme = theme(cx);
     let colors = palette(cx);
     let progress = spinner.map(|spinner| {
@@ -373,6 +379,9 @@ fn actions(
                     div()
                         .semantic("pair_pc.keychain", Role::Status)
                         .aria_label(KEYCHAIN)
+                        // Only a Mac shows this (`keychain_shows`). It wraps where its row is shorter than it is,
+                        // and never runs under the buttons.
+                        .min_w_0()
                         .type_style(&theme.typography.desktop.small)
                         .text_color(hsla(colors.text.secondary))
                         .child(KEYCHAIN),
@@ -383,7 +392,16 @@ fn actions(
         .flex()
         .items_center()
         .gap(r(theme.space.s8))
-        .child(div().flex_1().min_w_0().children(progress))
+        .map(|row| {
+            if wraps {
+                // The progress is as wide as what it says, so the button goes under it when both don't fit.
+                row.flex_wrap()
+                    .justify_end()
+                    .children(progress.map(|progress| div().flex_auto().min_w_0().child(progress)))
+            } else {
+                row.child(div().flex_1().min_w_0().children(progress))
+            }
+        })
         .when(in_dialog, |row| {
             row.child(
                 Pill::new("pair_pc.cancel", "Cancel")
@@ -401,10 +419,25 @@ fn actions(
                 },
             )
             .variant(PillVariant::Primary)
+            .wraps(wraps)
             .disabled(busy)
             .on_press(move |_, cx| form.update(cx, |form, cx| form.submit(cx))),
         )
         .into_any_element()
+}
+
+/// Below this content width, in design px, a Mac's pair screen is cramped: at 0.7.1's padding (32 at the screen's sides
+/// and 20 inside the card) the card would have under 160 inside, and Pair & Connect takes about 140.
+const ROOMY: f32 = 2. * (32. + 20.) + 160.;
+
+/// Whether the pair screen gives up padding for room (`connection::screen`): only on a Mac, whose narrowest window
+/// leaves the card less than its button needs once the text is large or zoomed. Windows keeps 0.7.1's screen.
+pub(super) fn cramped(window: &Window, cx: &App) -> bool {
+    cramped_at(Chrome::of(cx), crate::ui::shell::room(window, cx))
+}
+
+fn cramped_at(chrome: Chrome, room: f32) -> bool {
+    chrome == Chrome::Mac && room < ROOMY
 }
 
 /// The pair screen's form, kept for as long as the screen shows (`Pair with your PC`, `ui::shell::connection`).
@@ -459,6 +492,10 @@ pub fn open_dialog(window: &mut Window, cx: &mut App) {
 /// Whether to say the Keychain is waiting: a Mac's key store has kept this device's calls waiting [`KEYCHAIN_AFTER`] or
 /// more (it waits on its owner's answer).
 fn keychain_waiting() -> bool {
+    #[cfg(test)]
+    if let Some(waited) = tests::KEY_STORE_WAITED.get() {
+        return keychain_shows(true, waited);
+    }
     keychain_shows(cfg!(target_os = "macos"), credential_wait())
 }
 
@@ -663,9 +700,391 @@ pub fn look_again_soon(window: &mut Window, cx: &mut App) {
 mod tests {
     use std::cell::RefCell;
 
+    use desktop_host::device_settings::TextSize;
+    use gpui::{px, size};
+
     use super::*;
+    use crate::test_driver::{UiBounds, UiNode};
     use crate::ui::primitives::test_window;
     use crate::ui::testing::{click, draw, node, text};
+
+    thread_local! {
+        /// A test's word on how long a Mac's key store has kept a call waiting, in place of this machine's store.
+        pub(super) static KEY_STORE_WAITED: std::cell::Cell<Option<Option<Duration>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The app on the pair screen (a device that reaches only saved PCs, and has none) under `chrome`. Its pairing
+    /// never answers, so a form that was sent stays busy.
+    fn pair_screen(cx: &mut gpui::TestAppContext, chrome: Chrome) -> &mut gpui::VisualTestContext {
+        use crate::ui::shell::data::{Connection, ShellData};
+        cx.update(|cx| cx.set_global(chrome));
+        let (cx, _) = crate::ui::testing::app(
+            cx,
+            crate::ui::shell::route::Route::Agents,
+            crate::ui::testing::state(vec![], vec![], vec![]),
+            crate::model::testing::FakeRpc::new(),
+        );
+        cx.update(|_, cx| {
+            cx.set_global(ShellData {
+                connection: Connection::Outside,
+                ..ShellData::default()
+            });
+            cx.set_global(Pairing {
+                remote_only: true,
+                device_name: "Studio Mac".into(),
+                pair: Some(Rc::new(|_, _| Box::pin(std::future::pending()))),
+                forget: None,
+            });
+            cx.refresh_windows();
+        });
+        draw(cx);
+        cx
+    }
+
+    /// Shows the window at a rem a person can reach: a text size (Settings, Appearance) and `steps` of zoom over 100 %.
+    fn scale(cx: &mut gpui::VisualTestContext, text: TextSize, steps: usize) {
+        cx.update(|_, cx| {
+            cx.set_global(crate::ui::style::Appearance {
+                text,
+                ..crate::ui::style::appearance(cx)
+            });
+            let zoom = (0..steps).fold(crate::zoom::Zoom::default(), |zoom, _| zoom.zoom_in());
+            crate::ui::shell::set_rem(zoom, cx);
+            cx.refresh_windows();
+        });
+        draw(cx);
+    }
+
+    /// Says, while it lives, that a Mac's key store has kept a call waiting two seconds.
+    struct Waited;
+
+    impl Waited {
+        fn two_seconds() -> Self {
+            KEY_STORE_WAITED.set(Some(Some(Duration::from_secs(2))));
+            Waited
+        }
+    }
+
+    impl Drop for Waited {
+        fn drop(&mut self) {
+            KEY_STORE_WAITED.set(None);
+        }
+    }
+
+    /// Every text size with every zoom from 100 % up: the scales that leave the screen less room.
+    fn scales() -> Vec<(TextSize, usize)> {
+        [TextSize::System, TextSize::Large, TextSize::Larger]
+            .into_iter()
+            .flat_map(|text| (0..4).map(move |steps| (text, steps)))
+            .collect()
+    }
+
+    fn shown(id: &str) -> UiNode {
+        node(id).unwrap_or_else(|| panic!("{id} is drawn"))
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1.
+    }
+
+    /// How many times 16 px the window's rem is.
+    fn factor(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.update(|window, _| f32::from(window.rem_size()) / 16.)
+    }
+
+    /// All of `id` is drawn, between the sides of the code field (which spans the card's inside).
+    fn assert_whole_in_the_card(id: &str, at: &str) {
+        let (drawn, code) = (shown(id), shown("pair_pc.code").bounds);
+        let b = &drawn.bounds;
+        assert!(
+            drawn.visible.as_ref().is_some_and(|v| {
+                close(v.x, b.x)
+                    && close(v.y, b.y)
+                    && close(v.width, b.width)
+                    && close(v.height, b.height)
+            }),
+            "{at}: all of {id} shows ({b:?}, visible {:?})",
+            drawn.visible
+        );
+        assert!(
+            b.x >= code.x - 0.5 && b.x + b.width <= code.x + code.width + 0.5,
+            "{at}: {id} ({b:?}) is inside its card (the code field is {code:?})"
+        );
+    }
+
+    /// The pair form at one scale in a Mac's narrowest window.
+    struct Narrowest {
+        at: String,
+        /// How many times 16 px the rem is.
+        k: f32,
+        main: UiBounds,
+        code: UiBounds,
+        button: UiNode,
+        note: Option<UiBounds>,
+        /// The button's own width, and the note's: what each has where there is room.
+        own: f32,
+        own_note: Option<f32>,
+    }
+
+    /// Draws the form at this scale in a window with room, for its button's and its note's own widths, and then in a
+    /// Mac's narrowest.
+    fn narrowest(
+        cx: &mut gpui::VisualTestContext,
+        state: &str,
+        text: TextSize,
+        steps: usize,
+    ) -> Narrowest {
+        cx.simulate_resize(size(px(1000.), px(1600.)));
+        scale(cx, text, steps);
+        let own = shown("pair_pc.submit").bounds.width;
+        let own_note = node("pair_pc.keychain").map(|note| note.bounds.width);
+        cx.simulate_resize(size(px(Chrome::Mac.min_width()), px(1600.)));
+        scale(cx, text, steps);
+        Narrowest {
+            at: format!("{state}, {text:?} text, {steps} steps of zoom"),
+            k: factor(cx),
+            main: shown("main").bounds,
+            code: shown("pair_pc.code").bounds,
+            button: shown("pair_pc.submit"),
+            note: node("pair_pc.keychain").map(|note| note.bounds),
+            own,
+            own_note,
+        }
+    }
+
+    /// The button is whole and inside its card. Where the card holds it, it is the button it always was, at the card's
+    /// right; where not even the narrow layout does, it is as wide as the card and its words take a second line.
+    fn assert_the_button_fits(drawn: &Narrowest) {
+        let Narrowest { at, code, own, .. } = drawn;
+        assert_whole_in_the_card("pair_pc.submit", at);
+        let (b, line) = (&drawn.button.bounds, 40. * drawn.k);
+        if *own <= code.width + 0.5 {
+            assert!(close(b.width, *own) && close(b.height, line), "{at}: {b:?}");
+            assert!(close(b.x + b.width, code.x + code.width), "{at}: {b:?}");
+        } else {
+            assert!(
+                close(b.width, code.width) && b.height > line + 1.,
+                "{at}: {b:?}"
+            );
+        }
+    }
+
+    /// 0.7.1 follow-up: at a Mac window's narrowest, Pair & Connect was wider than its card from 125 % zoom and cut off
+    /// under Larger text, and the Keychain note ran under it. Now both are whole at every text size and zoom, idle and
+    /// while it pairs, with the note on its own line above the button.
+    #[gpui::test]
+    fn on_a_macs_narrowest_window_the_pair_button_is_whole_at_every_text_size_and_zoom(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = pair_screen(cx, Chrome::Mac);
+        for (text, steps) in scales() {
+            let drawn = narrowest(cx, "idle", text, steps);
+            let Narrowest {
+                at, k, main, code, ..
+            } = &drawn;
+            assert_eq!(drawn.button.text, "Pair & Connect");
+            assert!(drawn.note.is_none(), "{at}: no note");
+            assert_the_button_fits(&drawn);
+            // Only System text at 100 % and 110 % leaves the button room at 0.7.1's padding, 32 and 20 at each side.
+            // Every larger scale keeps 8 and 8.
+            let sides = if text == TextSize::System && steps < 2 {
+                52.
+            } else {
+                16.
+            };
+            assert!(
+                close(code.x, main.x + sides * k)
+                    && close(code.x + code.width, main.x + main.width - sides * k),
+                "{at}: {sides} at each side of {code:?} in {main:?}"
+            );
+            // The size it was reported at, Larger text at 125 %, keeps one line.
+            if (text, steps) == (TextSize::Larger, 2) {
+                let b = &drawn.button.bounds;
+                assert!(close(b.height, 40. * k), "{at}: one line ({b:?})");
+            }
+        }
+        scale(cx, TextSize::System, 0);
+        click(cx, "pair_pc.code");
+        cx.simulate_input(&code(jiff::Timestamp::now().as_millisecond()));
+        click(cx, "pair_pc.submit");
+        for (text, steps) in scales() {
+            let drawn = narrowest(cx, "pairing", text, steps);
+            assert_eq!(drawn.button.text, "Pairing\u{2026}, unavailable");
+            assert!(drawn.note.is_none(), "{}: no note yet", drawn.at);
+            assert_the_button_fits(&drawn);
+        }
+        let _waited = Waited::two_seconds();
+        for (text, steps) in scales() {
+            let drawn = narrowest(cx, "waiting on the Keychain", text, steps);
+            let Narrowest { at, k, code, .. } = &drawn;
+            assert_the_button_fits(&drawn);
+            assert_whole_in_the_card("pair_pc.keychain", at);
+            let (Some(note), Some(own)) = (&drawn.note, drawn.own_note) else {
+                panic!("{at}: the note shows, here and where there is room");
+            };
+            let button = &drawn.button.bounds;
+            assert!(
+                note.y + note.height <= button.y + 0.5,
+                "{at}: the note ({note:?}) is above the button ({button:?})"
+            );
+            // After the spinner (16) and its gap (8) it is as wide as its words, or as the card lets it be.
+            let room = code.width - 24. * k;
+            assert!(
+                close(note.width, own.min(room)),
+                "{at}: the note ({note:?}) has its own {own} or the card's {room}"
+            );
+        }
+    }
+
+    /// Where the button has room, a Mac's pair screen is as 0.7.1 drew it: 32 at the screen's sides and 20 inside the
+    /// card (`connection::screen`), the button at the card's right and 40 high, the Keychain note on its row. The
+    /// numbers are 0.7.1's, measured before the narrow layout was written.
+    #[gpui::test]
+    fn where_the_button_has_room_a_macs_pair_screen_is_as_0_7_1_drew_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = pair_screen(cx, Chrome::Mac);
+        // The window's width and the zoom, then the code field's x and width and the button's x, y, width and height.
+        let drawn: [(f32, usize, [f32; 2], [f32; 4]); 3] = [
+            (1000., 0, [429., 400.], [679., 887.5, 150., 40.]),
+            (386., 0, [140., 188.], [178., 905.5, 150., 40.]),
+            (386., 1, [145., 178.], [158., 926.5, 165., 44.]),
+        ];
+        for (width, steps, code_at, button_at) in drawn {
+            cx.simulate_resize(size(px(width), px(1600.)));
+            scale(cx, TextSize::System, steps);
+            let (code, button) = (shown("pair_pc.code").bounds, shown("pair_pc.submit").bounds);
+            assert_eq!(
+                (
+                    [code.x, code.width],
+                    [button.x, button.y, button.width, button.height]
+                ),
+                (code_at, button_at),
+                "{width} wide, {steps} steps of zoom"
+            );
+        }
+        cx.simulate_resize(size(px(1000.), px(1600.)));
+        scale(cx, TextSize::System, 0);
+        click(cx, "pair_pc.code");
+        cx.simulate_input(&code(jiff::Timestamp::now().as_millisecond()));
+        click(cx, "pair_pc.submit");
+        let _waited = Waited::two_seconds();
+        scale(cx, TextSize::System, 0);
+        let (note, button) = (
+            shown("pair_pc.keychain").bounds,
+            shown("pair_pc.submit").bounds,
+        );
+        assert_eq!(
+            [note.x, note.y, note.width, note.height],
+            [453., 898.5, 240., 18.]
+        );
+        assert_eq!(
+            [button.x, button.y, button.width, button.height],
+            [726., 887.5, 103., 40.]
+        );
+    }
+
+    /// Windows chrome keeps 0.7.1's pair screen at every text size and zoom, cut-off button and all (no Windows PC
+    /// shows this screen: it has its own Tjommie to talk to). The rule is origin/main's layout: 32 at the screen's sides
+    /// and 20 inside the card, and the button, at its own width, after an 8 gap or at the card's right.
+    #[gpui::test]
+    fn under_windows_chrome_the_pair_screen_is_as_0_7_1_drew_it(cx: &mut gpui::TestAppContext) {
+        let cx = pair_screen(cx, Chrome::Windows);
+        for (text, steps) in scales() {
+            // The button's own width: what it has where there is room.
+            cx.simulate_resize(size(px(1000.), px(1600.)));
+            scale(cx, text, steps);
+            let own = shown("pair_pc.submit").bounds.width;
+            cx.simulate_resize(size(px(386.), px(1600.)));
+            scale(cx, text, steps);
+            let at = format!("{text:?} text, {steps} steps of zoom");
+            let k = factor(cx);
+            let (main, code, button) = (
+                shown("main").bounds,
+                shown("pair_pc.code").bounds,
+                shown("pair_pc.submit").bounds,
+            );
+            assert!(
+                close(code.x, main.x + 52. * k),
+                "{at}: {code:?} in {main:?}"
+            );
+            assert!(
+                close(code.x + code.width, main.x + main.width - 52. * k),
+                "{at}: {code:?} in {main:?}"
+            );
+            assert!(
+                close(button.width, own),
+                "{at}: {button:?}, its own width {own}"
+            );
+            assert!(close(button.height, 40. * k), "{at}: {button:?}");
+            let x = (code.x + 8. * k).max(code.x + code.width - own);
+            assert!(close(button.x, x), "{at}: {button:?} starts at {x}");
+        }
+        // Two of them by their numbers: System text at 100 %, and Larger text at 150 % (the last scale drawn).
+        let (code, button) = (shown("pair_pc.code").bounds, shown("pair_pc.submit"));
+        assert_eq!([code.x, code.width], [202.5, 63.5]);
+        let b = &button.bounds;
+        assert_eq!([b.x, b.y, b.width, b.height], [217.5, 1404., 296., 75.]);
+        assert_eq!(button.visible.map(|v| v.width), Some(146.));
+        scale(cx, TextSize::System, 0);
+        let (code, button) = (shown("pair_pc.code").bounds, shown("pair_pc.submit").bounds);
+        assert_eq!([code.x, code.width], [108., 214.]);
+        assert_eq!(
+            [button.x, button.y, button.width, button.height],
+            [164., 922.5, 158., 40.]
+        );
+    }
+
+    /// Only a Mac's pair screen gives up padding, and only below the width where the button would not fit its card.
+    #[test]
+    fn only_a_mac_trades_the_pair_screens_padding_for_room() {
+        assert!(cramped_at(Chrome::Mac, ROOMY - 0.5));
+        assert!(!cramped_at(Chrome::Mac, ROOMY));
+        assert!(!cramped_at(Chrome::Windows, ROOMY - 0.5));
+        assert!(!cramped_at(Chrome::Windows, 0.));
+    }
+
+    /// In the dialog, the Keychain note ran under Cancel on a Mac. Now it wraps before it, and the buttons stay put.
+    #[gpui::test]
+    fn in_the_dialog_the_keychain_note_wraps_before_cancel(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Chrome::Mac);
+            cx.set_global(Pairing {
+                remote_only: true,
+                device_name: "Studio Mac".into(),
+                pair: Some(Rc::new(|_, _| Box::pin(std::future::pending()))),
+                forget: None,
+            });
+        });
+        let cx = test_window(cx, |_, _| div().into_any_element());
+        cx.update(open_dialog);
+        draw(cx);
+        cx.simulate_input(&code(jiff::Timestamp::now().as_millisecond()));
+        click(cx, "pair_pc.submit");
+        draw(cx);
+        let buttons = |id: &str| {
+            let b = shown(id).bounds;
+            [b.x + b.width, b.y, b.height]
+        };
+        let before = (buttons("pair_pc.cancel"), buttons("pair_pc.submit"));
+        let _waited = Waited::two_seconds();
+        cx.update(|_, cx| cx.refresh_windows());
+        draw(cx);
+        let (note, cancel) = (shown("pair_pc.keychain"), shown("pair_pc.cancel").bounds);
+        let n = &note.bounds;
+        assert!(
+            n.x + n.width <= cancel.x + 0.5,
+            "the note ({n:?}) ends before Cancel ({cancel:?})"
+        );
+        assert!(n.height > 18. + 1., "on more than one line: {n:?}");
+        assert_eq!(
+            (buttons("pair_pc.cancel"), buttons("pair_pc.submit")),
+            before,
+            "the buttons are where they were"
+        );
+        crate::ui::testing::dialog_fits(cx, &["pair_pc.cancel", "pair_pc.submit"]);
+    }
 
     /// A code as a PC makes one (`encode_pairing_code`), good for ten minutes from `now`. Invented values.
     fn code(now: i64) -> String {

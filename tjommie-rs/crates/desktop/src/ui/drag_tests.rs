@@ -369,10 +369,6 @@ fn set_connection(cx: &mut gpui::VisualTestContext, case: &ConnectionCase) {
     draw(cx);
 }
 
-/// The one control that may be cut at the side: at 386 pt wide under Larger text + 125% zoom the pairing form's button
-/// is wider than its card, as in 0.7.0 (`pair_pc`'s layout). Scrolling must still show all of its height.
-const WIDER_THAN_ITS_CARD: (&str, &str) = ("zoomed pairing at 386x600", "pair_pc.submit");
-
 fn is_whole_in_view(node: &UiNode, viewport: Size<Pixels>) -> bool {
     let b = &node.bounds;
     let vw = f32::from(viewport.width);
@@ -402,21 +398,7 @@ fn scroll_connection(cx: &mut gpui::VisualTestContext, delta_y: f32) {
     draw(cx);
 }
 
-/// Every point of the control's height is on screen (and, unless `any_width`, of its width).
-fn is_in_view(node: &UiNode, viewport: Size<Pixels>, any_width: bool) -> bool {
-    if !any_width {
-        return is_whole_in_view(node, viewport);
-    }
-    let b = &node.bounds;
-    b.y >= -0.5
-        && b.y + b.height <= f32::from(viewport.height) + 0.5
-        && node.visible.is_some_and(|v| {
-            v.width > 0. && (v.y - b.y).abs() <= 0.5 && (v.height - b.height).abs() <= 0.5
-        })
-}
-
 fn assert_control_reachable(cx: &mut gpui::VisualTestContext, id: &str, context: &str) {
-    let any_width = (context, id) == WIDER_THAN_ITS_CARD;
     let viewport = cx.update(|window, _| window.viewport_size());
     let (areas, _) = drag_areas_in_top_band(cx, &["connection.drag"]);
     assert_eq!(areas.len(), 1, "{context}: connection.drag in top band");
@@ -424,14 +406,14 @@ fn assert_control_reachable(cx: &mut gpui::VisualTestContext, id: &str, context:
 
     let mut control = node(id).unwrap_or_else(|| panic!("{context}: {id} exists"));
     for _ in 0..24 {
-        if is_in_view(&control, viewport, any_width) {
+        if is_whole_in_view(&control, viewport) {
             break;
         }
         scroll_connection(cx, -100.);
         control = node(id).unwrap_or_else(|| panic!("{context}: {id} exists after scroll"));
     }
     assert!(
-        is_in_view(&control, viewport, any_width),
+        is_whole_in_view(&control, viewport),
         "{context}: {id} is whole in view ({:?}, visible={:?}, viewport={viewport:?})",
         control.bounds,
         control.visible

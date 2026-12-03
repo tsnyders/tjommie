@@ -47,6 +47,7 @@ pub struct Pill {
     variant: PillVariant,
     small: bool,
     tight: bool,
+    wraps: bool,
     disabled: bool,
     expanded: Option<bool>,
     on_press: Option<Handler>,
@@ -62,6 +63,7 @@ impl Pill {
             variant: PillVariant::Grey,
             small: false,
             tight: false,
+            wraps: false,
             disabled: false,
             expanded: None,
             on_press: None,
@@ -108,6 +110,13 @@ impl Pill {
     /// A Lucide icon before the label.
     pub fn icon(mut self, name: &'static str) -> Self {
         self.icon = Some(name);
+        self
+    }
+
+    /// Whether its words may take more lines. Where its row has less room than they need, such a pill narrows to the
+    /// room and grows taller, instead of running past it; with room it is the pill it always is.
+    pub fn wraps(mut self, wraps: bool) -> Self {
+        self.wraps = wraps;
         self
     }
 
@@ -163,7 +172,14 @@ impl RenderOnce for Pill {
             .when_some(self.expanded, |pill, open| pill.aria_expanded(open))
             .semantic_disabled(self.disabled)
             .track_focus(&focus)
-            .h(r(height))
+            .map(|pill| {
+                if self.wraps {
+                    // At least its height, so one line is the same pill; more lines keep 8 above and below.
+                    pill.min_h(r(height)).min_w_0().py(r(theme.space.s8))
+                } else {
+                    pill.h(r(height))
+                }
+            })
             .px(r(pad))
             .gap(r(theme.space.s8))
             .type_style(&theme.typography.desktop.button)
@@ -183,7 +199,14 @@ impl RenderOnce for Pill {
                         .text_color(hsla(text)),
                 )
             })
-            .child(self.label)
+            .map(|pill| {
+                if self.wraps {
+                    // Text alone never narrows: in a box that may, it wraps to the box.
+                    pill.child(div().min_w_0().text_center().child(self.label))
+                } else {
+                    pill.child(self.label)
+                }
+            })
             .children(ring_or_reveal(&focus, theme.radius.pill, window, cx));
         if self.disabled {
             return base(pill, self.id).opacity(0.38).cursor_default();
@@ -1225,6 +1248,40 @@ mod tests {
         cx.simulate_keystrokes("enter");
         draw(cx);
         assert!(!next_frame(cx), "a key's press shows no motion");
+    }
+
+    /// 0.7.1 follow-up: a pill whose words may wrap is the same pill where it has room. Where its row is narrower than
+    /// its words it is as wide as the row and taller, and a plain pill runs past its row as it always has.
+    #[gpui::test]
+    fn a_pill_that_wraps_narrows_to_its_row_and_grows_taller(cx: &mut gpui::TestAppContext) {
+        use gpui::Styled as _;
+        let cx = crate::ui::primitives::test_window(cx, |_, _| {
+            let row = |id: &'static str, width: f32, wraps: bool| {
+                div()
+                    .flex()
+                    .w(gpui::px(width))
+                    .child(Pill::new(id, "Pair & Connect").wraps(wraps))
+            };
+            div()
+                .child(row("test.plain", 400., false))
+                .child(row("test.roomy", 400., true))
+                .child(row("test.tight", 120., true))
+                .child(row("test.stiff", 120., false))
+                .into_any_element()
+        });
+        draw(cx);
+        let size = |id: &str| {
+            let bounds = node(id).unwrap().bounds;
+            (bounds.width, bounds.height)
+        };
+        let plain = size("test.plain");
+        assert!(plain.0 > 120., "wider than the narrow rows: {plain:?}");
+        assert_eq!(plain.1, 40.);
+        assert_eq!(size("test.roomy"), plain, "with room, the same pill");
+        let tight = size("test.tight");
+        assert_eq!(tight.0, 120., "as wide as its row");
+        assert_eq!(tight.1, 56., "two lines of 20, with 8 above and below");
+        assert_eq!(size("test.stiff"), plain, "a plain pill keeps its width");
     }
 
     /// M5 review M2: an unavailable pill is no Tab stop, says so, and does nothing when pressed.
