@@ -1316,8 +1316,9 @@ fn sign_in_started(
 
 /// Opens a checked page; what to say if the browser didn't open. The address is never logged.
 fn show_page(page: &str, cx: &App) -> Option<String> {
-    open_page(page, cx).err().map(|why| {
-        log::warn!("Accounts: the Claude sign-in page didn't open ({why})");
+    open_page(page, cx).err().map(|_| {
+        // A fixed line: the opener's own words never reach the log.
+        log::warn!("Accounts: the Claude sign-in page didn't open");
         NO_BROWSER.to_owned()
     })
 }
@@ -2517,13 +2518,27 @@ mod tests {
 
     #[gpui::test]
     fn a_browser_that_wont_open_says_so_and_keeps_the_attempt(cx: &mut TestAppContext) {
+        listen();
         let mut screen = screen(cx, pc());
         screen.cx.update(|_, cx| {
-            cx.set_global(TestBrowser(Rc::new(|_| {
-                Err("macOS could not open that.".into())
-            })));
+            cx.set_global(TestBrowser(Rc::new(|_| Err("pretend-opener-words".into()))));
         });
         screen.begin();
+        {
+            let heard = HEARD.lock().unwrap();
+            assert!(
+                heard
+                    .iter()
+                    .any(|line| line == "Accounts: the Claude sign-in page didn't open"),
+                "a fixed line"
+            );
+            assert!(
+                !heard
+                    .iter()
+                    .any(|line| line.contains("pretend-opener-words")),
+                "never the opener's own words"
+            );
+        }
         assert_eq!(
             text("mac_claude.problem"),
             "Tjommie couldn't open your browser. Try Open the page again."

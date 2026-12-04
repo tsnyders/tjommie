@@ -446,8 +446,8 @@ impl AgentsScreen {
         );
         let compressed = liquid::shadows(glass, true);
         div()
-            .semantic("agents.search", Role::TextInput)
-            .aria_label("Search agents")
+            // No name here: the field inside says "Search agents", once.
+            .semantic("agents.search", Role::Group)
             .semantic_focus(&focus)
             .relative()
             .flex()

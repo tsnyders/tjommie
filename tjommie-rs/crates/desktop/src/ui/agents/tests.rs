@@ -400,7 +400,8 @@ fn kilns_search_is_a_capsule_across_the_page_that_is_always_there(cx: &mut TestA
     let search = node("agents.search").expect("the search");
     assert_eq!(
         (search.role.as_str(), search.text.as_str(), search.focused),
-        ("TextInput", "Search agents", false)
+        ("Group", "", false),
+        "the capsule has no name of its own: the field in it is the one that says Search agents"
     );
     let title = cx.debug_bounds("agents.drag").expect("the title column");
     let new = node("agents.new").expect("the + button").bounds;
