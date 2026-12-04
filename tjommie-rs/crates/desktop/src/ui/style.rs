@@ -391,10 +391,14 @@ pub fn shown(base: &Theme, dark: bool, solid: bool) -> Theme {
 /// (on a Mac too) and every Windows build draw the controls they always did. There is no setting: Kiln is the frosted
 /// window with Liquid controls, always. With less transparency the recipes stay and sit on Kiln's solid fills.
 pub fn liquid(cx: &App) -> Option<&LiquidSet> {
-    let kiln_shown = Chrome::of(cx) == Chrome::Mac
+    (kiln_on_a_mac(cx) && !native_glass(cx)).then(|| &theme(cx).liquid.light)
+}
+
+/// Whether the window has a Mac's chrome and Kiln is the theme shown.
+fn kiln_on_a_mac(cx: &App) -> bool {
+    Chrome::of(cx) == Chrome::Mac
         && shown_skin(appearance(cx).skin) == ThemeSkin::Kiln
-        && cx.has_global::<Kiln>();
-    kiln_shown.then(|| &theme(cx).liquid.light)
+        && cx.has_global::<Kiln>()
 }
 
 /// Whether `mode` shows dark now: System follows the app mode of Windows or macOS.
@@ -414,23 +418,58 @@ pub fn dark_now(cx: &App) -> bool {
     is_dark(appearance(cx).mode, cx)
 }
 
-/// SPIKE (`mac/glass-spike`): how opaque Kiln's frame is over the blurred desktop, in percent, for this run of a test
-/// build; `None` is the theme's own (78 %, 86 % when warmed or inactive). Settings, Appearance sets it; it isn't saved.
+/// SPIKE (`mac/glass-spike`): the main window has an AppKit view on a macOS with Apple's glass (26 and later), so Kiln
+/// is drawn with AppKit's own materials (`ui::glass`). Never set on Windows or in a test window.
+pub struct NativeGlass;
+
+impl Global for NativeGlass {}
+
+/// SPIKE: how opaque the content pane is over the frosted window, in percent, for this run of a test build; `None` is
+/// the theme's own (80 % light, 74 % dark). Settings, Appearance sets it; it isn't saved.
 #[derive(Clone, Copy, Default)]
-pub struct FrameOpacity(pub Option<u8>);
+pub struct PaneOpacity(pub Option<u8>);
 
-impl Global for FrameOpacity {}
+impl Global for PaneOpacity {}
 
-/// `fill` as the shell's frame shows it: at the opacity chosen for this test build, where the window draws Kiln's
-/// glass over the blurred desktop (`glass`); anywhere else, and until one is chosen, `fill` itself.
-pub fn frame_shown(fill: Rgba, chosen: Option<u8>, glass: bool) -> Rgba {
-    match chosen {
-        Some(percent) if glass => Rgba {
-            a: f32::from(percent) / 100.,
-            ..fill
-        },
-        _ => fill,
+/// SPIKE: whether this window is Kiln drawn with AppKit's materials: the frosted window under GPUI's view and Apple's
+/// glass capsules over it. Then `liquid` is `None`: none of 0.7.2's drawn glass is used.
+pub fn native_glass(cx: &App) -> bool {
+    cx.has_global::<NativeGlass>() && kiln_on_a_mac(cx) && !less_transparency(cx)
+}
+
+/// SPIKE: `colors` without Kiln's warm wash, for the native glass: every surface, line, wash and edge becomes the grey
+/// of its own lightness, at its own alpha, so the system material's tint is the only one. Text, icons, the accent, the
+/// agents' colours and the red stay. `pane` is the content pane's opacity in percent, if one is chosen.
+pub fn neutral(mut colors: Palette, pane: Option<u8>) -> Palette {
+    for color in [
+        &mut colors.surface.background,
+        &mut colors.surface.paper,
+        &mut colors.surface.card,
+        &mut colors.surface.raised_clear,
+        &mut colors.surface.frame,
+        &mut colors.surface.panel,
+        &mut colors.surface.raised,
+        &mut colors.surface.sunk,
+        &mut colors.line.base,
+        &mut colors.line.soft,
+        &mut colors.line.field,
+        &mut colors.state.hover,
+        &mut colors.state.sunk_hover,
+        &mut colors.state.panel_hover,
+        &mut colors.state.pressed,
+        &mut colors.overlay.highlight,
+        &mut colors.glass.frame_need,
+        &mut colors.glass.frame_inactive,
+        &mut colors.glass.selection,
+        &mut colors.glass.edge,
+    ] {
+        let grey = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        (color.r, color.g, color.b) = (grey, grey, grey);
     }
+    if let Some(percent) = pane {
+        colors.surface.panel.a = f32::from(percent) / 100.;
+    }
+    colors
 }
 
 /// `skin`'s colours as they would show now, in the mode and transparency in force: the theme cards' pictures (TK.5).
@@ -511,7 +550,13 @@ pub fn show_appearance(chosen: Appearance, cx: &mut App) {
         ));
     }
     let dark = is_dark(chosen.mode, cx);
-    let shown = shown(&base, dark, less_transparency(cx));
+    let mut shown = shown(&base, dark, less_transparency(cx));
+    // SPIKE (`mac/glass-spike`): under AppKit's materials Kiln's colours lose their warm wash.
+    let kiln = shown_skin(chosen.skin) == ThemeSkin::Kiln && cx.has_global::<Kiln>();
+    if kiln && cx.has_global::<NativeGlass>() && !less_transparency(cx) {
+        let pane = cx.try_global::<PaneOpacity>().and_then(|pane| pane.0);
+        shown.color.light = neutral(shown.color.light, pane);
+    }
     let before = appearance(cx).text_scale();
     cx.set_global(shown);
     cx.set_global(chosen);
@@ -736,9 +781,10 @@ mod tests {
     use gpui::{TestAppContext, WindowBackgroundAppearance};
 
     use super::{
-        Appearance, GivenBackdrop, Insets3, LessTransparency, Spacing, backdrop_for, card_gap,
-        liquid, palette, r, set_less_transparency, show_appearance, show_type_scale, shown,
-        shown_skin, spacing, theme, type_scale, window_background,
+        Appearance, GivenBackdrop, Insets3, LessTransparency, NativeGlass, Spacing, backdrop_for,
+        card_gap, liquid, native_glass, neutral, palette, r, set_less_transparency,
+        show_appearance, show_type_scale, shown, shown_skin, spacing, theme, type_scale,
+        window_background,
     };
     use crate::theme::Theme;
     use crate::ui::shell::Chrome;
@@ -832,6 +878,85 @@ mod tests {
             backdrop_for(ThemeSkin::Aegis, true),
             WindowBackgroundAppearance::Opaque
         );
+    }
+
+    /// SPIKE (`mac/glass-spike`): under AppKit's materials Kiln's surfaces, lines and washes are greys at their own
+    /// alpha, the content pane takes the opacity chosen, and text, icons and the accent stay Kiln's.
+    #[test]
+    fn the_neutral_palette_keeps_alpha_and_text_and_drops_the_warm_wash() {
+        let kiln = Theme::kiln().unwrap();
+        for warm in [&kiln.color.light, &kiln.color.dark] {
+            let grey = neutral(warm.clone(), None);
+            for (was, now) in [
+                (warm.surface.frame, grey.surface.frame),
+                (warm.surface.panel, grey.surface.panel),
+                (warm.surface.sunk, grey.surface.sunk),
+                (warm.line.base, grey.line.base),
+                (warm.state.hover, grey.state.hover),
+                (warm.glass.selection, grey.glass.selection),
+                (warm.glass.frame_need, grey.glass.frame_need),
+            ] {
+                assert_eq!((now.r, now.g), (now.g, now.b));
+                assert_eq!(now.a, was.a);
+            }
+            assert_eq!(grey.text, warm.text);
+            assert_eq!(grey.icon, warm.icon);
+            assert_eq!(grey.accent, warm.accent);
+            assert_eq!(grey.state.focus, warm.state.focus);
+            let chosen = neutral(warm.clone(), Some(60));
+            assert_eq!(chosen.surface.panel.a, 0.6);
+            assert_eq!(chosen.surface.frame, grey.surface.frame);
+        }
+    }
+
+    /// SPIKE: the native glass shows only for Kiln on a Mac with transparency. There the drawn Liquid recipes are off
+    /// and the colours are neutral; Aegis, less transparency and every Windows build show exactly what they did.
+    #[gpui::test]
+    fn only_kiln_on_a_mac_with_transparency_is_drawn_with_native_glass(cx: &mut TestAppContext) {
+        start(false, cx);
+        let (kiln, aegis) = (Theme::kiln().unwrap(), Theme::aegis().unwrap());
+        let show = |skin, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let chosen = Appearance {
+                    mode: Mode::Light,
+                    skin,
+                    ..Appearance::default()
+                };
+                show_appearance(chosen, cx);
+                (native_glass(cx), palette(cx).clone())
+            })
+        };
+        // Nothing native was found (a test window, an older macOS): Kiln is the theme's own.
+        let (native, shown) = show(ThemeSkin::Kiln, cx);
+        assert!(!native);
+        if cfg!(target_os = "macos") {
+            assert_eq!(shown, kiln.color.light);
+        } else {
+            assert_eq!(shown, aegis.color.light);
+        }
+        cx.update(|cx| cx.set_global(NativeGlass));
+        let (native, shown) = show(ThemeSkin::Aegis, cx);
+        assert!(!native);
+        assert_eq!(shown, aegis.color.light);
+        let (native, shown) = show(ThemeSkin::Kiln, cx);
+        let mac = cfg!(target_os = "macos") && cx.update(|cx| Chrome::of(cx) == Chrome::Mac);
+        assert_eq!(native, mac);
+        if mac {
+            assert_eq!(shown, neutral(kiln.color.light.clone(), None));
+            assert!(cx.update(|cx| liquid(cx).is_none()));
+        } else if !cfg!(target_os = "macos") {
+            assert_eq!(shown, aegis.color.light);
+        }
+        cx.update(|cx| set_less_transparency(true, cx));
+        assert!(!cx.update(|cx| native_glass(cx)));
+        if cfg!(target_os = "macos") {
+            let solid = kiln
+                .color
+                .light
+                .clone()
+                .solid(&kiln.reduce_transparency.light);
+            assert_eq!(cx.update(|cx| palette(cx).clone()), solid);
+        }
     }
 
     /// TK.3: when macOS asks for less transparency while Kiln shows, Kiln turns solid over an opaque window at once, and

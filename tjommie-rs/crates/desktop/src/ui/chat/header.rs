@@ -105,6 +105,10 @@ fn state_pill(bot: &Bot, cx: &App) -> Option<AnyElement> {
     Some(pill.child(words).into_any_element())
 }
 
+/// SPIKE (`mac/glass-spike`): the margin at each end of Apple's glass around a group of 36 pt buttons, the 6 of 36 that
+/// `desktop_host::shell::glass` keeps clear of icons.
+const GLASS_END: f32 = 6.;
+
 pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut App) -> AnyElement {
     let problem: Entity<Problem> = window.use_keyed_state(
         SharedString::from(format!("chat.{}.problem", bot.id)),
@@ -118,6 +122,9 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     // Kiln on a Mac groups the buttons in one glass capsule; every other theme, and Windows, has them side by side.
     let capsule = crate::ui::style::liquid(cx).map(|set| set.glass.clone());
     let in_capsule = capsule.is_some();
+    // SPIKE (`mac/glass-spike`): with AppKit's materials the buttons lie under Apple's own glass, grouped as Finder's:
+    // they draw nothing (their icons would be blurred under it) but take the click and the keys.
+    let native = crate::ui::style::native_glass(cx);
     let theme = theme(cx);
     let spacing = spacing(cx);
     let colors = palette(cx);
@@ -188,8 +195,10 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     let mut more = Menu::new(
         SharedString::from(format!("chat.{id}.more")),
         move |open, _, _| {
-            placed(IconButton::new(trigger, "ellipsis", "More"), open)
-                .expanded(open)
+            // Only the trigger is unseen under the glass, never the menu it opens.
+            div()
+                .when(native, |trigger| trigger.opacity(0.))
+                .child(placed(IconButton::new(trigger, "ellipsis", "More"), open).expanded(open))
                 .into_any_element()
         },
     )
@@ -267,6 +276,15 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
     )
     .on_press(move |window, cx| toggle(window, cx));
     let panel = placed(panel, actions.panel_open);
+    let glass = native.then(|| {
+        let mut icons = Vec::new();
+        if !narrow {
+            let pause = if bot.paused { "play" } else { "pause" };
+            icons.extend([(pause, false), ("slider.horizontal.3", false)]);
+        }
+        icons.push(("ellipsis", false));
+        (icons, vec![("sidebar.right", actions.panel_open)])
+    });
 
     div()
         .relative()
@@ -364,11 +382,32 @@ pub fn header(bot: &Bot, actions: &HeaderActions, window: &mut Window, cx: &mut 
                         .child(panel),
                 )
             }
-            None => header
-                .children(pause)
-                .children(settings)
-                .child(more)
-                .child(panel),
+            None => match glass {
+                Some((actions, side)) => header
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_none()
+                            .px(r(GLASS_END))
+                            .child(div().flex().opacity(0.).children(pause).children(settings))
+                            .child(more)
+                            .child(crate::ui::glass::capsule("header.actions", actions)),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .px(r(GLASS_END))
+                            .child(div().opacity(0.).child(panel))
+                            .child(crate::ui::glass::capsule("header.panel", side)),
+                    ),
+                None => header
+                    .children(pause)
+                    .children(settings)
+                    .child(more)
+                    .child(panel),
+            },
         })
         .when_some(shown_problem, |header, problem| {
             header.child(

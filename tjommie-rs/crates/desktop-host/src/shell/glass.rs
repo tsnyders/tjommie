@@ -1,9 +1,13 @@
-//! SPIKE (branch `mac/glass-spike`; never merged without the owner): Apple's own Liquid Glass (`NSGlassEffectView`,
-//! macOS 26) laid over one of GPUI's controls. GPUI can't sample what it drew, so its glass is a drawing; this view sits
-//! above GPUI's Metal view as its sibling, and the window server blurs and bends whatever GPUI draws under it. The class
-//! is found by name while the app runs, so the build needs no macOS 26 SDK and an older macOS simply has no glass.
+//! SPIKE (branch `mac/glass-spike`; never merged without the owner): AppKit's own materials around GPUI's view.
+//! - Under it, the window's frosted surface: an `NSVisualEffectView` with the sidebar material, as Finder's sidebar,
+//!   so the desktop shows through, blurred, wherever GPUI paints nothing.
+//! - Over it, Liquid Glass capsules (`NSGlassEffectView`, macOS 26) that carry SF Symbols: one per group of GPUI's
+//!   buttons, at the group's bounds. They are deaf to the pointer, so the click goes to GPUI's button underneath.
+//!
+//! GPUI can't sample what it drew, so its own glass is a drawing. `NSGlassEffectView` is found by name while the app
+//! runs, so the build needs no macOS 26 SDK and an older macOS simply has none of this.
 
-use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -13,6 +17,15 @@ use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol, Sel};
 use objc2::{MainThreadMarker, class, msg_send, sel};
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+/// `NSWindowAbove` and `NSWindowBelow`.
+const ABOVE: isize = 1;
+const BELOW: isize = -1;
+/// An icon's size on a capsule 36 pt high, and how far the first and last icons' cells are from its ends.
+const ICON: f64 = 15.;
+const HEIGHT: f64 = 36.;
+/// The capsule's inner margin at each end, as a part of its height (`ui::glass::END` is the same 6 of 36).
+const END: f64 = 6. / 36.;
 
 /// No point of the glass is "in" it: the click goes on to GPUI's view underneath.
 extern "C-unwind" fn hit_nothing(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
@@ -47,56 +60,149 @@ pub fn y_from_bottom(top: f64, height: f64, parent_height: f64) -> f64 {
     parent_height - top - height
 }
 
-/// One round piece of Apple's glass with a chevron on it. Dropping it takes it out of its window.
-pub struct Glass {
-    view: Retained<NSView>,
-    icon: Option<Retained<NSView>>,
-    dark: Cell<Option<bool>>,
+/// Where the `count` icons of a capsule `width` by `height` stand: each one's cell, `[x, width]`, side by side between
+/// the capsule's two end margins.
+pub fn cells(count: usize, width: f64, height: f64) -> Vec<[f64; 2]> {
+    let end = height * END;
+    let cell = (width - 2. * end) / count.max(1) as f64;
+    (0..count)
+        .map(|index| [end + cell * index as f64, cell])
+        .collect()
 }
 
-impl Glass {
-    /// The glass, in no window yet; `None` before macOS 26 or off the main thread.
-    pub fn new() -> Option<Glass> {
+/// One capsule of Apple's glass and the icons on it.
+struct Capsule {
+    view: Retained<NSView>,
+    content: Retained<NSView>,
+    icons: Vec<(String, bool)>,
+    images: Vec<Retained<NSView>>,
+    /// Placed since `Chrome::begin`.
+    seen: bool,
+}
+
+/// The native views around GPUI's view in one window. Dropping it takes them all out of the window.
+pub struct Chrome {
+    backdrop: Option<Retained<NSView>>,
+    capsules: HashMap<String, Capsule>,
+    dark: Option<bool>,
+}
+
+impl Chrome {
+    /// Nothing in the window yet; `None` before macOS 26 or off the main thread.
+    pub fn new() -> Option<Chrome> {
         MainThreadMarker::new()?;
-        let class = glass_class()?;
-        let zero = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
-        // SAFETY: an NSView subclass, made on the main thread with NSView's own initialiser.
-        let view: Retained<NSView> = unsafe {
-            let empty: Allocated<NSView> = msg_send![class, alloc];
-            msg_send![empty, initWithFrame: zero]
-        };
-        let icon = chevron();
-        if let Some(icon) = &icon
-            && view.respondsToSelector(sel!(setContentView:))
-        {
-            // SAFETY: `NSGlassEffectView.contentView` takes an NSView.
-            let _: () = unsafe { msg_send![&*view, setContentView: &**icon] };
-        }
-        Some(Glass {
-            view,
-            icon,
-            dark: Cell::new(None),
+        glass_class()?;
+        Some(Chrome {
+            backdrop: None,
+            capsules: HashMap::new(),
+            dark: None,
         })
     }
 
-    /// Shows the glass over `rect` (`[x, top, width, height]` in points from the top left of GPUI's view, as GPUI
-    /// measures), above that view, in the light or dark look.
+    /// Puts the frosted surface under the whole of GPUI's view, in the light or dark look (which the capsules take too).
     ///
     /// # Safety
     /// `ns_view` must point to a live `NSView` (GPUI's, from `RawWindowHandle::AppKit`), on the main thread.
-    pub unsafe fn place(&self, ns_view: NonNull<c_void>, rect: [f64; 4], dark: bool) {
-        // SAFETY: the caller hands a live NSView on the main thread.
-        let native = unsafe { ns_view.cast::<NSView>().as_ref() };
-        // SAFETY: plain AppKit calls on live views on the main thread.
-        let Some(parent) = (unsafe { native.superview() }) else {
+    pub unsafe fn backdrop(&mut self, ns_view: NonNull<c_void>, dark: bool) {
+        // SAFETY: the caller hands a live NSView on the main thread; the rest are plain AppKit calls on live views.
+        unsafe {
+            let native = ns_view.cast::<NSView>().as_ref();
+            let Some(parent) = native.superview() else {
+                return;
+            };
+            let view = self.backdrop.get_or_insert_with(|| {
+                let empty: Allocated<NSView> = msg_send![class!(NSVisualEffectView), alloc];
+                let view: Retained<NSView> = msg_send![empty, initWithFrame: parent.bounds()];
+                // NSVisualEffectMaterialSidebar, behind the window, lit as the window is active or not (as Finder's).
+                let _: () = msg_send![&*view, setMaterial: 7isize];
+                let _: () = msg_send![&*view, setBlendingMode: 0isize];
+                let _: () = msg_send![&*view, setState: 0isize];
+                // Width and height follow the parent's.
+                let _: () = msg_send![&*view, setAutoresizingMask: 18usize];
+                view
+            });
+            if !inside(view, &parent) {
+                view.setFrame(parent.bounds());
+                let _: () =
+                    msg_send![&*parent, addSubview: &**view, positioned: BELOW, relativeTo: native];
+            }
+            if self.dark.replace(dark) != Some(dark) {
+                look(view, dark);
+                for capsule in self.capsules.values() {
+                    look(&capsule.view, dark);
+                }
+            }
+        }
+    }
+
+    /// A frame begins: a capsule nothing places before `end` is hidden then.
+    pub fn begin(&mut self) {
+        for capsule in self.capsules.values_mut() {
+            capsule.seen = false;
+        }
+    }
+
+    /// The frame is painted: hides the capsules it didn't place.
+    pub fn end(&self) {
+        for capsule in self.capsules.values().filter(|capsule| !capsule.seen) {
+            capsule.view.setHidden(true);
+        }
+    }
+
+    /// Hides the capsule `key`, whose control is gone.
+    pub fn hide(&self, key: &str) {
+        if let Some(capsule) = self.capsules.get(key) {
+            capsule.view.setHidden(true);
+        }
+    }
+
+    /// Shows the capsule `key` over `rect` (`[x, top, width, height]` in points from the top left of GPUI's view, as
+    /// GPUI measures), above that view, carrying `icons`: SF Symbols' names, each tinted with the accent when "on".
+    ///
+    /// # Safety
+    /// `ns_view` must point to a live `NSView` (GPUI's, from `RawWindowHandle::AppKit`), on the main thread.
+    pub unsafe fn capsule(
+        &mut self,
+        ns_view: NonNull<c_void>,
+        key: &str,
+        rect: [f64; 4],
+        icons: &[(&str, bool)],
+    ) {
+        let Some(class) = glass_class() else {
             return;
         };
+        let dark = self.dark;
         let [x, top, width, height] = rect;
+        // SAFETY: the caller hands a live NSView on the main thread; the rest are plain AppKit calls on live views.
         unsafe {
-            let ours = self.view.superview();
-            if ours.as_deref().map(std::ptr::from_ref) != Some(std::ptr::from_ref(&*parent)) {
-                // Full screen can move GPUI's view to another parent; 1 is NSWindowAbove.
-                let _: () = msg_send![&*parent, addSubview: &*self.view, positioned: 1isize, relativeTo: native];
+            let native = ns_view.cast::<NSView>().as_ref();
+            let Some(parent) = native.superview() else {
+                return;
+            };
+            let capsule = self.capsules.entry(key.to_owned()).or_insert_with(|| {
+                let zero = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+                let empty: Allocated<NSView> = msg_send![class, alloc];
+                let view: Retained<NSView> = msg_send![empty, initWithFrame: zero];
+                let empty: Allocated<NSView> = msg_send![class!(NSView), alloc];
+                let content: Retained<NSView> = msg_send![empty, initWithFrame: zero];
+                if view.respondsToSelector(sel!(setContentView:)) {
+                    let _: () = msg_send![&*view, setContentView: &*content];
+                }
+                if let Some(dark) = dark {
+                    look(&view, dark);
+                }
+                Capsule {
+                    view,
+                    content,
+                    icons: Vec::new(),
+                    images: Vec::new(),
+                    seen: false,
+                }
+            });
+            capsule.seen = true;
+            if !inside(&capsule.view, &parent) {
+                // Full screen can move GPUI's view to another parent.
+                let _: () = msg_send![&*parent, addSubview: &*capsule.view, positioned: ABOVE, relativeTo: native];
             }
             let y = if native.isFlipped() {
                 top
@@ -104,63 +210,107 @@ impl Glass {
                 y_from_bottom(top, height, native.bounds().size.height)
             };
             let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
-            self.view
+            capsule
+                .view
                 .setFrame(native.convertRect_toView(frame, Some(&parent)));
-            if let Some(icon) = &self.icon {
-                icon.setFrame(NSRect::new(
-                    NSPoint::new(0., 0.),
-                    NSSize::new(width, height),
-                ));
+            if capsule.view.respondsToSelector(sel!(setCornerRadius:)) {
+                let _: () = msg_send![&*capsule.view, setCornerRadius: height / 2.];
             }
-            if self.view.respondsToSelector(sel!(setCornerRadius:)) {
-                let _: () = msg_send![&*self.view, setCornerRadius: height / 2.];
+            let same = capsule.icons.len() == icons.len()
+                && capsule
+                    .icons
+                    .iter()
+                    .zip(icons)
+                    .all(|(had, new)| had.0 == new.0 && had.1 == new.1);
+            if !same {
+                for image in capsule.images.drain(..) {
+                    image.removeFromSuperview();
+                }
+                for (name, on) in icons {
+                    if let Some(image) = symbol(name, *on) {
+                        capsule.content.addSubview(&image);
+                        capsule.images.push(image);
+                    }
+                }
+                capsule.icons = icons
+                    .iter()
+                    .map(|(name, on)| ((*name).to_owned(), *on))
+                    .collect();
             }
-            if self.dark.replace(Some(dark)) != Some(dark) {
-                let name = if dark {
-                    "NSAppearanceNameDarkAqua"
-                } else {
-                    "NSAppearanceNameAqua"
-                };
-                let look: Option<Retained<AnyObject>> =
-                    msg_send![class!(NSAppearance), appearanceNamed: &*NSString::from_str(name)];
-                let _: () = msg_send![&*self.view, setAppearance: look.as_deref()];
+            // 15 pt on a 36 pt capsule, so the zoom and the text size carry to the icons.
+            let size: Retained<AnyObject> = msg_send![
+                class!(NSImageSymbolConfiguration),
+                configurationWithPointSize: ICON * height / HEIGHT,
+                weight: 0.3f64
+            ];
+            for (image, [x, cell]) in capsule.images.iter().zip(cells(icons.len(), width, height)) {
+                let _: () = msg_send![&**image, setSymbolConfiguration: &*size];
+                image.setFrame(NSRect::new(NSPoint::new(x, 0.), NSSize::new(cell, height)));
             }
-            self.view.setHidden(false);
+            capsule.view.setHidden(false);
         }
     }
-
-    /// Takes the glass off the screen until it is placed again.
-    pub fn hide(&self) {
-        self.view.setHidden(true);
-    }
 }
 
-impl Drop for Glass {
+impl Drop for Chrome {
     fn drop(&mut self) {
         // AppKit lets a view with no parent be removed.
-        self.view.removeFromSuperview();
+        if let Some(view) = &self.backdrop {
+            view.removeFromSuperview();
+        }
+        for capsule in self.capsules.values() {
+            capsule.view.removeFromSuperview();
+        }
     }
 }
 
-/// The chevron the glass carries (SF Symbols' `chevron.down`), in the label colour of the glass's look. GPUI's own
-/// chevron would lie under the glass and be blurred with the thread.
-fn chevron() -> Option<Retained<NSView>> {
-    // SAFETY: AppKit class methods with the argument types their headers give, on the main thread (`Glass::new`).
+/// Whether `view` is a child of `parent`.
+///
+/// # Safety
+/// Both are live views, on the main thread.
+unsafe fn inside(view: &NSView, parent: &NSView) -> bool {
+    // SAFETY: a plain AppKit getter on a live view.
+    let ours = unsafe { view.superview() };
+    ours.as_deref().map(std::ptr::from_ref) == Some(std::ptr::from_ref(parent))
+}
+
+/// Gives `view` the light or dark look of the app, which need not be the system's.
+///
+/// # Safety
+/// `view` is a live view, on the main thread.
+unsafe fn look(view: &NSView, dark: bool) {
+    let name = if dark {
+        "NSAppearanceNameDarkAqua"
+    } else {
+        "NSAppearanceNameAqua"
+    };
+    // SAFETY: AppKit calls with the argument types their headers give.
+    unsafe {
+        let look: Option<Retained<AnyObject>> =
+            msg_send![class!(NSAppearance), appearanceNamed: &*NSString::from_str(name)];
+        let _: () = msg_send![view, setAppearance: look.as_deref()];
+    }
+}
+
+/// The SF Symbol `name` as a view, in the label colour of its capsule's look, or the accent when `on`. GPUI's own icon
+/// would lie under the glass and be blurred.
+///
+/// # Safety
+/// On the main thread.
+unsafe fn symbol(name: &str, on: bool) -> Option<Retained<NSView>> {
+    // SAFETY: AppKit class methods with the argument types their headers give.
     unsafe {
         let image: Option<Retained<AnyObject>> = msg_send![
             class!(NSImage),
-            imageWithSystemSymbolName: &*NSString::from_str("chevron.down"),
+            imageWithSystemSymbolName: &*NSString::from_str(name),
             accessibilityDescription: None::<&NSString>
         ];
         let icon: Retained<NSView> = msg_send![class!(NSImageView), imageViewWithImage: &*image?];
-        // 15 pt at NSFontWeightSemibold (0.3).
-        let size: Retained<AnyObject> = msg_send![
-            class!(NSImageSymbolConfiguration),
-            configurationWithPointSize: 15f64,
-            weight: 0.3f64
-        ];
-        let _: () = msg_send![&*icon, setSymbolConfiguration: &*size];
-        let colour: Retained<AnyObject> = msg_send![class!(NSColor), labelColor];
+        let colour: Retained<AnyObject> = if on {
+            msg_send![class!(NSColor), controlAccentColor]
+        } else {
+            msg_send![class!(NSColor), labelColor]
+        };
         let _: () = msg_send![&*icon, setContentTintColor: &*colour];
         Some(icon)
     }
@@ -178,14 +328,24 @@ mod tests {
         assert_eq!(y_from_bottom(764., 36., 800.), 0.);
     }
 
+    /// Three 36 pt buttons between two 6 pt ends: each icon stands over its button. One round button fills its capsule
+    /// less the ends, and the ends grow with the capsule (the zoom).
+    #[test]
+    fn a_capsules_icons_stand_over_its_buttons() {
+        assert_eq!(cells(3, 120., 36.), [[6., 36.], [42., 36.], [78., 36.]]);
+        assert_eq!(cells(1, 48., 36.), [[6., 36.]]);
+        assert_eq!(cells(1, 96., 72.), [[12., 72.]]);
+        assert!(cells(0, 36., 36.).is_empty());
+    }
+
     /// The glass is there exactly when this macOS has `NSGlassEffectView` (26 and later), and making its class twice is
-    /// safe. Off the main thread, as tests run, no glass is made at all.
+    /// safe. Off the main thread, as tests run, nothing native is made at all.
     #[test]
     fn the_glass_is_there_only_where_macos_has_it() {
         assert_eq!(available(), AnyClass::get(c"NSGlassEffectView").is_some());
         assert_eq!(available(), glass_class().is_some());
         if MainThreadMarker::new().is_none() {
-            assert!(Glass::new().is_none());
+            assert!(Chrome::new().is_none());
         }
     }
 }

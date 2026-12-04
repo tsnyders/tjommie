@@ -32,6 +32,8 @@ use crate::ui::primitives::liquid;
 use crate::ui::store;
 use crate::ui::style::{Spacing, palette, r, spacing};
 
+/// SPIKE (`mac/glass-spike`): the key of Apple's glass over the scroll-to-newest button.
+const NEWEST_GLASS: &str = "thread.newest";
 /// The floating button's distance from the thread's bottom edge (design/macos/liquid: 14 pt).
 const NEWEST_BOTTOM: f32 = 14.;
 
@@ -303,23 +305,25 @@ impl Thread {
             .overflow_hidden()
             .child(list);
         // Only Kiln on a Mac has the fade and the floating button; every other theme, and Windows, has the list alone.
-        if crate::ui::style::liquid(cx).is_none() {
+        // SPIKE (`mac/glass-spike`): with AppKit's materials the button is Apple's own glass and there is no drawn fade.
+        // The button then draws nothing (its chevron would be blurred under the glass) but takes the click and the keys.
+        let native = crate::ui::style::native_glass(cx);
+        if crate::ui::style::liquid(cx).is_none() && !native {
             return thread.into_any_element();
         }
         let up = scrolled_up(&self.list);
+        if native && !up {
+            crate::ui::glass::hide(NEWEST_GLASS, cx);
+        }
         let newest = up.then(|| {
             let list = self.list.clone();
             let field = format!("composer.{}.field", self.conversation_id);
-            // SPIKE (`mac/glass-spike`): Apple's own glass over this button where macOS has it. The button then draws
-            // nothing (its chevron would be blurred under the glass) but still takes the click and the keys.
-            let glass = crate::ui::glass::wanted(true, crate::ui::style::less_transparency(cx));
-            let hidden = glass && crate::ui::glass::live(cx);
             div()
                 .absolute()
                 .right(r(side))
                 .bottom(r(NEWEST_BOTTOM))
                 .child(
-                    div().when(hidden, |button| button.opacity(0.)).child(
+                    div().when(native, |button| button.opacity(0.)).child(
                         IconButton::new(
                             "chat.thread.newest",
                             "chevron-down",
@@ -334,8 +338,20 @@ impl Thread {
                         }),
                     ),
                 )
-                .when(glass, |button| button.child(crate::ui::glass::under()))
+                .when(native, |button| {
+                    button.child(crate::ui::glass::capsule(
+                        NEWEST_GLASS,
+                        vec![("chevron.down", false)],
+                    ))
+                })
         });
+        if native {
+            return thread
+                .relative()
+                .children(newest)
+                .child(settles(self.list.clone(), up))
+                .into_any_element();
+        }
         thread
             .relative()
             .child(

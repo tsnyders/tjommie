@@ -262,38 +262,39 @@ fn skins(now: Appearance, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-/// SPIKE (`mac/glass-spike`): how opaque Kiln's frame is over the blurred desktop, for this run of a test build. Only
-/// where Kiln draws its glass on a Mac; 0 stands for the theme's own.
-fn frame_opacity(cx: &App) -> Option<SettingsRow> {
-    use crate::ui::style::{FrameOpacity, liquid};
-    if !crate::ui::glass::wanted(liquid(cx).is_some(), less_transparency(cx)) {
+/// SPIKE (`mac/glass-spike`): how opaque the content pane is over the frosted window, for this run of a test build.
+/// Only where Kiln is drawn with AppKit's materials; 0 stands for the theme's own.
+fn pane_opacity(cx: &App) -> Option<SettingsRow> {
+    use crate::ui::style::{PaneOpacity, native_glass};
+    if !native_glass(cx) {
         return None;
     }
-    let chosen = cx.try_global::<FrameOpacity>().and_then(|chosen| chosen.0);
+    let chosen = cx.try_global::<PaneOpacity>().and_then(|chosen| chosen.0);
     let group = [
         (0, "today", "Today"),
-        (70, "70", "70 %"),
-        (55, "55", "55 %"),
+        (100, "100", "100 %"),
+        (90, "90", "90 %"),
+        (60, "60", "60 %"),
         (40, "40", "40 %"),
     ]
     .iter()
     .fold(
         RadioGroup::new(
-            "settings.appearance.frame",
-            "Window background",
+            "settings.appearance.pane",
+            "Content pane",
             chosen.unwrap_or(0),
         )
         .look(Look::Segmented),
         |group, (value, key, text)| group.choice(*value, *key, *text),
     )
     .on_choose(|next: u8, _, cx| {
-        cx.set_global(FrameOpacity((next != 0).then_some(next)));
-        cx.refresh_windows();
+        cx.set_global(PaneOpacity((next != 0).then_some(next)));
+        show_appearance(appearance(cx), cx);
     });
     Some(
-        SettingsRow::new("Window background (test build)")
+        SettingsRow::new("Content pane (test build)")
             .description(
-                "How solid Kiln's frame is over the blurred desktop. Today is 78 %. Not saved: it resets when Tjommie restarts.",
+                "How solid the pane you read in is over the frosted window. Today is 80 % (74 % in dark). Not saved: it resets when Tjommie restarts.",
             )
             .control(group.into_any_element())
             .ruled(),
@@ -352,7 +353,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                     ))
                     .ruled(),
             )
-            .children(frame_opacity(cx))
+            .children(pane_opacity(cx))
             .child(
                 SettingsRow::new("Spacing")
                     .description(

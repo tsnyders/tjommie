@@ -548,6 +548,8 @@ pub fn start(identity: &Identity, window: &mut Window, cx: &mut App) {
     {
         crate::ui::style::give_backdrop(window, cx);
         crate::ui::style::follow_less_transparency(cx);
+        // SPIKE (`mac/glass-spike`): AppKit's own materials where macOS has Apple's glass.
+        crate::ui::glass::start(window, cx);
     }
     // The local hosts (this PC's vault, browsers and clients) are optional: a remote-only Mac starts none, and still gets
     // its notifications, its updater and its quit.
