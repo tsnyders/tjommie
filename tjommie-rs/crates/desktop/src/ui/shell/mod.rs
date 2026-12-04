@@ -457,6 +457,7 @@ impl Render for Shell {
         let toasts = crate::ui::primitives::toast::toasts(window, cx);
         // Where the content is too narrow for both, a side panel lies over the main column; the browser panel also while
         // its browser is expanded to fill the content area.
+        crate::ui::glass::frame(cx);
         let side_over = overlaid(window, cx);
         let panel_over = crate::ui::browser::panel::BrowserPanel::over_chat(window, cx);
         let chrome = Chrome::of(cx);
@@ -468,7 +469,16 @@ impl Render for Shell {
         let fullscreen = window.is_fullscreen();
         let active = window.is_window_active();
         let needs_you = sidebar::any_needs_you(&data.recents);
-        let frame = frame_fill(colors, needs_you, active);
+        // SPIKE (`mac/glass-spike`): the test build's frame opacity, Kiln's glass on a Mac only.
+        let frame = crate::ui::style::frame_shown(
+            frame_fill(colors, needs_you, active),
+            cx.try_global::<crate::ui::style::FrameOpacity>()
+                .and_then(|chosen| chosen.0),
+            crate::ui::glass::wanted(
+                crate::ui::style::liquid(cx).is_some(),
+                crate::ui::style::less_transparency(cx),
+            ),
+        );
         let edge = edge_color(colors);
         #[cfg(test)]
         paint_glass(|paint| {

@@ -8,6 +8,7 @@ pub mod chat;
 mod drag_tests;
 pub mod fields;
 pub mod files;
+pub mod glass;
 pub mod logins;
 pub mod primitives;
 pub mod projects;

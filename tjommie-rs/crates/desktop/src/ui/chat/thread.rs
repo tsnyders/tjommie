@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -309,24 +310,31 @@ impl Thread {
         let newest = up.then(|| {
             let list = self.list.clone();
             let field = format!("composer.{}.field", self.conversation_id);
+            // SPIKE (`mac/glass-spike`): Apple's own glass over this button where macOS has it. The button then draws
+            // nothing (its chevron would be blurred under the glass) but still takes the click and the keys.
+            let glass = crate::ui::glass::wanted(true, crate::ui::style::less_transparency(cx));
+            let hidden = glass && crate::ui::glass::live(cx);
             div()
                 .absolute()
                 .right(r(side))
                 .bottom(r(NEWEST_BOTTOM))
                 .child(
-                    IconButton::new(
-                        "chat.thread.newest",
-                        "chevron-down",
-                        "Scroll to the newest message",
-                    )
-                    .variant(IconVariant::Float)
-                    .on_press(move |window, cx| {
-                        // Following again puts the thread at its end. The button goes, so the keys go to the field.
-                        list.set_follow_mode(FollowMode::Tail);
-                        let _ = crate::ui::primitives::focus_by_id(&field, window, cx);
-                        window.refresh();
-                    }),
+                    div().when(hidden, |button| button.opacity(0.)).child(
+                        IconButton::new(
+                            "chat.thread.newest",
+                            "chevron-down",
+                            "Scroll to the newest message",
+                        )
+                        .variant(IconVariant::Float)
+                        .on_press(move |window, cx| {
+                            // Following again puts the thread at its end. The button goes, so the keys go to the field.
+                            list.set_follow_mode(FollowMode::Tail);
+                            let _ = crate::ui::primitives::focus_by_id(&field, window, cx);
+                            window.refresh();
+                        }),
+                    ),
                 )
+                .when(glass, |button| button.child(crate::ui::glass::under()))
         });
         thread
             .relative()

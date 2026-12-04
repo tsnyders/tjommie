@@ -4,6 +4,8 @@
 //! the macOS plan's M2 and M3, and only the registry's trait and test double exist there).
 
 pub mod animation;
+#[cfg(target_os = "macos")]
+pub mod glass;
 pub mod login_item;
 pub mod notify;
 pub mod registry;

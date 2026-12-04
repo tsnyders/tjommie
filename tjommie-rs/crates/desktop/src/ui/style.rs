@@ -409,6 +409,30 @@ fn is_dark(mode: Mode, cx: &App) -> bool {
     }
 }
 
+/// Whether the app shows dark now.
+pub fn dark_now(cx: &App) -> bool {
+    is_dark(appearance(cx).mode, cx)
+}
+
+/// SPIKE (`mac/glass-spike`): how opaque Kiln's frame is over the blurred desktop, in percent, for this run of a test
+/// build; `None` is the theme's own (78 %, 86 % when warmed or inactive). Settings, Appearance sets it; it isn't saved.
+#[derive(Clone, Copy, Default)]
+pub struct FrameOpacity(pub Option<u8>);
+
+impl Global for FrameOpacity {}
+
+/// `fill` as the shell's frame shows it: at the opacity chosen for this test build, where the window draws Kiln's
+/// glass over the blurred desktop (`glass`); anywhere else, and until one is chosen, `fill` itself.
+pub fn frame_shown(fill: Rgba, chosen: Option<u8>, glass: bool) -> Rgba {
+    match chosen {
+        Some(percent) if glass => Rgba {
+            a: f32::from(percent) / 100.,
+            ..fill
+        },
+        _ => fill,
+    }
+}
+
 /// `skin`'s colours as they would show now, in the mode and transparency in force: the theme cards' pictures (TK.5).
 pub fn preview(skin: ThemeSkin, cx: &mut App) -> Palette {
     let (dark, solid) = (is_dark(appearance(cx).mode, cx), less_transparency(cx));

@@ -262,6 +262,44 @@ fn skins(now: Appearance, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// SPIKE (`mac/glass-spike`): how opaque Kiln's frame is over the blurred desktop, for this run of a test build. Only
+/// where Kiln draws its glass on a Mac; 0 stands for the theme's own.
+fn frame_opacity(cx: &App) -> Option<SettingsRow> {
+    use crate::ui::style::{FrameOpacity, liquid};
+    if !crate::ui::glass::wanted(liquid(cx).is_some(), less_transparency(cx)) {
+        return None;
+    }
+    let chosen = cx.try_global::<FrameOpacity>().and_then(|chosen| chosen.0);
+    let group = [
+        (0, "today", "Today"),
+        (70, "70", "70 %"),
+        (55, "55", "55 %"),
+        (40, "40", "40 %"),
+    ]
+    .iter()
+    .fold(
+        RadioGroup::new(
+            "settings.appearance.frame",
+            "Window background",
+            chosen.unwrap_or(0),
+        )
+        .look(Look::Segmented),
+        |group, (value, key, text)| group.choice(*value, *key, *text),
+    )
+    .on_choose(|next: u8, _, cx| {
+        cx.set_global(FrameOpacity((next != 0).then_some(next)));
+        cx.refresh_windows();
+    });
+    Some(
+        SettingsRow::new("Window background (test build)")
+            .description(
+                "How solid Kiln's frame is over the blurred desktop. Today is 78 %. Not saved: it resets when Tjommie restarts.",
+            )
+            .control(group.into_any_element())
+            .ruled(),
+    )
+}
+
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let _ = window;
     let now = appearance(cx);
@@ -314,6 +352,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                     ))
                     .ruled(),
             )
+            .children(frame_opacity(cx))
             .child(
                 SettingsRow::new("Spacing")
                     .description(
