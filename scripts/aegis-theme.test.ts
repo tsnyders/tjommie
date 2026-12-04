@@ -141,3 +141,78 @@ it("refuses a Mac type scale that is missing a role, has an extra one, or breaks
   expect(() => themes(tokens, kilnTokens, withMac((mac) => { (mac.body as Record<string, unknown>).size = "14"; }))).toThrow(/type\.mac\.body\.size/);
   expect(() => themes(tokens, kilnTokens, withMac((mac) => { delete (mac.body as Record<string, unknown>).widthPercent; }))).toThrow(/type\.mac\.body/);
 });
+
+// Plan 0.7.LG0: Kiln's Liquid Glass controls are style tokens. Kiln's recipes come from kiln-tokens.json (written by
+// design/macos/glass/build.mjs from design/macos/liquid/recipes.mjs); Aegis fills the same keys from the controls it
+// draws today, and never draws with them (`liquid(cx)` is None off Kiln on a Mac).
+const RECIPES = ["glass", "float", "track", "on", "chip", "ink"];
+const RECIPE_KEYS = ["fill", "hover", "pressed", "border", "content", "inset", "drop", "pressedDrop"];
+
+it("gives Kiln its Liquid recipes from its own tokens, in the recipe shape", () => {
+  const { kiln } = themes(tokens, kilnTokens);
+  for (const mode of ["light", "dark"]) {
+    expect(Object.keys(at(kiln, `liquid.${mode}`) as object)).toEqual(RECIPES);
+    for (const name of RECIPES) {
+      expect(Object.keys(at(kiln, `liquid.${mode}.${name}`) as object), `${mode} ${name}`).toEqual(RECIPE_KEYS);
+      expect(at(kiln, `liquid.${mode}.${name}`), `${mode} ${name}`).toEqual(at(kilnTokens, `liquid.${mode}.${name}`));
+    }
+  }
+  // A few values straight from the design's Recipes tab (design/macos/liquid/index.html), as token colours.
+  expect(at(kiln, "liquid.light.glass.fill")).toEqual(["#FFFFFFB3", "#FFFFFF70"]);
+  expect(at(kiln, "liquid.light.glass.border")).toBe("#46321A1F");
+  expect(at(kiln, "liquid.dark.glass.fill")).toEqual(["#FFF0D721", "#FFF0D712"]);
+  expect(at(kiln, "liquid.light.ink.fill")).toEqual(["#2A2B2E", "#141517"]);
+  expect(at(kiln, "liquid.dark.ink.fill")).toEqual(["#FBF7F0", "#E8E1D5"]);
+  expect(at(kiln, "liquid.light.glass.drop")).toEqual([
+    { x: 0, y: 1, blur: 2, spread: 0, color: "#3C2C141A" }, { x: 0, y: 4, blur: 12, spread: -4, color: "#3C2C1429" },
+  ]);
+  // The selected segment is a light pill in both modes, so its label is dark in both.
+  expect(at(kiln, "liquid.light.on.content")).toBe(at(kiln, "color.light.text.primary"));
+  expect(at(kiln, "liquid.dark.on.content")).toBe(at(kiln, "color.dark.on.primary"));
+  // No ochre button: the owner chose ink (ochre stays "needs you").
+  expect(at(kiln, "liquid.light.accent")).toBeUndefined();
+});
+
+it("gives Aegis the Liquid recipes from the controls it draws today, and moves none of its tokens", () => {
+  const { aegis } = themes(tokens, kilnTokens);
+  for (const mode of ["light", "dark"]) {
+    const color = (role: string) => at(aegis, `color.${mode}.${role}`);
+    const flat = (fill: string, hover: string, content: string, shadow: unknown) => ({
+      fill: [color(fill), color(fill)], hover: [color(hover), color(hover)], pressed: [color(hover), color(hover)],
+      border: color("surface.raisedClear"), content: color(content), inset: [], drop: shadow, pressedDrop: shadow,
+    });
+    const card = at(aegis, `shadow.${mode}.card`);
+    expect(Object.keys(at(aegis, `liquid.${mode}`) as object)).toEqual(RECIPES);
+    // A plain icon button, a raised card, the segmented control's track and chosen option, the model pill, and the
+    // near-black button.
+    expect(at(aegis, `liquid.${mode}.glass`)).toEqual(flat("surface.raisedClear", "state.hover", "icon.base", []));
+    expect(at(aegis, `liquid.${mode}.float`)).toEqual(flat("surface.raised", "surface.raised", "icon.base", card));
+    expect(at(aegis, `liquid.${mode}.track`)).toEqual(flat("surface.sunk", "surface.sunk", "text.secondary", []));
+    expect(at(aegis, `liquid.${mode}.on`)).toEqual(flat("surface.raised", "surface.raised", "text.primary", card));
+    expect(at(aegis, `liquid.${mode}.chip`)).toEqual(flat("surface.panel", "state.panelHover", "text.secondary", []));
+    expect(at(aegis, `liquid.${mode}.ink`)).toEqual(flat("action.primary", "ink.hover", "on.primary", []));
+  }
+  // Every Aegis token is still where it was, and Aegis without `liquid` is the theme it was before.
+  const { theme, keys } = aegisTheme(tokens);
+  for (const key of keys) expect(at(aegis, key), key).toEqual(at(theme, key));
+});
+
+it("refuses Liquid recipes that are missing, extra or not in the recipe shape", () => {
+  const edited = (edit: (liquid: Record<string, Record<string, Record<string, unknown>>>) => void): unknown => {
+    const copy = structuredClone(kilnTokens) as Record<string, unknown>;
+    edit(copy.liquid as Record<string, Record<string, Record<string, unknown>>>);
+    return copy;
+  };
+  const without = structuredClone(kilnTokens) as Record<string, unknown>;
+  delete without.liquid;
+  expect(() => themes(tokens, without)).toThrow(/liquid/);
+  expect(() => themes(tokens, edited((liquid) => { delete liquid.light.glass; }))).toThrow(/liquid\.light\.glass/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.dark.accent = structuredClone(liquid.dark.ink); }))).toThrow(/liquid\.dark\.accent/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.light.glass.fill = ["#FFFFFF", "#FFFFFF", "#FFFFFF"]; }))).toThrow(/liquid\.light\.glass\.fill/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.light.glass.hover = ["#FFFFFF", "white"]; }))).toThrow(/liquid\.light\.glass\.hover/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.dark.ink.border = "transparent"; }))).toThrow(/liquid\.dark\.ink\.border/);
+  expect(() => themes(tokens, edited((liquid) => { delete liquid.dark.ink.content; }))).toThrow(/liquid\.dark\.ink\.content/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.dark.ink.glow = "#FFFFFF"; }))).toThrow(/liquid\.dark\.ink\.glow/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.light.float.drop = [{ x: "0", y: 1, blur: 2, spread: 0, color: "#000000" }]; }))).toThrow(/liquid\.light\.float\.drop/);
+  expect(() => themes(tokens, edited((liquid) => { liquid.light.float.inset = [{ x: 0, y: 1, blur: 2, color: "#000000" }]; }))).toThrow(/liquid\.light\.float\.inset/);
+});

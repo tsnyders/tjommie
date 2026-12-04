@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- On a Mac, Settings now opens while your PC is off. Logins, Agents, Accounts, Usage and Devices belong to the PC, so each says why it can't be reached and offers Try again.
+- On a Mac, the Kiln theme has new glass controls. The chat header's buttons sit together in one glass capsule, round buttons such as Back are glass, choices such as Light, Dark and System sit on a glass track with a light pill on the one chosen, and New agent on the Agents screen is a round dark + button. Aegis looks as it did.
+- On a Mac in Kiln, the Agents screen's search is always there: a glass bar across the page under the title.
+- On a Mac in Kiln, a round button appears at the bottom right of a chat when you scroll up; press it to go back to the newest message. The top of the chat fades out under the header.
+- On a Mac in Kiln, text fields use Kiln's own colours for the placeholder, the caret and the selection, in light and dark.
+- In dark mode, the caret in a text field is now light, so you can see where you are typing, and the placeholder text is easier to read. This covers every text field, such as a name, a pairing code and a room's message box. A chat's message box was already right.
+- On a Mac in Kiln, the message box is one row: a round glass + for files, a glass field with @ and the model inside it, and one round dark button. That button sends once you have typed something, and with nothing typed it stops a working agent. Dictation is not on a Mac yet, so the button has no microphone there: with nothing to send or stop it is dimmed. Hints and status lines sit above the row. In a narrow window @ and the model move under your text, and in the narrowest window with Larger text and zoom the two round buttons move under the field. Aegis keeps its message box.
+- On a Mac, the microphone in Aegis's message box now says dictation isn't available on this Mac. It said this PC.
+- On a Mac, Pair & Connect on the Pair with your PC screen is no longer cut off in a narrow window with larger text or zoom. The form takes more of the window's width there, and at the largest sizes the button's words take two lines. While Tjommie waits for Keychain permission, that note now wraps instead of running under the buttons.
+- On a Mac, in a narrow window with larger text or zoom, a room's members panel shows Agents settings as its gear alone, so there is still room in its top bar to drag the window.
+- On a Mac, the menu bar shows Tjommie's own mark, its three agents, instead of a speech bubble. It follows a light or dark menu bar.
+- On a Mac paired with a PC, Settings, Logins says that unlocking, adding, editing or deleting a login opens a window on that PC's screen, and says what to check on the PC when the window fails or isn't answered.
+- On a Mac paired with a PC, Settings, Accounts says that sign-in and Codex's sandbox prompt open on that PC, that API keys stay in Windows Credential Manager there and that Claude Code and Codex are installed there, and no longer offers Open the page again, because that page can only finish on the PC.
+- On a Mac paired with a PC, first-run setup says that Claude Code, Codex, their sign-in pages and the sandbox prompt are on that PC.
+- On a Mac paired with a PC, Settings, General lists every section that belongs to the PC, including Logins, and Settings, Files no longer mentions Windows or Android save dialogs.
+- Diagnostics now shows file transfers as available.
+- On a Mac, saving a shared file starts in your Downloads folder, and the card's messages while saving no longer mention Windows.
+- On a Mac, clicking Tjommie in the Dock while a full-screen window you just closed is still leaving full screen now keeps the window, instead of letting it hide a moment later.
+- Cancelling a sign-in during setup now lets you sign in again straight away.
+- First-run setup no longer offers to open a waiting sign-in again, which was always refused: cancel, then sign in again.
+- On a Windows PC paired with another PC, Settings, Accounts no longer offers Open the page again, because that page can only finish on the host PC.
+- If Tjommie on your PC can't close a sign-in you cancel, the account no longer stays stuck waiting on it until Tjommie restarts: once that sign-in ends, you can sign in again.
+- On a Windows PC paired with another PC, first-run setup now says that sign-in pages and Codex's sandbox prompt open on the host PC.
+- Signing in to or removing a Claude account in Tjommie on your PC now keeps to that account's own folder, so it can't sign Claude Code itself out.
+- On a Mac paired with your PC, Settings, Devices now shows the relay's status and address and can save, reset or turn it off, asking first because that can disconnect the Mac. It marks the Mac's own row as This device, warns before you revoke it, speaks of your PC where it said this PC, and turns its controls off while the PC can't be reached. If the connection closes before the PC answers that revoke, Tjommie waits to hear from the PC and tells you if the Mac is still paired.
+- On a Mac paired with a PC, Settings, Accounts has Use this Mac's Claude account: it opens a Claude sign-in for your PC in the Mac's browser, sends the code you paste back to the PC to add a second Claude subscription, and adds nothing if another Claude account there already uses that email.
+
 ## 0.7.1 — 2026-12-01
 
 - On a Mac, a new Kiln glass theme lets the desktop show through Tjommie's window, blurred and warmed. Choose it in Settings, Appearance; Aegis stays the default. Kiln turns solid while Reduce transparency or Increase contrast is on in System Settings.

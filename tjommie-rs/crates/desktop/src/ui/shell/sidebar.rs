@@ -172,6 +172,7 @@ pub(super) fn compact(
         .clone();
     let new = crate::ui::primitives::button::IconButton::new("sidebar.new", "plus", "New agent")
         .variant(crate::ui::primitives::button::IconVariant::Dark)
+        .bold()
         .on_press(|_, cx| cx.navigate(Route::NewBot));
     let host = host_menu(
         data,
@@ -861,6 +862,7 @@ fn new_agent(chrome: super::Chrome) -> AnyElement {
         super::Chrome::Mac => {
             crate::ui::primitives::button::IconButton::new("sidebar.new", "plus", "New agent")
                 .variant(crate::ui::primitives::button::IconVariant::Dark)
+                .bold()
                 .on_press(|_, cx| cx.navigate(Route::NewBot))
                 .into_any_element()
         }

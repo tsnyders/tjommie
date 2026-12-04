@@ -1,18 +1,23 @@
 //! Agents: New agent and Agent settings (Phase 3 plan T5.1; `app/bots/new`, `app/bots/settings`, `bot-form/*`). Both
 //! pages share the frame here: a header with Back and the agent's chip, the form with an aside beside it, and the
 //! action bar.
+//!
+//! In Kiln on a Mac (plan 0.7.LG1) Back is a round glass button and the chip is glass.
 
 pub mod form;
 pub mod new;
 pub mod rows;
 pub mod settings;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::ui::fields::Link;
+use crate::ui::primitives::button::{IconButton, IconVariant};
+use crate::ui::primitives::liquid::{self, Liquid as _};
 use crate::ui::primitives::scroll::follow_focus;
 use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
@@ -62,8 +67,25 @@ fn page(
 /// The header: Back (to Agents) and the chip.
 fn header(back: &'static str, chip: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
     let _ = window;
+    // Kiln on a Mac: a round glass Back, and as much room after the chip as Back takes before it, so the chip sits in
+    // the middle of the page.
+    let glass = crate::ui::style::liquid(cx).is_some();
     let theme = theme(cx);
+    let back: AnyElement = if glass {
+        IconButton::new(back, "chevron-left", "Back")
+            .variant(IconVariant::Grey)
+            .bold()
+            .on_press(|_, cx| cx.navigate(Route::Agents))
+            .into_any_element()
+    } else {
+        Link::new(back, "Back")
+            .quiet()
+            .icon("arrow-left")
+            .on_press(|_, cx| cx.navigate(Route::Agents))
+            .into_any_element()
+    };
     div()
+        .debug_selector(|| "bots.header".into())
         .h(r(56.))
         .flex_none()
         .flex()
@@ -71,13 +93,9 @@ fn header(back: &'static str, chip: AnyElement, window: &mut Window, cx: &mut Ap
         .gap(r(theme.space.s16))
         .px(r(theme.space.s40))
         .pt(r(theme.space.s8))
-        .child(
-            Link::new(back, "Back")
-                .quiet()
-                .icon("arrow-left")
-                .on_press(|_, cx| cx.navigate(Route::Agents)),
-        )
+        .child(back)
         .child(div().flex_1().flex().justify_center().child(chip))
+        .children(glass.then(|| div().flex_none().w(r(liquid::CONTROL))))
         .into_any_element()
 }
 
@@ -90,15 +108,23 @@ pub(crate) fn chip(
 ) -> AnyElement {
     let theme = theme(cx);
     let colors = palette(cx);
+    let glass = crate::ui::style::liquid(cx).map(|set| &set.glass);
     div()
+        .debug_selector(|| "bots.chip".into())
         .h(r(40.))
         .min_w_0()
         .flex()
         .items_center()
         .gap(r(theme.space.s8))
-        .px(r(theme.space.s14))
         .rounded_full()
-        .bg(hsla(colors.surface.sunk))
+        .map(|chip| match glass {
+            // The design's glass chip: the avatar nearer its round end than the words are to theirs.
+            Some(glass) => chip
+                .pl(r(theme.space.s10))
+                .pr(r(theme.space.s16))
+                .liquid(glass, liquid::Look::Rest),
+            None => chip.px(r(theme.space.s14)).bg(hsla(colors.surface.sunk)),
+        })
         .type_style(&theme.typography.desktop.ui_strong)
         .text_color(hsla(colors.text.primary))
         .child(avatar)

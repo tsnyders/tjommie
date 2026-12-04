@@ -14,15 +14,24 @@
 //! (`model::upload`, off the UI thread), its chip showing how far it got, and the message claims the uploads by id. Send
 //! waits until every upload there has finished; a failed one says why and offers Retry. A PC from before uploads makes
 //! Attach say to update it.
+//!
+//! Kiln on a Mac (`style::liquid`, plan 0.7.LG2; design/macos/liquid/index.html) draws it as one row instead: a round
+//! glass +, a glass field that holds the files, the text, the @ and the model chip, and one round ink button. That
+//! button is Send while there is text, else it finishes a running dictation, else it stops a working agent, else it is
+//! the mic ([`Round`]). On a device with no dictation (a Mac until M3) it has no mic: with nothing to send or stop it is
+//! an unavailable Send. Every other theme, and every Windows build, keeps the card with its separate mic and Send.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, svg,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    canvas, div, px, svg,
 };
 use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
 use protocol::attachments::{
@@ -59,9 +68,13 @@ use crate::ui::fields::Link;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
 use crate::ui::primitives::button::{IconButton, IconVariant};
 use crate::ui::primitives::focus_handle;
+use crate::ui::primitives::liquid::{self, Liquid as _, Look};
 use crate::ui::primitives::menu::{Menu, MenuItem};
+use crate::ui::shell::Chrome;
 use crate::ui::store;
-use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, shadows, spacing, theme};
+use crate::ui::style::{
+    TypeExt as _, focus_visible, hsla, palette, r, ring_or_reveal, shadows, spacing, theme,
+};
 
 /// Whether the agent has a turn to stop: it's working, or waiting on a tool card in its chat, which holds its turn. An
 /// agent waiting only on a routine it proposed isn't running anything.
@@ -79,6 +92,82 @@ fn holds_turn(message: &Message) -> bool {
             message_data(message),
             Ok(MessageData::Approval(ApprovalData::Tool(tool))) if tool.status == ApprovalStatus::Pending
         )
+}
+
+/// Kiln's glass field (design/macos/liquid/index.html, `.lq.field`): its corners.
+const FIELD_RADIUS: f32 = 20.;
+/// How far inside the field's glass its @, its model chip and its files sit.
+const FIELD_INSET: f32 = 5.;
+/// The room a line of the message asks for beside the @ and the model chip. In a field with less, they go under the
+/// text, at its right end.
+const TEXT_ROOM: f32 = 120.;
+/// The least the row is wide with the round buttons beside the field: both of them, their gaps and a field of 140 pt.
+/// In anything narrower (the narrowest window with larger text or a zoom) the field takes the row and they go under it.
+const STACK_BELOW: f32 = 2. * (liquid::LARGE + 8.) + 140.;
+
+/// Whether Kiln's round buttons go under the field: the row, as it was last laid out (`width` px at `rem` times the
+/// design's size), is under [`STACK_BELOW`]. A row not laid out yet is taken to be wide.
+fn stacks(width: Option<f32>, rem: f32) -> bool {
+    width.is_some_and(|width| width / rem.max(0.1) < STACK_BELOW)
+}
+
+/// How far the round button's glyph has popped (motion.html "Composer"): whole while there is something to send or to
+/// stop, and at 86 % while there is not. Kiln's glyph is always whole: its one button is the mic, or dims.
+fn pop_target(kiln: bool, stop: bool, has_text: bool) -> f32 {
+    if kiln || stop || has_text { 1. } else { 0.86 }
+}
+
+/// What Kiln's one round button does now (plan 0.7.LG2). The card's separate mic and Send are one button there, under
+/// one id, so it keeps the focus whatever it turns into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Round {
+    /// There is text: send it. A working agent takes it as steering, or queues it. On a device with no dictation it
+    /// is also what the button is with nothing to send or stop: unavailable, as the card's Send is.
+    Send,
+    /// A dictation is running: finish it, so its words land in the draft.
+    StopDictating,
+    /// The agent has a turn to stop.
+    Stop,
+    /// Nothing to send or stop: the mic.
+    Dictate,
+}
+
+impl Round {
+    /// The owner's order: text sends; else a running dictation is finished; else a working agent is stopped; else
+    /// the button is the mic. A device with no dictation (a Mac until M3) has no mic: the button stays Send.
+    fn now(has_text: bool, dictating: bool, stoppable: bool, can_dictate: bool) -> Round {
+        if has_text {
+            Round::Send
+        } else if dictating {
+            Round::StopDictating
+        } else if stoppable {
+            Round::Stop
+        } else if can_dictate {
+            Round::Dictate
+        } else {
+            Round::Send
+        }
+    }
+
+    /// Its icon, whether the design draws that in its 2 pt stroke (Send's arrow), and its name for a chat with `bot`.
+    /// Finishing a dictation is a tick and stopping the agent a square: the same button a moment apart never shows one
+    /// glyph for both.
+    fn face(self, bot: &str) -> (&'static str, bool, SharedString) {
+        match self {
+            Round::Send => ("arrow-up", true, "Send".into()),
+            Round::StopDictating => ("check", false, "Stop dictating".into()),
+            Round::Stop => ("square", false, format!("Stop {bot}").into()),
+            Round::Dictate => ("mic", false, "Start dictation".into()),
+        }
+    }
+}
+
+/// What the mic says on a device with no dictation. A Mac is no PC.
+fn no_dictation(chrome: Chrome) -> &'static str {
+    match chrome {
+        Chrome::Windows => "Dictation isn't available on this PC yet.",
+        Chrome::Mac => "Dictation isn't available on this Mac yet.",
+    }
 }
 
 /// The field's type: the Aegis body size, for the text and the placeholder alike (gpui-kit's input draws its
@@ -248,6 +337,8 @@ pub struct Composer {
     recovered: Option<String>,
     focused: bool,
     lift: Spring,
+    /// How wide Kiln's row was last laid out, in px: what decides whether the round buttons stand beside the field.
+    row_width: Rc<Cell<Option<f32>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -303,6 +394,7 @@ impl Composer {
             recovered: None,
             focused: false,
             lift: Spring::new(0., calm),
+            row_width: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -1002,7 +1094,7 @@ impl Composer {
     /// The mic: starts dictating where the caret is, or finishes; the words land in the draft.
     fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = voice::backend(cx) else {
-            self.voice_note = Some("Dictation isn't available on this PC yet.".into());
+            self.voice_note = Some(no_dictation(Chrome::of(cx)).into());
             cx.notify();
             return;
         };
@@ -1180,12 +1272,18 @@ impl Render for Composer {
             clock::keep_moving(window, cx);
         }
 
+        // Kiln on a Mac draws the one-row composer on its glass and chip recipes (plan 0.7.LG2).
+        let glass = crate::ui::style::liquid(cx).map(|set| (set.glass.clone(), set.chip.clone()));
+        let kiln = glass.is_some();
+        // Whether this device has dictation: without it Kiln's one button has no mic.
+        let can_dictate = voice::backend(cx).is_some();
+
         // The send button wakes with a snappy pop when there is something to send (motion.html "Composer"). Typing is no
-        // command, so only reduced motion lands it at once.
+        // command, so only reduced motion lands it at once. Kiln's glyph is always whole: with nothing to do it dims.
         let snappy = theme(cx).motion.spring.snappy.clone();
         let pop = crate::motion::keyed::spring(
             &format!("composer.{}.round.pop", self.bot_id),
-            if stop || has_text { 1. } else { 0.86 },
+            pop_target(kiln, stop, has_text),
             &snappy,
             24.,
             reduced::is_on(cx),
@@ -1284,6 +1382,7 @@ impl Render for Composer {
                     .pl(r(theme.space.s12))
                     .pr(r(theme.space.s4))
                     .rounded(r(theme.radius.field))
+                    // On Kiln's glass field too: the chip recipe's fill is too dark there for "Couldn't upload".
                     .bg(hsla(colors.surface.panel))
                     .type_style(&theme.typography.desktop.small)
                     .text_color(hsla(colors.text.primary))
@@ -1395,15 +1494,55 @@ impl Render for Composer {
         let model_pill = {
             let trigger_id = format!("composer.{id}.model.open");
             let (provider, model) = (SharedString::from(provider), SharedString::from(model));
+            let chip = glass.as_ref().map(|(_, chip)| chip.clone());
             let pill = move |open: bool, window: &Window, cx: &App| {
                 let theme = crate::ui::style::theme(cx);
                 let colors = palette(cx);
-                div()
+                let trigger = div()
                     .semantic(trigger_id.clone(), Role::Button)
                     .aria_label(SharedString::from(format!("Model: {provider} {model}")))
                     .aria_expanded(open)
                     .track_focus(&model_focus)
-                    .relative()
+                    .relative();
+                // Kiln: a 28 pt chip at the field's right end that names the model alone (the header names the
+                // provider beside it), or the provider when no model is named. In a field too narrow for the name it
+                // ends with an ellipsis.
+                if let Some(chip) = &chip {
+                    let (label, colour) = if model.is_empty() {
+                        (provider.clone(), chip.content)
+                    } else {
+                        (model.clone(), colors.text.primary)
+                    };
+                    let (hover, pressed) =
+                        (liquid::gradient(chip.hover), liquid::gradient(chip.pressed));
+                    return trigger
+                        .h(r(liquid::GHOST))
+                        .pl(r(theme.space.s10))
+                        .pr(r(theme.space.s8))
+                        .flex()
+                        .items_center()
+                        .gap(r(3.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(liquid::gradient(if open { chip.hover } else { chip.fill }))
+                        .hover(move |style| style.bg(hover))
+                        .active(move |style| style.bg(pressed))
+                        .type_style(&theme.typography.desktop.small)
+                        .font_weight(gpui::FontWeight(500.))
+                        .text_color(hsla(colour))
+                        .whitespace_nowrap()
+                        .child(div().min_w_0().truncate().child(label))
+                        .child(
+                            svg()
+                                .path("icons/i/175/chevron-down.svg")
+                                .size(r(14.))
+                                .flex_none()
+                                .text_color(hsla(colors.icon.muted)),
+                        )
+                        .children(liquid::ring_or_reveal_inside(&model_focus, window, cx))
+                        .into_any_element();
+                }
+                trigger
                     .h(r(36.))
                     .px(r(theme.space.s14))
                     .flex()
@@ -1430,9 +1569,17 @@ impl Render for Composer {
                     .children(ring_or_reveal(&model_focus, theme.radius.pill, window, cx))
                     .into_any_element()
             };
+            // The chip sits at the field's right end, so its menu opens above it from its right edge.
             let mut menu = Menu::new(SharedString::from(format!("composer.{id}.model")), pill)
-                .anchor(gpui::Anchor::BottomLeft)
+                .anchor(if kiln {
+                    gpui::Anchor::BottomRight
+                } else {
+                    gpui::Anchor::BottomLeft
+                })
                 .offset(px(8.));
+            if kiln {
+                menu = menu.shrinks();
+            }
             let models = self.models.clone().unwrap_or_default();
             if models.is_empty() {
                 menu = menu.note("The other models show once this PC lists them.");
@@ -1463,8 +1610,10 @@ impl Render for Composer {
             } else {
                 "Attach files"
             };
+            // Kiln's is the 40 pt glass one; `large` changes nothing anywhere else.
             IconButton::new(format!("composer.{id}.attach"), "plus", name)
                 .variant(IconVariant::Grey)
+                .large()
                 .disabled(refused)
                 .on_press(move |_, cx| {
                     let _ = entity.update(cx, |this, cx| this.pick_files(cx));
@@ -1478,6 +1627,8 @@ impl Render for Composer {
                 "Mention an agent",
             )
             .variant(IconVariant::Grey)
+            // Inside Kiln's glass field it is a ghost; `ghost` changes nothing anywhere else.
+            .ghost()
             .on_press(move |window, cx| {
                 let _ = entity.update(cx, |this, cx| this.start_mention(window, cx));
             })
@@ -1505,7 +1656,25 @@ impl Render for Composer {
         };
         // Stop and Send are one button under one id, so a focused Stop that turns into Send keeps the focus (M4 review
         // A4). Send with nothing to send is unavailable: no Tab stop, though a focused one keeps the focus.
-        let round = {
+        let round = if kiln {
+            // Kiln: the same button is also the mic where the device has dictation, and always ink. Send waits for the
+            // files as the card's does, and with nothing to send it is unavailable as the card's is.
+            let entity = entity.clone();
+            let action = Round::now(has_text, dictating, stop, can_dictate);
+            let (icon, bold, name) = action.face(&bot.name);
+            let button = IconButton::new(format!("composer.{id}.round"), icon, name)
+                .variant(IconVariant::Dark)
+                .large()
+                .disabled(action == Round::Send && (held || !has_text))
+                .on_press(move |window, cx| {
+                    let _ = entity.update(cx, |this, cx| match action {
+                        Round::Send => this.send(window, cx),
+                        Round::Stop => this.stop(cx),
+                        Round::StopDictating | Round::Dictate => this.toggle_dictation(cx),
+                    });
+                });
+            if bold { button.bold() } else { button }
+        } else {
             let entity = entity.clone();
             let (icon, name): (&'static str, SharedString) = if stop {
                 ("square", format!("Stop {}", bot.name).into())
@@ -1541,6 +1710,15 @@ impl Render for Composer {
                 _ => "Preparing voice…",
             };
             let cancel = entity.clone();
+            // Kiln's round button is Send while there is text, so the line itself then offers to finish.
+            let finish = (kiln && has_text).then(|| {
+                let finish = entity.clone();
+                Link::new(format!("composer.{id}.dictation.stop"), "Stop dictating").on_press(
+                    move |_, cx| {
+                        let _ = finish.update(cx, |this, cx| this.toggle_dictation(cx));
+                    },
+                )
+            });
             div()
                 .semantic(format!("composer.{id}.dictation"), Role::Status)
                 .aria_label(doing)
@@ -1551,6 +1729,7 @@ impl Render for Composer {
                 .type_style(&theme.typography.desktop.small)
                 .text_color(hsla(colors.text.secondary))
                 .child(div().flex_1().min_w_0().child(doing))
+                .children(finish)
                 .child(
                     Link::new(
                         format!("composer.{id}.dictation.cancel"),
@@ -1614,12 +1793,46 @@ impl Render for Composer {
             .when(self.mention.is_some(), |field| {
                 field.key_context(keymap::MENTIONS)
             })
-            .px(r(theme.space.s6))
-            .pt(r(theme.space.s6))
-            .pb(r(spacing.composer_text_to_buttons))
+            .map(|field| {
+                if !kiln {
+                    return field
+                        .px(r(theme.space.s6))
+                        .pt(r(theme.space.s6))
+                        .pb(r(spacing.composer_text_to_buttons));
+                }
+                // Kiln: the text starts 16 pt in, and one line of it stands as high as the @ and the chip beside it,
+                // 5 pt inside the glass. A press on that room puts the caret in the field.
+                let line = ((liquid::GHOST - body.line_height) / 2.).max(0.);
+                let input = self.field.clone();
+                field
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(r(TEXT_ROOM))
+                    .min_w_0()
+                    .pl(r(theme.space.s16))
+                    .py(r(FIELD_INSET + line))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        guarded("put the caret in the message", || {
+                            input.update(cx, |input, cx| input.focus(window, cx));
+                            // The field has the keys now: nothing it sits in may take them on the same press.
+                            window.prevent_default();
+                        });
+                    })
+            })
             .type_style(&body)
             .text_color(hsla(colors.text.primary))
-            .child(Textarea::new(&self.field));
+            .map(|field| {
+                if !kiln {
+                    return field.child(Textarea::new(&self.field));
+                }
+                // Kiln: the text's own box has a name, so its place in the glass can be measured.
+                let text = format!("composer.{id}.text");
+                field.child(
+                    div()
+                        .debug_selector(move || text)
+                        .child(Textarea::new(&self.field)),
+                )
+            });
 
         let on_send = entity.clone();
         let (up, down, pick, close) = (
@@ -1629,7 +1842,7 @@ impl Render for Composer {
             entity.clone(),
         );
         let drop = entity.clone();
-        div()
+        let composer = div()
             .key_context(keymap::COMPOSER)
             .on_action(move |_: &Send, window, cx| {
                 guarded("send by Enter", || {
@@ -1663,8 +1876,45 @@ impl Render for Composer {
             .w_full()
             .px(r(spacing.composer_outer.sides))
             .pt(r(spacing.composer_outer.top))
-            .pb(r(spacing.composer_outer.bottom))
-            .child(
+            .pb(r(spacing.composer_outer.bottom));
+        let hint = hint.map(|(dot, hint)| {
+            div()
+                .semantic(format!("composer.{id}.hint"), Role::Status)
+                .aria_label(SharedString::from(hint.clone()))
+                .flex()
+                .items_center()
+                .gap(r(theme.space.s8))
+                .px(r(theme.space.s6))
+                // On the card the hint has 2 px over it; Kiln's stands in a column of its own.
+                .when(!kiln, |hint| hint.pt(r(theme.space.s2)))
+                .type_style(&theme.typography.desktop.small)
+                .text_color(hsla(colors.text.secondary))
+                .when(dot, |hint| {
+                    hint.child(
+                        div()
+                            .size(r(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(hsla(colors.accent.marker)),
+                    )
+                })
+                .child(hint)
+        });
+        let files = (!chips.is_empty()).then(|| {
+            // Kiln's sit 5 pt inside the glass, as the @ and the chip do.
+            let inset = if kiln { FIELD_INSET } else { theme.space.s4 };
+            div()
+                .semantic(format!("composer.{id}.files"), Role::List)
+                .aria_label("Attached files")
+                .flex()
+                .flex_wrap()
+                .gap(r(theme.space.s6))
+                .px(r(inset))
+                .pt(r(inset))
+                .children(chips)
+        });
+        let composer = match &glass {
+            None => composer.child(
                 div()
                     .id(SharedString::from(format!("composer.{id}.card")))
                     .debug_selector({
@@ -1700,43 +1950,8 @@ impl Render for Composer {
                         });
                     })
                     .children(mention_list)
-                    .when_some(hint, |card, (dot, hint)| {
-                        card.child(
-                            div()
-                                .semantic(format!("composer.{id}.hint"), Role::Status)
-                                .aria_label(SharedString::from(hint.clone()))
-                                .flex()
-                                .items_center()
-                                .gap(r(theme.space.s8))
-                                .px(r(theme.space.s6))
-                                .pt(r(theme.space.s2))
-                                .type_style(&theme.typography.desktop.small)
-                                .text_color(hsla(colors.text.secondary))
-                                .when(dot, |hint| {
-                                    hint.child(
-                                        div()
-                                            .size(r(8.))
-                                            .flex_none()
-                                            .rounded_full()
-                                            .bg(hsla(colors.accent.marker)),
-                                    )
-                                })
-                                .child(hint),
-                        )
-                    })
-                    .when(!chips.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .semantic(format!("composer.{id}.files"), Role::List)
-                                .aria_label("Attached files")
-                                .flex()
-                                .flex_wrap()
-                                .gap(r(theme.space.s6))
-                                .px(r(theme.space.s4))
-                                .pt(r(theme.space.s4))
-                                .children(chips),
-                        )
-                    })
+                    .children(hint)
+                    .children(files)
                     .child(field)
                     .children(dictation_line)
                     .children(voice_line)
@@ -1752,7 +1967,140 @@ impl Render for Composer {
                             .child(mic)
                             .child(round),
                     ),
-            )
+            ),
+            // Kiln (plan 0.7.LG2): what the card says around its field is said above the row, in line with the field's
+            // text. The row is the round +, the glass field and the one round button, their feet level; the field
+            // holds the files, the text, the @ and the model chip, and grows with its lines.
+            Some((glass, _)) => {
+                let rem = f32::from(window.rem_size()) / 16.;
+                let stacked = stacks(self.row_width.get(), rem);
+                let said = hint.is_some() || dictation_line.is_some() || voice_line.is_some();
+                let ring = focus_visible(&field_focus, window).then(|| {
+                    let ring = format!("composer.{id}.ring");
+                    liquid::ring_around(FIELD_RADIUS, cx).debug_selector(move || ring)
+                });
+                let lit = liquid::gradient(glass.hover);
+                let capsule = div()
+                    .debug_selector({
+                        let capsule = format!("composer.{id}.capsule");
+                        move || capsule
+                    })
+                    .relative()
+                    .map(|capsule| {
+                        if stacked {
+                            capsule.w_full()
+                        } else {
+                            capsule.flex_1().min_w_0()
+                        }
+                    })
+                    .min_h(r(liquid::LARGE))
+                    .flex()
+                    .flex_col()
+                    .rounded(r(FIELD_RADIUS))
+                    .liquid(glass, Look::Rest)
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(lit))
+                    .children(mention_list)
+                    .children(files)
+                    .child(
+                        // The text, then the @ and the chip at its right end: under it when the field is narrow.
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_end()
+                            .justify_end()
+                            .gap(r(theme.space.s4))
+                            .pr(r(FIELD_INSET))
+                            .child(field)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(r(theme.space.s4))
+                                    .pb(r(FIELD_INSET))
+                                    .child(mention)
+                                    .child(model_pill),
+                            ),
+                    )
+                    .children(ring);
+                // The field's border and its 16 pt, less each line's own 6 pt: where the field's text starts. Beside
+                // the round buttons the field starts after the + and its gap, and ends before the other.
+                let beside = if stacked {
+                    0.
+                } else {
+                    liquid::LARGE + theme.space.s8
+                };
+                // Draws nothing: it reads how wide the row came out. If that asks for the other arrangement, the
+                // next frame draws it.
+                let measured = {
+                    let width = self.row_width.clone();
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let now = Some(f32::from(bounds.size.width));
+                            width.set(now);
+                            if stacks(now, rem) != stacked {
+                                window.request_animation_frame();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h_0()
+                };
+                let row = div()
+                    .id(SharedString::from(format!("composer.{id}.card")))
+                    .debug_selector({
+                        let card = format!("composer.{id}.card");
+                        move || card
+                    })
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .gap(r(theme.space.s8))
+                    // Files dropped anywhere on the row come in as attachments, as on the card.
+                    .on_drop(move |paths: &ExternalPaths, _, cx| {
+                        guarded("drop files", || {
+                            let _ = drop.update(cx, |this, cx| {
+                                this.attach(paths.paths().to_vec(), cx);
+                            });
+                        });
+                    })
+                    .child(measured);
+                let row = if stacked {
+                    row.flex_col().child(capsule).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(attach)
+                            .child(div().flex_1())
+                            .child(round),
+                    )
+                } else {
+                    row.items_end().child(attach).child(capsule).child(round)
+                };
+                composer
+                    .when(said, |composer| {
+                        composer.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(r(theme.space.s4))
+                                .pl(r(beside + 1. + theme.space.s16 - theme.space.s6))
+                                .pr(r(beside))
+                                .pb(r(theme.space.s6))
+                                .children(hint)
+                                .children(dictation_line)
+                                .children(voice_line),
+                        )
+                    })
+                    .child(row)
+            }
+        };
+        composer
             .when_some(self.problem.clone(), |composer, problem| {
                 composer.child(
                     div()
@@ -1819,6 +2167,101 @@ mod tests {
         assert!(!can_stop(BotState::Paused, &[tool]));
     }
 
+    /// Plan 0.7.LG2, the owner's order for Kiln's one round button: text sends; else a running dictation is finished;
+    /// else a working agent is stopped; else it is the mic. Where the device has no dictation (a Mac until M3) there is
+    /// no mic: with nothing to send or stop the button is Send still, which has nothing to send.
+    #[test]
+    fn kilns_round_button_sends_else_stops_dictating_else_stops_the_agent_else_dictates() {
+        for can_dictate in [true, false] {
+            for (has_text, dictating, stoppable, does) in [
+                (true, false, false, Round::Send),
+                (true, true, false, Round::Send),
+                (true, false, true, Round::Send),
+                (true, true, true, Round::Send),
+                (false, true, false, Round::StopDictating),
+                (false, true, true, Round::StopDictating),
+                (false, false, true, Round::Stop),
+            ] {
+                assert_eq!(
+                    Round::now(has_text, dictating, stoppable, can_dictate),
+                    does,
+                    "text {has_text}, dictating {dictating}, stoppable {stoppable}, dictation {can_dictate}"
+                );
+            }
+        }
+        assert_eq!(Round::now(false, false, false, true), Round::Dictate);
+        assert_eq!(Round::now(false, false, false, false), Round::Send);
+    }
+
+    /// What the mic says where the device has no dictation. Windows' words are origin/main's
+    /// (`Composer::toggle_dictation`); a Mac is no PC.
+    #[test]
+    fn a_device_without_dictation_is_called_what_it_is() {
+        assert_eq!(
+            no_dictation(Chrome::Windows),
+            "Dictation isn't available on this PC yet."
+        );
+        assert_eq!(
+            no_dictation(Chrome::Mac),
+            "Dictation isn't available on this Mac yet."
+        );
+    }
+
+    /// Each thing Kiln's round button does has its own glyph and its own name for a screen reader. Send's arrow is the
+    /// design's 2 pt one; the files the app asks for are bundled.
+    #[test]
+    fn each_of_kilns_round_buttons_has_its_own_glyph_and_name() {
+        let faces = [
+            (Round::Send, "arrow-up", true, "Send"),
+            (Round::StopDictating, "check", false, "Stop dictating"),
+            (Round::Stop, "square", false, "Stop Forge"),
+            (Round::Dictate, "mic", false, "Start dictation"),
+        ];
+        for (does, icon, bold, name) in faces {
+            assert_eq!(does.face("Forge"), (icon, bold, name.into()), "{does:?}");
+            let stroke = if bold { "200" } else { "175" };
+            let path = format!("icons/i/{stroke}/{icon}.svg");
+            assert!(crate::assets::icon(&path).is_some(), "{path}");
+        }
+        for (index, one) in faces.iter().enumerate() {
+            for other in faces.iter().skip(index + 1) {
+                assert_ne!(one.1, other.1, "two of them share a glyph");
+                assert_ne!(one.3, other.3, "two of them share a name");
+            }
+        }
+    }
+
+    /// Kiln's round buttons stand beside the field while the row has room for both and a field of 140 pt, and go
+    /// under it in anything narrower, at any zoom. A row not laid out yet is taken to be wide.
+    #[test]
+    fn kilns_round_buttons_go_under_the_field_in_a_row_under_236_pt() {
+        assert_eq!(STACK_BELOW, 236.);
+        assert!(!stacks(None, 1.));
+        assert!(!stacks(Some(236.), 1.));
+        assert!(stacks(Some(235.), 1.));
+        // At a rem of 25 px (larger text and a zoom) the same 300 px hold only 192 pt.
+        assert!(!stacks(Some(300.), 1.));
+        assert!(stacks(Some(300.), 25. / 16.));
+    }
+
+    /// The round button's glyph: origin/main's `if stop || has_text { 1. } else { 0.86 }` outside Kiln (it rests at 86 %
+    /// with nothing to send or stop, and pops whole when there is), and always whole in Kiln, whose one button is the
+    /// mic or dims.
+    #[test]
+    fn the_round_buttons_glyph_rests_at_86_percent_only_outside_kiln_with_nothing_to_do() {
+        assert_eq!(pop_target(false, false, false), 0.86);
+        assert_eq!(pop_target(false, true, false), 1.);
+        assert_eq!(pop_target(false, false, true), 1.);
+        assert_eq!(pop_target(false, true, true), 1.);
+        for (stop, has_text) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                pop_target(true, stop, has_text),
+                1.,
+                "Kiln: {stop} {has_text}"
+            );
+        }
+    }
+
     mod views {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -1851,6 +2294,74 @@ mod tests {
                     1,
                 ))
             })
+        }
+
+        /// Checkpoint A's question for the message box, answered from what is painted: what you type, the placeholder
+        /// and the caret are the theme's own in light and in dark, each readable on the card. The box takes the
+        /// placeholder's and the caret's colours when its chat opens; Settings is another screen, so the chat opens
+        /// again after a mode is chosen there, which is the way taken here.
+        #[test]
+        fn the_message_boxs_text_hint_and_caret_can_be_read_in_light_and_dark() {
+            use crate::ui::primitives::painted::{PaintedText, caret_in, contrast, fill_under};
+            use crate::ui::shell::route::{Navigate as _, Section};
+            use crate::ui::style::{LessTransparency, hsla, palette};
+            for chrome in [Chrome::Windows, Chrome::Mac] {
+                PaintedText::test(move |cx, painted| {
+                    cx.update(|cx| {
+                        cx.set_global(chrome);
+                        cx.set_global(LessTransparency(false));
+                    });
+                    let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+                    for (choice, dark) in [
+                        ("settings.appearance.theme.dark", true),
+                        ("settings.appearance.theme.light", false),
+                    ] {
+                        let why = format!("{chrome:?}, dark {dark}");
+                        cx.update(|_, cx| cx.navigate(Route::Settings(Section::Appearance)));
+                        draw(cx);
+                        click(cx, choice);
+                        cx.update(|_, cx| cx.navigate(Route::Chat("b1".into())));
+                        draw(cx);
+                        let (primary, tertiary) = cx.update(|_, cx| {
+                            let colors = palette(cx);
+                            (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                        });
+                        assert_eq!(
+                            primary.l > 0.5,
+                            dark,
+                            "{why}: the mode chosen is the mode shown"
+                        );
+                        painted.forget();
+                        draw(cx);
+                        let fill = fill_under(cx, "composer.b1.card");
+                        let hint = painted.colour_of("Message Forge");
+                        // A caret shows in the window that has the keys.
+                        cx.update(|window, _| window.activate_window());
+                        click(cx, "composer.b1.field");
+                        cx.simulate_input("ζζζ");
+                        painted.forget();
+                        draw(cx);
+                        let typed = painted.colour_of("ζζζ");
+                        let caret = caret_in(cx, "composer.b1.field");
+                        assert_eq!(typed, primary, "{why}: what is typed");
+                        assert_eq!(hint, tertiary, "{why}: the placeholder");
+                        assert_eq!(caret, primary, "{why}: the caret");
+                        for (what, ink, least) in [
+                            ("typed", typed, 4.5),
+                            ("placeholder", hint, 4.5),
+                            ("caret", caret, 3.),
+                        ] {
+                            let ratio = contrast(ink, fill);
+                            assert!(
+                                ratio >= least,
+                                "{why}: the {what} is {ratio:.2}:1 on the card"
+                            );
+                        }
+                        // Nothing typed is left for the next mode.
+                        cx.simulate_keystrokes("backspace backspace backspace");
+                    }
+                });
+            }
         }
 
         #[gpui::test]
@@ -3075,6 +3586,1110 @@ mod tests {
                 "text to buttons: {}",
                 m.text_to_buttons
             );
+        }
+
+        /// Where `id` is on screen: its left, top, width and height.
+        fn rect(cx: &mut VisualTestContext, id: &'static str) -> (f32, f32, f32, f32) {
+            let bounds = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is not on screen"));
+            (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        }
+
+        /// "Aegis and Windows unchanged" (plan 0.7.LG2, test 6): outside Kiln on a Mac the composer is 0.7.1's card.
+        /// The expected values are origin/main's `Composer::render`: under the field, a row of Attach, Mention, the
+        /// model pill, a spacer, the mic and the round button, each 36 px high (`theme.size.icon_button`; the pill's
+        /// `h(r(36.))`) and 8 px apart (`theme.space.s8`), with 20 px icons in the 1.75 px stroke; the mic is its own
+        /// button ("Start dictation" / "Stop dictating") whatever the field holds; the round button is "Send,
+        /// unavailable" with nothing to send; and the dictation line offers Cancel only.
+        #[gpui::test]
+        fn outside_kiln_on_a_mac_the_composer_is_the_card_with_its_own_mic(
+            cx: &mut TestAppContext,
+        ) {
+            use crate::ui::style::{LessTransparency, show_appearance};
+            use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+            for (chrome, skin) in [
+                (Chrome::Mac, ThemeSkin::Aegis),
+                (Chrome::Windows, ThemeSkin::Aegis),
+                (Chrome::Windows, ThemeSkin::Kiln),
+            ] {
+                let why = format!("{chrome:?} {skin:?}");
+                cx.update(|cx| cx.set_global(chrome));
+                let (cx, calls) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+                let fake = Rc::new(FakeVoice::default());
+                let backend: Rc<dyn VoiceBackend> = fake.clone();
+                cx.update(|_, cx| {
+                    voice::install(backend, cx);
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode: Mode::Light,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                cx.simulate_resize(size(px(1000.), px(600.)));
+                draw(cx);
+                assert!(cx.debug_bounds("composer.b1.capsule").is_none(), "{why}");
+                assert!(cx.debug_bounds("composer.b1.text").is_none(), "{why}");
+                assert!(cx.debug_bounds("composer.b1.card").is_some(), "{why}");
+                let [attach, mention, model, mic, round] = [
+                    "composer.b1.attach",
+                    "composer.b1.mention",
+                    "composer.b1.model.open",
+                    "composer.b1.dictate",
+                    "composer.b1.round",
+                ]
+                .map(|id| rect(cx, id));
+                for (button, wide) in [
+                    (attach, Some(36.)),
+                    (mention, Some(36.)),
+                    (model, None),
+                    (mic, Some(36.)),
+                    (round, Some(36.)),
+                ] {
+                    assert_eq!(button.3, 36., "{why}");
+                    assert_eq!(button.1, attach.1, "{why}: one row");
+                    if let Some(wide) = wide {
+                        assert_eq!(button.2, wide, "{why}");
+                    }
+                }
+                assert_eq!(mention.0, attach.0 + 36. + 8., "{why}");
+                assert_eq!(model.0, mention.0 + 36. + 8., "{why}");
+                assert_eq!(round.0, mic.0 + 36. + 8., "{why}");
+                assert!(mic.0 > model.0 + model.2, "{why}: the mic is at the right");
+                let field = rect(cx, "composer.b1.field");
+                assert!(field.1 + field.3 <= attach.1, "{why}: the field is above");
+                for icon in [
+                    "composer.b1.attach.icon.175",
+                    "composer.b1.mention.icon.175",
+                    "composer.b1.dictate.icon.175",
+                    "composer.b1.round.icon.175",
+                ] {
+                    let icon = rect(cx, icon);
+                    assert_eq!((icon.2, icon.3), (20., 20.), "{why}");
+                }
+                assert_eq!(text("composer.b1.dictate"), "Start dictation", "{why}");
+                assert_eq!(text("composer.b1.round"), "Send, unavailable", "{why}");
+                assert_eq!(
+                    text("composer.b1.model.open"),
+                    "Model: Claude Sonnet (latest)",
+                    "{why}"
+                );
+                // Dictating with text typed: the mic finishes it, the round button sends, and the line has no link
+                // of Kiln's.
+                click(cx, "composer.b1.dictate");
+                let session = began(&fake);
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Run");
+                draw(cx);
+                assert_eq!(text("composer.b1.dictate"), "Stop dictating", "{why}");
+                assert_eq!(text("composer.b1.round"), "Send", "{why}");
+                assert!(node("composer.b1.dictation.stop").is_none(), "{why}");
+                assert_eq!(
+                    text("composer.b1.dictation.cancel"),
+                    "Cancel dictation",
+                    "{why}"
+                );
+                assert!(
+                    cx.debug_bounds("composer.b1.round.icon.175").is_some(),
+                    "{why}: Send's arrow keeps its stroke"
+                );
+                click(cx, "composer.b1.dictate");
+                assert!(
+                    fake.0.borrow().contains(&format!("finish {session}")),
+                    "{why}"
+                );
+                click(cx, "composer.b1.round");
+                assert_eq!(calls_to(&calls, "chat.send").len(), 1, "{why}");
+            }
+        }
+
+        /// The card's mic on a device with no dictation says so, and names the device for what it is. Windows' words
+        /// are origin/main's (`Composer::toggle_dictation`). No backend is installed here: the device has none.
+        #[gpui::test]
+        fn the_cards_mic_says_dictation_isnt_on_this_device(cx: &mut TestAppContext) {
+            for (chrome, says) in [
+                (Chrome::Windows, "Dictation isn't available on this PC yet."),
+                (Chrome::Mac, "Dictation isn't available on this Mac yet."),
+            ] {
+                cx.update(|cx| cx.set_global(chrome));
+                let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+                assert!(
+                    cx.update(|_, cx| voice::backend(cx).is_none()),
+                    "{chrome:?}: this device has no dictation"
+                );
+                click(cx, "composer.b1.dictate");
+                assert_eq!(text("composer.b1.voice"), says, "{chrome:?}");
+                assert_eq!(
+                    text("composer.b1.dictate"),
+                    "Start dictation",
+                    "{chrome:?}: nothing started"
+                );
+            }
+        }
+
+        /// "Aegis and Windows unchanged" (plan 0.7.LG2, test 6), the card's parts. The expected values are
+        /// origin/main's `Composer::render`: the card pads `composer_card` under its 1 px top border; the hint is first
+        /// in it, the small type's line with 2 px over it (`pt(s2)`); the files' list pads 4 px (`px(s4)`, `pt(s4)`)
+        /// around its 36 px chips; the field is as wide as the card's inside and pads 6 px over its text and
+        /// `composer_text_to_buttons` under it; the model's menu opens above its pill from the pill's left edge, 8 px
+        /// clear (`Anchor::BottomLeft`, `offset(px(8.))`), its rows 6 px inside it (`primitives/menu.rs`'s `p(s6)`); and
+        /// the pill never gives way: it is as wide in the narrowest window as in a wide one.
+        #[gpui::test]
+        fn outside_kiln_on_a_mac_the_cards_parts_are_where_0_7_1_put_them(cx: &mut TestAppContext) {
+            use crate::ui::style::{LessTransparency, show_appearance, spacing, theme};
+            use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+            for (chrome, skin) in [
+                (Chrome::Mac, ThemeSkin::Aegis),
+                (Chrome::Windows, ThemeSkin::Aegis),
+                (Chrome::Windows, ThemeSkin::Kiln),
+            ] {
+                let why = format!("{chrome:?} {skin:?}");
+                cx.update(|cx| cx.set_global(chrome));
+                let folder = Folder::new();
+                let path = folder.file("notes.md", b"0123456789");
+                let mut working = on_another_pc();
+                working.bots[0].state = BotState::Working;
+                let rpc = takes_uploads(sends(), 4, 0).on::<method::ModelsList>(|_| {
+                    Ok(vec![ModelInfo {
+                        id: "opus".into(),
+                        label: "Opus".into(),
+                        is_default: false,
+                    }])
+                });
+                let (cx, _) = app(cx, Route::Chat("b1".into()), working, rpc);
+                cx.update(|_, cx| {
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode: Mode::Light,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                cx.simulate_resize(size(px(1000.), px(600.)));
+                draw(cx);
+                let (pad, under_text, line, small) = cx.update(|_, cx| {
+                    let spacing = spacing(cx);
+                    (
+                        spacing.composer_card,
+                        spacing.composer_text_to_buttons,
+                        crate::ui::chat::composer::field_type(cx).line_height,
+                        theme(cx).typography.desktop.small.line_height,
+                    )
+                });
+                let card = rect(cx, "composer.b1.card");
+                let hint = rect(cx, "composer.b1.hint");
+                assert_eq!(
+                    (hint.0, hint.1, hint.2, hint.3),
+                    (
+                        card.0 + pad.sides,
+                        card.1 + 1. + pad.top,
+                        card.2 - 2. * pad.sides,
+                        2. + small
+                    ),
+                    "{why}: the hint"
+                );
+                let field = rect(cx, "composer.b1.field");
+                assert_eq!(
+                    (field.0, field.1, field.2, field.3),
+                    (hint.0, hint.1 + hint.3, hint.2, 6. + line + under_text),
+                    "{why}: the field"
+                );
+                let pill = rect(cx, "composer.b1.model.open");
+
+                // A file: its list is between the hint and the field, the chip 4 px inside it.
+                drop_files(cx, vec![path]);
+                frame(cx);
+                // The card grows upwards, so the hint is measured again.
+                let hint = rect(cx, "composer.b1.hint");
+                let files = rect(cx, "composer.b1.files");
+                let chip = rect(cx, "composer.b1.file.1");
+                assert_eq!(
+                    (files.0, files.1, files.2, files.3),
+                    (hint.0, hint.1 + hint.3, hint.2, 4. + 36.),
+                    "{why}: the files"
+                );
+                assert_eq!(
+                    (chip.0, chip.1, chip.3),
+                    (files.0 + 4., files.1 + 4., 36.),
+                    "{why}: the file"
+                );
+                assert_eq!(rect(cx, "composer.b1.field").1, files.1 + files.3, "{why}");
+
+                // The models open above the pill, from its left edge.
+                click(cx, "composer.b1.model.open");
+                draw(cx);
+                let pill_now = rect(cx, "composer.b1.model.open");
+                let opus = rect(cx, "composer.b1.model.opus");
+                assert_eq!(
+                    opus.0,
+                    pill_now.0 + 6.,
+                    "{why}: the menu's left edge is the pill's"
+                );
+                assert_eq!(
+                    opus.1 + opus.3,
+                    pill_now.1 - 8. - 6.,
+                    "{why}: 8 px over the pill"
+                );
+                cx.simulate_keystrokes("escape");
+                draw(cx);
+
+                // The narrowest window: the pill is as wide as it was.
+                cx.simulate_resize(size(px(chrome.min_width()), px(600.)));
+                draw(cx);
+                assert_eq!(
+                    rect(cx, "composer.b1.model.open").2,
+                    pill.2,
+                    "{why}: the pill keeps its width"
+                );
+            }
+        }
+
+        /// Plan 0.7.LG2: Kiln's composer on a Mac (design/macos/liquid/index.html, the chat's composer).
+        #[cfg(target_os = "macos")]
+        mod kiln {
+            use std::sync::Arc;
+
+            use desktop_host::device_settings::Theme as Mode;
+
+            use super::*;
+            use crate::model::state::AppState;
+            use crate::ui::primitives::liquid;
+            use crate::ui::style::{appearance, show_appearance};
+            use crate::ui::testing::next_frame;
+
+            /// Forge's chat (`state`) in Kiln on a Mac, light, in a window 1000 pt wide.
+            fn kiln_chat(
+                cx: &mut TestAppContext,
+                state: AppState,
+                rpc: FakeRpc,
+            ) -> (&mut VisualTestContext, Arc<FakeRpc>) {
+                cx.update(|cx| cx.set_global(Chrome::Mac));
+                let (cx, calls) = app(cx, Route::Chat("b1".into()), state, rpc);
+                liquid::show_kiln(cx, Mode::Light);
+                cx.simulate_resize(size(px(1000.), px(600.)));
+                settle(cx);
+                (cx, calls)
+            }
+
+            /// Draws, and then every frame the app asks for (the composer measures its row and may ask for one more).
+            fn settle(cx: &mut VisualTestContext) {
+                draw(cx);
+                let mut frames = 0;
+                while next_frame(cx) {
+                    frames += 1;
+                    assert!(frames < 60, "it settles");
+                }
+            }
+
+            /// Forge at work, with its chat.
+            fn working() -> AppState {
+                let mut working =
+                    state(vec![bot("b1", "Forge", BotState::Working)], vec![], vec![]);
+                working.conversations = chat(turns(2), false).conversations;
+                working
+            }
+
+            fn set_state(cx: &mut VisualTestContext, to: BotState) {
+                cx.update(|_, cx| {
+                    store::update(cx, |state| {
+                        state.bots[0].state = to;
+                        true
+                    })
+                });
+                draw(cx);
+            }
+
+            /// Gives the device dictation, and draws the composer again: its round button reads that as it draws.
+            fn dictation(cx: &mut VisualTestContext) -> Rc<FakeVoice> {
+                let fake = Rc::new(FakeVoice::default());
+                let backend: Rc<dyn VoiceBackend> = fake.clone();
+                cx.update(|_, cx| voice::install(backend, cx));
+                draw(cx);
+                fake
+            }
+
+            /// One row, its feet level: a 40 pt round glass +, the glass field (40 pt high with one line, 20 pt
+            /// corners, the text 16 pt in, the 28 pt @ and the 28 pt model chip 5 pt inside its right end and 4 pt
+            /// apart) and one 40 pt round button, 8 pt apart, inside the Mac's composer margins (24, 6 and 16 pt;
+            /// Compact 20, 4 and 12). There is no separate mic. The icons are 20 pt, the @ 18 pt.
+            #[gpui::test]
+            fn kilns_composer_is_one_row_of_a_glass_plus_a_glass_field_and_one_round_button(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), FakeRpc::new());
+                // A device with dictation: the round button is the mic.
+                dictation(cx);
+                assert_eq!(text("composer.b1.round"), "Start dictation");
+                for (density, sides, top, bottom) in [
+                    (Density::Comfortable, 24., 6., 16.),
+                    (Density::Compact, 20., 4., 12.),
+                ] {
+                    cx.update(|_, cx| {
+                        show_appearance(
+                            Appearance {
+                                density,
+                                ..appearance(cx)
+                            },
+                            cx,
+                        )
+                    });
+                    settle(cx);
+                    let screen = node("screen.chat").expect("the chat").bounds;
+                    let thread = node("chat.thread").expect("the thread").bounds;
+                    let attach = rect(cx, "composer.b1.attach");
+                    let capsule = rect(cx, "composer.b1.capsule");
+                    let round = rect(cx, "composer.b1.round");
+                    assert_eq!((attach.2, attach.3), (40., 40.), "{density:?}");
+                    assert_eq!((round.2, round.3), (40., 40.), "{density:?}");
+                    assert_eq!(capsule.3, 40., "{density:?}: one line high");
+                    assert_eq!(attach.0, screen.x + sides, "{density:?}");
+                    assert_eq!(capsule.0, attach.0 + 40. + 8., "{density:?}");
+                    assert_eq!(round.0, capsule.0 + capsule.2 + 8., "{density:?}");
+                    assert_eq!(
+                        round.0 + 40.,
+                        screen.x + screen.width - sides,
+                        "{density:?}"
+                    );
+                    let foot = screen.y + screen.height - bottom;
+                    for (name, control) in [("+", attach), ("field", capsule), ("round", round)] {
+                        assert_eq!(
+                            control.1 + control.3,
+                            foot,
+                            "{density:?}: the {name}'s foot"
+                        );
+                    }
+                    assert_eq!(capsule.1, thread.y + thread.height + top, "{density:?}");
+                    let field = rect(cx, "composer.b1.field");
+                    let mention = rect(cx, "composer.b1.mention");
+                    let chip = rect(cx, "composer.b1.model.open");
+                    // The field's own box starts inside the glass's 1 pt border and is as high as the glass inside.
+                    assert_eq!(
+                        (field.0, field.1, field.3),
+                        (capsule.0 + 1., capsule.1 + 1., 38.)
+                    );
+                    // The text starts 16 pt inside the glass, and its one line stands in the middle of the 28 pt
+                    // the @ and the chip stand in.
+                    let line =
+                        cx.update(|_, cx| crate::ui::chat::composer::field_type(cx).line_height);
+                    let typed = rect(cx, "composer.b1.text");
+                    assert_eq!(
+                        (typed.0, typed.1, typed.3),
+                        (
+                            capsule.0 + 1. + 16.,
+                            capsule.1 + 1. + 5. + (28. - line) / 2.,
+                            line
+                        ),
+                        "{density:?}: the text"
+                    );
+                    assert_eq!(typed.0 + typed.2, field.0 + field.2, "{density:?}");
+                    assert_eq!((mention.2, mention.3), (28., 28.), "{density:?}");
+                    assert_eq!(chip.3, 28., "{density:?}");
+                    assert_eq!(mention.0, field.0 + field.2 + 4., "{density:?}");
+                    assert_eq!(chip.0, mention.0 + 28. + 4., "{density:?}");
+                    assert_eq!(
+                        chip.0 + chip.2,
+                        capsule.0 + capsule.2 - 1. - 5.,
+                        "{density:?}"
+                    );
+                    for small in [mention, chip] {
+                        assert_eq!(small.1, capsule.1 + 1. + 5., "{density:?}");
+                    }
+                    for (icon, side) in [
+                        ("composer.b1.attach.icon.175", 20.),
+                        ("composer.b1.round.icon.175", 20.),
+                        ("composer.b1.mention.icon.175", 18.),
+                    ] {
+                        let icon = rect(cx, icon);
+                        assert_eq!((icon.2, icon.3), (side, side), "{density:?}");
+                    }
+                }
+                assert!(node("composer.b1.dictate").is_none(), "no second mic");
+                let field = node("composer.b1.field").expect("the field");
+                assert_eq!(
+                    (field.role.as_str(), field.text.as_str()),
+                    ("ComboBox", "Message Forge")
+                );
+                assert_eq!(text("composer.b1.attach"), "Attach files");
+                assert_eq!(text("composer.b1.mention"), "Mention an agent");
+                assert_eq!(
+                    text("composer.b1.model.open"),
+                    "Model: Claude Sonnet (latest)"
+                );
+            }
+
+            /// Plan 0.7.LG2, tests 1 and 2, on a device with dictation: empty and idle, the round button is the mic;
+            /// typing makes it Send (the 2 pt arrow) and the keys stay in the field; clearing the text, or leaving
+            /// only spaces, makes it the mic again; a press sends what is typed. With the keys on the button it is
+            /// still the one button when the agent starts and ends a turn, so the focus stays on it.
+            #[gpui::test]
+            fn kilns_round_button_is_the_mic_until_you_type_and_then_sends(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), sends());
+                dictation(cx);
+                let round = node("composer.b1.round").expect("the round button");
+                assert_eq!(round.text, "Start dictation");
+                assert!(round.enabled);
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Run");
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Send");
+                assert!(
+                    cx.debug_bounds("composer.b1.round.icon.200").is_some(),
+                    "Send's arrow is the 2 pt one"
+                );
+                assert!(
+                    node("composer.b1.field").unwrap().focused,
+                    "the keys stay in the field"
+                );
+                cx.simulate_keystrokes("backspace backspace backspace");
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Start dictation");
+                assert!(node("composer.b1.field").unwrap().focused);
+                cx.simulate_input("  ");
+                draw(cx);
+                assert_eq!(
+                    text("composer.b1.round"),
+                    "Start dictation",
+                    "spaces are nothing to send"
+                );
+                cx.simulate_keystrokes("backspace backspace");
+                cx.simulate_input("Run the tests");
+                draw(cx);
+                click(cx, "composer.b1.round");
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Run the tests");
+                assert_eq!(
+                    text("composer.b1.round"),
+                    "Start dictation",
+                    "the draft went"
+                );
+                // The keys on the button itself.
+                let found = cx.update(|window, cx| {
+                    crate::ui::primitives::focus_by_id("composer.b1.round", window, cx)
+                });
+                assert!(found);
+                draw(cx);
+                for (state, says) in [
+                    (BotState::Working, "Stop Forge"),
+                    (BotState::Idle, "Start dictation"),
+                ] {
+                    set_state(cx, state);
+                    let round = node("composer.b1.round").unwrap();
+                    assert_eq!(round.text, says);
+                    assert!(round.focused, "{says}: the same button, still focused");
+                }
+            }
+
+            /// The owner's choice for a device with no dictation (a Mac until M3): Kiln's round button has no mic.
+            /// Empty and idle it is Send with nothing to send, dimmed and unavailable as 0.7.1's is, with Send's 2 pt
+            /// arrow; a press does nothing and says nothing. Typing makes it Send, and a working agent makes it Stop.
+            /// With the keys on it, it is still the one button when the agent's turn ends, so the focus stays. Once
+            /// the device has dictation the mic is there by itself.
+            #[gpui::test]
+            fn without_dictation_kilns_round_button_is_a_dimmed_send_until_there_is_something_to_do(
+                cx: &mut TestAppContext,
+            ) {
+                let rpc = sends().on::<method::ChatStop>(|_| Ok(protocol::wire::Empty {}));
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), rpc);
+                assert!(
+                    cx.update(|_, cx| voice::backend(cx).is_none()),
+                    "this device has no dictation"
+                );
+                let idle = |cx: &mut VisualTestContext, when: &str| {
+                    let round = node("composer.b1.round").expect("the round button");
+                    assert_eq!(round.text, "Send, unavailable", "{when}");
+                    assert!(!round.enabled, "{when}: nothing to send");
+                    let arrow = rect(cx, "composer.b1.round.icon.200");
+                    assert_eq!((arrow.2, arrow.3), (20., 20.), "{when}: Send's arrow");
+                    assert!(
+                        cx.debug_bounds("composer.b1.round.icon.175").is_none(),
+                        "{when}: no mic"
+                    );
+                };
+                idle(cx, "empty and idle");
+                let round = rect(cx, "composer.b1.round");
+                assert_eq!((round.2, round.3), (40., 40.));
+                assert!(node("composer.b1.dictate").is_none(), "no mic of its own");
+                click(cx, "composer.b1.round");
+                assert!(node("composer.b1.voice").is_none(), "a press says nothing");
+                assert!(node("composer.b1.dictation").is_none());
+                assert!(calls_to(&calls, "chat.send").is_empty());
+                // Typing: Send. Spaces are nothing to send.
+                click(cx, "composer.b1.field");
+                cx.simulate_input("  ");
+                draw(cx);
+                idle(cx, "only spaces");
+                cx.simulate_keystrokes("backspace backspace");
+                cx.simulate_input("Run");
+                draw(cx);
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Send");
+                assert!(round.enabled);
+                click(cx, "composer.b1.round");
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Run");
+                idle(cx, "the draft went");
+                // A working agent: Stop. The keys on the button stay on it when the turn ends.
+                set_state(cx, BotState::Working);
+                assert_eq!(text("composer.b1.round"), "Stop Forge");
+                let found = cx.update(|window, cx| {
+                    crate::ui::primitives::focus_by_id("composer.b1.round", window, cx)
+                });
+                assert!(found);
+                draw(cx);
+                click(cx, "composer.b1.round");
+                assert_eq!(calls_to(&calls, "chat.stop").len(), 1);
+                set_state(cx, BotState::Idle);
+                idle(cx, "the turn ended");
+                assert!(
+                    node("composer.b1.round").unwrap().focused,
+                    "the same button, still focused"
+                );
+                // The device gets dictation: the mic.
+                dictation(cx);
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Start dictation");
+                assert!(round.enabled);
+                assert!(cx.debug_bounds("composer.b1.round.icon.175").is_some());
+            }
+
+            /// Plan 0.7.LG2, test 1, on a device with dictation: the mic starts a dictation; the same button then
+            /// finishes it ("Stop dictating"), while the line above the row says what it is doing and offers Cancel.
+            /// The words land in the draft and the button offers to send them: dictation never sends.
+            #[gpui::test]
+            fn kilns_mic_starts_a_dictation_and_the_same_button_finishes_it(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), sends());
+                let fake = dictation(cx);
+                assert_eq!(text("composer.b1.round"), "Start dictation");
+                click(cx, "composer.b1.round");
+                let session = began(&fake);
+                assert_eq!(text("composer.b1.round"), "Stop dictating");
+                assert_eq!(text("composer.b1.dictation"), "Preparing voice…");
+                assert_eq!(text("composer.b1.dictation.cancel"), "Cancel dictation");
+                assert!(
+                    node("composer.b1.dictation.stop").is_none(),
+                    "the round button finishes it"
+                );
+                let line = rect(cx, "composer.b1.dictation");
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert!(line.1 + line.3 <= capsule.1, "the line is above the row");
+                assert_eq!(capsule.3, 40., "and the field keeps its height");
+                click(cx, "composer.b1.round");
+                assert!(fake.0.borrow().contains(&format!("finish {session}")));
+                cx.update(|_, cx| {
+                    voice::emit(
+                        SpeechEvent::Final {
+                            session_id: session.clone(),
+                            text: "run cargo test again".into(),
+                        },
+                        cx,
+                    )
+                });
+                draw(cx);
+                assert!(node("composer.b1.dictation").is_none(), "it ended");
+                assert_eq!(text("composer.b1.round"), "Send");
+                assert!(
+                    calls_to(&calls, "chat.send").is_empty(),
+                    "the words landed; nothing was sent"
+                );
+                click(cx, "composer.b1.round");
+                assert_eq!(
+                    calls_to(&calls, "chat.send")[0]["text"],
+                    "run cargo test again"
+                );
+            }
+
+            /// The owner's order: with text the button is Send even while a dictation runs, so the dictation's line
+            /// then offers "Stop dictating" beside Cancel; a press of it finishes the dictation and sends nothing.
+            #[gpui::test]
+            fn while_dictating_with_text_typed_kilns_button_sends_and_the_line_can_finish(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), sends());
+                let fake = dictation(cx);
+                click(cx, "composer.b1.round");
+                let session = began(&fake);
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Please ");
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Send");
+                assert_eq!(text("composer.b1.dictation.stop"), "Stop dictating");
+                assert_eq!(text("composer.b1.dictation.cancel"), "Cancel dictation");
+                click(cx, "composer.b1.dictation.stop");
+                assert!(fake.0.borrow().contains(&format!("finish {session}")));
+                assert!(calls_to(&calls, "chat.send").is_empty());
+            }
+
+            /// Plan 0.7.LG2, test 3: empty, with the agent at work, the button is Stop and a press stops the turn;
+            /// typing makes it Send, and a press then sends (steering) and stops nothing. The line above the row says
+            /// what happens to the message.
+            #[gpui::test]
+            fn kilns_round_button_stops_a_working_agent_and_sends_once_you_type(
+                cx: &mut TestAppContext,
+            ) {
+                let rpc = sends().on::<method::ChatStop>(|_| Ok(protocol::wire::Empty {}));
+                let (cx, calls) = kiln_chat(cx, working(), rpc);
+                assert_eq!(text("composer.b1.round"), "Stop Forge");
+                assert_eq!(
+                    text("composer.b1.hint"),
+                    "Forge is working. Your message joins this turn, or queues if it can't."
+                );
+                let hint = rect(cx, "composer.b1.hint");
+                let capsule = rect(cx, "composer.b1.capsule");
+                let small = cx.update(|_, cx| {
+                    crate::ui::style::theme(cx)
+                        .typography
+                        .desktop
+                        .small
+                        .line_height
+                });
+                assert_eq!(hint.3, small, "the hint is one line of the small type");
+                assert_eq!(hint.1 + hint.3, capsule.1 - 6., "6 pt over the row");
+                // In line with the field's text: the glass's border and the text's 16 pt, less the hint's own 6 pt.
+                assert_eq!(hint.0, capsule.0 + 1. + 16. - 6.);
+                click(cx, "composer.b1.round");
+                assert_eq!(calls_to(&calls, "chat.stop").len(), 1);
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Check the main branch");
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Send");
+                click(cx, "composer.b1.round");
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Check the main branch");
+                assert_eq!(
+                    calls_to(&calls, "chat.stop").len(),
+                    1,
+                    "sending stops nothing"
+                );
+            }
+
+            /// The owner's order: a running dictation comes before the agent's turn. A press finishes the dictation
+            /// and stops nothing; only once it has ended is the button Stop.
+            #[gpui::test]
+            fn kilns_round_button_finishes_a_dictation_before_it_stops_the_agent(
+                cx: &mut TestAppContext,
+            ) {
+                let rpc = sends().on::<method::ChatStop>(|_| Ok(protocol::wire::Empty {}));
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), rpc);
+                let fake = dictation(cx);
+                click(cx, "composer.b1.round");
+                let session = began(&fake);
+                set_state(cx, BotState::Working);
+                assert_eq!(text("composer.b1.round"), "Stop dictating");
+                click(cx, "composer.b1.round");
+                assert!(fake.0.borrow().contains(&format!("finish {session}")));
+                assert!(calls_to(&calls, "chat.stop").is_empty());
+                // Nothing was heard: the runtime ends the session.
+                cx.update(|_, cx| {
+                    voice::emit(
+                        SpeechEvent::Session {
+                            session_id: session.clone(),
+                            phase: SpeechPhase::Cancelled,
+                            problem: None,
+                        },
+                        cx,
+                    )
+                });
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Stop Forge");
+                click(cx, "composer.b1.round");
+                assert_eq!(calls_to(&calls, "chat.stop").len(), 1);
+            }
+
+            /// Plan 0.7.LG2, test 4: on another PC's chat Send waits while a file is still uploading, as the card's
+            /// does: unavailable, and Enter says why. The file is a chip inside the glass field, over the text, and
+            /// the field grows for it with the round buttons' feet still level. Once it has uploaded, Send sends.
+            #[gpui::test]
+            fn kilns_send_waits_for_a_file_that_is_still_uploading(cx: &mut TestAppContext) {
+                let folder = Folder::new();
+                let path = folder.file("notes.md", b"0123456789");
+                let (cx, calls) = kiln_chat(cx, on_another_pc(), takes_uploads(sends(), 4, 0));
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Read this");
+                drop_files(cx, vec![path]);
+                frame(cx);
+                assert_eq!(text("composer.b1.file.1"), "notes.md, waiting to upload");
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Send, unavailable");
+                assert!(!round.enabled, "Send waits for the upload");
+                let capsule = rect(cx, "composer.b1.capsule");
+                let file = rect(cx, "composer.b1.file.1");
+                let field = rect(cx, "composer.b1.field");
+                assert_eq!((file.0, file.1), (capsule.0 + 1. + 5., capsule.1 + 1. + 5.));
+                assert!(file.1 + file.3 <= field.1, "the file is over the text");
+                assert!(capsule.3 > 40., "the field grew");
+                for id in ["composer.b1.attach", "composer.b1.round"] {
+                    let button = rect(cx, id);
+                    assert_eq!(button.1 + button.3, capsule.1 + capsule.3, "{id}'s foot");
+                }
+                cx.update(|window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+                });
+                frame(cx);
+                assert_eq!(
+                    text("composer.b1.problem"),
+                    "Wait for the files to finish uploading."
+                );
+                assert!(calls_to(&calls, "chat.send").is_empty());
+                // The upload runs.
+                draw(cx);
+                assert_eq!(text("composer.b1.file.1"), "notes.md");
+                let round = node("composer.b1.round").unwrap();
+                assert_eq!(round.text, "Send");
+                assert!(round.enabled);
+                click(cx, "composer.b1.round");
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["attachmentIds"], serde_json::json!([UPLOADED]));
+            }
+
+            /// Plan 0.7.LG2, test 5: the @ in the field opens the mentions over the field, by a click and by the
+            /// keyboard (it is the Tab stop after the field), and the keys go back to the field.
+            #[gpui::test]
+            fn kilns_at_opens_the_mentions_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+                let mut team = chat(turns(2), false);
+                team.bots.push(bot("b2", "Scout", BotState::Idle));
+                let (cx, _) = kiln_chat(cx, team, sends());
+                click(cx, "composer.b1.mention");
+                let scout = node("composer.b1.mention.b2").expect("Scout is offered");
+                assert_eq!(scout.role, "ListBoxOption");
+                assert!(node("composer.b1.field").unwrap().focused);
+                let list = rect(cx, "composer.b1.mentions");
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert!(list.1 + list.3 <= capsule.1, "the list is over the field");
+                assert_eq!(list.0, capsule.0 + 1. + 12.);
+                cx.simulate_keystrokes("escape");
+                draw(cx);
+                assert!(node("composer.b1.mentions").is_none(), "Escape closes it");
+                cx.simulate_keystrokes("backspace");
+                draw(cx);
+                cx.simulate_keystrokes("tab");
+                draw(cx);
+                assert!(
+                    node("composer.b1.mention").unwrap().focused,
+                    "the @ is the Tab stop after the field"
+                );
+                cx.simulate_keystrokes("enter");
+                draw(cx);
+                assert!(node("composer.b1.mention.b2").is_some(), "Enter opens it");
+                assert!(node("composer.b1.field").unwrap().focused);
+            }
+
+            /// Plan 0.7.LG2, test 5: the model chip is the Tab stop after the @; Enter or a click opens the models
+            /// over the field, their right edge on the chip's, and choosing one asks the PC for it.
+            #[gpui::test]
+            fn kilns_model_chip_opens_the_models_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+                let rpc = sends()
+                    .on::<method::ModelsList>(|_| {
+                        Ok(vec![ModelInfo {
+                            id: "opus".into(),
+                            label: "Opus".into(),
+                            is_default: false,
+                        }])
+                    })
+                    .on::<method::BotsUpdate>(|_| Ok(bot("b1", "Forge", BotState::Idle)));
+                let (cx, calls) = kiln_chat(cx, chat(turns(2), false), rpc);
+                click(cx, "composer.b1.field");
+                cx.simulate_keystrokes("tab tab");
+                draw(cx);
+                let chip = node("composer.b1.model.open").expect("the chip");
+                assert!(chip.focused, "the chip is the Tab stop after the @");
+                assert_eq!(chip.expanded, Some(false));
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+                assert_eq!(
+                    node("composer.b1.model.open").unwrap().expanded,
+                    Some(true),
+                    "Enter opens it"
+                );
+                assert!(node("composer.b1.model.opus").is_some());
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+                assert!(node("composer.b1.model.opus").is_none(), "Escape closes it");
+                click(cx, "composer.b1.model.open");
+                settle(cx);
+                let chip = rect(cx, "composer.b1.model.open");
+                let opus = rect(cx, "composer.b1.model.opus");
+                assert!(
+                    opus.1 + opus.3 <= chip.1 - 8.,
+                    "the models are over the chip"
+                );
+                // The menu's right edge is the chip's; its rows sit 6 pt inside it.
+                assert_eq!(opus.0 + opus.2, chip.0 + chip.2 - 6.);
+                click(cx, "composer.b1.model.opus");
+                let asked = calls_to(&calls, "bots.update");
+                assert_eq!(asked.len(), 1, "{asked:?}");
+                assert_eq!(asked[0]["patch"]["model"], "opus");
+            }
+
+            /// Plan 0.7.LG2: Attach keeps its guard. A PC from before uploads makes the + unavailable, its name
+            /// saying to update that PC, at the same size and place.
+            #[gpui::test]
+            fn kilns_plus_says_to_update_a_pc_that_takes_no_uploads(cx: &mut TestAppContext) {
+                let folder = Folder::new();
+                let path = folder.file("notes.md", b"0123456789");
+                // No upload answers: the fake answers them unknown_method, as a 0.6.0 daemon does.
+                let (cx, _) = kiln_chat(cx, on_another_pc(), sends());
+                let before = rect(cx, "composer.b1.attach");
+                assert_eq!((before.2, before.3), (40., 40.));
+                assert!(node("composer.b1.attach").unwrap().enabled);
+                drop_files(cx, vec![path]);
+                draw(cx);
+                let attach = node("composer.b1.attach").unwrap();
+                assert_eq!(
+                    attach.text,
+                    "Update Tjommie on that PC to 0.6.1 or later to attach files, unavailable"
+                );
+                assert!(!attach.enabled);
+                assert_eq!(text("composer.b1.problem"), UPLOADS_UNSUPPORTED);
+                // What went wrong is said under the row, so the row moves up; the + keeps its place in it.
+                let after = rect(cx, "composer.b1.attach");
+                assert_eq!((after.0, after.2, after.3), (before.0, before.2, before.3));
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert_eq!(after.1 + after.3, capsule.1 + capsule.3);
+            }
+
+            /// The field grows with the message's lines; the round buttons, the @ and the chip stay at its foot.
+            #[gpui::test]
+            fn kilns_field_grows_with_its_lines_and_the_buttons_keep_to_its_foot(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                click(cx, "composer.b1.field");
+                cx.simulate_input("One");
+                cx.simulate_keystrokes("shift-enter");
+                cx.simulate_input("two");
+                cx.simulate_keystrokes("shift-enter");
+                cx.simulate_input("three");
+                settle(cx);
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert_eq!(capsule.3, 40. + 2. * 22., "two more lines of 22 pt");
+                let foot = capsule.1 + capsule.3;
+                for id in ["composer.b1.attach", "composer.b1.round"] {
+                    let button = rect(cx, id);
+                    assert_eq!(button.1 + button.3, foot, "{id}'s foot");
+                }
+                for id in ["composer.b1.mention", "composer.b1.model.open"] {
+                    let small = rect(cx, id);
+                    assert_eq!(small.1 + small.3, foot - 1. - 5., "{id}'s foot");
+                }
+            }
+
+            /// The keyboard's focus on the field shows the app's ring around the glass (2 pt, 2 pt off); a click
+            /// alone shows none.
+            #[gpui::test]
+            fn kilns_field_shows_the_focus_ring_for_the_keyboard_only(cx: &mut TestAppContext) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                click(cx, "composer.b1.field");
+                assert!(node("composer.b1.field").unwrap().focused);
+                assert!(cx.debug_bounds("composer.b1.ring").is_none(), "a click");
+                cx.simulate_keystrokes("tab");
+                draw(cx);
+                cx.simulate_keystrokes("shift-tab");
+                draw(cx);
+                assert!(node("composer.b1.field").unwrap().focused);
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert_eq!(
+                    rect(cx, "composer.b1.ring"),
+                    (
+                        capsule.0 - 4.,
+                        capsule.1 - 4.,
+                        capsule.2 + 8.,
+                        capsule.3 + 8.
+                    )
+                );
+            }
+
+            /// Whether `inner` lies between `outer`'s left and right edges.
+            fn within(inner: (f32, f32, f32, f32), outer: (f32, f32, f32, f32)) -> bool {
+                inner.0 >= outer.0 - 0.5 && inner.0 + inner.2 <= outer.0 + outer.2 + 0.5
+            }
+
+            /// A press on the glass beside the text (its 16 pt at the left) puts the caret in the field, and what is
+            /// typed lands there.
+            #[gpui::test]
+            fn a_press_on_kilns_glass_beside_the_text_puts_the_caret_in_the_field(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                assert!(!node("composer.b1.field").unwrap().focused);
+                let capsule = rect(cx, "composer.b1.capsule");
+                let typed = rect(cx, "composer.b1.text");
+                let beside = gpui::point(px(capsule.0 + 1. + 8.), px(capsule.1 + capsule.3 / 2.));
+                assert!(f32::from(beside.x) < typed.0, "left of the text's own box");
+                cx.simulate_click(beside, gpui::Modifiers::none());
+                draw(cx);
+                assert!(
+                    node("composer.b1.field").unwrap().focused,
+                    "the field has the keys"
+                );
+                cx.simulate_input("Run");
+                draw(cx);
+                assert_eq!(text("composer.b1.round"), "Send");
+            }
+
+            /// Makes the window as wide as gives the glass field `wide` pt.
+            fn field_as_wide_as(cx: &mut VisualTestContext, wide: f32) {
+                for _ in 0..4 {
+                    let now = rect(cx, "composer.b1.capsule").2;
+                    if now == wide {
+                        return;
+                    }
+                    let window = f32::from(cx.update(|window, _| window.viewport_size().width));
+                    cx.simulate_resize(size(px(window + wide - now), px(700.)));
+                    settle(cx);
+                }
+                assert_eq!(rect(cx, "composer.b1.capsule").2, wide);
+            }
+
+            /// The @ and the chip stand beside the text for as long as the text keeps 120 pt, and go under it in a
+            /// field one point narrower: the glass's two borders, the 5 pt inside its right end, the text's 120 pt,
+            /// 4 pt, and the @ and the chip.
+            #[gpui::test]
+            fn kilns_at_and_chip_stay_beside_the_text_while_it_keeps_120_pt(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                let mention = rect(cx, "composer.b1.mention");
+                let chip = rect(cx, "composer.b1.model.open");
+                let tools = chip.0 + chip.2 - mention.0;
+                let least = 2. + 5. + 120. + 4. + tools;
+                field_as_wide_as(cx, least);
+                let capsule = rect(cx, "composer.b1.capsule");
+                let field = rect(cx, "composer.b1.field");
+                let mention = rect(cx, "composer.b1.mention");
+                assert_eq!(field.2, 120., "the text has its 120 pt");
+                assert_eq!(mention.1, capsule.1 + 1. + 5., "the @ is beside it");
+                assert_eq!(capsule.3, 40., "one line high");
+                field_as_wide_as(cx, least - 1.);
+                let field = rect(cx, "composer.b1.field");
+                let mention = rect(cx, "composer.b1.mention");
+                assert!(mention.1 >= field.1 + field.3, "the @ is under the text");
+            }
+
+            const CONTROLS: [&str; 5] = [
+                "composer.b1.attach",
+                "composer.b1.field",
+                "composer.b1.mention",
+                "composer.b1.model.open",
+                "composer.b1.round",
+            ];
+
+            /// In the narrowest Mac window (386 pt) the row still holds the round buttons beside the field; the field
+            /// has no room for the @ and the chip beside its text, so they go under it, at its right end, and the
+            /// chip gives way before anything leaves the glass.
+            #[gpui::test]
+            fn in_the_narrowest_window_kilns_at_and_chip_go_under_the_text(
+                cx: &mut TestAppContext,
+            ) {
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                cx.simulate_resize(size(px(Chrome::Mac.min_width()), px(700.)));
+                settle(cx);
+                let row = rect(cx, "composer.b1.card");
+                let attach = rect(cx, "composer.b1.attach");
+                let capsule = rect(cx, "composer.b1.capsule");
+                let round = rect(cx, "composer.b1.round");
+                assert_eq!(attach.0, row.0);
+                assert_eq!(capsule.0, attach.0 + 40. + 8., "the + is beside the field");
+                assert_eq!(round.0 + 40., row.0 + row.2, "and so is the round button");
+                assert!(capsule.2 >= 140., "the field keeps 140 pt: {capsule:?}");
+                let field = rect(cx, "composer.b1.field");
+                let mention = rect(cx, "composer.b1.mention");
+                let chip = rect(cx, "composer.b1.model.open");
+                assert!(mention.1 >= field.1 + field.3, "the @ is under the text");
+                assert_eq!(
+                    field.2,
+                    capsule.2 - 2. - 5.,
+                    "the text has the field's width"
+                );
+                assert_eq!(chip.0 + chip.2, capsule.0 + capsule.2 - 1. - 5.);
+                assert_eq!(chip.0, mention.0 + 28. + 4.);
+                for id in ["composer.b1.mention", "composer.b1.model.open"] {
+                    assert!(within(rect(cx, id), capsule), "{id} is inside the glass");
+                }
+                for id in ["composer.b1.attach", "composer.b1.round"] {
+                    let button = rect(cx, id);
+                    assert_eq!(button.1 + button.3, capsule.1 + capsule.3, "{id}'s foot");
+                }
+            }
+
+            /// In the narrowest window with larger text and a zoom (a rem of 25 px) the row has no room for the round
+            /// buttons beside a usable field: the field takes the row and they go under it, the + at its left and
+            /// the round button at its right. Nothing leaves the chat's column. Back in a wide window at the usual
+            /// size it is one row again.
+            #[gpui::test]
+            fn with_larger_text_and_zoom_in_the_narrowest_window_kilns_buttons_go_under_the_field(
+                cx: &mut TestAppContext,
+            ) {
+                use crate::ui::testing::larger_text_and_zoom;
+                let (cx, _) = kiln_chat(cx, chat(turns(2), false), sends());
+                larger_text_and_zoom(cx, true);
+                settle(cx);
+                cx.simulate_resize(size(px(Chrome::Mac.min_width()), px(700.)));
+                draw(cx);
+                // That frame was laid out for the row the wide window had. It measured the narrow one, and asks for
+                // the frame that rearranges it: nothing else would draw again.
+                assert!(
+                    next_frame(cx),
+                    "the row asks for the frame that rearranges it"
+                );
+                settle(cx);
+                let rem = 25. / 16.;
+                let screen = node("screen.chat").expect("the chat").bounds;
+                let screen = (screen.x, screen.y, screen.width, screen.height);
+                let row = rect(cx, "composer.b1.card");
+                let capsule = rect(cx, "composer.b1.capsule");
+                let attach = rect(cx, "composer.b1.attach");
+                let round = rect(cx, "composer.b1.round");
+                assert!(row.2 / rem < 236., "a row under 236 pt: {row:?}");
+                assert_eq!(
+                    (capsule.0, capsule.2),
+                    (row.0, row.2),
+                    "the field has the row"
+                );
+                assert_eq!(
+                    attach.1,
+                    capsule.1 + capsule.3 + 8. * rem,
+                    "the + is under it"
+                );
+                assert_eq!(attach.0, row.0);
+                assert_eq!(round.1, attach.1);
+                assert_eq!(round.0 + round.2, row.0 + row.2);
+                for id in CONTROLS {
+                    assert!(
+                        within(rect(cx, id), screen),
+                        "{id} is inside the chat's column"
+                    );
+                }
+                for id in ["composer.b1.mention", "composer.b1.model.open"] {
+                    assert!(within(rect(cx, id), capsule), "{id} is inside the glass");
+                }
+                larger_text_and_zoom(cx, false);
+                cx.simulate_resize(size(px(1000.), px(600.)));
+                settle(cx);
+                let capsule = rect(cx, "composer.b1.capsule");
+                let attach = rect(cx, "composer.b1.attach");
+                assert_eq!(capsule.0, attach.0 + 40. + 8., "one row again");
+                assert_eq!(capsule.3, 40.);
+            }
         }
     }
 

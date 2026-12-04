@@ -67,4 +67,45 @@ describe("account and usage contracts", () => {
     expect(parsed).not.toHaveProperty("accessToken");
     expect(parsed).not.toHaveProperty("credentialPath");
   });
+
+  it("starts a Claude sign-in from another computer with an optional name and answers with a page to open", () => {
+    const start = accountMethods["accounts.startRemoteClaudeSignIn"];
+    expect(start.params.parse({})).toEqual({});
+    expect(start.params.parse({ label: " Work " })).toEqual({ label: "Work" });
+    for (const bad of [{ label: " " }, { label: "a".repeat(61) }, { label: "Work", id: "claude-main" }]) {
+      expect(start.params.safeParse(bad).success).toBe(false);
+    }
+    const started = { attemptId: "attempt-1", authorizeUrl: "https://claude.com/cai/oauth/authorize?code=true", mode: "paste_code" };
+    expect(start.result.parse(started)).toEqual(started);
+    expect(start.result.safeParse({ ...started, mode: "browser" }).success).toBe(false);
+    expect(start.result.safeParse({ ...started, authorizeUrl: "a".repeat(2049) }).success).toBe(false);
+  });
+
+  it("completes that sign-in with a pasted code, and answers with the new account or the one already there", () => {
+    const complete = accountMethods["accounts.completeRemoteClaudeSignIn"];
+    const sent = { attemptId: "attempt-1", code: "abc#def", label: "Work" };
+    expect(complete.params.parse({ ...sent, label: " Work " })).toEqual(sent);
+    // The daemon judges the code's shape, so that it can say what to do about it. The protocol only bounds it.
+    expect(complete.params.safeParse({ ...sent, code: "" }).success).toBe(true);
+    for (const bad of [{ attemptId: "attempt-1", label: "Work" }, { ...sent, code: "a".repeat(4097) }, { attemptId: "attempt-1", code: "abc#def" }, { code: "abc#def", label: "Work" }, { ...sent, extra: true }]) {
+      expect(complete.params.safeParse(bad).success).toBe(false);
+    }
+    const account = { id: "claude-second", provider: "claude", label: "Work", kind: "subscription", isDefault: false, isFallback: false,
+      spendingCapUsd: null, createdAt: "2026-10-22T00:00:00.000Z", hasCredential: false, setup: null, limits: [], signIn: null,
+      spending: { knownUsd: 0, unknownRows: 0, capUsd: null, blocked: false } };
+    expect(complete.result.parse({ kind: "added", account })).toEqual({ kind: "added", account });
+    const duplicate = { kind: "duplicate", existingAccountId: "claude-main", existingLabel: "Claude" };
+    expect(complete.result.parse(duplicate)).toEqual(duplicate);
+    expect(complete.result.parse({ ...duplicate, revokeUnconfirmed: true })).toEqual({ ...duplicate, revokeUnconfirmed: true });
+    expect(complete.result.safeParse({ kind: "duplicate", account }).success).toBe(false);
+    expect(complete.result.safeParse({ kind: "added" }).success).toBe(false);
+  });
+
+  it("cancels that sign-in by its attempt", () => {
+    const cancel = accountMethods["accounts.cancelRemoteClaudeSignIn"];
+    expect(cancel.params.parse({ attemptId: "attempt-1" })).toEqual({ attemptId: "attempt-1" });
+    expect(cancel.params.safeParse({}).success).toBe(false);
+    expect(cancel.params.safeParse({ attemptId: "attempt-1", id: "claude-main" }).success).toBe(false);
+    expect(cancel.result.parse({})).toEqual({});
+  });
 });

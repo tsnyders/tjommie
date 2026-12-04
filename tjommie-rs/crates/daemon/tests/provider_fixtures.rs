@@ -22,6 +22,7 @@ use daemon::providers::{
     ProviderSession, StartOptions, TokenUsage, TurnResult, Usage,
 };
 use daemon::setup::{Account, Setup};
+use protocol::accounts::AccountKind;
 use protocol::model::{
     Autonomy, BotColor, BotShape, CodexSandboxReadiness, Provider, ProviderSetup,
 };
@@ -966,6 +967,7 @@ async fn providers_look_installed_and_signed_in_without_any_cli_or_network() {
         let account = Account {
             id: "fixtures".into(),
             provider,
+            kind: AccountKind::Subscription,
             label: "Fixtures".into(),
             folder: folder.dir.to_string_lossy().into_owned(),
         };
@@ -1004,6 +1006,7 @@ async fn providers_look_installed_and_signed_in_without_any_cli_or_network() {
                     &Account {
                         id: "fixtures".into(),
                         provider,
+                        kind: AccountKind::Subscription,
                         label: "Fixtures".into(),
                         folder,
                     },
@@ -1031,6 +1034,7 @@ async fn signing_in_and_preparing_the_sandbox_are_refused_and_a_launch_is_counte
     let account = |provider| Account {
         id: "fixtures".into(),
         provider,
+        kind: AccountKind::Subscription,
         label: "Fixtures".into(),
         folder: folder.dir.to_string_lossy().into_owned(),
     };

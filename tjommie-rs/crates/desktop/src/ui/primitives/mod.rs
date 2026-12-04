@@ -4,7 +4,10 @@
 pub mod avatar;
 pub mod button;
 pub mod dialog;
+pub mod liquid;
 pub mod menu;
+#[cfg(test)]
+pub(crate) mod painted;
 pub mod scroll;
 pub mod settings_row;
 pub mod sheet;

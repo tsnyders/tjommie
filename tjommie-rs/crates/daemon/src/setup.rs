@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use protocol::ErrorCode;
-use protocol::accounts::SignInStart;
+use protocol::accounts::{AccountKind, SignInStart};
 use protocol::model::{
     CodexSandboxReadiness, CodexSetup, ModelInfo, Provider, ProviderSetup, SetupFields,
 };
@@ -37,8 +37,36 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Account {
     pub id: String,
     pub provider: Provider,
+    /// A subscription's folder holds its own sign-in; an API key account is given its key at each launch.
+    pub kind: AccountKind,
     pub label: String,
     pub folder: String,
+}
+
+/// Variables that can point `claude` at a sign-in outside the account folder, or wrap the links it prints.
+const SHARED_CLAUDE_ENV: [&str; 4] = [
+    "ANTHROPIC_CONFIG_DIR",
+    "ANTHROPIC_PROFILE",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "FORCE_HYPERLINK",
+];
+
+/// A subscription's `claude` signs in to, and out of, nothing outside its own folder. Besides its config folder, Claude
+/// Code keeps a Console login in an Anthropic profile folder that every config folder shares, and signing in or out
+/// revokes it, so that folder is moved inside the account's too.
+fn keep_to_own_folder(env: &mut Env, folder: &str) {
+    env.retain(|key, _| {
+        !SHARED_CLAUDE_ENV
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+    });
+    // The folder as the CLI sees it: inside a worker, its own copy.
+    let config = env.get("CLAUDE_CONFIG_DIR").map_or(folder, String::as_str);
+    let profile = Path::new(config)
+        .join("anthropic-profile")
+        .to_string_lossy()
+        .into_owned();
+    env.insert("ANTHROPIC_CONFIG_DIR".into(), profile);
 }
 
 fn limit_state(used: f64) -> LimitState {
@@ -503,6 +531,7 @@ impl Setup {
             let account = Account {
                 id: account.id,
                 provider: account.provider,
+                kind: account.kind,
                 label: account.label,
                 folder: account.folder,
             };
@@ -527,6 +556,7 @@ impl Setup {
             .map(|account| Account {
                 id: account.id,
                 provider: account.provider,
+                kind: account.kind,
                 label: account.label,
                 folder: account.folder,
             })
@@ -552,12 +582,14 @@ impl Setup {
         Ok(self.mapped(&Account {
             id: account.id,
             provider,
+            kind: account.kind,
             label: account.label,
             folder: account.folder,
         }))
     }
 
-    /// `accountEnv`: the account folder as the CLI's config home, over a scrubbed environment.
+    /// `accountEnv`: the account folder as the CLI's config home, over a scrubbed environment. Every `claude` launch
+    /// for an account gets its environment here, and a subscription's keeps to the account's own folder.
     pub fn account_env(&self, account: &Account) -> Env {
         self.account_env_from(account, &process_env())
     }
@@ -568,10 +600,14 @@ impl Setup {
         } else {
             "CODEX_HOME"
         };
-        self.0.cli.cli_env_from(
+        let mut env = self.0.cli.cli_env_from(
             &Env::from([(key.to_string(), account.folder.clone())]),
             base,
-        )
+        );
+        if account.provider == Provider::Claude && account.kind == AccountKind::Subscription {
+            keep_to_own_folder(&mut env, &account.folder);
+        }
+        env
     }
 
     /// `checkSetup`: both providers' default accounts. TypeScript's version rejects when a check ends in a worker

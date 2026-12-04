@@ -1,7 +1,9 @@
 //! `accounts.test.ts`
 
-use super::{invalid, params, rejects, with};
-use protocol::accounts::{AccountInfo, AccountProviderUsage};
+use super::{invalid, params, rejects, round_trip, with};
+use protocol::accounts::{
+    AccountInfo, AccountProviderUsage, RemoteClaudeSignIn, RemoteClaudeSignInOutcome,
+};
 use protocol::assert_valid;
 use serde_json::{Value, json};
 
@@ -178,4 +180,88 @@ fn keeps_provider_allowances_separate_from_costs_preserving_unknown_readings_and
     let stripped = serde_json::to_value(stripped.unwrap()).unwrap();
     assert!(stripped.get("accessToken").is_none());
     assert!(stripped.get("credentialPath").is_none());
+}
+
+#[test]
+fn starts_a_claude_sign_in_from_another_computer_with_an_optional_name_and_answers_with_a_page_to_open()
+ {
+    const START: &str = "accounts.startRemoteClaudeSignIn";
+    assert_eq!(params(START, json!({})), json!({}));
+    assert_eq!(
+        params(START, json!({ "label": " Work " })),
+        json!({ "label": "Work" })
+    );
+    for bad in [
+        json!({ "label": " " }),
+        json!({ "label": "a".repeat(61) }),
+        json!({ "label": "Work", "id": "claude-main" }),
+    ] {
+        rejects(START, bad);
+    }
+    let started = json!({ "attemptId": "attempt-1", "authorizeUrl": "https://claude.com/cai/oauth/authorize?code=true", "mode": "paste_code" });
+    round_trip::<RemoteClaudeSignIn>(START, started.clone());
+    invalid(START, with(started.clone(), json!({ "mode": "browser" })));
+    invalid(
+        START,
+        with(started, json!({ "authorizeUrl": "a".repeat(2049) })),
+    );
+}
+
+#[test]
+fn completes_that_sign_in_with_a_pasted_code_and_answers_with_the_new_account_or_the_one_already_there()
+ {
+    const COMPLETE: &str = "accounts.completeRemoteClaudeSignIn";
+    let sent = json!({ "attemptId": "attempt-1", "code": "abc#def", "label": "Work" });
+    assert_eq!(
+        params(COMPLETE, with(sent.clone(), json!({ "label": " Work " }))),
+        sent
+    );
+    // The daemon judges the code's shape, so that it can say what to do about it. The protocol only bounds it.
+    params(COMPLETE, with(sent.clone(), json!({ "code": "" })));
+    for bad in [
+        json!({ "attemptId": "attempt-1", "label": "Work" }),
+        with(sent.clone(), json!({ "code": "a".repeat(4097) })),
+        json!({ "attemptId": "attempt-1", "code": "abc#def" }),
+        json!({ "code": "abc#def", "label": "Work" }),
+        with(sent, json!({ "extra": true })),
+    ] {
+        rejects(COMPLETE, bad);
+    }
+    let added = json!({ "kind": "added", "account": with(account(), json!({ "id": "claude-second", "label": "Work", "isDefault": false })) });
+    assert!(matches!(
+        round_trip::<RemoteClaudeSignInOutcome>(COMPLETE, added),
+        RemoteClaudeSignInOutcome::Added { account } if account.id == "claude-second" && !account.is_default
+    ));
+    let duplicate = json!({ "kind": "duplicate", "existingAccountId": "claude-main", "existingLabel": "Claude" });
+    assert_eq!(
+        round_trip::<RemoteClaudeSignInOutcome>(COMPLETE, duplicate.clone()),
+        RemoteClaudeSignInOutcome::Duplicate {
+            existing_account_id: "claude-main".into(),
+            existing_label: "Claude".into(),
+            revoke_unconfirmed: None,
+        }
+    );
+    round_trip::<RemoteClaudeSignInOutcome>(
+        COMPLETE,
+        with(duplicate, json!({ "revokeUnconfirmed": true })),
+    );
+    invalid(
+        COMPLETE,
+        json!({ "kind": "duplicate", "account": account() }),
+    );
+    invalid(COMPLETE, json!({ "kind": "added" }));
+}
+
+#[test]
+fn cancels_that_sign_in_by_its_attempt() {
+    const CANCEL: &str = "accounts.cancelRemoteClaudeSignIn";
+    assert_eq!(
+        params(CANCEL, json!({ "attemptId": "attempt-1" })),
+        json!({ "attemptId": "attempt-1" })
+    );
+    rejects(CANCEL, json!({}));
+    rejects(
+        CANCEL,
+        json!({ "attemptId": "attempt-1", "id": "claude-main" }),
+    );
 }

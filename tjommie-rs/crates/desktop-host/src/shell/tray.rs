@@ -296,12 +296,16 @@ pub use mac::Tray;
 /// [`Tray::set_update_state`] from its own thread.
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::ffi::c_void;
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex, PoisonError};
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{
+        AnyThread as _, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class,
+        msg_send, sel,
+    };
     use objc2_app_kit::{NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem};
     use objc2_foundation::{NSSize, NSString};
 
@@ -311,8 +315,9 @@ mod mac {
     const VARIABLE_LENGTH: f64 = -1.0;
     /// The template image's point size, so it reads cleanly in the menu bar at 1x and 2x.
     const ICON_POINTS: f64 = 18.0;
-    /// A crisp monochrome SF Symbol (available since macOS 11; the deployment target is 15.0). Its accessibility
-    /// description is the tooltip, so VoiceOver reads the app's name rather than "image".
+    /// Tjommie's mark, black with its shape in the alpha: 36 px for the 18 pt (`design/scripts/gen-menubar-mark.py`).
+    const MARK: &[u8] = include_bytes!("../../../../design/menubar-mark@2x.png");
+    /// Should the mark not load: a crisp monochrome SF Symbol (since macOS 11; the deployment target is 15.0).
     const SYMBOL: &str = "message.fill";
 
     /// Pure, thread-safe state shared with the off-main-thread updater listener and the Objective-C delegate. No AppKit
@@ -482,13 +487,29 @@ mod mac {
         }
     }
 
-    /// The template image. An SF Symbol is a monochrome vector glyph that `setTemplate(true)` makes follow light/dark
-    /// menu bars; the tooltip doubles as its accessibility description (plan 0.7.C1).
-    fn status_image(tip: &NSString) -> Option<Retained<NSImage>> {
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str(SYMBOL),
-            Some(tip),
-        )
+    /// The template image, 18 pt: a template follows a light or dark menu bar. The tooltip is its accessibility
+    /// description, so VoiceOver reads the app's name rather than "image" (plan 0.7.C1).
+    pub(super) fn status_image(tip: &NSString) -> Option<Retained<NSImage>> {
+        let image = mark(tip).or_else(|| {
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(SYMBOL),
+                Some(tip),
+            )
+        })?;
+        image.setSize(NSSize::new(ICON_POINTS, ICON_POINTS));
+        image.setTemplate(true);
+        Some(image)
+    }
+
+    fn mark(tip: &NSString) -> Option<Retained<NSImage>> {
+        // `NSData` and `initWithData:` sit behind objc2 features that aren't enabled, so call the selectors directly.
+        // SAFETY: `MARK` is `MARK.len()` readable bytes, which `NSData` copies; `initWithData:` returns nil for bytes
+        // it can't read.
+        let image: Option<Retained<NSImage>> = unsafe {
+            let data: Retained<AnyObject> = msg_send![class!(NSData), dataWithBytes: MARK.as_ptr().cast::<c_void>(), length: MARK.len()];
+            msg_send![NSImage::alloc(), initWithData: &*data]
+        };
+        image.inspect(|image| image.setAccessibilityDescription(Some(tip)))
     }
 
     /// The macOS menu-bar `Tray` (plan 0.7.C1). AppKit state is held behind `MainThreadBound`; the rest is thread-safe.
@@ -525,10 +546,6 @@ mod mac {
 
             let tip = NSString::from_str(&config.tooltip);
             let image = status_image(&tip);
-            if let Some(image) = &image {
-                image.setSize(NSSize::new(ICON_POINTS, ICON_POINTS));
-                image.setTemplate(true);
-            }
             if let Some(button) = status_item.button(mtm) {
                 button.setImage(image.as_deref());
                 button.setToolTip(Some(&tip));
@@ -1052,6 +1069,88 @@ mod tests {
             .iter()
             .map(|item| item.label().unwrap_or_else(|| "separator".into()))
             .collect()
+    }
+
+    /// The menu bar mark is a template: 36 x 36 (18 pt at 2x), black with the shape in its alpha, the art filling 16
+    /// of the 18 pt. Its generator stores the pixels unpacked, so no decoder is needed.
+    #[test]
+    fn the_menu_bar_mark_is_a_black_36_px_template_with_its_art_inside_16_points() {
+        let png: &[u8] = include_bytes!("../../../../design/menubar-mark@2x.png");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        // 36 wide, 36 high, 8 bits, RGBA, not interlaced.
+        assert_eq!(&png[12..29], b"IHDR\0\0\0\x24\0\0\0\x24\x08\x06\0\0\0");
+        let be = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+        let (mut at, mut packed) = (8, Vec::new());
+        while at < png.len() {
+            let length = be(at) as usize;
+            if &png[at + 4..at + 8] == b"IDAT" {
+                packed.extend_from_slice(&png[at + 8..at + 8 + length]);
+            }
+            at += 12 + length;
+        }
+        // zlib: two bytes of header, then stored blocks, the last one marked.
+        let (mut at, mut rows) = (2, Vec::new());
+        loop {
+            let head = packed[at];
+            assert_eq!(head & 0b110, 0, "a stored block");
+            let length = usize::from(u16::from_le_bytes([packed[at + 1], packed[at + 2]]));
+            rows.extend_from_slice(&packed[at + 5..at + 5 + length]);
+            at += 5 + length;
+            if head & 1 == 1 {
+                break;
+            }
+        }
+        assert_eq!(rows.len(), 36 * (1 + 36 * 4));
+        let (mut xs, mut ys, mut solid, mut clear) = (Vec::new(), Vec::new(), 0, 0);
+        for (y, row) in rows.chunks(1 + 36 * 4).enumerate() {
+            assert_eq!(row[0], 0, "row {y} has no filter");
+            for (x, pixel) in row[1..].chunks(4).enumerate() {
+                assert_eq!(pixel[..3], [0, 0, 0], "black at {x},{y}");
+                if pixel[3] > 0 {
+                    xs.push(x);
+                    ys.push(y);
+                }
+                solid += usize::from(pixel[3] == 255);
+                clear += usize::from(pixel[3] == 0);
+            }
+        }
+        assert!(
+            solid > 200 && clear > 400,
+            "a shape: {solid} solid, {clear} clear"
+        );
+        let span = |all: &[usize]| {
+            let (low, high) = (all.iter().min().copied(), all.iter().max().copied());
+            low.zip(high).expect("something is drawn")
+        };
+        let ((left, right), (top, bottom)) = (span(&xs), span(&ys));
+        assert!(left >= 2 && top >= 2 && right <= 33 && bottom <= 33);
+        assert_eq!((right - left).max(bottom - top) + 1, 32);
+    }
+
+    /// On a Mac the status item draws that mark (not the SF Symbol it falls back to), 18 pt, as a template.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_bar_draws_tjommies_mark_as_an_18_point_template() {
+        use objc2::msg_send;
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::NSString;
+
+        let tip = NSString::from_str("Tjommie");
+        let image = mac::status_image(&tip).expect("an image");
+        assert!(image.isTemplate());
+        assert_eq!((image.size().width, image.size().height), (18., 18.));
+        // SAFETY: `representations` is an array of image reps, and `pixelsWide` an `NSInteger` of each.
+        let wide: isize = unsafe {
+            let reps: Retained<AnyObject> = msg_send![&*image, representations];
+            let first: Retained<AnyObject> = msg_send![&*reps, objectAtIndex: 0usize];
+            msg_send![&*first, pixelsWide]
+        };
+        assert_eq!(wide, 36);
+        let said = image
+            .accessibilityDescription()
+            .map(|said| said.to_string());
+        assert_eq!(said.as_deref(), Some("Tjommie"));
     }
 
     #[cfg(windows)]

@@ -663,10 +663,20 @@ pub fn test_context(
     ops: Arc<dyn daemon::account_runtime::AccountOps>,
     credentials: Arc<dyn daemon::account_runtime::CredentialStore>,
 ) -> daemon::context::Context {
+    test_context_with(root, events, no_cli_setup(), ops, credentials)
+}
+
+/// `test_context` over `setup`, for tests whose CLIs are fakes that answer.
+pub fn test_context_with(
+    root: &std::path::Path,
+    events: daemon::server::Broadcaster,
+    setup: daemon::setup::Setup,
+    ops: Arc<dyn daemon::account_runtime::AccountOps>,
+    credentials: Arc<dyn daemon::account_runtime::CredentialStore>,
+) -> daemon::context::Context {
     use daemon::account_handlers::{Accounts, AccountsOptions};
     use daemon::context::{BotView, StoredState};
     let db = Arc::new(Mutex::new(test_db(root)));
-    let setup = no_cli_setup();
     let accounts_dir = root.join("accounts");
     setup
         .ensure_accounts(&db.lock().unwrap(), &accounts_dir, root)

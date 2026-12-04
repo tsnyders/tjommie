@@ -67,6 +67,10 @@ toml = "1.2.1"
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62.2", features = ["Win32_Security_Credentials"] }
 
+# The Dock (plan 0.7.C1): a test asks GPUI's own app delegate what AppKit asks it.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6.5"
+
 [[bin]]
 name = "tjommie-desktop"
 path = "src/main.rs"

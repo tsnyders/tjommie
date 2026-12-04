@@ -14,7 +14,7 @@ use daemon::account_quota::{
 use daemon::cli::BoxFuture;
 use daemon::providers::LimitState;
 use daemon::setup::{Account, parse_codex_account_limits};
-use protocol::accounts::UsageScopeKind;
+use protocol::accounts::{AccountKind, UsageScopeKind};
 use protocol::model::Provider;
 use serde_json::{Value, json};
 
@@ -432,6 +432,7 @@ fn fixture(oauth: &[(&str, Option<Value>)]) -> Fixture {
     let account = Account {
         id: "selected".into(),
         provider: Provider::Claude,
+        kind: AccountKind::Subscription,
         label: "Synthetic".into(),
         folder: folder.to_string_lossy().into_owned(),
     };

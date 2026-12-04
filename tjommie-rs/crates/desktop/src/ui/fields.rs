@@ -6,13 +6,16 @@
 //! A radio group is one tab stop, as Base UI's is: Tab reaches the chosen option, the arrow keys move the choice (and
 //! the focus with it), and a click picks one. A list (`arrows`) keeps each item a tab stop and lets the arrow keys
 //! step through them too, staying inside the list.
+//!
+//! In Kiln on a Mac (`style::liquid`, plan 0.7.LG1) the segmented control is a glass track with the chosen option on a
+//! light pill. Its size, its keys and its names are the same in every theme.
 
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    ParentElement as _, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Toggled, Window, div, px, svg,
 };
 use gpui_kit::component::input::Input;
@@ -21,8 +24,10 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use crate::guard::guarded;
 use crate::keymap::{self, Next, Prev};
 use crate::semantic::{SemanticDisabled as _, SemanticExt as _, SemanticFocus as _};
+use crate::theme::{Palette, Recipe};
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
+use crate::ui::primitives::liquid::{self, Liquid as _};
 use crate::ui::style::{
     TypeExt as _, focus_ring, focus_visible, hsla, palette, r, ring_or_reveal, theme,
 };
@@ -287,6 +292,10 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         let values: Vec<V> = self.choices.iter().map(|choice| choice.value).collect();
         let chosen = values.iter().position(|value| *value == self.value);
         let segmented = self.look == Look::Segmented;
+        // Kiln on a Mac: the track's recipe and the chosen pill's (a segmented control only).
+        let glass = crate::ui::style::liquid(cx)
+            .filter(|_| segmented)
+            .map(|set| (set.track.clone(), set.on.clone()));
         // A drawn choice's corners, and its focus ring's: a card's, or round.
         let corner = if self.look == Look::Cards {
             theme.radius.card
@@ -298,14 +307,19 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
             .aria_label(self.label)
             .flex()
             .items_center();
-        group = if segmented {
-            group
+        group = match (&glass, segmented) {
+            // 2 px inside the track's 1 px border: the same 36 px as the 3 px of padding below.
+            (Some((track, _)), _) => group
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded_full()
+                .liquid(track, liquid::Look::Rest),
+            (None, true) => group
                 .p(px(3.))
                 .gap(px(2.))
                 .rounded_full()
-                .bg(hsla(colors.surface.sunk))
-        } else {
-            group.gap(r(theme.space.s10)).flex_wrap()
+                .bg(hsla(colors.surface.sunk)),
+            (None, false) => group.gap(r(theme.space.s10)).flex_wrap(),
         };
         let moves = |by: isize| {
             let handles = handles.clone();
@@ -355,9 +369,34 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .map(|option| match &choice.draw {
-                    Some(draw) => option.rounded(r(corner)).child(draw(on, cx)),
-                    None => option
+                .map(|option| match (&choice.draw, &glass) {
+                    (Some(draw), _) => option.rounded(r(corner)).child(draw(on, cx)),
+                    (None, Some((track, pill))) => {
+                        let option = option
+                            .h(px(30.))
+                            .px(r(theme.space.s14))
+                            .rounded_full()
+                            .type_style(&theme.typography.desktop.button);
+                        let text = option_text(on, Some((track, pill)), colors);
+                        let option = if on {
+                            let pressed = liquid::gradient(pill.pressed);
+                            let compressed = liquid::shadows(pill, true);
+                            option
+                                .liquid(pill, liquid::Look::Rest)
+                                .active(move |style| style.bg(pressed).shadow(compressed))
+                        } else {
+                            // The pill's 1 px border, clear, so a label stays put when its option is chosen.
+                            let once = colors.state.hover;
+                            let twice = liquid::wash(once, true);
+                            option
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .hover(move |style| style.bg(hsla(once)))
+                                .active(move |style| style.bg(hsla(twice)))
+                        };
+                        option.text_color(hsla(text)).child(choice.label.clone())
+                    }
+                    (None, None) => option
                         .h(px(30.))
                         .px(r(theme.space.s14))
                         .rounded_full()
@@ -367,11 +406,7 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                                 .bg(hsla(colors.surface.raised))
                                 .shadow(crate::ui::style::shadows(&theme.shadow.light.card))
                         })
-                        .text_color(hsla(if on {
-                            colors.text.primary
-                        } else {
-                            colors.text.secondary
-                        }))
+                        .text_color(hsla(option_text(on, None, colors)))
                         .when(!on, |option| {
                             option.hover(|style| style.bg(hsla(colors.state.hover)))
                         })
@@ -388,6 +423,18 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
             pressable(option, press).into_any_element()
         });
         group.children(options)
+    }
+}
+
+/// A segmented option's text colour. On Kiln's glass (`glass`: the track's recipe and the chosen pill's) it is the
+/// recipe's own content colour, the pill's for the chosen option and the track's for the rest. Everywhere else it is
+/// what it always was: primary for the chosen option, secondary for the rest.
+fn option_text(on: bool, glass: Option<(&Recipe, &Recipe)>, colors: &Palette) -> Rgba {
+    match (glass, on) {
+        (Some((_, pill)), true) => pill.content,
+        (Some((track, _)), false) => track.content,
+        (None, true) => colors.text.primary,
+        (None, false) => colors.text.secondary,
     }
 }
 
@@ -636,6 +683,491 @@ mod tests {
         cx.simulate_keystrokes("up");
         draw(cx);
         assert_eq!(picked.get(), Size::Huge);
+    }
+
+    /// A segmented control of three sizes, the choice kept in `picked`. Beside it, for a width to measure against, is
+    /// the option 0.7.1 drew for "Small" (origin/main's `RadioGroup::render`: 30 px high, 14 pt of padding each side,
+    /// the button type, and nothing else that takes room).
+    fn sizes<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        picked: &Rc<Cell<Size>>,
+    ) -> &'a mut gpui::VisualTestContext {
+        let shown = picked.clone();
+        let cx = keyboard_window(cx, move |_, cx| {
+            let set = shown.clone();
+            let theme = theme(cx);
+            let as_0_7_1 = div()
+                .debug_selector(|| "test.size.small.as_0_7_1".into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(30.))
+                .px(r(theme.space.s14))
+                .rounded_full()
+                .type_style(&theme.typography.desktop.button)
+                .child("Small");
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    RadioGroup::new("test.size", "Size", shown.get())
+                        .choice(Size::Small, "small", "Small")
+                        .choice(Size::Large, "large", "Large")
+                        .choice(Size::Huge, "huge", "Huge")
+                        .on_choose(move |value, _, _| set.set(value)),
+                )
+                .child(as_0_7_1)
+                .into_any_element()
+        });
+        draw(cx);
+        cx
+    }
+
+    /// The track's height, and "Small"'s place in it: its left and top inset, its height, and how much wider it is
+    /// than 0.7.1's option.
+    fn track_and_small(cx: &mut gpui::VisualTestContext) -> (f32, (f32, f32, f32, f32)) {
+        let track = node("test.size").expect("the group").bounds;
+        let small = node("test.size.small").expect("Small").bounds;
+        let was = cx
+            .debug_bounds("test.size.small.as_0_7_1")
+            .expect("0.7.1's option");
+        (
+            track.height,
+            (
+                small.x - track.x,
+                small.y - track.y,
+                small.height,
+                small.width - f32::from(was.size.width),
+            ),
+        )
+    }
+
+    /// Plan 0.7.LG1: in Kiln on a Mac the segmented control is a glass track, 36 pt high as it is in every theme, with
+    /// its options 30 pt high inside the track's 1 pt border and 2 pt of padding. Each option carries the chosen
+    /// pill's 1 pt border (clear until it is chosen), so a label doesn't move when its option is picked. A click and
+    /// the arrow keys choose exactly as before, under the same names.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn kilns_segmented_control_is_a_glass_track_that_chooses_as_before(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::testing::click;
+        use desktop_host::device_settings::Theme as Mode;
+        let picked = Rc::new(Cell::new(Size::Large));
+        let cx = sizes(cx, &picked);
+        for mode in [Mode::Light, Mode::Dark] {
+            crate::ui::primitives::liquid::show_kiln(cx, mode);
+            let (height, small) = track_and_small(cx);
+            assert_eq!(height, 36., "{mode:?}");
+            assert_eq!(small, (3., 3., 30., 2.), "{mode:?}");
+            // Chosen or not, an option is the same size: the pill's border is always there.
+            let large = node("test.size.large").unwrap().bounds;
+            assert_eq!(
+                (large.y, large.height),
+                (3. + node("test.size").unwrap().bounds.y, 30.)
+            );
+        }
+        let group = node("test.size").unwrap();
+        assert_eq!(
+            (group.role.as_str(), group.text.as_str()),
+            ("RadioGroup", "Size")
+        );
+        let large = node("test.size.large").unwrap();
+        assert_eq!(
+            (large.role.as_str(), large.text.as_str(), large.toggled),
+            ("RadioButton", "Large", true)
+        );
+        assert!(!node("test.size.small").unwrap().toggled);
+
+        // A click picks; the pill moves and no label does.
+        let before = node("test.size.huge").unwrap().bounds;
+        click(cx, "test.size.small");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Small);
+        assert!(node("test.size.small").unwrap().toggled);
+        assert!(!node("test.size.large").unwrap().toggled);
+        let after = node("test.size.huge").unwrap().bounds;
+        assert_eq!((before.x, before.width), (after.x, after.width));
+
+        // Tab reaches the chosen option; the arrows move the choice and the focus, wrapping at the ends.
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        assert!(node("test.size.small").unwrap().focused);
+        cx.simulate_keystrokes("left");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Huge);
+        assert!(node("test.size.huge").unwrap().focused);
+        cx.simulate_keystrokes("down");
+        draw(cx);
+        assert_eq!(picked.get(), Size::Small);
+    }
+
+    /// "Aegis and Windows unchanged": outside Kiln on a Mac the segmented control is 0.7.1's, to the pixel: 36 px
+    /// high, its options 30 px high behind 3 px of padding, and each option exactly as wide as 0.7.1's (no border).
+    #[gpui::test]
+    fn outside_kiln_on_a_mac_the_segmented_control_is_0_7_1s(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        let picked = Rc::new(Cell::new(Size::Large));
+        let cx = sizes(cx, &picked);
+        for (chrome, skin) in [
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Windows, ThemeSkin::Kiln),
+            (Chrome::Mac, ThemeSkin::Aegis),
+        ] {
+            for mode in [Mode::Light, Mode::Dark] {
+                cx.update(|_, cx| {
+                    cx.set_global(chrome);
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                draw(cx);
+                let (height, small) = track_and_small(cx);
+                assert_eq!(height, 36., "{chrome:?} {skin:?} {mode:?}");
+                assert_eq!(small, (3., 3., 30., 0.), "{chrome:?} {skin:?} {mode:?}");
+            }
+        }
+    }
+
+    /// The chosen option's text is the pill's own colour on Kiln's glass and the rest take the track's; with no glass
+    /// they are primary and secondary, as origin/main's `RadioGroup::render` has them.
+    #[test]
+    fn a_segmented_options_text_is_the_recipes_on_glass_and_0_7_1s_elsewhere() {
+        let kiln = crate::theme::Theme::kiln().unwrap();
+        for (set, colors) in [
+            (&kiln.liquid.light, &kiln.color.light),
+            (&kiln.liquid.dark, &kiln.color.dark),
+        ] {
+            let glass = Some((&set.track, &set.on));
+            assert_eq!(option_text(true, glass, colors), set.on.content);
+            assert_eq!(option_text(false, glass, colors), set.track.content);
+            assert_ne!(set.on.content, set.track.content);
+        }
+        let aegis = crate::theme::Theme::aegis().unwrap();
+        for colors in [&aegis.color.light, &aegis.color.dark, &kiln.color.light] {
+            assert_eq!(option_text(true, None, colors), colors.text.primary);
+            assert_eq!(option_text(false, None, colors), colors.text.secondary);
+        }
+    }
+
+    /// One text field in a window (its placeholder "ξψω"), and its state.
+    fn one_field(
+        cx: &mut gpui::TestAppContext,
+    ) -> (&mut gpui::VisualTestContext, Entity<InputState>) {
+        use gpui::AppContext as _;
+        use std::cell::RefCell;
+        let made: Rc<RefCell<Option<Entity<InputState>>>> = Rc::default();
+        let keep = made.clone();
+        let cx = crate::ui::primitives::test_window(cx, move |window, cx| {
+            let state = keep
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("ξψω")))
+                .clone();
+            TextField::new("test.field", "Name", &state).into_any_element()
+        });
+        let state = made.borrow().clone().expect("the field");
+        (cx, state)
+    }
+
+    /// The colours the kit's text fields have as the kit starts (its light theme's): the placeholder and the caret.
+    /// Read before the app shows an appearance, they are what origin/main's fields drew with in every mode.
+    fn the_kits_own(cx: &mut gpui::VisualTestContext) -> (gpui::Hsla, gpui::Hsla) {
+        cx.update(|_, cx| {
+            let kit = gpui_kit::component::Theme::global(cx);
+            (kit.muted_foreground, kit.caret)
+        })
+    }
+
+    /// What `field` shows, read from what GPUI painted: its placeholder (`hint`), then "ζζζ" typed into it, then its
+    /// caret, and the fill they are all on.
+    fn painted_in(
+        cx: &mut gpui::VisualTestContext,
+        painted: &crate::ui::primitives::painted::PaintedText,
+        field: &'static str,
+        hint: &str,
+    ) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Rgba) {
+        use crate::ui::primitives::painted::{caret_in, fill_under};
+        painted.forget();
+        draw(cx);
+        let fill = fill_under(cx, field);
+        let hint = painted.colour_of(hint);
+        // A caret shows in the window that has the keys.
+        cx.update(|window, _| window.activate_window());
+        crate::ui::testing::click(cx, field);
+        cx.simulate_input("ζζζ");
+        painted.forget();
+        draw(cx);
+        (hint, painted.colour_of("ζζζ"), caret_in(cx, field), fill)
+    }
+
+    /// Checkpoint A's question, answered from what is painted: is a field's text near-black on a dark field? What you
+    /// type is not: every field sets its own text colour, the theme's primary, in each mode. But the kit keeps its
+    /// light theme whatever the app shows, so in dark mode its caret was near-black (1.3:1 on the field) and its
+    /// placeholder a fixed grey (3.2:1). In dark mode both are now the theme's, on Windows too; light Aegis keeps the
+    /// kit's own, which is what origin/main drew with.
+    #[test]
+    fn a_text_fields_text_hint_and_caret_can_be_read_in_light_and_dark() {
+        use crate::ui::primitives::painted::{PaintedText, contrast};
+        use crate::ui::shell::Chrome;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        for chrome in [Chrome::Windows, Chrome::Mac] {
+            for mode in [Mode::Light, Mode::Dark] {
+                PaintedText::test(move |cx, painted| {
+                    let why = format!("{chrome:?} {mode:?}");
+                    cx.update(|cx| cx.set_global(chrome));
+                    let (cx, _) = one_field(cx);
+                    let (kit_hint, kit_caret) = the_kits_own(cx);
+                    cx.update(|_, cx| {
+                        cx.set_global(LessTransparency(false));
+                        show_appearance(
+                            Appearance {
+                                skin: ThemeSkin::Aegis,
+                                mode,
+                                ..Appearance::default()
+                            },
+                            cx,
+                        );
+                    });
+                    let (hint, typed, caret, fill) = painted_in(cx, painted, "test.field", "ξψω");
+                    let (primary, tertiary) = cx.update(|_, cx| {
+                        let colors = palette(cx);
+                        (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                    });
+                    assert_eq!(typed, primary, "{why}: what is typed");
+                    let dark = mode == Mode::Dark;
+                    assert_eq!(
+                        hint,
+                        if dark { tertiary } else { kit_hint },
+                        "{why}: the placeholder"
+                    );
+                    assert_eq!(
+                        caret,
+                        if dark { primary } else { kit_caret },
+                        "{why}: the caret"
+                    );
+                    for (what, ink, least) in [
+                        ("typed", typed, 4.5),
+                        ("placeholder", hint, 4.5),
+                        ("caret", caret, 3.),
+                    ] {
+                        let ratio = contrast(ink, fill);
+                        assert!(
+                            ratio >= least,
+                            "{why}: the {what} is {ratio:.2}:1 on its field"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    /// Kiln on a Mac gives the kit's fields its own placeholder and caret in light and dark (plan 0.7.LG1). What is
+    /// typed needs nothing from the kit: it is the field's own colour, Kiln's primary.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kilns_text_field_is_painted_in_kilns_colours() {
+        use crate::ui::primitives::painted::{PaintedText, caret_in};
+        use desktop_host::device_settings::Theme as Mode;
+        for mode in [Mode::Light, Mode::Dark] {
+            PaintedText::test(move |cx, painted| {
+                let (cx, state) = one_field(cx);
+                crate::ui::primitives::liquid::show_kiln(cx, mode);
+                let (primary, tertiary) = cx.update(|_, cx| {
+                    let colors = palette(cx);
+                    (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                });
+                painted.forget();
+                draw(cx);
+                assert_eq!(
+                    painted.colour_of("ξψω"),
+                    tertiary,
+                    "{mode:?}: the placeholder"
+                );
+                cx.update(|window, cx| {
+                    window.activate_window();
+                    state.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                        state.set_value("ζζζ", window, cx);
+                    });
+                });
+                painted.forget();
+                draw(cx);
+                assert_eq!(painted.colour_of("ζζζ"), primary, "{mode:?}: what is typed");
+                assert_eq!(caret_in(cx, "test.field"), primary, "{mode:?}: the caret");
+            });
+        }
+    }
+
+    /// The same in a room's message box, which is the kit's field too: in dark mode its hint and its caret are the
+    /// theme's, readable on the card.
+    #[test]
+    fn a_rooms_message_box_shows_its_hint_and_caret_in_dark_mode() {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::primitives::painted::{PaintedText, contrast};
+        use crate::ui::shell::Chrome;
+        use crate::ui::shell::route::Route;
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use crate::ui::testing::{app, bot, room, state};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        use protocol::model::BotState;
+        for chrome in [Chrome::Windows, Chrome::Mac] {
+            PaintedText::test(move |cx, painted| {
+                cx.update(|cx| cx.set_global(chrome));
+                let sample = state(
+                    vec![bot("b1", "Forge", BotState::Idle)],
+                    vec![room("r1", "Growth", &["b1"])],
+                    vec![],
+                );
+                let (cx, _) = app(cx, Route::Room("r1".into()), sample, FakeRpc::new());
+                cx.update(|_, cx| {
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin: ThemeSkin::Aegis,
+                            mode: Mode::Dark,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                });
+                let (hint, typed, caret, fill) = painted_in(
+                    cx,
+                    painted,
+                    "room.composer.field",
+                    "Message Growth. Type @ to mention an agent.",
+                );
+                let (primary, tertiary) = cx.update(|_, cx| {
+                    let colors = palette(cx);
+                    (hsla(colors.text.primary), hsla(colors.text.tertiary))
+                });
+                assert_eq!(
+                    (hint, typed, caret),
+                    (tertiary, primary, primary),
+                    "{chrome:?}"
+                );
+                assert!(
+                    contrast(hint, fill) >= 4.5,
+                    "{chrome:?}: {:.2}",
+                    contrast(hint, fill)
+                );
+                assert!(
+                    contrast(caret, fill) >= 3.,
+                    "{chrome:?}: {:.2}",
+                    contrast(caret, fill)
+                );
+            });
+        }
+    }
+
+    /// In dark mode no screen paints text in the kit's own colours (its near-black, its grey), which are made for a
+    /// light surface: every text the app draws takes a colour of the theme shown. Aegis under both chromes, and Kiln
+    /// on a Mac.
+    #[test]
+    fn in_dark_mode_no_screen_paints_text_in_the_kits_own_colours() {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::primitives::painted::PaintedText;
+        use crate::ui::shell::Chrome;
+        use crate::ui::shell::route::{Navigate as _, Route, Section};
+        use crate::ui::style::{Appearance, LessTransparency, show_appearance};
+        use crate::ui::testing::{app, bot, room, state};
+        use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+        use protocol::model::BotState;
+        let mut looks = vec![
+            (Chrome::Windows, ThemeSkin::Aegis),
+            (Chrome::Mac, ThemeSkin::Aegis),
+        ];
+        if cfg!(target_os = "macos") {
+            looks.push((Chrome::Mac, ThemeSkin::Kiln));
+        }
+        for (chrome, skin) in looks {
+            PaintedText::test(move |cx, painted| {
+                cx.update(|cx| cx.set_global(chrome));
+                let sample = state(
+                    vec![
+                        bot("b1", "Forge", BotState::Idle),
+                        bot("b2", "Scout", BotState::Working),
+                    ],
+                    vec![room("r1", "Growth", &["b1", "b2"])],
+                    vec![],
+                );
+                let (cx, _) = app(cx, Route::Agents, sample, FakeRpc::new());
+                let kit = cx.update(|_, cx| {
+                    let kit = gpui_kit::component::Theme::global(cx);
+                    [kit.foreground, kit.muted_foreground]
+                });
+                cx.update(|_, cx| {
+                    cx.set_global(LessTransparency(false));
+                    show_appearance(
+                        Appearance {
+                            skin,
+                            mode: Mode::Dark,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    );
+                    assert_eq!(
+                        crate::ui::style::liquid(cx).is_some(),
+                        skin == ThemeSkin::Kiln,
+                        "{chrome:?} {skin:?}"
+                    );
+                });
+                let mut routes = vec![
+                    Route::Agents,
+                    Route::Chat("b1".into()),
+                    Route::Rooms,
+                    Route::Room("r1".into()),
+                    Route::Projects,
+                    Route::Routines,
+                    Route::NewBot,
+                    Route::BotSettings("b1".into()),
+                ];
+                routes.extend(
+                    [
+                        Section::General,
+                        Section::Appearance,
+                        Section::Notifications,
+                        Section::Files,
+                        Section::Voice,
+                        Section::Logins,
+                        Section::Bots,
+                        Section::Accounts,
+                        Section::Usage,
+                        Section::Devices,
+                        Section::Diagnostics,
+                        Section::About,
+                    ]
+                    .map(Route::Settings),
+                );
+                for route in routes {
+                    cx.update(|_, cx| cx.navigate(route.clone()));
+                    draw(cx);
+                    painted.forget();
+                    draw(cx);
+                    let colours = painted.colours();
+                    assert!(
+                        !colours.is_empty(),
+                        "{chrome:?} {skin:?} {route:?} paints text"
+                    );
+                    for (colour, text) in colours {
+                        assert!(
+                            !kit.contains(&colour),
+                            "{chrome:?} {skin:?} {route:?} paints {text:?} in the kit's {:?}",
+                            gpui::Rgba::from(colour)
+                        );
+                    }
+                }
+            });
+        }
     }
 
     #[gpui::test]

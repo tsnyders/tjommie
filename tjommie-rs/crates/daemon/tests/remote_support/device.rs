@@ -235,6 +235,18 @@ impl Client {
             .expect("an event")
     }
 
+    /// Waits for the connection to end, and returns every event that arrived and wasn't read.
+    pub async fn events_until_closed(&mut self) -> Vec<Value> {
+        let mut unread = Vec::new();
+        while let Some(event) = timeout(WAIT, self.events.recv())
+            .await
+            .expect("the connection ends")
+        {
+            unread.push(event);
+        }
+        unread
+    }
+
     pub fn close(&self) {
         self.writer.destroy();
     }
