@@ -458,6 +458,9 @@ impl Render for Shell {
         // Where the content is too narrow for both, a side panel lies over the main column; the browser panel also while
         // its browser is expanded to fill the content area.
         let native = crate::ui::glass::frame(window, cx);
+        if std::env::var("GLASS_G").as_deref() == Ok("empty") {
+            return div().size_full().child(div().size_20().bg(gpui::red())).into_any_element();
+        }
         let side_over = overlaid(window, cx);
         let panel_over = crate::ui::browser::panel::BrowserPanel::over_chat(window, cx);
         let chrome = Chrome::of(cx);
@@ -507,7 +510,7 @@ impl Render for Shell {
             .relative()
             .flex()
             .bg(hsla(frame))
-            .child(sidebar)
+            .children((std::env::var("GLASS_G").as_deref() != Ok("noside")).then_some(sidebar))
             .child(
                 div()
                     .flex_1()
@@ -604,7 +607,7 @@ impl Render for Shell {
                     .child(notice)
             }))
             .children(flight)
-            .child(crate::motion::clock::painted())
+            .child(crate::motion::clock::painted()).into_any_element()
     }
 }
 

@@ -125,6 +125,87 @@ impl Chrome {
                 view.setFrame(parent.bounds());
                 let _: () =
                     msg_send![&*parent, addSubview: &**view, positioned: BELOW, relativeTo: native];
+                let subs: Retained<AnyObject> = msg_send![&*parent, subviews];
+                let d: Retained<NSString> = msg_send![&*subs, description];
+                let w: Option<Retained<AnyObject>> = msg_send![native, window];
+                let wd: Option<Retained<NSString>> = w.as_deref().map(|w| msg_send![w, description]);
+                let cv: Option<Retained<AnyObject>> = w.as_deref().and_then(|w| msg_send![w, contentView]);
+                let cd: Option<Retained<NSString>> = cv.as_deref().map(|w| msg_send![w, description]);
+                let pd: Retained<NSString> = msg_send![&*parent, description];
+                if std::env::var("GLASS_F").is_ok() && let Some(w) = w.as_deref() {
+                    let _: () = msg_send![w, orderOut: None::<&AnyObject>];
+                    let _: () = msg_send![w, setCollectionBehavior: 257usize];
+                    let _: () = msg_send![w, setLevel: 21isize];
+                    let _: () = msg_send![w, orderFrontRegardless];
+                }
+                match std::env::var("GLASS_V").as_deref() {
+                    Ok("hideblur") => {
+                        let first: Option<Retained<NSView>> = msg_send![&*subs, firstObject];
+                        if let Some(first) = first { first.setHidden(true); }
+                    }
+                    Ok("within") => { let _: () = msg_send![&**view, setBlendingMode: 1isize]; }
+                    Ok("active") => { let _: () = msg_send![&**view, setState: 1isize]; }
+                    Ok("bottom") => {
+                        let _: () = msg_send![&*parent, addSubview: &**view, positioned: BELOW, relativeTo: None::<&NSView>];
+                    }
+                    Ok("win") => {
+                        let look: Option<Retained<AnyObject>> = msg_send![class!(NSAppearance), appearanceNamed: &*NSString::from_str("NSAppearanceNameDarkAqua")];
+                        log::info!("GLASSPROBE look={}", look.is_some());
+                        if let Some(w) = w.as_deref() { let _: () = msg_send![w, setAppearance: look.as_deref()]; }
+                    }
+                    Ok("nomine") => { view.setHidden(true); }
+                    Ok("red") => {
+                        view.setHidden(true);
+                        let e: Allocated<NSView> = msg_send![class!(NSView), alloc];
+                        let r: Retained<NSView> = msg_send![e, initWithFrame: parent.bounds()];
+                        r.setWantsLayer(true);
+                        let c: Retained<AnyObject> = msg_send![class!(NSColor), redColor];
+                        let cg: *mut c_void = msg_send![&*c, CGColor];
+                        let l: Option<Retained<AnyObject>> = msg_send![&*r, layer];
+                        if let Some(l) = l { let _: () = msg_send![&*l, setBackgroundColor: cg]; }
+                        let _: () = msg_send![&*parent, addSubview: &*r, positioned: BELOW, relativeTo: native];
+                        std::mem::forget(r);
+                    }
+                    _ => {}
+                }
+                {
+                    let subs: Retained<AnyObject> = msg_send![&*parent, subviews];
+                    let n: usize = msg_send![&*subs, count];
+                    for i in 0..n {
+                        let v: Retained<NSView> = msg_send![&*subs, objectAtIndex: i];
+                        let hidden: bool = msg_send![&*v, isHidden];
+                        let alpha: f64 = msg_send![&*v, alphaValue];
+                        let f = v.frame();
+                        let l: Option<Retained<AnyObject>> = msg_send![&*v, layer];
+                        let ld: Option<Retained<NSString>> = l.as_deref().map(|l| msg_send![l, debugDescription]);
+                        let lo: Option<bool> = l.as_deref().map(|l| msg_send![l, isOpaque]);
+                        let ea: Retained<AnyObject> = msg_send![&*v, effectiveAppearance];
+                        let ead: Retained<NSString> = msg_send![&*ea, name];
+                        let vd: Retained<NSString> = msg_send![&*v, description];
+                        log::info!("GLASSPROBE sub{i} {vd} hidden={hidden} alpha={alpha} frame={:?} layer={ld:?} opaque={lo:?} look={ead}", (f.origin.x, f.origin.y, f.size.width, f.size.height));
+                    }
+                    if let Some(w) = w.as_deref() {
+                        let vis: bool = msg_send![w, isVisible];
+                        let sp: bool = msg_send![w, isOnActiveSpace];
+                        let oc: usize = msg_send![w, occlusionState];
+                        let op: bool = msg_send![w, isOpaque];
+                        let pl: Option<Retained<AnyObject>> = msg_send![&*parent, layer];
+                        let pld: Option<Retained<NSString>> = pl.as_deref().map(|l| msg_send![l, debugDescription]);
+                        log::info!("GLASSPROBE win visible={vis} activespace={sp} occlusion={oc} opaque={op} parentlayer={pld:?}");
+                    }
+                }
+                log::info!("GLASSPROBE dark={dark} parent={pd} content={cd:?} window={wd:?} subviews={d}");
+            }
+            {
+                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 4 {
+                    log::info!("GLASSPROBE frame4");
+                    let top: Option<Retained<NSView>> = parent.superview();
+                    if let Some(top) = top {
+                        let d: Retained<NSString> = msg_send![&*top, _subtreeDescription];
+                        std::fs::write("/tmp/glass-probe/tree.txt", d.to_string()).ok();
+                    }
+                }
             }
             if self.dark.replace(dark) != Some(dark) {
                 look(view, dark);
