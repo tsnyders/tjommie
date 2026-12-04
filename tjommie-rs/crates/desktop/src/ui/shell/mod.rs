@@ -432,12 +432,16 @@ impl Render for Shell {
             sidebar::sidebar(&route, &data, window, cx)
         };
         let remote_only = pair_pc::remote_only(cx);
-        let shown = match connection::words(
+        // 0.7.2: a paired device's Settings opens while its PC can't be reached; its PC sections say why in their place.
+        let settings = matches!(route, Route::Settings(_) | Route::Account { .. })
+            && connection::keeps_settings(&data.connection, remote_only);
+        let words = connection::words(
             &data.connection,
             data.host.as_deref(),
             &data.saved,
             remote_only,
-        ) {
+        );
+        let shown = match words.filter(|_| !settings) {
             Some(words) => connection::screen(&data, words, window, cx),
             None => screen(&route, window, cx),
         };

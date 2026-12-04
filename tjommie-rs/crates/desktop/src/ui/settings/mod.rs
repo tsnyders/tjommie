@@ -27,6 +27,7 @@ use crate::ui::fields::arrows;
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
+use crate::ui::shell::connection;
 use crate::ui::shell::route::{Navigate as _, Route, Section};
 use crate::ui::style::{
     TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, spacing, theme,
@@ -58,10 +59,27 @@ pub const SECTIONS: [(Section, &str, &str, &str); 12] = [
     (Section::About, "about", "About", "info"),
 ];
 
+/// Whether `section` shows the PC's own things, so none of it can show while the PC can't be reached.
+fn of_the_pc(section: Section) -> bool {
+    matches!(
+        section,
+        Section::Logins | Section::Bots | Section::Accounts | Section::Usage | Section::Devices
+    )
+}
+
 /// Settings on `section`.
 pub fn screen(section: Section, window: &mut Window, cx: &mut App) -> AnyElement {
     let nav = nav(section, window, cx);
-    let content = match section {
+    // 0.7.2: where Settings stays open without the PC, the PC's sections aren't drawn, so they send nothing and keep
+    // no stale control: each says why in its place.
+    let away = SECTIONS
+        .iter()
+        .find(|each| each.0 == section && of_the_pc(section))
+        .and_then(|(_, key, title, _)| {
+            let note = connection::in_place_of_a_section(window, cx)?;
+            Some(frame(key, title, "", cx).child(note).into_any_element())
+        });
+    let content = away.unwrap_or_else(|| match section {
         Section::General => general::section(window, cx),
         Section::Appearance => appearance::section(window, cx),
         Section::Notifications => notifications::section(window, cx),
@@ -74,7 +92,7 @@ pub fn screen(section: Section, window: &mut Window, cx: &mut App) -> AnyElement
         Section::Devices => devices::section(window, cx),
         Section::Diagnostics => diagnostics::section(window, cx),
         Section::About => about::section(window, cx),
-    };
+    });
     let scroll = scroll_handle("settings.scroll", window, cx);
     let theme = theme(cx);
     div()
@@ -271,16 +289,26 @@ pub(crate) fn heading(text: &'static str, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
     use desktop_host::device_settings::Density;
-    use gpui::{IntoElement as _, ParentElement as _, Role, Styled as _, div, px};
+    use gpui::{
+        IntoElement as _, ParentElement as _, Role, Styled as _, TestAppContext, VisualTestContext,
+        div, px,
+    };
 
     use super::card;
+    use crate::model::state::AppState;
     use crate::model::testing::FakeRpc;
     use crate::semantic::SemanticExt as _;
     use crate::ui::shell::Chrome;
-    use crate::ui::shell::route::{self, Route, Section};
+    use crate::ui::shell::data::{Command, Connection, SavedHost, ShellData};
+    use crate::ui::shell::pair_pc::Pairing;
+    use crate::ui::shell::route::{self, AccountAction, Navigate as _, Route, Section};
     use crate::ui::style::Appearance;
-    use crate::ui::testing::{app, click, draw, ids, next_frame, node, state};
+    use crate::ui::testing::{app, click, draw, ids, next_frame, node, state, text};
 
     fn measure_card_gap(cx: &mut gpui::TestAppContext, chrome: Chrome, density: Density) -> f32 {
         cx.update(|cx| {
@@ -528,5 +556,256 @@ mod tests {
         assert!(!next_frame(cx), "no reveal after the wheel");
         draw(cx);
         assert_eq!(focused().map(|node| node.bounds), Some(wheeled.bounds));
+    }
+
+    const WHY: &str = "Can't reach your PC. Check that it's awake with Tjommie open.";
+    /// The sections that show the PC's own things, and the ones that live on the device.
+    const THE_PCS: [(Section, &str); 5] = [
+        (Section::Logins, "logins"),
+        (Section::Bots, "bots"),
+        (Section::Accounts, "accounts"),
+        (Section::Usage, "usage"),
+        (Section::Devices, "devices"),
+    ];
+    const THE_DEVICES: [(Section, &str); 7] = [
+        (Section::General, "general"),
+        (Section::Appearance, "appearance"),
+        (Section::Notifications, "notifications"),
+        (Section::Files, "files"),
+        (Section::Voice, "voice"),
+        (Section::Diagnostics, "diagnostics"),
+        (Section::About, "about"),
+    ];
+
+    fn failed() -> Connection {
+        Connection::Failed { reason: WHY.into() }
+    }
+
+    type Asked = Rc<RefCell<Vec<Command>>>;
+
+    /// The app's window on the PC `host` ("pc1" is Studio PC) with the connection at `connection` and nothing from the
+    /// PC yet; returns the calls made and what the shell asks of the store.
+    fn on_a_pc<'a>(
+        cx: &'a mut TestAppContext,
+        chrome: Chrome,
+        remote_only: bool,
+        host: Option<&'static str>,
+        connection: Connection,
+    ) -> (&'a mut VisualTestContext, Arc<FakeRpc>, Asked) {
+        cx.update(|cx| {
+            cx.set_global(chrome);
+            cx.set_global(Appearance::default());
+        });
+        let (cx, rpc) = app(
+            cx,
+            Route::Settings(Section::Files),
+            AppState::default(),
+            FakeRpc::new(),
+        );
+        let asked = Asked::default();
+        let heard = asked.clone();
+        cx.update(|_, cx| {
+            cx.set_global(ShellData {
+                connection,
+                host: host.map(Into::into),
+                saved: vec![SavedHost {
+                    id: "pc1".into(),
+                    name: "Studio PC".into(),
+                }],
+                on_command: Some(Rc::new(move |command, _, _| {
+                    heard.borrow_mut().push(command)
+                })),
+                ..ShellData::default()
+            });
+            cx.set_global(Pairing {
+                remote_only,
+                ..Pairing::default()
+            });
+            cx.refresh_windows();
+        });
+        draw(cx);
+        (cx, rpc, asked)
+    }
+
+    fn go(cx: &mut VisualTestContext, route: Route) {
+        cx.update(|_, cx| cx.navigate(route));
+        draw(cx);
+        draw(cx);
+    }
+
+    /// What Settings draws beside its list of sections, and every control there.
+    fn beside_the_list() -> (Vec<String>, Vec<String>) {
+        let mut shown: Vec<String> = ids("settings.")
+            .into_iter()
+            .filter(|id| !id.starts_with("settings.nav."))
+            .collect();
+        shown.sort();
+        // `settings.title` is the list's heading; the section's own ids are the rest.
+        shown.retain(|id| id != "settings.title");
+        let controls = crate::test_driver::nodes()
+            .into_iter()
+            .filter(|node| {
+                node.interactive
+                    && !node.id.starts_with("settings.nav.")
+                    && !node.id.starts_with("sidebar.")
+            })
+            .map(|node| node.id)
+            .collect();
+        (shown, controls)
+    }
+
+    /// 0.7.2: with the PC off, a paired Mac's sidebar still opens Settings; it showed the offline screen for every route.
+    #[gpui::test]
+    fn a_paired_mac_opens_settings_while_its_pc_cant_be_reached(cx: &mut TestAppContext) {
+        let (cx, rpc, _) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), failed());
+        go(cx, Route::Agents);
+        let before = rpc.calls().len();
+        assert_eq!(text("connection.title"), "Can't connect to Studio PC");
+        click(cx, "sidebar.nav.settings");
+        draw(cx);
+        assert!(node("settings.title").is_some());
+        assert!(node("connection.title").is_none());
+        for (section, key) in THE_DEVICES {
+            go(cx, Route::Settings(section));
+            assert!(node(&format!("settings.{key}.title")).is_some(), "{key}");
+            assert!(node("settings.offline.title").is_none(), "{key}");
+            assert!(node("connection.title").is_none(), "{key}");
+        }
+        assert_eq!(rpc.calls().len(), before, "nor do they send anything");
+        go(cx, Route::Settings(Section::Appearance));
+        assert!(ids("settings.appearance.").len() > 1, "its choices");
+    }
+
+    #[gpui::test]
+    fn the_pcs_sections_say_why_and_offer_try_again_in_place_of_their_parts(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, rpc, asked) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), failed());
+        let before = rpc.calls().len();
+        for (section, key) in THE_PCS {
+            go(cx, Route::Settings(section));
+            let (shown, controls) = beside_the_list();
+            let mut expected = [
+                "settings.offline.body".to_owned(),
+                "settings.offline.title".to_owned(),
+                format!("settings.{key}.title"),
+            ];
+            expected.sort();
+            assert_eq!(shown, expected, "{key}");
+            assert_eq!(controls, ["connection.retry"], "{key}");
+            assert_eq!(text("settings.offline.title"), "Can't connect to Studio PC");
+            assert_eq!(text("settings.offline.body"), WHY);
+            assert_eq!(text("connection.retry"), "Try again");
+            assert!(node(&format!("settings.nav.{key}")).unwrap().selected);
+        }
+        assert_eq!(rpc.calls().len(), before, "nothing is sent to a dead link");
+        assert!(asked.borrow().is_empty());
+        click(cx, "connection.retry");
+        assert_eq!(*asked.borrow(), [Command::Retry]);
+    }
+
+    /// "Try again" turns Failed into Connecting: Settings stays where it is meanwhile.
+    #[gpui::test]
+    fn settings_stays_while_the_pc_is_being_reached(cx: &mut TestAppContext) {
+        let (cx, rpc, _) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), Connection::Connecting);
+        let before = rpc.calls().len();
+        for (section, key) in THE_PCS {
+            go(cx, Route::Settings(section));
+            let (shown, controls) = beside_the_list();
+            let mut expected = [
+                "settings.offline.title".to_owned(),
+                format!("settings.{key}.title"),
+            ];
+            expected.sort();
+            assert_eq!(shown, expected, "{key}");
+            assert!(controls.is_empty(), "{key}: {controls:?}");
+            assert_eq!(text("settings.offline.title"), "Connecting to Studio PC");
+        }
+        assert_eq!(rpc.calls().len(), before);
+        go(cx, Route::Settings(Section::Files));
+        assert!(node("settings.files.title").is_some());
+        assert!(node("settings.offline.title").is_none());
+    }
+
+    #[gpui::test]
+    fn an_account_link_says_why_while_the_pc_cant_be_reached(cx: &mut TestAppContext) {
+        let (cx, rpc, _) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), failed());
+        let before = rpc.calls().len();
+        go(
+            cx,
+            Route::Account {
+                account: "acct-1".into(),
+                action: Some(AccountAction::SignIn),
+            },
+        );
+        assert!(node("settings.accounts.title").is_some());
+        assert_eq!(text("settings.offline.body"), WHY);
+        assert_eq!(rpc.calls().len(), before);
+    }
+
+    #[gpui::test]
+    fn every_other_screen_keeps_the_offline_screen(cx: &mut TestAppContext) {
+        let (cx, _, _) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), failed());
+        for route in [Route::Agents, Route::NewBot, Route::Chat("b1".into())] {
+            go(cx, route.clone());
+            assert_eq!(
+                text("connection.title"),
+                "Can't connect to Studio PC",
+                "{route:?}"
+            );
+            assert!(node("settings.title").is_none(), "{route:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_removed_or_outdated_or_unpaired_device_keeps_its_screen_over_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, _, _) = on_a_pc(cx, Chrome::Mac, true, Some("pc1"), Connection::Removed);
+        for connection in [Connection::Removed, Connection::Update, Connection::Outside] {
+            cx.update(|_, cx| {
+                cx.global_mut::<ShellData>().connection = connection.clone();
+                cx.refresh_windows();
+            });
+            go(cx, Route::Settings(Section::Appearance));
+            assert!(node("connection.title").is_some(), "{connection:?}");
+            assert!(node("settings.title").is_none(), "{connection:?}");
+        }
+    }
+
+    /// Windows runs its own Tjommie (a paired Windows PC too): Settings is blocked there as in 0.7.1 (`c29756e`).
+    #[gpui::test]
+    fn windows_keeps_the_connection_screen_over_settings(cx: &mut TestAppContext) {
+        let (cx, _, _) = on_a_pc(cx, Chrome::Windows, false, None, failed());
+        let cases = [
+            (None, failed(), "Tjommie's background service didn't start"),
+            (None, Connection::Connecting, "Starting Tjommie"),
+            (Some("pc1"), failed(), "Can't connect to Studio PC"),
+            (
+                Some("pc1"),
+                Connection::Connecting,
+                "Connecting to Studio PC",
+            ),
+        ];
+        for (host, connection, title) in cases {
+            cx.update(|_, cx| {
+                let data = cx.global_mut::<ShellData>();
+                data.host = host.map(Into::into);
+                data.connection = connection;
+                cx.refresh_windows();
+            });
+            for route in [
+                Route::Settings(Section::General),
+                Route::Settings(Section::Accounts),
+                Route::Account {
+                    account: "acct-1".into(),
+                    action: None,
+                },
+            ] {
+                go(cx, route.clone());
+                assert_eq!(text("connection.title"), title, "{route:?}");
+                assert!(ids("settings.").is_empty(), "{title} {route:?}");
+            }
+        }
     }
 }

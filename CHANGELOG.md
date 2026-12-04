@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a Mac, Settings now opens while your PC is off. Logins, Agents, Accounts, Usage and Devices belong to the PC, so each says why it can't be reached and offers Try again.
 - On a Mac, the Kiln theme has new glass controls. The chat header's buttons sit together in one glass capsule, round buttons such as Back are glass, choices such as Light, Dark and System sit on a glass track with a light pill on the one chosen, and New agent on the Agents screen is a round dark + button. Aegis looks as it did.
 - On a Mac in Kiln, the Agents screen's search is always there: a glass bar across the page under the title.
 - On a Mac in Kiln, a round button appears at the bottom right of a chat when you scroll up; press it to go back to the newest message. The top of the chat fades out under the header.

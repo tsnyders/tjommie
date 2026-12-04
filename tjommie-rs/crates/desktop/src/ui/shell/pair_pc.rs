@@ -762,6 +762,22 @@ mod tests {
         node(id).unwrap_or_else(|| panic!("{id} is drawn"))
     }
 
+    #[gpui::test]
+    fn a_pcs_settings_section_says_it_waits_on_the_keychain(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::data::{Connection, ShellData};
+        use crate::ui::shell::route::{Navigate, Route, Section};
+        let cx = pair_screen(cx, Chrome::Mac);
+        let _waited = Waited::two_seconds();
+        cx.update(|_, cx| {
+            cx.global_mut::<ShellData>().connection = Connection::Connecting;
+            cx.navigate(Route::Settings(Section::Accounts));
+        });
+        draw(cx);
+        draw(cx);
+        shown("settings.offline.title");
+        shown("connection.keychain");
+    }
+
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() <= 1.
     }

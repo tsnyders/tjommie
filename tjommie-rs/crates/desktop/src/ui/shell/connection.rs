@@ -123,6 +123,81 @@ pub(super) fn words(
     })
 }
 
+/// 0.7.2: whether Settings stays open where the connection blocks every other screen: on a device that reaches only
+/// saved PCs, while its PC can't be reached. Connecting too, since "Try again" leads there.
+pub(super) fn keeps_settings(connection: &Connection, remote_only: bool) -> bool {
+    remote_only
+        && matches!(
+            connection,
+            Connection::Connecting | Connection::Failed { .. }
+        )
+}
+
+/// What stands in for one of the PC's settings sections meanwhile: the connection screen's words and offers, without
+/// its spinner. `None` while the section can show. Settings is drawn under a blocking connection only where the shell
+/// let it ([`keeps_settings`]).
+pub(crate) fn in_place_of_a_section(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let data = cx.try_global::<ShellData>().cloned().unwrap_or_default();
+    let remote_only = pair_pc::remote_only(cx);
+    let words = words(
+        &data.connection,
+        data.host.as_deref(),
+        &data.saved,
+        remote_only,
+    )?;
+    let keychain = keychain(&data.connection, window, cx);
+    let theme = theme(cx);
+    let colors = palette(cx);
+    Some(
+        div()
+            .mt(r(theme.space.s20))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(r(theme.space.s12))
+            .type_style(&theme.typography.desktop.ui)
+            .child(
+                div()
+                    .semantic("settings.offline.title", Role::Heading)
+                    .aria_label(words.title.clone())
+                    .text_color(hsla(colors.text.primary))
+                    .child(words.title),
+            )
+            .when_some(words.body, |note, body| {
+                note.child(
+                    div()
+                        .semantic("settings.offline.body", Role::Paragraph)
+                        .aria_label(body.clone())
+                        .text_color(hsla(colors.text.secondary))
+                        .child(body),
+                )
+            })
+            .children(keychain)
+            .children(words.offers.into_iter().map(button))
+            .into_any_element(),
+    )
+}
+
+/// A connection that reads a PC's key may wait on the Keychain's dialog (a new ad-hoc build asks once): say so.
+fn keychain(connection: &Connection, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    if *connection != Connection::Connecting {
+        return None;
+    }
+    pair_pc::look_again_soon(window, cx);
+    pair_pc::keychain_note(cx)
+}
+
+fn button(offer: Offer) -> Pill {
+    let command = offer.command;
+    Pill::new(offer.id, offer.label)
+        .variant(if offer.primary {
+            PillVariant::Primary
+        } else {
+            PillVariant::Grey
+        })
+        .on_press(move |window, cx| ShellData::command(command.clone(), window, cx))
+}
+
 /// The connection screen in the main column (`ConnectionScreen`). The removed screen takes the focus to its heading
 /// when it appears, so the removal is read out and the keyboard starts there.
 pub(super) fn screen(
@@ -148,13 +223,7 @@ pub(super) fn screen(
         }
     }
     let spinner = words.spinner.then(|| spinner(20., window, cx));
-    // A connection that reads a PC's key may wait on the Keychain's dialog (a new ad-hoc build asks once): say so.
-    let keychain = if data.connection == Connection::Connecting {
-        pair_pc::look_again_soon(window, cx);
-        pair_pc::keychain_note(cx)
-    } else {
-        None
-    };
+    let keychain = keychain(&data.connection, window, cx);
     // No PC yet on a device that reaches only saved PCs: the pairing form, on the stone card of a form.
     let pairs = data.connection == Connection::Outside && pair_pc::remote_only(cx);
     // 0.7.1 follow-up: where a Mac's window leaves the form's card less than its button needs, the screen and the card
@@ -242,16 +311,7 @@ pub(super) fn screen(
                     .when(chrome == crate::ui::shell::Chrome::Mac, |row| {
                         row.max_w_full().flex_wrap().justify_center()
                     });
-                screen.child(row.children(words.offers.into_iter().map(|offer| {
-                    let command = offer.command;
-                    Pill::new(offer.id, offer.label)
-                        .variant(if offer.primary {
-                            PillVariant::Primary
-                        } else {
-                            PillVariant::Grey
-                        })
-                        .on_press(move |window, cx| ShellData::command(command.clone(), window, cx))
-                })))
+                screen.child(row.children(words.offers.into_iter().map(button)))
             })
     };
     let Some(scroll) = scroll else {
