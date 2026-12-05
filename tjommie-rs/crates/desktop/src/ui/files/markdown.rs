@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ImageCacheError, ImageSource, SharedString, StyleRefinement, Styled as _, Window, px,
+    AnyElement, App, ImageCacheError, ImageSource, IntoElement as _, SharedString, StyleRefinement,
+    Styled as _, Window, px,
 };
 use gpui_kit::base::{TextView, TextViewMotion, TextViewStyle};
 use markdown::ParseOptions;
@@ -562,6 +563,7 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
     let body = &theme.typography.desktop.body;
     let motion = &theme.motion;
     view.style(text_view_style(cx))
+        .code_block_actions(copy_action)
         .font_family(crate::ui::style::family(body.font))
         .text_size(r(body.size))
         .line_height(r(body.line_height))
@@ -571,6 +573,45 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
                 .with_stream_fade(Duration::from_secs_f32(motion.duration.base / 1000.))
                 .with_stream_fade_stagger(Duration::from_millis(34)),
         )
+}
+
+/// How long a pressed copy button shows its check.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// The copy button in a code block's corner: it copies the block's code exactly (no fence, no language, no final
+/// newline) and shows a check for `COPIED_FOR`. Its id is `code.copy.<hash of the code>`.
+fn copy_action(
+    block: &gpui_kit::base::text::CodeBlock,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    use std::hash::{Hash as _, Hasher as _};
+    let code = block.code().to_string();
+    let code = code.strip_suffix('\n').unwrap_or(&code).to_owned();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    code.hash(&mut hasher);
+    let id = SharedString::from(format!("code.copy.{:016x}", hasher.finish()));
+    let copied = window.use_keyed_state(id.clone(), cx, |_, _| None::<Instant>);
+    let left = copied
+        .read(cx)
+        .map(|at| COPIED_FOR.saturating_sub(at.elapsed()))
+        .filter(|left| !left.is_zero());
+    if let Some(left) = left {
+        crate::motion::clock::wake_in(left, window, cx);
+    }
+    let (icon, label) = if left.is_some() {
+        ("check", "Copied")
+    } else {
+        ("copy", "Copy")
+    };
+    crate::ui::primitives::button::IconButton::new(id, icon, label)
+        .ghost()
+        .on_press(move |window, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+            copied.update(cx, |at, _| *at = Some(Instant::now()));
+            window.refresh();
+        })
+        .into_any_element()
 }
 
 /// The colours and boxes `styled` gives gpui-kit's `TextView`, in the theme shown (light or dark).
@@ -1030,6 +1071,67 @@ mod tests {
         draw(cx);
         draw(cx);
         cx
+    }
+
+    /// A chat whose one reply is `body`.
+    fn open_reply<'a>(cx: &'a mut gpui::TestAppContext, body: &str) -> &'a mut gpui::VisualTestContext {
+        use crate::model::state::{Conversation, ConversationStatus};
+        use crate::model::testing::FakeRpc;
+        use crate::ui::shell::route::Route;
+        use crate::ui::testing::{app, bot, draw, state};
+        use protocol::model::{BotState, Message, MessageKind, MessageStatus};
+
+        let mut app_state = state(vec![bot("b1", "Forge", BotState::Idle)], vec![], vec![]);
+        app_state.conversations.insert(
+            "b1".into(),
+            Conversation {
+                status: ConversationStatus::Ready,
+                messages: vec![Message {
+                    id: "m1".into(),
+                    conversation_id: "b1".into(),
+                    author: "b1".into(),
+                    kind: MessageKind::Text,
+                    body: body.into(),
+                    data: None,
+                    status: MessageStatus::Done,
+                    created_at: "2026-12-05T08:00:00.000Z".into(),
+                }],
+                has_more: false,
+                pending: Vec::new(),
+            },
+        );
+        let (cx, _) = app(cx, Route::Chat("b1".into()), app_state, FakeRpc::new());
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        draw(cx);
+        draw(cx);
+        cx
+    }
+
+    /// A command in a reply copies with one press: exactly the code, without its fence or language.
+    #[gpui::test]
+    fn code_blocks_have_a_copy_button_that_copies_the_code(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::{click, ids};
+        let cx = open_reply(
+            cx,
+            "Run:\n\n```bash\nsudo tailscale set --snat-subnet-routes=false\n```",
+        );
+        let buttons = ids("code.copy.");
+        assert_eq!(buttons.len(), 1, "one copy button: {buttons:?}");
+        let id: &'static str = Box::leak(buttons[0].clone().into_boxed_str());
+        click(cx, id);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            copied.as_deref(),
+            Some("sudo tailscale set --snat-subnet-routes=false")
+        );
+    }
+
+    /// Inline code is selected and copied as text; it gets no button.
+    #[gpui::test]
+    fn inline_code_has_no_copy_button(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::ids;
+        let _cx = open_reply(cx, "Use `ls` to list the files.");
+        assert!(ids("code.copy.").is_empty());
     }
 
     fn read_measured(cx: &mut gpui::VisualTestContext) -> MeasuredMarkdown {

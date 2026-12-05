@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Code in agent replies and Markdown files has a copy button: press it to copy the command or text exactly.
 - Projects can now hold several repositories, each with its own branch, and each task works in one of them.
 - A project can be limited to chosen subscription accounts, and its agents moved to another of them in one step, from the Setup card on the project's page.
 - New projects are set up in four steps (repositories, subscriptions, a lead agent, start) and can't start work without their lead.
