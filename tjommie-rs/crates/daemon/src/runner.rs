@@ -598,6 +598,8 @@ struct State {
     launches: HashMap<u64, Waiter>,
     task_waiters: HashMap<String, Vec<oneshot::Sender<()>>>,
     serial: u64,
+    /// The memory gauge: each bot's live session's last reported (used, window). Cleared when the session closes.
+    context: HashMap<String, (u64, Option<u64>)>,
 }
 
 struct Inner {
@@ -698,6 +700,25 @@ impl Runner {
 
     pub fn retry(&self, message_id: &str, bot_id: Option<&str>) -> Result<Message, RpcError> {
         self.with(|core| core.retry(message_id, bot_id))
+    }
+
+    /// `chat.context`: the bot's live session's last reported memory, or unknown; with the bot's model.
+    pub fn context(&self, bot_id: &str) -> protocol::project_chat::ChatContext {
+        self.with(|core| {
+            let model = get_stored_bot(core.db, bot_id)
+                .map(|bot| bot.model)
+                .unwrap_or_default();
+            let (used, window) = core
+                .st
+                .context
+                .get(bot_id)
+                .map_or((None, None), |(used, window)| (Some(*used), *window));
+            protocol::project_chat::ChatContext {
+                used,
+                window,
+                model,
+            }
+        })
     }
 
     pub fn stop(&self, bot_id: &str) -> BoxFuture<'static, Result<(), ProviderError>> {
@@ -922,6 +943,7 @@ impl Core<'_> {
     }
 
     fn session_closed_hook(&mut self, bot_id: &str) {
+        self.st.context.remove(bot_id);
         if let Some(hook) = self.deps().hooks.session_closed.clone() {
             let outcome = hook(self, bot_id);
             self.safely(outcome);
@@ -2724,6 +2746,10 @@ impl Core<'_> {
         if self.session_serial(live) != Some(serial) {
             return; // a session we closed or replaced
         }
+        if let ProviderEvent::Context { used, window } = event {
+            self.st.context.insert(bot_id.to_owned(), (used, window));
+            return;
+        }
         let turn_event = matches!(
             event,
             ProviderEvent::Text { .. } | ProviderEvent::Tool { .. } | ProviderEvent::Approval(_)
@@ -2755,7 +2781,7 @@ impl Core<'_> {
             ),
             ProviderEvent::ToolDone { id, ok } => self.tool_done(live, &id, ok),
             ProviderEvent::Approval(approval) => self.on_approval(bot_id, live, approval),
-            ProviderEvent::Usage(_) => Ok(()),
+            ProviderEvent::Usage(_) | ProviderEvent::Context { .. } => Ok(()),
             ProviderEvent::Limit(limit) => self.on_limit(bot_id, live, &limit),
             ProviderEvent::TurnDone(turn) => self.finish_turn(bot_id, turn.ok, turn.error),
             ProviderEvent::Exit {
@@ -3554,6 +3580,13 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
                 }
             };
             async move { message }
+        })
+        .on::<method::ChatContext, _>({
+            let runner = runner.clone();
+            move |params, _| {
+                let context = runner.context(&params.id);
+                async move { Ok(context) }
+            }
         })
         .on::<method::ChatStop, _>(move |params, _| {
             let stopping = stop.stop(&params.bot_id);

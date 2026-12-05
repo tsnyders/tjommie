@@ -569,7 +569,18 @@ impl Inner {
                 state.streamed.push_str(&text);
                 self.emit(ProviderEvent::Text { delta: text });
             }
-            ClaudeLine::Assistant { texts, tools } => {
+            ClaudeLine::Assistant {
+                texts,
+                tools,
+                context,
+            } => {
+                if let Some(context) = context {
+                    let model = context.model.as_deref().unwrap_or(&self.options.model);
+                    self.emit(ProviderEvent::Context {
+                        used: context.used,
+                        window: crate::models::claude_window(model),
+                    });
+                }
                 if !texts.is_empty() {
                     // Text normally arrives as deltas first. If it didn't, send the whole block now.
                     if state.streamed.is_empty() {

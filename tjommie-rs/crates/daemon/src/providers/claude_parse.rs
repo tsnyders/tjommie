@@ -43,6 +43,8 @@ pub enum ClaudeLine {
     Assistant {
         texts: Vec<String>,
         tools: Vec<ToolUse>,
+        /// The call's memory in use, from its `usage`; lines without usage have none.
+        context: Option<ContextUse>,
     },
     /// `(tool use id, ok)`.
     ToolResults {
@@ -53,6 +55,13 @@ pub enum ClaudeLine {
     RateLimit(Limit),
     Result(ResultLine),
     Other,
+}
+
+/// One API call's memory: input, cache-written and cache-read tokens together, and the model that made the call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextUse {
+    pub used: u64,
+    pub model: Option<String>,
 }
 
 fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
@@ -136,7 +145,20 @@ pub fn parse_claude_line(line: &str) -> ClaudeLine {
                     _ => {}
                 }
             }
-            ClaudeLine::Assistant { texts, tools }
+            let context = object(message.get("usage")).map(|usage| {
+                let count = |key| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+                ContextUse {
+                    used: count("input_tokens")
+                        + count("cache_creation_input_tokens")
+                        + count("cache_read_input_tokens"),
+                    model: text(message, "model").map(str::to_owned),
+                }
+            });
+            ClaudeLine::Assistant {
+                texts,
+                tools,
+                context,
+            }
         }
         Some("user") => {
             let content = object(parsed.get("message"))

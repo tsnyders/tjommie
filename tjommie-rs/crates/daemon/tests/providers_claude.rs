@@ -861,3 +861,34 @@ async fn reports_an_unconfirmed_tree_as_a_failed_turn_and_keeps_waiting_callers_
         "the session is closing"
     );
 }
+
+/// The session turns each main-thread call's usage into a memory reading, with its model's window.
+#[tokio::test]
+async fn claude_session_reports_context_with_its_window() {
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, mut fake) = fake_child(4321);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    let mut events = claude.subscribe();
+    claude.start().await.unwrap();
+    fake.print(&json!({ "type": "system", "subtype": "init", "session_id": "s" }).to_string())
+        .await;
+    fake.print(&json!({ "type": "assistant", "parent_tool_use_id": null, "session_id": "s", "message": {
+        "model": "claude-opus-5-5", "role": "assistant", "content": [{ "type": "text", "text": "Hi" }],
+        "usage": { "input_tokens": 1000, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 39000 } } })
+    .to_string())
+    .await;
+    let contexts: Vec<ProviderEvent> = drain(&mut events)
+        .into_iter()
+        .filter(|event| matches!(event, ProviderEvent::Context { .. }))
+        .collect();
+    assert_eq!(
+        contexts,
+        [ProviderEvent::Context {
+            used: 42_000,
+            window: Some(1_000_000)
+        }]
+    );
+    fake.exit_with(Some(0), None);
+}

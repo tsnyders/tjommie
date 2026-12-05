@@ -115,6 +115,11 @@ pub enum ProviderEvent {
     },
     Approval(Approval),
     Usage(Usage),
+    /// How full the session's memory is: the last call's whole input, and the model's window when known.
+    Context {
+        used: u64,
+        window: Option<u64>,
+    },
     Limit(Limit),
     TurnDone(TurnResult),
     Exit {
@@ -157,6 +162,7 @@ pub fn redact_provider_event(mut event: ProviderEvent, key: Option<&str>) -> Pro
             redact(&mut usage.model);
             redact_option(&mut usage.event_id);
         }
+        ProviderEvent::Context { .. } => {}
         ProviderEvent::Limit(limit) => {
             redact_option(&mut limit.resets_at);
             redact_option(&mut limit.limit_id);

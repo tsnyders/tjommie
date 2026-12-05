@@ -430,7 +430,12 @@ async fn keeps_late_usage_while_ignoring_a_completed_turns_replayed_start_and_co
     );
     assert_eq!(h.codex.steer("Follow up").await, Ok(false));
     assert!(h.sent().is_empty());
-    let events = h.events();
+    // The late usage also says how full the memory is; that reading is kept too, and isn't content.
+    let events: Vec<ProviderEvent> = h
+        .events()
+        .into_iter()
+        .filter(|event| !matches!(event, ProviderEvent::Context { .. }))
+        .collect();
     let [ProviderEvent::Usage(usage)] = events.as_slice() else {
         panic!("expected one usage event, got {events:?}")
     };

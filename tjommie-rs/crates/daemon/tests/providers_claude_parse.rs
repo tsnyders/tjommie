@@ -1,7 +1,7 @@
 //! Port of `packages/daemon/src/providers/claude-parse.test.ts`, with the same recorded stream-json lines.
 
 use daemon::providers::claude_parse::{
-    ClaudeLine, ResultLine, ToolUse, parse_claude_line, tool_summary,
+    ClaudeLine, ContextUse, ResultLine, ToolUse, parse_claude_line, tool_summary,
 };
 use daemon::providers::{LimitState, LimitWindow, TokenUsage};
 use serde_json::{Map, Value, json};
@@ -63,6 +63,7 @@ fn splits_assistant_lines_into_text_blocks_and_tool_uses() {
     assert_eq!(
         parse_claude_line(ASSISTANT_TOOL),
         ClaudeLine::Assistant {
+            context: None,
             texts: vec![],
             tools: vec![ToolUse {
                 id: "toolu_0157kDBqT6btcG5vksNWWWi7".into(),
@@ -76,6 +77,7 @@ fn splits_assistant_lines_into_text_blocks_and_tool_uses() {
     assert_eq!(
         parse_claude_line(ASSISTANT_TEXT),
         ClaudeLine::Assistant {
+            context: None,
             texts: vec!["The command printed \"first\" after the 8-second delay. BANANA".into()],
             tools: vec![]
         }
@@ -392,4 +394,27 @@ fn preserves_both_claude_quota_windows_and_stable_result_identities() {
         panic!("expected a result")
     };
     assert_eq!(result.event_id.as_deref(), Some("result-one"));
+}
+
+/// The memory in use is the last API call's whole input: new, cache-written and cache-read tokens.
+#[test]
+fn assistant_line_reports_context() {
+    let line = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":1000,"cache_creation_input_tokens":2000,"cache_read_input_tokens":39000,"output_tokens":12}},"parent_tool_use_id":null,"session_id":"s"}"#;
+    match parse_claude_line(line) {
+        ClaudeLine::Assistant { context, .. } => assert_eq!(
+            context,
+            Some(ContextUse {
+                used: 42_000,
+                model: Some("claude-opus-5-5".into())
+            })
+        ),
+        other => panic!("expected an assistant line, got {other:?}"),
+    }
+}
+
+/// A subagent's calls fill its own memory, not the agent's: they report nothing.
+#[test]
+fn subagent_lines_report_no_context() {
+    let line = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","role":"assistant","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":1000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":12}},"parent_tool_use_id":"toolu_1","session_id":"s"}"#;
+    assert_eq!(parse_claude_line(line), ClaudeLine::Other);
 }

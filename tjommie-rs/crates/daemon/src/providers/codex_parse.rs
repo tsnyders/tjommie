@@ -179,18 +179,30 @@ pub fn map_codex_notification(method: &str, params: &Value, model: &str) -> Vec<
             let identity = json!([params.get("threadId"), params.get("turnId"), token_usage]);
             let digest =
                 Sha256::digest(serde_json::to_string(&identity).expect("JSON values serialize"));
-            vec![ProviderEvent::Usage(Usage {
-                event_id: Some(digest.iter().map(|byte| format!("{byte:02x}")).collect()),
-                model: model.into(),
-                tokens: TokenUsage {
-                    input: input - cached,
-                    cached_input: cached,
-                    output,
-                    reasoning,
+            vec![
+                ProviderEvent::Usage(Usage {
+                    event_id: Some(digest.iter().map(|byte| format!("{byte:02x}")).collect()),
+                    model: model.into(),
+                    tokens: TokenUsage {
+                        input: input - cached,
+                        cached_input: cached,
+                        output,
+                        reasoning,
+                    },
+                    cost_usd: None, // Codex reports no cost; Phase 2 prices tokens from a price list
+                    total_cost_usd: None,
+                }),
+                // How full the memory is: the last call's whole size, against the window Codex reports.
+                ProviderEvent::Context {
+                    used: last
+                        .get("totalTokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or((input + output) as u64),
+                    window: token_usage
+                        .get("modelContextWindow")
+                        .and_then(Value::as_u64),
                 },
-                cost_usd: None, // Codex reports no cost; Phase 2 prices tokens from a price list
-                total_cost_usd: None,
-            })]
+            ]
         }
         "account/rateLimits/updated" => {
             let Some(limits) = params.get("rateLimits").and_then(Value::as_object) else {

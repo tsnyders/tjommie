@@ -187,22 +187,39 @@ fn normalizes_a_prefixed_codex_mcp_tool_name_and_hides_selector_calls() {
 fn reports_each_model_calls_tokens_uncached_input_separately() {
     assert_eq!(
         notify(TOKEN_USAGE),
-        vec![ProviderEvent::Usage(Usage {
-            // The same id TypeScript computes for this line: the ids of saved usage stay stable across the rewrite.
-            event_id: Some(
-                "2782856518d8eb4bf36b1b687a2f419ac5dd30749093d2d125eeab3074747c86".into()
-            ),
-            model: MODEL.into(),
-            tokens: TokenUsage {
-                input: 26025.0 - 25600.0,
-                cached_input: 25600.0,
-                output: 138.0,
-                reasoning: 9.0
-            },
-            cost_usd: None,
-            total_cost_usd: None,
-        })]
+        vec![
+            ProviderEvent::Usage(Usage {
+                // The same id TypeScript computes for this line: the ids of saved usage stay stable across the rewrite.
+                event_id: Some(
+                    "2782856518d8eb4bf36b1b687a2f419ac5dd30749093d2d125eeab3074747c86".into()
+                ),
+                model: MODEL.into(),
+                tokens: TokenUsage {
+                    input: 26025.0 - 25600.0,
+                    cached_input: 25600.0,
+                    output: 138.0,
+                    reasoning: 9.0
+                },
+                cost_usd: None,
+                total_cost_usd: None,
+            }),
+            // The last call's whole size against the model's window: how full the agent's memory is.
+            ProviderEvent::Context {
+                used: 26163,
+                window: Some(258400),
+            }
+        ]
     );
+}
+
+/// codex_usage_reports_context_and_window: the gauge reads the last call's total and the reported window.
+#[test]
+fn codex_usage_reports_context_and_window() {
+    let events = notify(TOKEN_USAGE);
+    assert!(events.contains(&ProviderEvent::Context {
+        used: 26163,
+        window: Some(258400)
+    }));
 }
 
 #[test]

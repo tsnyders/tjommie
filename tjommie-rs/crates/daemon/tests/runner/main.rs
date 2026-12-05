@@ -7,6 +7,7 @@ mod common;
 
 mod accounts;
 mod approvals;
+mod context;
 mod deletion;
 mod delivery;
 mod hooks;
