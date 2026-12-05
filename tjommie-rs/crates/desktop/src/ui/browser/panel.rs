@@ -64,6 +64,8 @@ pub struct BrowserPanel {
     cpu: CpuMeter,
     /// The bot the panel is for, the pane it shows, and whether the browser fills the content area.
     view: PanelView,
+    /// Whether a pane was chosen for this bot: until then an agent in a project opens on its Project pane.
+    pane_chosen: bool,
     /// The panel's bounds as last painted, for the page window's clip while it moves.
     panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The bot whose page is in the panel.
@@ -113,6 +115,7 @@ impl BrowserPanel {
                     pane: Pane::Details,
                     expanded: false,
                 },
+                pane_chosen: false,
                 panel_bounds: Rc::default(),
                 mounted: None,
                 remote_shown: None,
@@ -301,6 +304,7 @@ impl BrowserPanel {
         let id = bot.map_or("", |bot| bot.id.as_str());
         if self.view.bot != id {
             self.view = panel_for(&self.view, id);
+            self.pane_chosen = false;
             self.address_draft.set(false);
             self.drop_image(ImageSlot::Snapshot, cx);
         }
@@ -532,10 +536,16 @@ impl Render for BrowserPanel {
             self.live = None;
         }
         // The pane's own width, within the room the window has (the browser expanded takes all of it).
-        let pane = if bot.as_ref().is_some_and(|bot| bot.browser) {
-            self.view.pane
-        } else {
-            Pane::Details
+        // An agent in a project opens on its Project pane until a pane is chosen; the browser only with one.
+        let browser = bot.as_ref().is_some_and(|bot| bot.browser);
+        let project = bot
+            .as_ref()
+            .is_some_and(|bot| crate::ui::chat::project_panel::in_project(&bot.id, cx));
+        let pane = match self.view.pane {
+            Pane::Browser if browser => Pane::Browser,
+            Pane::Project if project => Pane::Project,
+            Pane::Details if project && !self.pane_chosen => Pane::Project,
+            _ => Pane::Details,
         };
         let room = f64::from(crate::ui::shell::room(window, cx));
         // A sheet over all of the content area in a narrow window, or with the browser expanded; otherwise the pane's own
@@ -602,6 +612,7 @@ impl BrowserPanel {
         let content = match pane {
             Pane::Details => self.details(bot, cx).into_any_element(),
             Pane::Browser => self.browser(bot, window, cx),
+            Pane::Project => crate::ui::chat::project_panel::view(bot, cx),
         };
         let head = self.head(bot, pane, cx);
         let theme = theme(cx);
@@ -669,13 +680,15 @@ impl BrowserPanel {
         let theme = theme(cx);
         let chrome = crate::ui::shell::Chrome::of(cx);
         let entity = cx.entity();
-        let switch = bot.browser.then(|| {
+        let project = crate::ui::chat::project_panel::in_project(&bot.id, cx);
+        let switch = (bot.browser || project).then(|| {
             let choose = |key: Pane| {
                 let entity = entity.clone();
                 move |_: &mut Window, cx: &mut App| {
                     let bot = entity.read(cx).view.bot.clone();
                     entity.update(cx, |this, cx| {
                         this.view = choose_pane(&this.view, &bot, key);
+                        this.pane_chosen = true;
                         cx.notify();
                     });
                 }
@@ -695,13 +708,24 @@ impl BrowserPanel {
                     choose(Pane::Details),
                     cx,
                 ))
-                .child(segment(
-                    "browser.pane.browser",
-                    "Browser",
-                    pane == Pane::Browser,
-                    choose(Pane::Browser),
-                    cx,
-                ))
+                .when(project, |panes| {
+                    panes.child(segment(
+                        "browser.pane.project",
+                        "Project",
+                        pane == Pane::Project,
+                        choose(Pane::Project),
+                        cx,
+                    ))
+                })
+                .when(bot.browser, |panes| {
+                    panes.child(segment(
+                        "browser.pane.browser",
+                        "Browser",
+                        pane == Pane::Browser,
+                        choose(Pane::Browser),
+                        cx,
+                    ))
+                })
         });
         let expanded = self.view.expanded;
         let expand = (pane == Pane::Browser).then(|| {

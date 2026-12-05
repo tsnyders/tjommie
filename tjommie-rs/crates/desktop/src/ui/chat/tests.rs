@@ -2236,3 +2236,171 @@ mod mac_spacing_pins {
         );
     }
 }
+
+/// Project chat (project-chat plan, task 11): the side panel's Project pane for an agent in an active project.
+mod project_pane {
+    use super::*;
+    use protocol::project_chat::{BotDescription, ChatContext};
+
+    const STAMP: &str = "2026-12-05T08:00:00.000Z";
+
+    fn team_project() -> protocol::projects::Project {
+        serde_json::from_value(json!({
+            "id": "p1", "name": "Home Lab", "repositoryId": "repo", "roomId": null,
+            "baseRef": "refs/heads/main", "targetRef": "refs/heads/phase4",
+            "members": [{ "botId": "b1", "roles": ["lead"], "instructions": "" }], "checks": [],
+            "state": "active", "revision": 3, "createdAt": STAMP, "updatedAt": STAMP
+        }))
+        .unwrap()
+    }
+
+    fn serving(context: ChatContext, described: bool) -> FakeRpc {
+        let project = team_project();
+        FakeRpc::new()
+            .on::<method::ProjectsList>(move |_| Ok(vec![project.clone()]))
+            .on::<method::ProjectsSetup>(|_| {
+                Ok(serde_json::from_value(json!({ "projectId": "p1", "repositories": [], "accountIds": [],
+                    "leadRequired": true, "leadMayCreate": false }))
+                .unwrap())
+            })
+            .on::<method::ProjectsRepositories>(|_| {
+                Ok(vec![protocol::projects::ProjectRepository {
+                    id: "repo".into(),
+                    name: "home-lab-dashboard".into(),
+                    created_at: STAMP.into(),
+                }])
+            })
+            .on::<method::TasksList>(|_| {
+                Ok(vec![serde_json::from_value(json!({
+                    "id": "t1", "projectId": "p1", "title": "Fix the login", "instructions": "", "acceptance": [],
+                    "assigneeId": "b1", "reviewerId": "b1", "testerId": "b1", "state": "todo",
+                    "currentAttemptId": null, "revision": 1, "createdAt": STAMP, "updatedAt": STAMP
+                }))
+                .unwrap()])
+            })
+            .on::<method::BotsDescriptions>(move |_| {
+                Ok(if described {
+                    vec![BotDescription {
+                        bot_id: "b1".into(),
+                        text: "Plans the work".into(),
+                    }]
+                } else {
+                    vec![]
+                })
+            })
+            .on::<method::ChatContext>(move |_| Ok(context.clone()))
+            .on::<method::ProjectsDrafts>(|_| Ok(vec![]))
+    }
+
+    fn used(used: Option<u64>, window: Option<u64>) -> ChatContext {
+        ChatContext {
+            used,
+            window,
+            model: "sonnet".into(),
+        }
+    }
+
+    /// Forge's chat (with `instructions`), its panel opened on the Project pane.
+    fn opened<'a>(
+        cx: &'a mut TestAppContext,
+        rpc: FakeRpc,
+        instructions: &str,
+    ) -> (&'a mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let mut app_state = chat(turns(2), false);
+        app_state.bots[0].instructions = instructions.into();
+        let (cx, calls) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        click(cx, "chat.b1.panel");
+        for _ in 0..30 {
+            draw(cx);
+        }
+        (cx, calls)
+    }
+
+    #[gpui::test]
+    fn panel_shows_project_context_and_team(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx, serving(used(Some(42_000), Some(200_000)), true), "");
+        assert_eq!(node("project_panel.title").unwrap().text, "Home Lab");
+        assert_eq!(
+            node("project_panel.repo.repo").unwrap().text,
+            "home-lab-dashboard · main → phase4"
+        );
+        assert_eq!(
+            node("project_panel.counts").unwrap().text,
+            "1 open task · any account"
+        );
+        let member = node("project_panel.member.b1").unwrap().text;
+        for part in ["Forge", "Lead", "Sonnet (latest)", "Plans the work"] {
+            assert!(member.contains(part), "{part} in {member}");
+        }
+    }
+
+    #[gpui::test]
+    fn gauge_shows_used_of_window(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx, serving(used(Some(42_000), Some(200_000)), true), "");
+        assert_eq!(
+            node("project_panel.gauge").unwrap().text,
+            "Memory 42k of 200k"
+        );
+        assert!(node("project_panel.gauge.warning").is_none());
+    }
+
+    #[gpui::test]
+    fn gauge_without_window_shows_used_only(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx, serving(used(Some(42_000), None), true), "");
+        assert_eq!(node("project_panel.gauge").unwrap().text, "Memory 42k used");
+    }
+
+    #[gpui::test]
+    fn gauge_unknown_says_so(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx, serving(used(None, None), true), "");
+        assert_eq!(
+            node("project_panel.gauge").unwrap().text,
+            "Memory: not known yet"
+        );
+    }
+
+    #[gpui::test]
+    fn gauge_warns_over_80_percent(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx, serving(used(Some(170_000), Some(200_000)), true), "");
+        assert_eq!(
+            node("project_panel.gauge.warning").unwrap().text,
+            "Memory nearly full — the agent will start forgetting the start of the chat"
+        );
+    }
+
+    #[gpui::test]
+    fn description_falls_back_to_instructions(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(
+            cx,
+            serving(used(None, None), false),
+            "Plan the work and split it.\nThen check it.",
+        );
+        let member = node("project_panel.member.b1").unwrap().text;
+        assert!(member.contains("Plan the work and split it."), "{member}");
+        assert!(!member.contains("Then check it."), "{member}");
+    }
+
+    /// The gauge is read again when a reply in this chat finishes.
+    #[gpui::test]
+    fn the_gauge_is_read_again_after_a_reply(cx: &mut TestAppContext) {
+        let (cx, calls) = opened(cx, serving(used(Some(42_000), Some(200_000)), true), "");
+        let before = calls_to(&calls, "chat.context").len();
+        assert!(before >= 1);
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                if let Some(conversation) = state.conversations.get_mut("b1") {
+                    conversation.messages.push(message("m9", "b1", "Done.", 9));
+                }
+                true
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(calls_to(&calls, "chat.context").len() > before);
+    }
+}

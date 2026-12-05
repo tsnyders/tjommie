@@ -14,6 +14,8 @@ pub const PHONE_BELOW: f64 = 640.0; // a viewport narrower than this is a phone 
 pub enum Pane {
     Details,
     Browser,
+    /// The agent's project (project chat): context, the memory gauge, the team.
+    Project,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,6 +34,10 @@ pub fn pane_spec(pane: Pane) -> PaneSpec {
         Pane::Browser => PaneSpec {
             fallback: 560.0,
             min: 420.0,
+        },
+        Pane::Project => PaneSpec {
+            fallback: 420.0,
+            min: 360.0,
         },
     }
 }
@@ -97,6 +103,7 @@ fn width_key(pane: Pane) -> String {
     let name = match pane {
         Pane::Details => "details",
         Pane::Browser => "browser",
+        Pane::Project => "project",
     };
     format!("tjommie.panel-width.{name}")
 }

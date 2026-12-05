@@ -10,6 +10,7 @@ pub mod header;
 pub mod message_view;
 pub mod notices;
 pub mod other_model;
+pub mod project_panel;
 pub mod rows;
 pub mod setup_banner;
 pub mod sign_in_toast;
@@ -138,6 +139,8 @@ impl ChatScreen {
 impl Render for ChatScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load(cx);
+        // The Project pane's data is read as the chat shows, so the panel opens on it.
+        project_panel::ensure(&self.bot_id, cx);
         exchange::reconcile(cx);
         let open_exchange = exchange::open_id(cx);
         let panel_open = open_exchange.is_some() || BrowserPanel::open_now(cx);
