@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The model button under a chat's message box now shows which subscription account the agent is using, and says when it is on its fallback account.
 - Code in agent replies and Markdown files has a copy button: press it to copy the command or text exactly.
 - Projects can now hold several repositories, each with its own branch, and each task works in one of them.
 - A project can be limited to chosen subscription accounts, and its agents moved to another of them in one step, from the Setup card on the project's page.

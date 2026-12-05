@@ -35,6 +35,29 @@ pub fn autonomy_hint(autonomy: Autonomy) -> &'static str {
     }
 }
 
+/// The chat bar's chip: "Claude · Work account · Opus (latest)", with " (fallback)" after the account while the agent
+/// runs on its fallback. Without the account in `accounts` (an older PC, accounts not loaded) it is [`model_label`].
+pub fn chip_label(bot: &Bot, accounts: Option<&[protocol::accounts::AccountInfo]>) -> String {
+    let model = model_label(bot.provider, &bot.model);
+    let account = bot
+        .effective_account_id
+        .as_ref()
+        .and_then(Option::as_deref)
+        .and_then(|id| accounts?.iter().find(|account| account.id == id));
+    let Some(account) = account else {
+        return model;
+    };
+    let fallback = if bot.using_fallback == Some(true) {
+        " (fallback)"
+    } else {
+        ""
+    };
+    match model.split_once(" · ") {
+        Some((provider, name)) => format!("{provider} · {}{fallback} · {name}", account.label),
+        None => format!("{} · {}{fallback}", model, account.label),
+    }
+}
+
 /// "Claude · Sonnet (latest)", "Codex · gpt-6-astra".
 pub fn model_label(provider: Provider, model: &str) -> String {
     match provider {
@@ -139,6 +162,56 @@ mod tests {
     use client::CloseReason;
 
     use super::*;
+
+    fn account(id: &str, label: &str) -> protocol::accounts::AccountInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "provider": "claude", "label": label, "kind": "subscription", "isDefault": true,
+            "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-12-01T00:00:00Z",
+            "hasCredential": true, "setup": null, "limits": [], "signIn": null,
+            "spending": { "knownUsd": 0.0, "unknownRows": 0, "capUsd": null, "blocked": false }
+        }))
+        .unwrap()
+    }
+
+    fn on_account(model: &str, account: &str, fallback: bool) -> Bot {
+        let mut bot = bot("b1", "Lead dev");
+        bot.model = model.into();
+        bot.effective_account_id = Some(Some(account.into()));
+        bot.using_fallback = Some(fallback);
+        bot
+    }
+
+    #[test]
+    fn chip_shows_the_account() {
+        let accounts = [account("a1", "Work account")];
+        assert_eq!(
+            chip_label(&on_account("opus", "a1", false), Some(&accounts)),
+            "Claude · Work account · Opus (latest)"
+        );
+    }
+
+    #[test]
+    fn chip_marks_a_fallback() {
+        let accounts = [account("a1", "Work account")];
+        assert_eq!(
+            chip_label(&on_account("opus", "a1", true), Some(&accounts)),
+            "Claude · Work account (fallback) · Opus (latest)"
+        );
+    }
+
+    #[test]
+    fn chip_without_accounts_is_unchanged() {
+        assert_eq!(
+            chip_label(&on_account("opus", "a1", false), None),
+            "Claude · Opus (latest)"
+        );
+        // An account the list doesn't hold (an older PC's) leaves it unchanged too.
+        let accounts = [account("a2", "Other")];
+        assert_eq!(
+            chip_label(&on_account("opus", "a1", false), Some(&accounts)),
+            "Claude · Opus (latest)"
+        );
+    }
 
     fn bot(id: &str, name: &str) -> Bot {
         serde_json::from_value(serde_json::json!({

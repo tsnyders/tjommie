@@ -53,7 +53,7 @@ use crate::model::dictation::{
     DraftEdit, InsertionRange, TRANSCRIPT_ADDED, TRANSCRIPT_MOVED, insert_transcript, move_range,
 };
 use crate::model::document_ranges::Signal;
-use crate::model::labels::{error_text, model_label};
+use crate::model::labels::{chip_label, error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
 use crate::model::state::Connection;
@@ -1484,11 +1484,19 @@ impl Render for Composer {
             });
         let listing = mention_list.is_some();
 
-        let (provider, model) = {
-            let label = model_label(bot.provider, &bot.model);
-            match label.split_once(" · ") {
-                Some((provider, model)) => (provider.to_owned(), model.to_owned()),
-                None => (label, String::new()),
+        // "Claude · Work account" and "Opus (latest)": the account sits with the provider, the model stands out.
+        let (provider, model, account) = {
+            let accounts = store::state(cx).accounts.clone();
+            let label = chip_label(&bot, accounts.as_deref());
+            let account = label != model_label(bot.provider, &bot.model);
+            match label.rsplit_once(" · ") {
+                Some((provider, model)) => {
+                    let account = account
+                        .then(|| provider.split_once(" · ").map(|(_, account)| account.to_owned()))
+                        .flatten();
+                    (provider.to_owned(), model.to_owned(), account)
+                }
+                None => (label, String::new(), None),
             }
         };
         let model_pill = {
@@ -1510,6 +1518,8 @@ impl Render for Composer {
                 if let Some(chip) = &chip {
                     let (label, colour) = if model.is_empty() {
                         (provider.clone(), chip.content)
+                    } else if let Some(account) = &account {
+                        (SharedString::from(format!("{account} · {model}")), colors.text.primary)
                     } else {
                         (model.clone(), colors.text.primary)
                     };
