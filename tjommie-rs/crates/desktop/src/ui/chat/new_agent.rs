@@ -12,7 +12,7 @@ use gpui::{
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use protocol::model::{BotColor, BotInput, BotShape, ModelInfo, Provider};
-use protocol::project_chat::SetDescription;
+use protocol::project_chat::{AgentDraft, SaveDraft, SetDescription};
 use protocol::projects::{Project, ProjectMember, ProjectPatch, ProjectRole, ProjectsUpdate};
 use protocol::wire::{ProviderParams, method};
 
@@ -40,34 +40,51 @@ pub struct NewAgent {
     /// The agent made by an earlier Save, and whether its description was saved.
     made: Option<String>,
     described: bool,
+    /// The lead's draft this form saves, if it came from one: marked saved once the agent is on the team.
+    draft: Option<String>,
     busy: bool,
     problem: Option<SharedString>,
 }
 
-/// Opens New agent for `project`; `done` runs once the agent is on the team.
+/// Opens New agent for `project`, filled in from the lead's `draft` if given; `done` runs once the agent is on the team.
 pub fn open(
     project: Project,
     allowed: Vec<String>,
+    draft: Option<AgentDraft>,
     done: Rc<dyn Fn(&mut App)>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let name = cx.new(|cx| InputState::new(window, cx));
-    let description = cx.new(|cx| InputState::new(window, cx));
-    let instructions = cx.new(|cx| TextareaState::new(window, cx));
+    let fields = draft.as_ref().map(|draft| draft.fields.clone());
+    let text = |pick: fn(&protocol::project_chat::AgentDraftFields) -> &String| {
+        fields.as_ref().map(pick).cloned().unwrap_or_default()
+    };
+    let (named, described, instructed) = (
+        text(|fields| &fields.name),
+        text(|fields| &fields.description),
+        text(|fields| &fields.instructions),
+    );
+    let name = cx.new(|cx| InputState::new(window, cx).default_value(named));
+    let description = cx.new(|cx| InputState::new(window, cx).default_value(described));
+    let instructions = cx.new(|cx| TextareaState::new(window, cx).default_value(instructed));
     let form = cx.new(|_| NewAgent {
         project,
         allowed,
         name,
         description,
         instructions,
-        role: ProjectRole::Developer,
-        provider: Provider::Claude,
-        model: None,
-        account: None,
+        role: fields
+            .as_ref()
+            .map_or(ProjectRole::Developer, |fields| fields.role),
+        provider: fields
+            .as_ref()
+            .map_or(Provider::Claude, |fields| fields.provider),
+        model: fields.as_ref().map(|fields| fields.model.clone()),
+        account: fields.as_ref().and_then(|fields| fields.account_id.clone()),
         models: HashMap::new(),
         made: None,
         described: false,
+        draft: draft.map(|draft| draft.id),
         busy: false,
         problem: None,
     });
@@ -377,11 +394,12 @@ fn save(
         browser: None,
         can_message: None,
     };
-    let (made, described, role, project) = (
+    let (made, described, role, project, draft) = (
         state.made.clone(),
         state.described,
         state.role,
         state.project.clone(),
+        state.draft.clone(),
     );
     form.update(cx, |form, cx| {
         form.busy = true;
@@ -467,6 +485,20 @@ fn save(
             });
             match call.await {
                 Ok(_) => {
+                    // A draft becomes saved as this agent. If that fails the agent stands; the card then says its
+                    // name is taken, and Discard clears it.
+                    if let Some(id) = draft {
+                        let call = cx.update(|cx| {
+                            store::request::<method::ProjectsSaveDraft>(
+                                cx,
+                                SaveDraft {
+                                    id,
+                                    bot_id: bot_id.clone(),
+                                },
+                            )
+                        });
+                        let _ = call.await;
+                    }
                     cx.update(|cx| {
                         done(cx);
                         let _ = handle.update(cx, |_, window, cx| window.close_dialog(cx));

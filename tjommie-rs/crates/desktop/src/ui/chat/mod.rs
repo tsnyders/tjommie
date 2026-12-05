@@ -224,6 +224,13 @@ impl Render for ChatScreen {
             .child(header)
             .children(banner)
             .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(r(theme(cx).space.s16))
+                    .children(project_panel::draft_cards(&self.bot_id, cx)),
+            )
             .child(composer)
     }
 }

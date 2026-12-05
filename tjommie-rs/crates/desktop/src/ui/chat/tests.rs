@@ -2544,6 +2544,131 @@ mod project_pane {
         crate::ui::testing::dialog_fits(cx, &["dialog.cancel", "new_agent.save"]);
     }
 
+    fn draft(name_taken: bool) -> protocol::project_chat::AgentDraft {
+        serde_json::from_value(json!({
+            "id": "d1", "projectId": "p1", "leadId": "b1", "nameTaken": name_taken, "createdAt": STAMP,
+            "fields": { "name": "Backend dev", "role": "developer", "provider": "claude", "model": "opus",
+                "accountId": "a1", "description": "Owns the API", "instructions": "Work in the backend." }
+        }))
+        .unwrap()
+    }
+
+    /// `making`, with one pending draft until it is saved or discarded; `refuse` fails the agent's creation.
+    fn drafting(name_taken: bool, refuse: bool) -> FakeRpc {
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (listed, saved, discarded) = (open.clone(), open.clone(), open);
+        let rpc = making(&[], 0)
+            .on::<method::ProjectsDrafts>(move |_| {
+                Ok(if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                    vec![draft(name_taken)]
+                } else {
+                    vec![]
+                })
+            })
+            .on::<method::ProjectsSaveDraft>(move |_| {
+                saved.store(false, std::sync::atomic::Ordering::SeqCst);
+                Ok(protocol::wire::Empty {})
+            })
+            .on::<method::ProjectsDiscardDraft>(move |_| {
+                discarded.store(false, std::sync::atomic::Ordering::SeqCst);
+                Ok(protocol::wire::Empty {})
+            });
+        if refuse {
+            rpc.on::<method::BotsCreate>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::BadParams,
+                    message: "An agent named Backend dev already exists.".into(),
+                })
+            })
+        } else {
+            rpc
+        }
+    }
+
+    #[gpui::test]
+    fn ask_the_lead_fills_the_composer(cx: &mut TestAppContext) {
+        let (cx, _) = with_accounts(cx, drafting(false, false));
+        click(cx, "project_panel.ask_lead");
+        draw(cx);
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| crate::ui::chat::composer::draft_of("b1", cx)),
+            Some("Draft an agent for this project: ".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn pending_draft_shows_above_the_composer(cx: &mut TestAppContext) {
+        let (_cx, _) = with_accounts(cx, drafting(false, false));
+        let card = node("draft.d1.card")
+            .expect("the lead's draft shows in its chat")
+            .text;
+        for part in ["Backend dev", "Developer", "Opus (latest)", "Owns the API"] {
+            assert!(card.contains(part), "{part} in {card}");
+        }
+        assert!(!card.contains("Name taken"), "{card}");
+    }
+
+    #[gpui::test]
+    fn edited_draft_saves_with_the_edits(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, drafting(false, false));
+        click(cx, "draft.d1.review");
+        draw(cx);
+        click(cx, "new_agent.name");
+        cx.simulate_input(" two");
+        click(cx, "new_agent.save");
+        for _ in 0..6 {
+            draw(cx);
+        }
+        let created = calls_to(&calls, "bots.create");
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert_eq!(created[0]["name"], "Backend dev two");
+        assert_eq!(created[0]["model"], "opus");
+        assert_eq!(created[0]["instructions"], "Work in the backend.");
+        assert_eq!(
+            calls_to(&calls, "projects.saveDraft"),
+            [json!({ "id": "d1", "botId": "b2" })]
+        );
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(node("draft.d1.card").is_none(), "saved drafts go");
+    }
+
+    #[gpui::test]
+    fn taken_name_is_flagged_and_refusal_keeps_the_card(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, drafting(true, true));
+        assert!(node("draft.d1.card").unwrap().text.contains("Name taken"));
+        click(cx, "draft.d1.review");
+        draw(cx);
+        click(cx, "new_agent.save");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            node("new_agent.problem").unwrap().text,
+            "An agent named Backend dev already exists."
+        );
+        assert!(calls_to(&calls, "projects.saveDraft").is_empty());
+        click(cx, "dialog.cancel");
+        draw(cx);
+        assert!(node("draft.d1.card").is_some(), "the draft stays");
+    }
+
+    #[gpui::test]
+    fn discard_removes_the_card(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, drafting(false, false));
+        click(cx, "draft.d1.discard");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "projects.discardDraft"),
+            [json!({ "id": "d1" })]
+        );
+        assert!(node("draft.d1.card").is_none());
+    }
+
     /// The gauge is read again when a reply in this chat finishes.
     #[gpui::test]
     fn the_gauge_is_read_again_after_a_reply(cx: &mut TestAppContext) {

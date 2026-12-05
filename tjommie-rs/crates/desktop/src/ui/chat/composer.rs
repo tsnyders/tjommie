@@ -1231,8 +1231,71 @@ fn editor_style(cx: &App) -> InputEditorStyle {
     }
 }
 
+/// Text waiting to start a bot's draft (Ask the lead): its composer takes it, at the end of what is typed, and the
+/// keyboard, the next time it draws.
+#[derive(Default)]
+struct Starters(std::collections::HashMap<String, String>);
+
+impl gpui::Global for Starters {}
+
+/// Starts `bot_id`'s draft with `text`, in its chat's message box.
+pub fn start_with(bot_id: &str, text: &str, cx: &mut App) {
+    cx.default_global::<Starters>()
+        .0
+        .insert(bot_id.to_owned(), text.to_owned());
+    cx.refresh_windows();
+}
+
+/// Each bot's composer while its chat shows, for tests that read the draft.
+#[cfg(test)]
+#[derive(Default)]
+struct Shown(std::collections::HashMap<String, gpui::WeakEntity<Composer>>);
+
+#[cfg(test)]
+impl gpui::Global for Shown {}
+
+/// What is typed in `bot_id`'s message box, while its chat shows.
+#[cfg(test)]
+pub fn draft_of(bot_id: &str, cx: &App) -> Option<String> {
+    let composer = cx.try_global::<Shown>()?.0.get(bot_id)?.upgrade()?;
+    Some(composer.read(cx).draft(cx))
+}
+
+impl Composer {
+    /// Takes a waiting starter: the draft becomes it (after what is typed), and the field the keyboard.
+    fn take_starter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            let me = cx.entity().downgrade();
+            cx.default_global::<Shown>()
+                .0
+                .insert(self.bot_id.to_string(), me);
+        }
+        let Some(text) = cx
+            .try_global::<Starters>()
+            .and_then(|starters| starters.0.get(self.bot_id.as_ref()).cloned())
+        else {
+            return;
+        };
+        cx.default_global::<Starters>()
+            .0
+            .remove(self.bot_id.as_ref());
+        let typed = self.draft(cx);
+        let value = if typed.trim().is_empty() {
+            text
+        } else {
+            format!("{typed} {text}")
+        };
+        self.field.update(cx, |field, cx| {
+            field.set_value(value, window, cx);
+            field.focus(window, cx);
+        });
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.take_starter(window, cx);
         let Some(bot) = store::state(cx)
             .bots
             .iter()

@@ -25,6 +25,9 @@ use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
+/// What Ask the lead starts the lead's draft with.
+pub const ASK_LEAD: &str = "Draft an agent for this project: ";
+
 /// Above this share of its window, the memory is nearly full.
 const NEARLY_FULL: f64 = 0.8;
 pub const NEARLY_FULL_TEXT: &str =
@@ -361,9 +364,26 @@ impl Render for ProjectPanel {
                         std::rc::Rc::new(move |cx: &mut App| {
                             pane.update(cx, |pane, cx| pane.reload(cx));
                         });
-                    super::new_agent::open(project.clone(), allowed.clone(), done, window, cx)
+                    super::new_agent::open(project.clone(), allowed.clone(), None, done, window, cx)
                 })
         };
+        // Ask the lead: only in the lead's own chat, where its reply drafts the agent.
+        let leads = project.input.members.iter().any(|member| {
+            member.bot_id == self.bot_id && member.roles.contains(&ProjectRole::Lead)
+        });
+        let ask_lead = leads.then(|| {
+            let bot_id = self.bot_id.clone();
+            crate::ui::primitives::button::Pill::new("project_panel.ask_lead", "Ask the lead")
+                .small()
+                .on_press(move |_, cx| {
+                    super::composer::start_with(&bot_id, ASK_LEAD, cx);
+                })
+        });
+        let drafts: Vec<AnyElement> = self
+            .drafts
+            .iter()
+            .map(|draft| draft_card("project_panel.draft", cx.entity(), draft, cx))
+            .collect();
         let (gauge, share) = gauge_text(self.context.as_ref());
         let full = share.is_some_and(|share| share > NEARLY_FULL);
         let bar = share.map(|share| {
@@ -492,6 +512,7 @@ impl Render for ProjectPanel {
                 ))
             })
             .child(heading("project_panel.team", "Team"))
+            .children(drafts)
             .children(members)
             .child(
                 div()
@@ -499,10 +520,155 @@ impl Render for ProjectPanel {
                     .flex_wrap()
                     .gap(r(theme.space.s8))
                     .pt(r(theme.space.s12))
-                    .child(new_agent),
+                    .child(new_agent)
+                    .children(ask_lead),
             )
             .into_any_element()
     }
+}
+
+/// The lead's pending drafts as cards above the message box of its chat.
+pub fn draft_cards(bot_id: &str, cx: &App) -> Vec<AnyElement> {
+    let Some(pane) = cx
+        .try_global::<Panels>()
+        .and_then(|panels| panels.0.get(bot_id))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let drafts: Vec<AgentDraft> = pane
+        .read(cx)
+        .drafts
+        .iter()
+        .filter(|draft| draft.lead_id == bot_id)
+        .cloned()
+        .collect();
+    drafts
+        .iter()
+        .map(|draft| draft_card("draft", pane.clone(), draft, cx))
+        .collect()
+}
+
+/// One draft: what the lead proposes, flagged when its name is taken, with Review and save and Discard. `prefix` keeps
+/// the chat's cards and the pane's apart (`draft.<id>`, `project_panel.draft.<id>`).
+fn draft_card(
+    prefix: &str,
+    pane: Entity<ProjectPanel>,
+    draft: &AgentDraft,
+    cx: &App,
+) -> AnyElement {
+    let theme = theme(cx);
+    let colors = palette(cx);
+    let fields = &draft.fields;
+    let model = {
+        let label = model_label(fields.provider, &fields.model);
+        label
+            .split_once(" · ")
+            .map_or(label.clone(), |(_, model)| model.to_owned())
+    };
+    let account = fields.account_id.as_ref().and_then(|id| {
+        store::state(cx)
+            .accounts
+            .as_ref()?
+            .iter()
+            .find(|account| &account.id == id)
+            .map(|account| account.label.clone())
+    });
+    let parts: Vec<String> = [
+        Some(fields.name.clone()),
+        Some(role_word(&fields.role).to_owned()),
+        Some(model),
+        account,
+        (!fields.description.is_empty()).then(|| fields.description.clone()),
+        draft.name_taken.then(|| "Name taken".to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let id = &draft.id;
+    let review = {
+        let (pane, draft) = (pane.clone(), draft.clone());
+        crate::ui::primitives::button::Pill::new(
+            SharedString::from(format!("{prefix}.{id}.review")),
+            "Review and save",
+        )
+        .small()
+        .variant(crate::ui::primitives::button::PillVariant::Primary)
+        .on_press(move |window, cx| {
+            let state = pane.read(cx);
+            let Some(project) = state.project.clone() else {
+                return;
+            };
+            let allowed = state
+                .setup
+                .as_ref()
+                .map(|setup| setup.account_ids.clone())
+                .unwrap_or_default();
+            let reload = pane.clone();
+            let done: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx: &mut App| {
+                reload.update(cx, |pane, cx| pane.reload(cx));
+            });
+            super::new_agent::open(project, allowed, Some(draft.clone()), done, window, cx);
+        })
+    };
+    let discard = {
+        let (pane, draft_id) = (pane.clone(), draft.id.clone());
+        crate::ui::primitives::button::Pill::new(
+            SharedString::from(format!("{prefix}.{id}.discard")),
+            "Discard",
+        )
+        .small()
+        .on_press(move |_, cx| {
+            let call = store::request::<method::ProjectsDiscardDraft>(
+                cx,
+                Id {
+                    id: draft_id.clone(),
+                },
+            );
+            let pane = pane.clone();
+            cx.spawn(async move |cx| {
+                guarded_async("discard a draft", async move {
+                    let _ = call.await;
+                    cx.update(|cx| pane.update(cx, |pane, cx| pane.refresh(cx)));
+                })
+                .await;
+            })
+            .detach();
+        })
+    };
+    div()
+        .semantic(
+            SharedString::from(format!("{prefix}.{id}.card")),
+            Role::Group,
+        )
+        .aria_label(SharedString::from(parts.join(" · ")))
+        .flex()
+        .flex_col()
+        .gap(r(theme.space.s6))
+        .my(r(theme.space.s4))
+        .p(r(theme.space.s12))
+        .rounded(r(theme.radius.md))
+        .bg(hsla(colors.surface.raised))
+        .child(
+            div()
+                .type_style(&theme.typography.desktop.label)
+                .text_color(hsla(colors.text.tertiary))
+                .child("The lead drafted an agent"),
+        )
+        .child(
+            div()
+                .type_style(&theme.typography.desktop.small)
+                .text_color(hsla(colors.text.primary))
+                .child(parts.join(" · ")),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(r(theme.space.s8))
+                .child(review)
+                .child(discard),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
