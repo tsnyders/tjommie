@@ -1261,13 +1261,25 @@ fn qr(uri: &str) -> AnyElement {
 }
 
 fn open_pair(window: &mut Window, cx: &mut App) {
-    let pairing = cx.new(|_| Pairing {
-        made: None,
-        busy: false,
-        problem: None,
-        copied: false,
-        open: true,
-        _ticks: None,
+    let pairing = cx.new(|cx| {
+        // A dialog closed without its on_close (the Mac's lock closes every dialog at once) still cancels its code: the
+        // state goes when the dialog does.
+        cx.on_release(|pairing: &mut Pairing, cx| {
+            guarded("cancel a released pairing code", || {
+                if let Some(made) = pairing.made.take() {
+                    cancel_code(made.id, cx);
+                }
+            });
+        })
+        .detach();
+        Pairing {
+            made: None,
+            busy: false,
+            problem: None,
+            copied: false,
+            open: true,
+            _ticks: None,
+        }
     });
     let closing = pairing.clone();
     let how = if paired_mac(cx) {
@@ -1601,6 +1613,28 @@ mod tests {
         assert_eq!(text("settings.devices.pair.code"), "SAMPLE-PAIRING-CODE");
         assert!(text("settings.devices.pair.left").starts_with("Expires in"));
         click(cx, "settings.devices.pair.close");
+        assert_eq!(
+            calls(&calls_made.calls(), "pairing.cancel"),
+            [json!({ "id": "pair-1" })]
+        );
+    }
+
+    /// A pairing code shown when every dialog closes at once (the Mac's lock) is cancelled too, not left usable.
+    #[gpui::test]
+    fn a_code_is_cancelled_when_every_dialog_closes_at_once(cx: &mut TestAppContext) {
+        let (cx, calls_made) = app(
+            cx,
+            Route::Settings(Section::Devices),
+            state(vec![], vec![], vec![]),
+            rpc(vec![], status(&[], true)),
+        );
+        click(cx, "settings.devices.pair");
+        click(cx, "settings.devices.pair.show");
+        draw(cx);
+        assert_eq!(text("settings.devices.pair.code"), "SAMPLE-PAIRING-CODE");
+        cx.update(gpui_kit::component::WindowExt::close_all_dialogs);
+        draw(cx);
+        draw(cx);
         assert_eq!(
             calls(&calls_made.calls(), "pairing.cancel"),
             [json!({ "id": "pair-1" })]

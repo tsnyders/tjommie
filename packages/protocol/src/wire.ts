@@ -4,6 +4,9 @@ import { googleEvents, googleMethods } from "./google.ts";
 import { accountEvents, accountMethods } from "./accounts.ts";
 import { remoteEvents, remoteMethods } from "./remote.ts";
 import { AttachmentIds, attachmentMethods } from "./attachments.ts";
+import { coworkMethods } from "./cowork.ts";
+import { githubMethods } from "./github.ts";
+import { projectSetupMethods } from "./projectSetup.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
 import { vaultMethods } from "./vault.ts";
@@ -52,6 +55,9 @@ export const methods = {
   ...diagnosticMethods,
   ...attachmentMethods,
   ...projectMethods,
+  ...coworkMethods,
+  ...githubMethods,
+  ...projectSetupMethods,
   ...remoteMethods,
   ...accountMethods,
   ...browserMethods,

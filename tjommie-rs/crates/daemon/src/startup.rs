@@ -18,7 +18,9 @@ use tokio::task::JoinHandle;
 use crate::account_handlers::{Accounts, AccountsOptions};
 use crate::account_quota::{HttpsFetch, UsageFetch};
 use crate::bots::StoredBot;
-use crate::cli::{CliHost, InstalledWorkers, SystemCli, WorkerInstall, WorkerPurpose};
+use crate::cli::{CliHost, InstalledWorkers, SystemCli};
+#[cfg(windows)]
+use crate::cli::{WorkerInstall, WorkerPurpose};
 use crate::context::{self, Context, Db, Late, LateBotView};
 use crate::m4::{M4, M4Deps};
 use crate::m5::{self, LateTasks, M5, M5Deps, ReviewOptionsHook};
@@ -37,8 +39,11 @@ use crate::server::{
 use crate::setup::Setup;
 use crate::turn_notices::turn_notice;
 use crate::win::acl::{ProtectedAccount, ProtectedPaths, Protection};
-use crate::win::boundary::{BoundaryOptions, WindowsNative, WorkerBoundary, WorkerNative};
+use crate::win::boundary::WorkerBoundary;
+#[cfg(windows)]
+use crate::win::boundary::{BoundaryOptions, WindowsNative, WorkerNative};
 use crate::win::cred::Namespace;
+#[cfg(windows)]
 use crate::win::worker::Purpose;
 use crate::{accounts_store, bots, db, diagnostics, paths, settings};
 
@@ -538,6 +543,7 @@ struct Parts {
     workers: Option<InstalledWorkers>,
 }
 
+#[cfg(windows)]
 /// The provider and review worker boundaries (`startDaemon`'s `WindowsWorkerBoundary` pair), installed as the daemon's
 /// launch path when provider isolation is set up. Returns the provider boundary, which `SystemCli` and M6 use even
 /// when isolation is off (a boundary that isn't required launches nothing), and the review boundary, which M5's
@@ -608,7 +614,24 @@ struct Providers {
     review_options: Option<ReviewOptionsHook>,
 }
 
+/// The real providers on a Mac: launched directly, as the signed-in user. There is no worker account, so no host
+/// boundary and no review worker (reviews that need one fail closed, as on a PC without isolation).
+#[cfg(not(windows))]
+fn real_providers(_root: &Path, _exe_dir: &Path) -> Result<Providers, StartupError> {
+    let cli: Arc<dyn CliHost> = Arc::new(SystemCli::new());
+    Ok(Providers {
+        sessions: cli_session_factory(cli.clone()),
+        cli,
+        fetch: Arc::new(HttpsFetch::new().map_err(plain)?),
+        host_boundary: None,
+        review_worker: None,
+        workers: None,
+        review_options: None,
+    })
+}
+
 /// The real providers: launched inside the Windows worker when it is set up, else directly.
+#[cfg(windows)]
 fn real_providers(root: &Path, exe_dir: &Path) -> Result<Providers, StartupError> {
     let install = Arc::new(WorkerInstall::default());
     let native: Arc<dyn WorkerNative> = Arc::new(WindowsNative);
@@ -982,8 +1005,13 @@ fn assemble(
     // 5b. The team, routines, the scheduler's handlers and `/mcp` (M4). The team takes M6's shared-file links.
     m4.attach_attachments(m6.attachments.clone());
     let _ = context.late.m4.set(m4.clone());
-    m4.install(&mut handlers, &mut routes, &context, Vec::new())
-        .map_err(rpc)?;
+    m4.install(
+        &mut handlers,
+        &mut routes,
+        &context,
+        vec![crate::cowork::tool(late_tasks.cowork())],
+    )
+    .map_err(rpc)?;
 
     // 5c. Projects, tasks and reviews (M5). The runner's task hooks reach the service through `late_tasks`.
     let m5_deps = M5Deps {

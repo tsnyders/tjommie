@@ -293,7 +293,18 @@ impl Fixture {
             let db = self.db.lock().unwrap();
             self.projects.register(&db, repo.to_str().unwrap()).unwrap()
         };
-        let comspec = std::env::var("ComSpec").expect("ComSpec");
+        // The check writes one file through the system shell: cmd.exe on Windows, sh on a Mac.
+        let (shell, args) = if cfg!(windows) {
+            (
+                std::env::var("ComSpec").expect("ComSpec"),
+                json!(["/d", "/c", "echo passed>check-output.txt"]),
+            )
+        } else {
+            (
+                "/bin/sh".to_owned(),
+                json!(["-c", "echo passed>check-output.txt"]),
+            )
+        };
         let input: ProjectInput = serde_json::from_value(json!({
             "name": "Synthetic project", "repositoryId": registered.id,
             "baseRef": "refs/heads/main", "targetRef": "refs/heads/main", "roomId": null,
@@ -303,8 +314,8 @@ impl Fixture {
                 "instructions": "",
             })).collect::<Vec<_>>(),
             "checks": [{
-                "id": "check", "label": "Synthetic accepted check", "command": comspec,
-                "args": ["/d", "/c", "echo passed>check-output.txt"], "timeoutMs": 20000,
+                "id": "check", "label": "Synthetic accepted check", "command": shell,
+                "args": args, "timeoutMs": 20000,
             }],
         }))
         .unwrap();

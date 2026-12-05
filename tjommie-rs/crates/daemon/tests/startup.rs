@@ -225,6 +225,7 @@ fn debug_builds_default_to_the_dev_identity() {
 }
 
 #[test]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn removes_a_stale_development_token_that_is_briefly_locked() {
     // rmSync(..., { maxRetries: 3 }): an indexer or antivirus can hold the file for a moment.
     let root = std::env::temp_dir().join(format!("tjommie-rs-test-{}", std::process::id()));

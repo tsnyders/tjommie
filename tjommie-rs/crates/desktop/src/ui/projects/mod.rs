@@ -2,8 +2,12 @@
 //! right a team's refs, room and actions, its tasks, and the chosen task's detail (`detail.rs`). The team and task
 //! editors are dialogs (`editors.rs`). Saving a team or a task starts no provider work; Start does.
 
+mod cowork;
 mod detail;
 mod editors;
+mod github;
+mod setup;
+mod setup_card;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,6 +95,8 @@ struct Read {
     detail: Option<TaskDetail>,
     diff: Option<TaskDiff>,
     target_sha: Option<String>,
+    /// The chosen task's project as it sees it (its repository's refs and checks), when the PC can say.
+    task_project: Option<Project>,
 }
 
 /// Everything the screen shows, read in one go: the teams, the registered repositories, the chosen team's tasks and
@@ -119,6 +125,21 @@ async fn read(
         Some(id) => Some(rpc.call::<method::TasksGet>(Id { id }).await?),
         None => None,
     };
+    // A task in one of the project's extra repositories integrates against that repository's target and checks. A PC
+    // from before project setup can't say, and the project's own are the task's there.
+    let (task_heads, task_project) = match &detail {
+        Some(detail) => {
+            let id = detail.task.id.clone();
+            (
+                rpc.call::<method::TasksHeads>(Id { id: id.clone() })
+                    .await
+                    .ok(),
+                rpc.call::<method::TasksProject>(Id { id }).await.ok(),
+            )
+        }
+        None => (None, None),
+    };
+    let heads = task_heads.or(heads);
     // A missing or provisioning worktree has its own attempt state: no diff is not a problem.
     let diff = match detail
         .as_ref()
@@ -137,6 +158,7 @@ async fn read(
         detail,
         diff,
         target_sha: heads.map(|heads| heads.target_sha),
+        task_project,
     })
 }
 
@@ -147,6 +169,7 @@ pub struct ProjectsScreen {
     detail: Option<TaskDetail>,
     diff: Option<TaskDiff>,
     target_sha: Option<String>,
+    task_project: Option<Project>,
     project_id: Option<String>,
     task_id: Option<String>,
     /// Actions on their way: while one runs the others wait (Stop and Cancel go at once).
@@ -190,6 +213,7 @@ impl ProjectsScreen {
             detail: None,
             diff: None,
             target_sha: None,
+            task_project: None,
             project_id: None,
             task_id: None,
             pending: 0,
@@ -246,6 +270,7 @@ impl ProjectsScreen {
                 self.detail = read.detail;
                 self.diff = read.diff;
                 self.target_sha = read.target_sha;
+                self.task_project = read.task_project;
                 self.problem = None;
             }
             Err(error) => self.problem = Some(error_text(&error).into()),
@@ -481,7 +506,7 @@ impl Render for ProjectsScreen {
                 "New project",
                 true,
                 ready && !busy,
-                move |window, cx| editors::open_project_editor(screen.clone(), None, window, cx),
+                move |window, cx| setup::open_setup(screen.clone(), window, cx),
             )
         };
         let refresh = screen.clone();
@@ -678,6 +703,8 @@ impl ProjectsScreen {
                 .into_any_element()
             })
             .collect();
+        let setup = active.then(|| setup_card::card(project, &self.repositories, window, cx));
+        let cowork = active.then(|| cowork::card(&project.id, window, cx));
         let theme = theme(cx);
         let colors = palette(cx);
         let edit = {
@@ -776,8 +803,10 @@ impl ProjectsScreen {
                     .child(new_task),
             )
             .into_any_element();
-        let mut children = vec![
-            header,
+        let mut children = vec![header];
+        children.extend(setup);
+        children.extend(cowork);
+        children.push(
             div()
                 .semantic("projects.tasks", Role::Group)
                 .aria_label("Project tasks")
@@ -786,7 +815,7 @@ impl ProjectsScreen {
                 .gap(r(theme.space.s16))
                 .children(tasks)
                 .into_any_element(),
-        ];
+        );
         if self.tasks.is_empty() {
             children.push(line(
                 "projects.tasks.none",
@@ -800,7 +829,12 @@ impl ProjectsScreen {
             .as_ref()
             .filter(|detail| detail.task.input.project_id == project.id)
         {
-            children.push(self.detail_view(project, detail, window, cx));
+            let seen = self
+                .task_project
+                .as_ref()
+                .filter(|seen| seen.id == project.id)
+                .unwrap_or(project);
+            children.push(self.detail_view(seen, detail, window, cx));
         }
         children
     }

@@ -1,8 +1,12 @@
 //! The one place the daemon creates processes. Every child gets `CREATE_NO_WINDOW`, so no console window ever
-//! opens. `clippy.toml` bans `Command::new` everywhere else.
+//! opens. `clippy.toml` bans `Command::new` everywhere else. On a Mac every child leads a process group of its own, so
+//! `cli::kill_tree` stops it and everything it started with one signal.
 
 use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -20,6 +24,8 @@ pub fn command(program: impl AsRef<OsStr>) -> NoWindowCommand {
     let command = Command::new(program);
     let mut command = NoWindowCommand { command, flags: 0 };
     command.creation_flags(0);
+    #[cfg(unix)]
+    command.command.process_group(0);
     command
 }
 
@@ -32,6 +38,7 @@ impl NoWindowCommand {
     /// `CommandExt::creation_flags` (which would replace it), is the way to add flags; `clippy.toml` bans std's.
     pub fn creation_flags(&mut self, flags: u32) -> &mut Self {
         self.flags = CREATE_NO_WINDOW | flags;
+        #[cfg(windows)]
         #[allow(clippy::disallowed_methods)] // The one place creation flags reach std.
         self.command.creation_flags(self.flags);
         self

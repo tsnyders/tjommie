@@ -552,6 +552,7 @@ fn does_not_restore_a_partially_removed_folder_after_successful_database_deletio
 }
 
 #[test]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn logs_leftover_cleanup_failures_and_retries_them_on_the_next_sweep() {
     let f = fixture();
     fs::create_dir(&f.bots_dir).unwrap();

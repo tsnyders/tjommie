@@ -163,6 +163,7 @@ fn bytes(chunk: &protocol::attachments::AttachmentChunk) -> Vec<u8> {
 }
 
 /// The 8.3 spelling of an existing path, if the volume makes them.
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn short_name(path: &Path) -> Option<PathBuf> {
     use windows::Win32::Storage::FileSystem::GetShortPathNameW;
     use windows::core::HSTRING;
@@ -192,6 +193,7 @@ fn junction(link: &Path, target: &Path) {
 }
 
 #[test]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn accepts_a_windows_short_path_alias_without_relaxing_linked_path_rejection() {
     let f = fixture();
     let Some(alias) = short_name(&f.root) else {

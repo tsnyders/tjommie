@@ -993,6 +993,36 @@ impl RemoteHost {
 
 /// This PC's IPv4 addresses on adapters that are up, without loopback: what `os.networkInterfaces()` lists as
 /// non-internal IPv4.
+#[cfg(unix)]
+pub fn lan_addresses() -> Vec<String> {
+    let mut first: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `first` with a list that is read below and freed once with freeifaddrs.
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut entry = first.cast_const();
+    while !entry.is_null() {
+        // SAFETY: a live record of the list.
+        let current = unsafe { &*entry };
+        let up = current.ifa_flags & libc::IFF_UP as u32 != 0;
+        let address = current.ifa_addr;
+        // SAFETY: an AF_INET address is a sockaddr_in.
+        if up && !address.is_null() && i32::from(unsafe { (*address).sa_family }) == libc::AF_INET {
+            let ipv4 = unsafe { &*address.cast::<libc::sockaddr_in>() };
+            let ip = Ipv4Addr::from(ipv4.sin_addr.s_addr.to_ne_bytes());
+            if !ip.is_loopback() {
+                found.push(ip.to_string());
+            }
+        }
+        entry = current.ifa_next.cast_const();
+    }
+    // SAFETY: the list getifaddrs returned, freed once.
+    unsafe { libc::freeifaddrs(first) };
+    found
+}
+
+#[cfg(windows)]
 pub fn lan_addresses() -> Vec<String> {
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{

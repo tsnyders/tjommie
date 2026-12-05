@@ -681,10 +681,18 @@ fn a_failed_replace_keeps_the_previous_import() {
 fn refuses_the_production_root() {
     let source = source();
     let local = temp("tjommie local ñ-");
-    let production = local.path().join("Tjommie");
+    // Windows' production root is under Local AppData, a Mac's under Application Support.
+    let (production, home) = if cfg!(windows) {
+        (local.path().join("Tjommie"), "LOCALAPPDATA")
+    } else {
+        (
+            local.path().join("Library/Application Support/Tjommie"),
+            "HOME",
+        )
+    };
     let refused = spawn::command(env!("CARGO_BIN_EXE_tjommie-daemon"))
         .args(["import", "--from", text(source.path()), "--replace"])
-        .env("LOCALAPPDATA", local.path())
+        .env(home, local.path())
         .env("TJOMMIE_HOME", &production)
         .output()
         .unwrap();

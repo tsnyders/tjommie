@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Projects can now hold several repositories, each with its own branch, and each task works in one of them.
+- A project can be limited to chosen subscription accounts, and its agents moved to another of them in one step, from the Setup card on the project's page.
+- New projects are set up in four steps (repositories, subscriptions, a lead agent, start) and can't start work without their lead.
+- A new team can take its repository from GitHub: sign in to one or more GitHub accounts, search an account's repositories and clone one into Tjommie Projects in your home folder. The team's form can also make a new Claude or Codex agent that joins it. Tjommie uses the GitHub login only to list and clone, and doesn't give it to your agents.
+- On a Mac, Tjommie now runs your agents itself, with no Windows PC needed: Claude Code and Codex agents work on the Mac, listed as This Mac, and a paired PC is still there to switch to. Agents' browsers, dictation, saved website logins and automated project reviews still need a PC.
+- On a Mac, Tjommie asks for Touch ID or your Mac's password when it opens, and again after your Mac or its screen sleeps. Your agents keep working while it's locked.
+- CoWork lets you and a friend share what your agents are working on through your shared Git repository, so agents avoid editing the same files. Turn it on from a team's page under Projects, on your PC or on a Mac paired with it.
 - On a Mac, Settings now opens while your PC is off. Logins, Agents, Accounts, Usage and Devices belong to the PC, so each says why it can't be reached and offers Try again.
 - On a Mac, the Kiln theme has new glass controls. The chat header's buttons sit together in one glass capsule, round buttons such as Back are glass, choices such as Light, Dark and System sit on a glass track with a light pill on the one chosen, and New agent on the Agents screen is a round dark + button. Aegis looks as it did.
 - On a Mac in Kiln, the Agents screen's search is always there: a glass bar across the page under the title.

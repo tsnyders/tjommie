@@ -8,6 +8,7 @@
 //! usage text, so a daemon that lost the refusal still starts nothing in these tests. The library calls use an empty
 //! temporary data root: past the refusal, the first thing the function does is look for the worker configuration there,
 //! find none and stop, before any Windows call or CLI.
+#![cfg(windows)]
 
 mod common;
 

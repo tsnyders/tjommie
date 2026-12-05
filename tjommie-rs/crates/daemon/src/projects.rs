@@ -8,7 +8,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 
 use protocol::model::{Room, TEAM_ROOM_ID};
 use protocol::projects::{
-    Project, ProjectHeads, ProjectInput, ProjectPatch, ProjectRepository, ProjectState,
+    Project, ProjectHeads, ProjectInput, ProjectPatch, ProjectRepository, ProjectState, ProjectTask,
 };
 use protocol::{ErrorCode, Event};
 use rusqlite::{Connection, OptionalExtension, Params, params};
@@ -323,8 +323,27 @@ impl Projects {
         Ok(project)
     }
 
+    /// The project as `task` sees it: with the task's repository, refs and checks when it works in one of the project's
+    /// extra repositories (`project_setup::overlay`). Every flow of one task loads its project through this.
+    pub fn get_for_task(&self, db: &Connection, task: &ProjectTask) -> Result<Project, RpcError> {
+        crate::project_setup::overlay(db, self.get(db, &task.input.project_id)?, &task.id)
+    }
+
+    /// [`Projects::get_for_task`], refusing an archived project as [`Projects::active`] does.
+    pub fn active_for_task(
+        &self,
+        db: &Connection,
+        task: &ProjectTask,
+    ) -> Result<Project, RpcError> {
+        crate::project_setup::overlay(db, self.active(db, &task.input.project_id)?, &task.id)
+    }
+
     pub fn heads(&self, db: &Connection, id: &str) -> Result<ProjectHeads, RpcError> {
-        let project = self.get(db, id)?;
+        self.heads_of(db, &self.get(db, id)?)
+    }
+
+    /// The heads of `project`'s refs in its repository: a task's overlaid project gives its own repository's.
+    pub fn heads_of(&self, db: &Connection, project: &Project) -> Result<ProjectHeads, RpcError> {
         let repo = self.repository(db, &project.input.repository_id)?;
         Ok(ProjectHeads {
             base_sha: self.worktrees.resolve_ref(&repo, &project.input.base_ref)?,
@@ -416,7 +435,22 @@ impl Projects {
                 "Project check IDs must be unique.",
             ));
         }
-        Ok(())
+        crate::project_setup::member_rules(db, project)
+    }
+
+    /// A change to what a project's tasks run against (an extra repository's refs or checks): a new revision, so their
+    /// earlier reviews and checks no longer count. Inside the caller's transaction; the caller emits once it commits.
+    pub fn bump(&self, db: &Connection, project: &Project) -> Result<Project, RpcError> {
+        let mut next = project.clone();
+        next.revision += 1;
+        next.updated_at = now_iso();
+        self.save(db, &next)?;
+        Ok(next)
+    }
+
+    /// The member checks of a project not saved yet (guided creation runs them before anything is written).
+    pub fn check_members(&self, db: &Connection, project: &Project) -> Result<(), RpcError> {
+        self.members(db, project, None)
     }
 
     /// `#save`: the project row and its member bindings (`active` only while the project is).
@@ -445,6 +479,17 @@ impl Projects {
     }
 
     pub fn create(&self, db: &Connection, input: ProjectInput) -> Result<Project, RpcError> {
+        self.create_with(db, input, |_| Ok(()))
+    }
+
+    /// [`Projects::create`], with `also` run in the same transaction once the project is saved: what fails there
+    /// leaves no project behind.
+    pub fn create_with(
+        &self,
+        db: &Connection,
+        input: ProjectInput,
+        also: impl FnOnce(&Project) -> Result<(), RpcError>,
+    ) -> Result<Project, RpcError> {
         let repo = self.repository(db, &input.repository_id)?;
         self.worktrees.resolve_ref(&repo, &input.base_ref)?;
         self.worktrees.resolve_ref(&repo, &input.target_ref)?;
@@ -486,7 +531,8 @@ impl Projects {
                     to_json(&project)?
                 ],
             )?;
-            self.save(db, &project)
+            self.save(db, &project)?;
+            also(&project)
         })?;
         if let (None, Some(room_id)) = (&input.room_id, &project.input.room_id) {
             self.emit(Event::RoomUpdated(self.rooms.get_room(db, room_id)?));

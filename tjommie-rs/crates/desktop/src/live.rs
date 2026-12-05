@@ -11,8 +11,8 @@
 //!
 //! An e2e build's daemon gets port 0 and listens for phones on loopback only (no `0.0.0.0` in tests).
 //!
-//! A Mac reaches only saved Windows PCs until the macOS plan's M3 ([`remote_only`]): it starts no daemon, no daemon clients
-//! and no local dictation, and a new PC is paired here ([`Live::pair_remote`]). Keychain calls refuse the main thread, so
+//! A Mac runs its own daemon too (macOS plan M3.4), but not yet this device's dictation, bots' browsers or Logins windows
+//! ([`local_extras`]); a PC is paired here ([`Live::pair_remote`]). Keychain calls refuse the main thread, so
 //! pairing, opening and forgetting a PC run on the live runtime.
 
 use std::path::{Path, PathBuf};
@@ -48,10 +48,23 @@ use crate::ui::shell::data::{self, Command, Recent, RecentKind, SavedHost, Shell
 /// The app's connection to a daemon.
 pub type Live = AppConnection<DesktopEnv>;
 
-/// Whether this device reaches only saved PCs and runs no daemon of its own: a Mac until the macOS plan's M3, which
-/// brings local bots there. Windows runs its own daemon.
+/// Whether this device reaches only saved PCs and runs no daemon of its own. Windows always runs one. A Mac runs its own
+/// when it has one (bundled in the app, or a source run's debug build, macOS plan M3.4); an app built without one stays a
+/// remote for a PC, as 0.7.1 was, rather than offer This Mac with nothing behind it.
 pub fn remote_only() -> bool {
-    cfg!(not(windows))
+    static REMOTE_ONLY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        // A production app names its bundled daemon whether or not it is there, so the file itself is looked for.
+        cfg!(not(windows))
+            && !daemon_exe(&desktop_host::identity::CURRENT, &env).is_ok_and(|exe| exe.is_file())
+    });
+    *REMOTE_ONLY
+}
+
+/// Whether this device runs its own dictation, bots' browsers and Logins windows: Windows only, until the macOS plan's
+/// M3.5 (browsers), M3.7 (dictation) and the Mac's Logins entry.
+pub fn local_extras() -> bool {
+    cfg!(windows)
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -624,8 +637,8 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
         }
     };
     let remote_only = remote_only();
-    // This device's local dictation runs on the same runtime; a Mac has none until M3.
-    if !remote_only {
+    // This device's local dictation runs on the same runtime; a Mac has none until M3.7.
+    if local_extras() {
         crate::speech::start(&identity, &root, runtime.handle(), cx);
     }
     // The browser panel's logins menu reaches the selected PC's vault through the app's logins client.
@@ -672,7 +685,7 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     // The login vault, its gate and the control of the browser, Logins and worker clients of this PC's daemon. They start
     // when the daemon is running with its host token (`start_supervisor`), on the UI thread once the window has its engine.
     // A Mac has no daemon, so none of them: only a bare control, which the quit asks and nothing starts.
-    let local_hosts = (!remote_only).then(|| crate::hosts::create(&root, runtime.handle(), cx));
+    let local_hosts = local_extras().then(|| crate::hosts::create(&root, runtime.handle(), cx));
     let control = match &local_hosts {
         Some((app_hosts, _, _)) => app_hosts.control.clone(),
         None => crate::hosts::HostControl::new(runtime.handle().clone()).0,

@@ -894,6 +894,7 @@ fn a_message_that_finds_an_upload_broken_drops_it() {
 /// I6: a sweep that can't delete one upload (its file held open, or its record refused) still deletes the rest, and
 /// keeps trying that one on the next sweep.
 #[tokio::test(start_paused = true)]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
     use std::os::windows::fs::OpenOptionsExt;
     let f = fixture();
@@ -945,6 +946,7 @@ async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
 /// Review finding I7 said a long name would break the copy or drop the mark past Windows' 260-character path limit.
 /// Rust's `std::fs` gives long absolute paths the `\\?\` prefix itself, so both work.
 #[test]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn copies_and_marks_a_long_named_upload_past_the_260_character_path_limit() {
     let f = fixture();
     let home = f

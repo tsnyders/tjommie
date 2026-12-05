@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use daemon::bots::StoredBot;
 use daemon::team::file_inside;
 use serde_json::json;
+#[cfg(windows)]
 use tempfile::TempDir;
 
 const REJECTION: &str = "You can only share files from your own folders.";

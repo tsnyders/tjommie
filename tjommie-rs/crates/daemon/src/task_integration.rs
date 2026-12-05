@@ -152,7 +152,7 @@ impl TaskIntegrations {
                 input.expected_revision,
                 &input.source_sha,
             )?;
-            let project = self.tasks.projects.active(&db, &task.input.project_id)?;
+            let project = self.tasks.projects.active_for_task(&db, &task)?;
             let repo = self
                 .tasks
                 .projects
@@ -285,7 +285,7 @@ impl TaskIntegrations {
             &record.accepted_sha,
         )?;
         let task = self.tasks.task(&db, &attempt.task_id)?;
-        let project = self.tasks.projects.active(&db, &task.input.project_id)?;
+        let project = self.tasks.projects.active_for_task(&db, &task)?;
         if !self.tasks.accepted(&db, &attempt)? {
             self.blocked(
                 &db,
@@ -529,7 +529,7 @@ impl TaskIntegrations {
             return self.blocked(db, &record, "Review or tests are stale.");
         }
         let task = self.tasks.task(db, &attempt.task_id)?;
-        let project = self.tasks.projects.active(db, &task.input.project_id)?;
+        let project = self.tasks.projects.active_for_task(db, &task)?;
         let repo = self
             .tasks
             .projects

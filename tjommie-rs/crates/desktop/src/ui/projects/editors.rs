@@ -11,11 +11,12 @@ use gpui::{
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputState, TextareaState};
+use protocol::model::Provider;
 use protocol::projects::{
     Project, ProjectCheck, ProjectInput, ProjectMember, ProjectPatch, ProjectRepository,
     ProjectRole, ProjectTask, ProjectsUpdate, RepositoryPath, TaskInput, TaskPatch, TasksUpdate,
 };
-use protocol::wire::method;
+use protocol::wire::{ProviderParams, method};
 
 use super::ProjectsScreen;
 use crate::guard::{guarded, guarded_async};
@@ -41,7 +42,7 @@ const ROLES: [(ProjectRole, &str, &str); 4] = [
 ];
 
 /// A line of secondary text.
-fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub(super) fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let theme = theme(cx);
     div()
         .type_style(&theme.typography.desktop.small)
@@ -123,7 +124,7 @@ fn trigger(
 
 /// A picker: the button, and its menu of choices while it can open. `choices` are (value, label).
 #[allow(clippy::too_many_arguments)]
-fn picker(
+pub(super) fn picker(
     id: &'static str,
     heading: &'static str,
     value: String,
@@ -167,7 +168,7 @@ fn picker(
 }
 
 /// The dialog's footer: Cancel and the save button (off until it can save).
-fn footer(
+pub(super) fn footer(
     prefix: &'static str,
     saving: &'static str,
     busy: bool,
@@ -195,7 +196,7 @@ fn footer(
 }
 
 /// A labelled field.
-fn field(heading: &'static str, control: impl IntoElement, cx: &App) -> AnyElement {
+pub(super) fn field(heading: &'static str, control: impl IntoElement, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -222,6 +223,10 @@ struct ProjectForm {
     window: AnyWindowHandle,
     /// The dialog in front when Save was pressed (`dialog::opened`): a late answer closes only that one.
     dialog: u64,
+    /// A new agent made for this team, its name, and whether one is being made.
+    agent_name: Entity<InputState>,
+    agent_busy: bool,
+    agent_problem: Option<SharedString>,
 }
 
 impl ProjectForm {
@@ -331,6 +336,7 @@ pub(super) fn open_project_editor(
         .map(|input| input.repository_id.clone())
         .or_else(|| repositories.first().map(|repository| repository.id.clone()))
         .unwrap_or_default();
+    let agent_name = cx.new(|cx| InputState::new(window, cx));
     let form = cx.new(|_| ProjectForm {
         opened: project,
         name: name.clone(),
@@ -345,6 +351,9 @@ pub(super) fn open_project_editor(
         problem: None,
         window: window.window_handle(),
         dialog: 0,
+        agent_name,
+        agent_busy: false,
+        agent_problem: None,
     });
     open_dialog(window, cx, move |dialog, window, cx| {
         let heading = if form.read(cx).opened.is_some() {
@@ -407,6 +416,11 @@ fn project_body(
     let current = state.repository_id.clone();
     let members = state.members.clone();
     let notes = state.notes.clone();
+    let (agent_name, agent_busy, agent_problem) = (
+        state.agent_name.clone(),
+        state.agent_busy,
+        state.agent_problem.clone(),
+    );
 
     let picking = form.clone();
     let repositories = picker(
@@ -564,6 +578,13 @@ fn project_body(
                     "One active project per agent. Existing messaging, account and autonomy choices still apply.",
                     cx,
                 ))
+                .child(new_agent(
+                    form,
+                    &agent_name,
+                    busy || agent_busy,
+                    agent_problem,
+                    cx,
+                ))
                 .children(agents),
         )
         .child(
@@ -589,6 +610,124 @@ fn project_body(
         )
         .into_any_element();
     (fields, footer)
+}
+
+/// A new agent for this team: its name, and one button per provider. It is made with that provider's default model and
+/// the default account, then joins the team as a developer. Its other settings are the New agent screen's defaults.
+fn new_agent(
+    form: &Entity<ProjectForm>,
+    name: &Entity<InputState>,
+    busy: bool,
+    failed: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let button = |provider: Provider, key: &str, shown: &'static str| {
+        let making = form.clone();
+        Pill::new(format!("project_form.agent.{key}"), shown)
+            .disabled(busy)
+            .on_press(move |_, cx| make_agent(&making, provider, cx))
+    };
+    let theme = theme(cx);
+    div()
+        .semantic("project_form.agent", Role::Group)
+        .aria_label("New agent for this team")
+        .flex()
+        .flex_col()
+        .gap(r(theme.space.s8))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap(r(theme.space.s8))
+                .child(div().flex_1().min_w(px(160.)).child(field(
+                    "New agent for this team",
+                    TextField::new("project_form.agent.name", "New agent's name", name),
+                    cx,
+                )))
+                .child(button(Provider::Claude, "claude", "Add a Claude agent"))
+                .child(button(Provider::Codex, "codex", "Add a Codex agent")),
+        )
+        .children(failed.map(|text| problem("project_form.agent.problem", text, cx)))
+        .into_any_element()
+}
+
+fn make_agent(form: &Entity<ProjectForm>, provider: Provider, cx: &mut App) {
+    if form.read(cx).agent_busy {
+        return;
+    }
+    let field = form.read(cx).agent_name.clone();
+    let name = field.read(cx).value().trim().to_owned();
+    let said = crate::model::bot_form::name_problem(&name, &store::state(cx).bots, None);
+    if let Some(said) = said {
+        form.update(cx, |form, cx| {
+            form.agent_problem = Some(said.into());
+            cx.notify();
+        });
+        return;
+    }
+    form.update(cx, |form, cx| {
+        form.agent_busy = true;
+        form.agent_problem = None;
+        cx.notify();
+    });
+    let models = store::request::<method::ModelsList>(cx, ProviderParams { provider });
+    let form = form.clone();
+    cx.spawn(async move |cx| {
+        guarded_async("make an agent for the team", async move {
+            let model = models.await.ok().and_then(|models| {
+                models
+                    .iter()
+                    .find(|model| model.is_default)
+                    .or_else(|| models.first())
+                    .map(|model| model.id.clone())
+            });
+            let Some(model) = model else {
+                cx.update(|cx| {
+                    form.update(cx, |form, cx| {
+                        form.agent_busy = false;
+                        form.agent_problem = Some(
+                            match provider {
+                                Provider::Claude => {
+                                    "Sign in to Claude in Settings, Accounts first."
+                                }
+                                Provider::Codex => "Sign in to Codex in Settings, Accounts first.",
+                            }
+                            .into(),
+                        );
+                        cx.notify();
+                    })
+                });
+                return;
+            };
+            let mut agent = crate::model::bot_form::new_bot();
+            agent.name = name;
+            agent.provider = provider;
+            agent.model = model;
+            let input = crate::model::bot_form::create_input(&agent);
+            let call = cx.update(|cx| store::request::<method::BotsCreate>(cx, input));
+            let made = call.await;
+            cx.update(|cx| {
+                let window = form.read(cx).window;
+                let _ = window.update(cx, |_, window, cx| {
+                    form.update(cx, |form, cx| {
+                        form.agent_busy = false;
+                        match made {
+                            Ok(bot) => {
+                                form.role(&bot.id, ProjectRole::Developer, true, window, cx);
+                                form.agent_name
+                                    .update(cx, |field, cx| field.set_value("", window, cx));
+                            }
+                            Err(error) => form.agent_problem = Some(error_text(&error).into()),
+                        }
+                        cx.notify();
+                    })
+                });
+            });
+        })
+        .await;
+    })
+    .detach();
 }
 
 /// Choose a repository folder: this PC's folder picker, then the host registers it, and it is chosen.
@@ -752,7 +891,7 @@ fn save_project(form: &Entity<ProjectForm>, screen: &Entity<ProjectsScreen>, cx:
 
 /// After a save: close the dialog and show what was saved, or say why it failed. A save that ends after the dialog
 /// was closed does neither.
-fn finish<T>(
+pub(super) fn finish<T>(
     (window, dialog): (AnyWindowHandle, u64),
     saved: Result<T, RequestError>,
     cx: &mut App,
@@ -785,6 +924,11 @@ struct TaskForm {
     developer: String,
     reviewer: String,
     tester: String,
+    /// The project's repositories by id and name, main first; one alone means no choice to make.
+    repositories: Vec<(String, String)>,
+    /// The task's repository, and the one it had when the editor opened (`None` is the main one).
+    repository: String,
+    had: Option<String>,
     busy: bool,
     problem: Option<SharedString>,
     window: AnyWindowHandle,
@@ -863,6 +1007,19 @@ pub(super) fn open_task_editor(
         Some(input) => input.tester_id.clone().unwrap_or_default(),
         None => first_with(&project, ProjectRole::Tester),
     };
+    let names = screen.read(cx).repositories.clone();
+    let name_of = |id: &str| {
+        names
+            .iter()
+            .find(|known| known.id == id)
+            .map_or_else(|| "A repository".to_owned(), |known| known.name.clone())
+    };
+    let main = project.input.repository_id.clone();
+    let repositories = vec![(main.clone(), name_of(&main))];
+    let (project_id, task_id) = (
+        project.id.clone(),
+        task.as_ref().map(|task| task.id.clone()),
+    );
     let form = cx.new(|_| TaskForm {
         project,
         opened: task,
@@ -872,11 +1029,15 @@ pub(super) fn open_task_editor(
         developer,
         reviewer,
         tester,
+        repositories,
+        repository: main,
+        had: None,
         busy: false,
         problem: None,
         window: window.window_handle(),
         dialog: 0,
     });
+    read_task_repositories(&form, project_id, task_id, names, cx);
     open_dialog(window, cx, move |dialog, window, cx| {
         let heading = if form.read(cx).opened.is_some() {
             "Edit task"
@@ -903,6 +1064,56 @@ pub(super) fn open_task_editor(
 }
 
 /// The task's fields, and its footer.
+/// The project's extra repositories (`projects.setup`) and, for a task being edited, the one it works in. A PC from before
+/// project setup answers neither, and the editor offers no choice.
+fn read_task_repositories(
+    form: &Entity<TaskForm>,
+    project_id: String,
+    task_id: Option<String>,
+    names: Vec<ProjectRepository>,
+    cx: &mut App,
+) {
+    let setup =
+        store::request::<method::ProjectsSetup>(cx, protocol::projects::ProjectId { project_id });
+    let current =
+        task_id.map(|id| store::request::<method::TasksRepository>(cx, protocol::wire::Id { id }));
+    let form = form.clone();
+    cx.spawn(async move |cx| {
+        guarded_async("read a task's repositories", async move {
+            let Ok(setup) = setup.await else { return };
+            let had = match current {
+                Some(call) => match call.await {
+                    Ok(found) => found.repository_id,
+                    Err(_) => return,
+                },
+                None => None,
+            };
+            cx.update(|cx| {
+                form.update(cx, |form, cx| {
+                    form.repositories
+                        .extend(setup.repositories.iter().map(|extra| {
+                            let name = names
+                                .iter()
+                                .find(|known| known.id == extra.repository_id)
+                                .map_or_else(
+                                    || "A repository".to_owned(),
+                                    |known| known.name.clone(),
+                                );
+                            (extra.repository_id.clone(), name)
+                        }));
+                    if let Some(had) = &had {
+                        form.repository = had.clone();
+                    }
+                    form.had = had;
+                    cx.notify();
+                })
+            });
+        })
+        .await;
+    })
+    .detach();
+}
+
 fn task_body(
     form: &Entity<TaskForm>,
     screen: &Entity<ProjectsScreen>,
@@ -919,6 +1130,11 @@ fn task_body(
     let ready = state.ready(cx);
     let busy = state.busy;
     let members = state.project.input.members.clone();
+    let (choices, current) = (state.repositories.clone(), state.repository.clone());
+    let started = state
+        .opened
+        .as_ref()
+        .is_some_and(|task| task.current_attempt_id.is_some());
     let chosen: Vec<String> = [
         ProjectRole::Developer,
         ProjectRole::Reviewer,
@@ -927,6 +1143,35 @@ fn task_body(
     .into_iter()
     .map(|role| state.chosen(role).to_owned())
     .collect();
+    // Which of the project's repositories the task works in; only a project with more than one asks. A started task
+    // keeps its own.
+    let repository: Option<AnyElement> = (choices.len() > 1).then(|| {
+        let shown = choices
+            .iter()
+            .find(|(id, _)| *id == current)
+            .map_or_else(String::new, |(_, name)| name.clone());
+        let choosing = form.clone();
+        field(
+            "Repository",
+            picker(
+                "task_form.repository",
+                "Repository",
+                shown,
+                !busy && !started,
+                current.clone(),
+                choices.clone(),
+                move |chosen, cx| {
+                    choosing.update(cx, |form, cx| {
+                        form.repository = chosen;
+                        cx.notify();
+                    })
+                },
+                window,
+                cx,
+            ),
+            cx,
+        )
+    });
     let pickers: Vec<AnyElement> = [
         (
             ProjectRole::Developer,
@@ -1018,6 +1263,7 @@ fn task_body(
             ),
             cx,
         ))
+        .children(repository)
         .children(pickers)
         .child(note(
             "Save creates a task draft. Start explicitly begins developer work and may use the agent's provider \
@@ -1033,6 +1279,10 @@ fn save_task(form: &Entity<TaskForm>, screen: &Entity<ProjectsScreen>, cx: &mut 
     if !state.ready(cx) {
         return;
     }
+    // The main repository is no row of its own (`None`); only a change is sent.
+    let wanted =
+        Some(state.repository.clone()).filter(|id| *id != state.project.input.repository_id);
+    let moved = (wanted != state.had).then_some(wanted);
     let title = state.title.read(cx).value().trim().to_owned();
     let instructions = state.instructions.read(cx).value().trim().to_owned();
     let acceptance: Vec<String> = state
@@ -1090,6 +1340,37 @@ fn save_task(form: &Entity<TaskForm>, screen: &Entity<ProjectsScreen>, cx: &mut 
     cx.spawn(async move |cx| {
         guarded_async("save a task", async move {
             let saved = call.await;
+            // The task's repository is saved before the editor closes. If that fails, the task itself is saved: the
+            // editor keeps it, says why, and Save again updates it rather than making another.
+            if let (Ok(task), Some(repository_id)) = (&saved, moved) {
+                let set = cx.update(|cx| {
+                    store::request::<method::TasksSetRepository>(
+                        cx,
+                        protocol::project_setup::TaskRepository {
+                            task_id: task.id.clone(),
+                            repository_id,
+                        },
+                    )
+                });
+                if let Err(error) = set.await {
+                    let task = task.clone();
+                    cx.update(|cx| {
+                        form.update(cx, |form, cx| {
+                            form.busy = false;
+                            form.opened = Some(task);
+                            form.problem = Some(
+                                format!(
+                                    "The task is saved, but not in that repository: {} Save again to try once more.",
+                                    error_text(&error)
+                                )
+                                .into(),
+                            );
+                            cx.notify();
+                        })
+                    });
+                    return;
+                }
+            }
             cx.update(|cx| {
                 let opened = (form.read(cx).window, form.read(cx).dialog);
                 finish(

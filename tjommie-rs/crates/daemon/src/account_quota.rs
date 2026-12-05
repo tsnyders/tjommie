@@ -557,8 +557,37 @@ struct ClaudeCredential {
 }
 
 /// A file or folder's identity without following a link: (volume, file index, links, reparse point, directory, size).
+#[cfg(windows)]
 type Identity = (u32, u64, u32, bool, bool, u64);
+/// The Mac's: (device, inode, links, symlink, directory, size).
+#[cfg(unix)]
+type Identity = (u64, u64, u64, bool, bool, u64);
 
+#[cfg(unix)]
+fn unix_identity(metadata: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt as _;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.nlink(),
+        metadata.file_type().is_symlink(),
+        metadata.is_dir(),
+        metadata.size(),
+    )
+}
+
+#[cfg(unix)]
+fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
+    Ok(unix_identity(&file.metadata()?))
+}
+
+/// `lstat`: the path itself, never a link's target.
+#[cfg(unix)]
+fn lstat(path: &Path) -> io::Result<Identity> {
+    Ok(unix_identity(&std::fs::symlink_metadata(path)?))
+}
+
+#[cfg(windows)]
 fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -582,6 +611,7 @@ fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
 }
 
 /// `lstat`: opens the path itself, never a link's target.
+#[cfg(windows)]
 fn lstat(path: &Path) -> io::Result<Identity> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;

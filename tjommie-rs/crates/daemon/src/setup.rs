@@ -1316,6 +1316,11 @@ async fn close_server(server: &CodexServer) {
 }
 
 async fn codex_sandbox_status(rpc: &JsonRpcLines, cwd: &str) -> CodexSandboxReadiness {
+    // Codex sandboxes itself with Seatbelt on a Mac; the elevated sandbox to set up is Windows-only.
+    if !cfg!(windows) {
+        let _ = (rpc, cwd);
+        return CodexSandboxReadiness::Ready;
+    }
     let (Ok(config), Ok(readiness)) = (
         rpc.request("config/read", json!({ "cwd": cwd })).await,
         rpc.request("windowsSandbox/readiness", json!({})).await,

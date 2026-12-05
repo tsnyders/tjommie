@@ -2,19 +2,28 @@
 //! existing ancestor, then the missing rest compared without case. Spelling, case, `\\?\`, UNC loopback shares
 //! (`\\localhost\c$`), junctions, symlinks, `subst` drives and volume-GUID paths all reach the same identity, which
 //! string comparisons after `canonicalize` don't. Use it for every "is this the same or inside that folder" check.
+//! On a Mac the identity is the device and inode numbers, and the missing rest is compared without case as APFS does by
+//! default.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+#[cfg(windows)]
 use std::mem::ManuallyDrop;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, OPEN_EXISTING,
 };
+#[cfg(windows)]
 use windows::core::HSTRING;
 
 /// `realpathSync.native`: `path` resolved through links and short names, without the `\\?\` (or `\\?\UNC\`) prefix
@@ -32,7 +41,11 @@ pub fn real_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// A volume serial and file id.
+#[cfg(windows)]
 type Identity = (u64, [u8; 16]);
+/// A device and inode number.
+#[cfg(unix)]
+type Identity = (u64, u64);
 
 /// A path as its nearest existing ancestor (with that folder's own ancestors, all by identity) and the missing rest.
 struct Location {
@@ -42,8 +55,10 @@ struct Location {
     rest: Vec<String>,
 }
 
+#[cfg(windows)]
 struct Handle(HANDLE);
 
+#[cfg(windows)]
 impl Drop for Handle {
     fn drop(&mut self) {
         // SAFETY: owned and closed once.
@@ -51,6 +66,7 @@ impl Drop for Handle {
     }
 }
 
+#[cfg(windows)]
 /// Opens a file or folder for identity only, following links (`FILE_FLAG_BACKUP_SEMANTICS` opens folders).
 fn open(path: &Path) -> io::Result<Handle> {
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -70,6 +86,7 @@ fn open(path: &Path) -> io::Result<Handle> {
     Ok(Handle(handle))
 }
 
+#[cfg(windows)]
 /// A Win32 failure as the OS error it wraps, so a missing file reads as `NotFound`.
 fn os_error(error: windows::core::Error) -> io::Error {
     let code = error.code().0 as u32;
@@ -80,6 +97,7 @@ fn os_error(error: windows::core::Error) -> io::Error {
     }
 }
 
+#[cfg(windows)]
 fn identity(handle: &Handle) -> io::Result<Identity> {
     let mut info = FILE_ID_INFO::default();
     // SAFETY: `info` is a live, correctly sized struct.
@@ -94,6 +112,7 @@ fn identity(handle: &Handle) -> io::Result<Identity> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
+#[cfg(windows)]
 fn final_path(handle: &Handle) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32768];
     // SAFETY: the buffer is local and sized.
@@ -105,13 +124,62 @@ fn final_path(handle: &Handle) -> io::Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
 }
 
+/// The identity of what `path` names, after links, and its resolved path.
+#[cfg(windows)]
+fn anchor(path: &Path) -> io::Result<(Identity, PathBuf)> {
+    let handle = open(path)?;
+    Ok((identity(&handle)?, final_path(&handle)?))
+}
+
+#[cfg(windows)]
+fn folder_identity(path: &Path) -> io::Result<Identity> {
+    identity(&open(path)?)
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File) -> io::Result<Identity> {
+    // Borrowed from `file`, so it must not be closed here.
+    let held = ManuallyDrop::new(Handle(HANDLE(file.as_raw_handle())));
+    identity(&held)
+}
+
+#[cfg(unix)]
+fn anchor(path: &Path) -> io::Result<(Identity, PathBuf)> {
+    let metadata = std::fs::metadata(path)?;
+    Ok((
+        (metadata.dev(), metadata.ino()),
+        std::fs::canonicalize(path)?,
+    ))
+}
+
+#[cfg(unix)]
+fn folder_identity(path: &Path) -> io::Result<Identity> {
+    let metadata = std::fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(unix)]
+fn file_identity(file: &File) -> io::Result<Identity> {
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Whether `error` means the path isn't there: on a Mac a file where a folder should be is `NotADirectory`, which
+/// Windows reports as not found.
+fn missing(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 fn locate(path: &Path) -> io::Result<Location> {
     let absolute = std::path::absolute(path)?;
     let (mut existing, mut rest) = (absolute.as_path(), Vec::<OsString>::new());
-    let anchor = loop {
-        match open(existing) {
-            Ok(handle) => break handle,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    let (found, resolved) = loop {
+        match anchor(existing) {
+            Ok(found) => break found,
+            Err(error) if missing(&error) => {
                 let name = existing.file_name().ok_or(error)?;
                 rest.push(name.to_owned());
                 existing = existing
@@ -121,11 +189,10 @@ fn locate(path: &Path) -> io::Result<Location> {
             Err(error) => return Err(error),
         }
     };
-    let mut chain = vec![identity(&anchor)?];
-    let resolved = final_path(&anchor)?;
+    let mut chain = vec![found];
     let mut parent = resolved.parent();
     while let Some(folder) = parent {
-        chain.push(identity(&open(folder)?)?);
+        chain.push(folder_identity(folder)?);
         parent = folder.parent();
     }
     let rest = rest
@@ -145,10 +212,8 @@ pub fn same_location(a: &Path, b: &Path) -> io::Result<bool> {
 /// Whether `path` names the very file `file` holds open: the same volume serial and file id. A different file copied
 /// into its place, even with the same size and times, is not. Like the rest of this module, `Err` means refuse.
 pub fn is_open_file(file: &File, path: &Path) -> io::Result<bool> {
-    // Borrowed from `file`, so it must not be closed here.
-    let held = ManuallyDrop::new(Handle(HANDLE(file.as_raw_handle())));
     let at = locate(path)?;
-    Ok(at.rest.is_empty() && at.chain[0] == identity(&held)?)
+    Ok(at.rest.is_empty() && at.chain[0] == file_identity(file)?)
 }
 
 /// Whether `path` is `root` or lies anywhere below it.

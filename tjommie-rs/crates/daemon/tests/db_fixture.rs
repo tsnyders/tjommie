@@ -52,6 +52,45 @@ fn schema(db: &Connection) -> Vec<SchemaObject> {
         .unwrap()
 }
 
+/// The schema with migrations 13 (CoWork) and 14 (project setup), both Rust only, set apart: the rest must still equal
+/// the TypeScript schema, and they add exactly their tables and those tables' primary-key indexes.
+const RUST_ONLY: [&str; 6] = [
+    "cowork_friends",
+    "cowork_settings",
+    "project_accounts",
+    "project_extra_repositories",
+    "project_flags",
+    "task_repositories",
+];
+
+fn typescript_part(db: &Connection) -> Vec<SchemaObject> {
+    let (cowork, rest): (Vec<_>, Vec<_>) = schema(db)
+        .into_iter()
+        .partition(|object| RUST_ONLY.contains(&object.tbl_name.as_str()));
+    let added: Vec<(&str, &str)> = cowork
+        .iter()
+        .map(|object| (object.kind.as_str(), object.name.as_str()))
+        .collect();
+    assert_eq!(
+        added,
+        [
+            ("index", "sqlite_autoindex_cowork_friends_1"),
+            ("index", "sqlite_autoindex_cowork_settings_1"),
+            ("index", "sqlite_autoindex_project_accounts_1"),
+            ("index", "sqlite_autoindex_project_extra_repositories_1"),
+            ("index", "sqlite_autoindex_project_flags_1"),
+            ("index", "sqlite_autoindex_task_repositories_1"),
+            ("table", "cowork_friends"),
+            ("table", "cowork_settings"),
+            ("table", "project_accounts"),
+            ("table", "project_extra_repositories"),
+            ("table", "project_flags"),
+            ("table", "task_repositories"),
+        ]
+    );
+    rest
+}
+
 fn row_counts(db: &Connection) -> Vec<(String, i64)> {
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -85,7 +124,7 @@ fn typescript_schema() -> Vec<SchemaObject> {
 }
 
 #[test]
-fn opens_a_v0_4_2_database_at_version_12_with_the_same_rows() {
+fn opens_a_v0_4_2_database_at_version_14_with_the_same_rows() {
     let dir = temp();
     let file = fixture_copy(&dir);
     let before = row_counts(&Connection::open(&file).unwrap());
@@ -95,17 +134,21 @@ fn opens_a_v0_4_2_database_at_version_12_with_the_same_rows() {
     );
 
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 12);
-    assert_eq!(row_counts(&db), before);
-    assert_eq!(schema(&db), typescript_schema());
+    assert_eq!(user_version(&db), 14);
+    let after: Vec<_> = row_counts(&db)
+        .into_iter()
+        .filter(|(table, _)| !RUST_ONLY.contains(&table.as_str()))
+        .collect();
+    assert_eq!(after, before);
+    assert_eq!(typescript_part(&db), typescript_schema());
 }
 
 #[test]
 fn a_fresh_database_has_the_typescript_schema() {
     let dir = temp();
     let db = db::open(&dir.path().join("tjommie.db")).unwrap();
-    assert_eq!(user_version(&db), 12);
-    assert_eq!(schema(&db), typescript_schema());
+    assert_eq!(user_version(&db), 14);
+    assert_eq!(typescript_part(&db), typescript_schema());
 }
 
 #[test]
@@ -136,7 +179,7 @@ fn creates_the_pending_routine_approval_index_on_an_existing_version_3_database(
             .any(|detail| detail.contains("USING INDEX approvals_pending_routine_by_bot")),
         "{plan:?}"
     );
-    assert_eq!(user_version(&db), 12);
+    assert_eq!(user_version(&db), 14);
 }
 
 // T1.3 first-open backup (spec §5, release R1): `data\backup\tjommie-<version>.db`, once per app version.

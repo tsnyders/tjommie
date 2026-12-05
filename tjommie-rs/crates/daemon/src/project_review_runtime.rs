@@ -336,7 +336,10 @@ fn visit_fixture(
         let path = folder.join(&name);
         let entry = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
         // FILE_ATTRIBUTE_REPARSE_POINT: junctions count as links, as Node's lstat reports them.
+        #[cfg(windows)]
         let reparse = std::os::windows::fs::MetadataExt::file_attributes(&entry) & 0x400 != 0;
+        #[cfg(not(windows))]
+        let reparse = false;
         if entry.file_type().is_symlink() || reparse || files.len() > 2048 {
             return Err(MUTATION.into());
         }

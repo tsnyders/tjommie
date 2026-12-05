@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use protocol::ErrorCode;
+use protocol::project_setup::TaskRepository;
 use protocol::wire::method;
 
 use crate::projects::Projects;
@@ -76,6 +77,9 @@ pub fn register(handlers: Handlers, services: &ProjectServices) -> Handlers {
         (s.clone(), s.clone(), s.clone(), s.clone());
     let (start, resume, stop, cancel) = (s.clone(), s.clone(), s.clone(), s.clone());
     let (diff, cleanup_preview, cleanup) = (s.clone(), s.clone(), s.clone());
+    let (setup, set_setup, task_repository, set_task_repository, guided) =
+        (s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
+    let (task_project, task_heads) = (s.clone(), s.clone());
     let (evaluate, integrate, promote) = (s.clone(), s.clone(), s.clone());
     handlers
         .on::<method::ProjectsRepositories, _>(move |_, _| {
@@ -128,6 +132,101 @@ pub fn register(handlers: Handlers, services: &ProjectServices) -> Handlers {
                 update
                     .projects
                     .update(&db, &params.id, params.expected_revision, params.patch)
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsSetup, _>(move |params, _| {
+            let result = (|| {
+                let db = setup.projects.lock();
+                let project = setup.projects.get(&db, &params.project_id)?;
+                crate::project_setup::get(&db, &project)
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsCreateGuided, _>(move |input, context| {
+            let result = (|| {
+                let checks = !input.input.checks.is_empty()
+                    || input
+                        .repositories
+                        .iter()
+                        .any(|extra| !extra.checks.is_empty());
+                if checks {
+                    configure_checks(&context)?;
+                }
+                crate::project_setup::create_guided(
+                    &guided.projects.lock(),
+                    &guided.projects,
+                    &input,
+                )
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsSetSetup, _>(move |input, context| {
+            let result = (|| {
+                let db = set_setup.projects.lock();
+                let project = set_setup.projects.active(&db, &input.project_id)?;
+                if input
+                    .repositories
+                    .iter()
+                    .any(|extra| !extra.checks.is_empty())
+                {
+                    configure_checks(&context)?;
+                }
+                if set_setup.projects.busy(&db, &project.id)? {
+                    return Err(RpcError::new(
+                        ErrorCode::Busy,
+                        "Stop project work before changing its configuration.",
+                    ));
+                }
+                crate::project_setup::set(&db, &set_setup.projects, &project, &input)
+            })();
+            async move { result }
+        })
+        .on::<method::TasksProject, _>(move |params, _| {
+            let result = (|| {
+                let db = task_project.tasks.lock();
+                let task = task_project.tasks.task(&db, &params.id)?;
+                task_project.projects.get_for_task(&db, &task)
+            })();
+            async move { result }
+        })
+        .on::<method::TasksHeads, _>(move |params, _| {
+            let result = (|| {
+                let db = task_heads.tasks.lock();
+                let task = task_heads.tasks.task(&db, &params.id)?;
+                let project = task_heads.projects.get_for_task(&db, &task)?;
+                task_heads.projects.heads_of(&db, &project)
+            })();
+            async move { result }
+        })
+        .on::<method::TasksRepository, _>(move |params, _| {
+            let result = (|| {
+                let db = task_repository.tasks.lock();
+                task_repository.tasks.task(&db, &params.id)?;
+                Ok(TaskRepository {
+                    repository_id: crate::project_setup::task_repository(&db, &params.id)?,
+                    task_id: params.id,
+                })
+            })();
+            async move { result }
+        })
+        .on::<method::TasksSetRepository, _>(move |params, _| {
+            let result = (|| {
+                let db = set_task_repository.tasks.lock();
+                let task = set_task_repository.tasks.task(&db, &params.task_id)?;
+                let project = set_task_repository
+                    .projects
+                    .active(&db, &task.input.project_id)?;
+                crate::project_setup::set_task_repository(
+                    &db,
+                    &project,
+                    &task,
+                    params.repository_id.as_deref(),
+                )?;
+                Ok(TaskRepository {
+                    repository_id: crate::project_setup::task_repository(&db, &task.id)?,
+                    task_id: task.id,
+                })
             })();
             async move { result }
         })

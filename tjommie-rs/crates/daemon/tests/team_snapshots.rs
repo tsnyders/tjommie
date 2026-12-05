@@ -116,6 +116,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// `SELECT * FROM exchanges`: every column of every row, in order.
+#[cfg(windows)]
 fn exchange_rows(fx: &Fixture) -> Vec<Vec<rusqlite::types::Value>> {
     fx.db(|db| {
         let mut statement = db.prepare("SELECT * FROM exchanges").unwrap();

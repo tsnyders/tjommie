@@ -7,6 +7,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -35,6 +36,7 @@ const MERGE_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 const STATUS_OUTPUT_LIMIT: u64 = 1024 * 1024;
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 512 * 1024;
+#[cfg(windows)]
 const REPARSE_POINT: u32 = 0x400;
 const ENV_KEYS: [&str; 11] = [
     "PATH",
@@ -778,7 +780,7 @@ impl Worktrees {
             let mut owned = false;
             for field in &fields {
                 if let Some(path) = field.strip_prefix("worktree ")
-                    && same_location(Path::new(&path.replace('/', "\\")), work_path)?
+                    && same_location(Path::new(&native_path(path)), work_path)?
                 {
                     owned = true;
                     break;
@@ -967,6 +969,15 @@ fn read_capped(pipe: Option<impl Read>, limit: u64) -> io::Result<(Vec<u8>, bool
 }
 
 /// `equalPath` (`worktrees.ts:13`) for two lexical positions on one walk: case-insensitive, like `toLowerCase`.
+/// A path git prints with `/`, as this OS spells it: `\\` on Windows, unchanged on a Mac.
+fn native_path(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_owned()
+    }
+}
+
 fn same_spelling(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
@@ -974,7 +985,11 @@ fn same_spelling(a: &Path, b: &Path) -> bool {
 /// `lstat(path).isSymbolicLink()` (`worktrees.ts:139`), widened to every reparse point: a symlink, a junction, or
 /// another reparse point that Node would report as a plain file.
 fn is_link(metadata: &fs::Metadata) -> bool {
-    metadata.is_symlink() || (metadata.file_attributes() & REPARSE_POINT) != 0
+    #[cfg(windows)]
+    let reparse = (metadata.file_attributes() & REPARSE_POINT) != 0;
+    #[cfg(not(windows))]
+    let reparse = false;
+    metadata.is_symlink() || reparse
 }
 
 /// `#safePath` (`worktrees.ts:135`): `name` under `root`, refusing anything outside it, the root itself, and any

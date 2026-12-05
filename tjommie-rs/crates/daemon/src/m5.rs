@@ -9,12 +9,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use protocol::ErrorCode;
+use protocol::wire::method;
 use rusqlite::Connection;
 
 use crate::account_runtime::AccountRuntime;
 use crate::bots::StoredBot;
 use crate::cli::CliHost;
 use crate::context::Db;
+use crate::cowork::{Cowork, CoworkGit, network_env};
+use crate::github::GitHub;
 use crate::project_checks::HostCheckRuntime;
 use crate::project_handlers::{ProjectServices, register};
 use crate::project_review_account::review_account_resolver;
@@ -31,7 +34,7 @@ use crate::worktrees::Worktrees;
 /// The tasks service, set once [`install`] has built it. Until then the runner's task hooks do nothing, which is right:
 /// no work can run before the daemon finishes starting.
 #[derive(Clone, Default)]
-pub struct LateTasks(Arc<OnceLock<Arc<Tasks>>>);
+pub struct LateTasks(Arc<OnceLock<Arc<Tasks>>>, Arc<OnceLock<Arc<Cowork>>>);
 
 impl LateTasks {
     /// `base` with the task hooks put in front of it: `executionContext`, and the task part of `turnStarted`,
@@ -48,9 +51,15 @@ impl LateTasks {
             },
         );
         let ended = self.0.clone();
+        let cowork = self.1.clone();
         let next_ended = base.turn_ended.clone();
         RunnerHooks {
             execution_context: Some(execution_context),
+            turn_note: Some(Arc::new(
+                move |core: &mut Core<'_>, _: &StoredBot, _: &WorkItem, execution| {
+                    cowork.get()?.turn_note(core.db(), execution)
+                },
+            )),
             turn_started: Some(item_hook(
                 self,
                 base.turn_started.clone(),
@@ -80,6 +89,11 @@ impl LateTasks {
             )),
             ..base
         }
+    }
+
+    /// CoWork, once [`install`] has built it: for the `cowork_status` tool, which `/mcp` needs before then.
+    pub fn cowork(&self) -> Arc<OnceLock<Arc<Cowork>>> {
+        self.1.clone()
     }
 
     fn get(&self) -> Option<&Arc<Tasks>> {
@@ -204,6 +218,35 @@ pub fn install(handlers: &mut Handlers, deps: M5Deps) -> Result<M5, RpcError> {
         )
     })?;
     let integrations = TaskIntegrations::new(tasks.clone(), None, None);
+    let cowork = Arc::new(Cowork::new(
+        projects.clone(),
+        tasks.clone(),
+        CoworkGit::new(
+            projects.worktrees.root().join(".empty-hooks"),
+            network_env(std::env::vars_os()),
+        ),
+    ));
+    let _ = deps.late.1.set(cowork.clone());
+    // The once-a-minute CoWork sync. It holds CoWork and the tasks only weakly, so it never keeps the database open
+    // after the daemon closes, and it ends once they are gone or the task service starts closing.
+    {
+        let (cowork, closing) = (Arc::downgrade(&cowork), Arc::downgrade(&tasks));
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let (Some(cowork), Some(tasks)) = (cowork.upgrade(), closing.upgrade()) else {
+                    break;
+                };
+                if tasks.closing() {
+                    break;
+                }
+                drop(tasks);
+                let _ = tokio::task::spawn_blocking(move || cowork.tick()).await;
+            }
+        });
+    }
     *handlers = register(
         std::mem::take(handlers),
         &ProjectServices {
@@ -212,6 +255,12 @@ pub fn install(handlers: &mut Handlers, deps: M5Deps) -> Result<M5, RpcError> {
             integrations: integrations.clone(),
         },
     );
+    *handlers = register_cowork(std::mem::take(handlers), &cowork);
+    // GitHub accounts for projects: logins under the data root, clones under the home folder.
+    if let Some(home) = std::env::home_dir() {
+        let github = GitHub::new(&deps.root, &home);
+        *handlers = register_github(std::mem::take(handlers), &github, &projects);
+    }
     Ok(M5 {
         projects,
         tasks,
@@ -238,4 +287,96 @@ impl M5 {
             }
         }
     }
+}
+
+/// The `github.*` methods. Signing in opens a browser, cloning writes a folder and the lists name private repositories,
+/// so all of them are only for this computer's own window, as registering a repository folder is
+/// (`projects.registerRepository`): a paired device sees none of it.
+fn register_github(handlers: Handlers, github: &Arc<GitHub>, projects: &Arc<Projects>) -> Handlers {
+    let (accounts, sign_in, status, repos, clone) = (
+        github.clone(),
+        github.clone(),
+        github.clone(),
+        github.clone(),
+        github.clone(),
+    );
+    let registry = projects.clone();
+    let here_only = |context: &Option<crate::server::RequestContext>| {
+        if crate::project_handlers::local_and_live(context) {
+            Ok(())
+        } else {
+            Err(crate::tasks::bad_state(
+                "Sign in to GitHub and clone repositories in Tjommie on the computer that keeps them.",
+            ))
+        }
+    };
+    handlers
+        .on::<method::GithubAccounts, _>(move |_, context| {
+            let result = here_only(&context).map(|()| accounts.accounts());
+            async move { result }
+        })
+        .on::<method::GithubSignIn, _>(move |_, context| {
+            let (github, allowed) = (sign_in.clone(), here_only(&context));
+            async move {
+                allowed?;
+                github.sign_in().await
+            }
+        })
+        .on::<method::GithubSignInStatus, _>(move |params, context| {
+            let result = here_only(&context).and_then(|()| status.status(&params.id));
+            async move { result }
+        })
+        .on::<method::GithubRepos, _>(move |params, context| {
+            let (github, allowed) = (repos.clone(), here_only(&context));
+            async move {
+                allowed?;
+                github.repos(&params.login).await
+            }
+        })
+        .on::<method::GithubClone, _>(move |params, context| {
+            let (github, projects, allowed) =
+                (clone.clone(), registry.clone(), here_only(&context));
+            async move {
+                allowed?;
+                let path = github.clone_repo(&params.login, &params.repo).await?;
+                projects.register(&projects.lock(), &path.to_string_lossy())
+            }
+        })
+}
+
+/// The `cowork.*` methods. A sync runs git against the remote, so it runs here on the blocking pool, never under the
+/// database lock.
+fn register_cowork(handlers: Handlers, cowork: &Arc<Cowork>) -> Handlers {
+    let (get, configure, friend, sync) = (
+        cowork.clone(),
+        cowork.clone(),
+        cowork.clone(),
+        cowork.clone(),
+    );
+    handlers
+        .on::<method::CoworkGet, _>(move |params, _| {
+            let result = get.view(&params.project_id);
+            async move { result }
+        })
+        .on::<method::CoworkConfigure, _>(move |params, _| {
+            let result = configure.configure(
+                &params.project_id,
+                params.enabled,
+                &params.name,
+                &params.remote,
+            );
+            if result.is_ok() {
+                let (cowork, id) = (configure.clone(), params.project_id);
+                tokio::task::spawn_blocking(move || cowork.sync(&id, true));
+            }
+            async move { result }
+        })
+        .on::<method::CoworkSetFriend, _>(move |params, _| {
+            let result = friend.set_friend(&params.project_id, &params.friend_id, params.state);
+            async move { result }
+        })
+        .on::<method::CoworkSync, _>(move |params, _| {
+            let result = sync.sync(&params.project_id, true);
+            async move { result }
+        })
 }

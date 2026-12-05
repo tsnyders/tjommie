@@ -89,7 +89,7 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
         match gpui_kit::open_window(options, cx, |window, cx| {
             // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown. A device
             // that reaches only saved PCs (a Mac until M3) has no bots of its own: their PC's browsers stream to it.
-            if !crate::live::remote_only() {
+            if crate::live::local_extras() {
                 LocalBrowser::start(window, identity, cx);
             }
             // What the vault's gate trusts a local request by, and a close that stops the daemon's clients first.
@@ -99,6 +99,9 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
             // The tray, the toasts, start at sign-in and the updater (M6), for this window; none for a motion check.
             if live {
                 crate::services::start(&identity, window, cx);
+                // A Mac runs its own agents now: Touch ID or its password before the window shows them.
+                #[cfg(target_os = "macos")]
+                crate::ui::unlock::start(cx);
                 if after_crash && starts_in_the_tray() {
                     crate::services::tell_of_a_restart_in_the_tray(cx);
                 }

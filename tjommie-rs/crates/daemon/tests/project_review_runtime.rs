@@ -14,6 +14,7 @@ use std::time::Duration;
 use daemon::cli::{
     BoxFuture, ChildExit, CliChild, CliCommand, CliExit, CliHost, KillTree, LaunchOptions,
 };
+#[cfg(windows)]
 use daemon::project_checks::CheckError;
 use daemon::project_review::{
     ReviewContext, ReviewInstructions, ReviewRuntime, ReviewSnapshot, review_coverage,
@@ -425,6 +426,7 @@ impl Harness {
         read_names(&self.reviews().join("receipts"))
     }
 
+    #[cfg(windows)]
     fn evaluations(&self) -> Vec<PathBuf> {
         read_names(&self.reviews().join("evaluations"))
     }

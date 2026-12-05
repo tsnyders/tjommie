@@ -12,3 +12,4 @@ pub mod reopen;
 pub mod single_instance;
 pub mod transparency;
 pub mod tray;
+pub mod unlock;

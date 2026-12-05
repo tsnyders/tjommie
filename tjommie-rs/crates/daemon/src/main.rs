@@ -8,6 +8,16 @@ use std::time::Duration;
 use daemon::startup::{self, Auth, Mode, StartupError, StdinEvent};
 
 fn main() -> ExitCode {
+    // A Mac app opened from the Dock or Finder hands its daemon only the system folders on PATH. Everything the daemon
+    // starts (agents, project checks, git and its credential helpers) needs Homebrew's and npm's too, so the daemon's own
+    // PATH gains them once, here.
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let path = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: the first thing main does, before any thread exists to read the environment.
+        unsafe { std::env::set_var("PATH", daemon::cli::mac_path(&path, &home)) };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -124,6 +134,7 @@ fn import(args: &[String]) -> Result<(), StartupError> {
 /// review Windows accounts for this build's data root, saves their passwords in Credential Manager, locks down their
 /// folders and writes `worker.json` and `review-worker.json` there. It refuses a root that already has them, and undoes
 /// what it did if anything fails. Restart Windows afterwards, before the daemon accepts the boundary.
+#[cfg(windows)]
 fn provision(args: &[String]) -> Result<(), StartupError> {
     if !args.is_empty() {
         return Err(StartupError::Plain(
@@ -146,6 +157,7 @@ fn provision(args: &[String]) -> Result<(), StartupError> {
 /// after `provision`, a restart and installing the runtime. It proves on this PC that the worker accounts are locked
 /// down and that both provider CLIs start under them, and only then writes the two acceptance receipts that let
 /// Tjommie enable isolated mode. Any failed check writes none and removes an earlier run's.
+#[cfg(windows)]
 fn accept_worker(args: &[String]) -> Result<(), StartupError> {
     if !args.is_empty() {
         return Err(StartupError::Plain(
@@ -171,6 +183,21 @@ fn accept_worker(args: &[String]) -> Result<(), StartupError> {
         "Reopen Tjommie, then sign in to Claude and Codex for the worker accounts in Accounts."
     );
     Ok(())
+}
+
+/// A Mac has no worker accounts: agents run as the signed-in user (macOS plan M3.3b).
+#[cfg(not(windows))]
+fn provision(_args: &[String]) -> Result<(), StartupError> {
+    Err(StartupError::Plain(
+        "Worker accounts are Windows-only. On a Mac, agents run as you, so there is nothing to set up.".into(),
+    ))
+}
+
+#[cfg(not(windows))]
+fn accept_worker(_args: &[String]) -> Result<(), StartupError> {
+    Err(StartupError::Plain(
+        "Worker accounts are Windows-only. On a Mac there is nothing to check.".into(),
+    ))
 }
 
 /// Ctrl+C. If no handler can be installed, the daemon waits for stdin instead.

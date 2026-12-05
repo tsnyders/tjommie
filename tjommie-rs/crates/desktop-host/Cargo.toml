@@ -117,6 +117,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSOperation",
   "NSString",
 ] }
+# macOS plan M3: Touch ID or the Mac password before the window shows a local Mac's agents (`shell::unlock`).
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "LAContext",
+] }
 # 0.7.L1: start at login through `SMAppService.mainApp`.
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
   "std",

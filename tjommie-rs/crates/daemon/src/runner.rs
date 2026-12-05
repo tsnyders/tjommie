@@ -239,6 +239,13 @@ pub type ExecutionContextHook = Arc<
         + Send
         + Sync,
 >;
+/// Short per-turn context (CoWork) put before the turn text. Kept out of the session instructions, which are hashed into
+/// the execution key, so it never restarts the session.
+pub type TurnNoteHook = Arc<
+    dyn Fn(&mut Core<'_>, &StoredBot, &WorkItem, Option<&TaskExecutionContext>) -> Option<String>
+        + Send
+        + Sync,
+>;
 pub type SessionClosedHook = Arc<dyn Fn(&mut Core<'_>, &str) -> Result<(), String> + Send + Sync>;
 pub type TurnEndedHook =
     Arc<dyn Fn(&mut Core<'_>, &WorkItem, &TurnResult) -> Result<(), String> + Send + Sync>;
@@ -252,6 +259,7 @@ pub type CloseBrowser = Arc<dyn Fn(&str) -> BoxFuture<'static, ()> + Send + Sync
 pub struct RunnerHooks {
     pub mcp_servers: Option<McpServersHook>,
     pub execution_context: Option<ExecutionContextHook>,
+    pub turn_note: Option<TurnNoteHook>,
     pub session_closed: Option<SessionClosedHook>,
     pub turn_started: Option<ItemHook>,
     pub turn_ended: Option<TurnEndedHook>,
@@ -2172,10 +2180,22 @@ impl Core<'_> {
     }
 
     fn turn_prepare(&mut self, turn: &mut Turn) -> Step {
+        let note = match self.deps().hooks.turn_note.clone() {
+            Some(hook) => hook(self, &turn.bot, &turn.item, turn.execution.as_ref()),
+            None => None,
+        };
         let live = self.lv(turn.live);
         live.execution = turn.execution.clone();
         live.execution_key = turn.context_key.clone();
-        turn.text = turn.item.text.clone();
+        turn.text = match note {
+            Some(note) => format!(
+                "{note}
+
+{}",
+                turn.item.text
+            ),
+            None => turn.item.text.clone(),
+        };
         match (live.session.clone(), live.retiring.clone()) {
             (Some(session), _) => {
                 turn.session = Some(session);

@@ -772,6 +772,7 @@ fn prunes_only_managed_deny_rules_for_missing_data_roots_and_preserves_live_root
 }
 
 #[test]
+#[cfg(windows)] // Windows-only behaviour (file sharing, ACLs, short names); a Mac has none.
 fn logs_stale_folder_removal_failures_and_continues_account_setup() {
     let f = Fixture::new();
     f.ensure();

@@ -69,9 +69,16 @@ pub fn copy_data(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         fsid::is_within(to, from),
         "Tjommie can't import into the source data root or a folder inside it.",
     )?;
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    // The installed app's own root: under Local AppData on Windows, Application Support on a Mac.
+    let production = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Tjommie"))
+    } else {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Application Support/Tjommie"))
+    };
+    if let Some(production) = production {
         refuse(
-            fsid::is_within(to, &PathBuf::from(local).join("Tjommie")),
+            fsid::is_within(to, &production),
             "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
         )?;
     }
@@ -229,7 +236,7 @@ fn plain(path: &Path) -> String {
         Some(share) => format!(r"\\{share}"),
         None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
     };
-    text.trim_end_matches('\\').to_owned()
+    text.trim_end_matches(std::path::MAIN_SEPARATOR).to_owned()
 }
 
 /// What follows `root` in `path` (empty, or starting with `\`), if `path` is `root` or inside it. Windows ignores case.
@@ -242,7 +249,7 @@ fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
         }
     }
     let rest = &path[chars.offset()..];
-    (rest.is_empty() || rest.starts_with('\\')).then_some(rest)
+    (rest.is_empty() || rest.starts_with(std::path::MAIN_SEPARATOR)).then_some(rest)
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {

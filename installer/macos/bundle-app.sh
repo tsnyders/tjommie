@@ -4,7 +4,7 @@
 #
 #   installer/macos/bundle-app.sh --identity dev --version 0.6.0 --binary target/release/tjommie-desktop \
 #       --pdfium <libpdfium.dylib> --pdfium-licenses <folder> --icon <a square PNG, 256 px or more> --out <folder> \
-#       [--notices <third-party-notices.txt>]
+#       [--notices <third-party-notices.txt>] [--daemon <a built tjommie-daemon>]
 #
 # It writes <out>/<product>.app, <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and the
 # executable's mode) and <out>/Tjommie-macos-arm64.dmg, the installer: the app beside a link to Applications, to drag it
@@ -14,6 +14,8 @@
 #   Contents/Frameworks/libpdfium.dylib     the pinned pdfium, checked here against the pin before and after signing
 #   Contents/Resources/AppIcon.icns         made here with sips and iconutil from the PNG
 #   Contents/Resources/pdfium-licenses/     pdfium's licence texts (Frameworks may hold code only, or codesign fails)
+#   Contents/Resources/daemon/tjommie-daemon  the daemon, when --daemon names one: a Mac that runs its own agents (macOS
+#                                           plan M3.4); without it the app is a remote for a PC
 #   Contents/Resources/third-party-notices.txt
 #                                           the notices (scripts/make-third-party-notices.ts --mac) the About screen
 #                                           reads; required for --identity production, which is public
@@ -39,12 +41,13 @@ pins="$here/../../tjommie-rs/tools/fetch-pdfium.sh"
 pinned=$(sed -n "s/^DYLIB_SHA256='\([0-9a-f]\{64\}\)'\$/\1/p" "$pins")
 [ -n "$pinned" ] || fail "No DYLIB_SHA256 in $pins."
 
-identity='' version='' binary='' pdfium='' licenses='' icon='' out='' notices=''
+identity='' version='' binary='' pdfium='' licenses='' icon='' out='' notices='' daemon=''
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "$1 needs a value."
     case $1 in
         --identity) identity=$2 ;;
         --notices) notices=$2 ;;
+        --daemon) daemon=$2 ;;
         --version) version=$2 ;;
         --binary) binary=$2 ;;
         --pdfium) pdfium=$2 ;;
@@ -101,6 +104,13 @@ chmod 755 "$contents/MacOS/$executable"
 cp -- "$pdfium" "$contents/Frameworks/libpdfium.dylib"
 cp -- "$licenses"/* "$contents/Resources/pdfium-licenses/"
 [ -z "$notices" ] || cp -- "$notices" "$contents/Resources/third-party-notices.txt"
+if [ -n "$daemon" ]; then
+    [ -f "$daemon" ] || fail "Missing: '$daemon' (the daemon)."
+    mkdir -p -- "$contents/Resources/daemon"
+    cp -- "$daemon" "$contents/Resources/daemon/tjommie-daemon"
+    chmod 755 "$contents/Resources/daemon/tjommie-daemon"
+    # The linker signs an Apple silicon build ad hoc, which the bundle's seal keeps; the deep check below verifies it.
+fi
 
 # The icon, at each size the source has pixels for: the 256 px sources stop at 256, and macOS scales above that.
 rm -rf -- "$iconset"

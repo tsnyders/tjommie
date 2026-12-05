@@ -1,17 +1,25 @@
 //! Codex data ACLs: a native port of `windows-acl.ts`. The plan (which folders and files get which ACE) is the same.
 //! The PowerShell + icacls pass becomes GetNamedSecurityInfoW, SetEntriesInAclW and SetNamedSecurityInfoW, writing
 //! what `icacls … (RX,W)` writes. `CodexSandboxUsers` is looked up on every pass (`windows-acl.ts:54`).
+//! On a Mac there is no sandbox group: the pass makes Tjommie's own folders readable by their owner only (0700), and the
+//! Windows plan code is kept for the shared types.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 pub use protocol::model::Provider;
 use protocol::model::SETUP_CODEX_SANDBOX_REASON;
 use std::path::{Path, PathBuf};
-use std::{fs, io, ptr};
+#[cfg(windows)]
+use std::ptr;
+use std::{fs, io};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_NONE_MAPPED, HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
     GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
     TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
+#[cfg(windows)]
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
     DeleteAce, EqualSid, GetAce, GetSecurityDescriptorControl, INHERITED_ACE, LookupAccountNameW,
@@ -19,6 +27,7 @@ use windows::Win32::Security::{
     PSID, SE_DACL_PROTECTED, SID_NAME_USE, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 const FAILURE_REASON: &str =
@@ -136,6 +145,7 @@ pub struct Report {
 }
 
 /// `protectCodexData`: plan, run the native pass, log and return the status. Blocking; call it off the runtime.
+#[cfg(windows)]
 pub fn protect_codex_data(
     paths: &ProtectedPaths,
     bot_homes: &[BotHome],
@@ -146,6 +156,33 @@ pub fn protect_codex_data(
     report.info.iter().for_each(|line| println!("{line}"));
     report.errors.iter().for_each(|line| eprintln!("{line}"));
     report.protection
+}
+
+/// The Mac's pass: Tjommie's own folders, owner-only. Agents run as the signed-in user there, so this keeps other
+/// users of the Mac out, not an agent.
+#[cfg(not(windows))]
+pub fn protect_codex_data(
+    paths: &ProtectedPaths,
+    _bot_homes: &[BotHome],
+    _accounts: Option<&[ProtectedAccount]>,
+) -> Protection {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folders = [
+        &paths.root,
+        &paths.data,
+        &paths.bots,
+        &paths.accounts,
+        &paths.logs,
+        &paths.shared_files,
+    ];
+    let mut protection = Protection::Ready;
+    for folder in folders.into_iter().filter(|folder| folder.is_dir()) {
+        if let Err(error) = fs::set_permissions(folder, fs::Permissions::from_mode(0o700)) {
+            eprintln!("Folder protection: {}: {error}", folder.display());
+            protection = Protection::CheckFailed;
+        }
+    }
+    protection
 }
 
 /// `planTargets` (`windows-acl.ts:201-268`). With `accounts` unset, `claude-main` and `codex-main` are assumed and
@@ -367,6 +404,7 @@ pub fn finish(plan: &Plan, result: Result<PassResult, String>) -> Report {
     }
 }
 
+#[cfg(windows)]
 /// The ACL pass for `CodexSandboxUsers`, or `group_missing` when that group doesn't exist yet.
 pub fn run_pass(targets: &[AclTarget]) -> Result<PassResult, String> {
     match sandbox_group()? {
@@ -380,6 +418,7 @@ pub fn run_pass(targets: &[AclTarget]) -> Result<PassResult, String> {
     }
 }
 
+#[cfg(windows)]
 /// The ACL pass for any group SID (`windows-acl.ts:93-121`): checks each target, applies a missing ACE and checks
 /// again. Targets marked `codex_dependent` are skipped once a `.sandbox-bin` check has failed.
 pub fn run_pass_for(sid: &str, targets: &[AclTarget]) -> Result<PassResult, String> {
@@ -575,6 +614,7 @@ fn valid_sid(sid: &str) -> bool {
     })
 }
 
+#[cfg(windows)]
 /// `<COMPUTERNAME>\CodexSandboxUsers`, like the TypeScript pass's NTAccount lookup. `None` if it doesn't exist.
 fn sandbox_group() -> Result<Option<String>, String> {
     let computer =
@@ -624,8 +664,10 @@ fn sandbox_group() -> Result<Option<String>, String> {
 }
 
 /// A SID parsed from its string form, freed on drop.
+#[cfg(windows)]
 struct Sid(PSID);
 
+#[cfg(windows)]
 impl Sid {
     fn parse(sid: &str) -> Result<Self, String> {
         let mut parsed = PSID::default();
@@ -641,6 +683,7 @@ impl Sid {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Sid {
     fn drop(&mut self) {
         // SAFETY: allocated by ConvertStringSidToSidW and freed once.
@@ -649,6 +692,7 @@ impl Drop for Sid {
 }
 
 /// An allow or deny ACE; other ACE types are ignored, like the TypeScript pass's access rules.
+#[cfg(windows)]
 struct Ace {
     index: u32,
     denied: bool,
@@ -660,11 +704,13 @@ struct Ace {
 }
 
 /// A file's security descriptor with its DACL, freed on drop.
+#[cfg(windows)]
 struct Descriptor {
     descriptor: PSECURITY_DESCRIPTOR,
     dacl: *mut ACL,
 }
 
+#[cfg(windows)]
 impl Descriptor {
     fn read(path: &Path) -> Result<Self, String> {
         let (mut descriptor, mut dacl) = (PSECURITY_DESCRIPTOR::default(), ptr::null_mut());
@@ -745,6 +791,7 @@ impl Descriptor {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Descriptor {
     fn drop(&mut self) {
         // SAFETY: allocated by GetNamedSecurityInfoW and freed once.
@@ -753,6 +800,7 @@ impl Drop for Descriptor {
 }
 
 /// `Test-Target` (`windows-acl.ts:67-92`).
+#[cfg(windows)]
 fn test_target(target: &AclTarget, group: &Sid) -> Result<bool, String> {
     let descriptor = Descriptor::read(&target.path)?;
     if target.mode == Mode::VerifyBin && !descriptor.protected()? {
@@ -793,6 +841,7 @@ fn test_target(target: &AclTarget, group: &Sid) -> Result<bool, String> {
 
 /// What icacls does for the pass: `/deny` and `/grant` with `(OI)(CI)(RX,W)` (or `(RX,W)` on a file), and
 /// `/remove:d`. Setting the DACL through SetNamedSecurityInfoW also updates inherited ACEs below a folder.
+#[cfg(windows)]
 fn apply(target: &AclTarget, group: &Sid) -> Result<(), String> {
     let descriptor = Descriptor::read(&target.path)?;
     if target.mode == Mode::RemoveDeny {

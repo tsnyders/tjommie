@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::model::{Message, Provider};
 use crate::{
-    Wire, accounts, attachments, browser, contract, diagnostics, google, model, projects, remote,
-    vault,
+    Wire, accounts, attachments, browser, contract, cowork, diagnostics, github, google, model,
+    project_setup, projects, remote, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -372,6 +372,22 @@ methods! {
     "tasks.evaluate" => TasksEvaluate(projects::TasksEvaluate) -> projects::TaskEvaluation,
     "tasks.integrate" => TasksIntegrate(projects::TasksIntegrate) -> projects::TaskIntegration,
     "tasks.promote" => TasksPromote(projects::TasksPromote) -> projects::TaskIntegration,
+    "cowork.get" => CoworkGet(projects::ProjectId) -> cowork::CoworkView,
+    "cowork.configure" => CoworkConfigure(cowork::CoworkConfigure) -> cowork::CoworkView,
+    "cowork.setFriend" => CoworkSetFriend(cowork::CoworkSetFriend) -> cowork::CoworkView,
+    "cowork.sync" => CoworkSync(projects::ProjectId) -> cowork::CoworkView,
+    "github.accounts" => GithubAccounts(Empty) -> Vec<github::GithubAccount>,
+    "github.signIn" => GithubSignIn(Empty) -> github::GithubSignIn,
+    "github.signInStatus" => GithubSignInStatus(Id) -> github::GithubSignInStatus,
+    "github.repos" => GithubRepos(github::GithubLogin) -> Vec<github::GithubRepo>,
+    "github.clone" => GithubClone(github::GithubClone) -> projects::ProjectRepository,
+    "projects.setup" => ProjectsSetup(projects::ProjectId) -> project_setup::ProjectSetup,
+    "projects.setSetup" => ProjectsSetSetup(project_setup::ProjectSetupInput) -> project_setup::ProjectSetup,
+    "projects.createGuided" => ProjectsCreateGuided(project_setup::GuidedProject) -> projects::Project,
+    "tasks.repository" => TasksRepository(Id) -> project_setup::TaskRepository,
+    "tasks.setRepository" => TasksSetRepository(project_setup::TaskRepository) -> project_setup::TaskRepository,
+    "tasks.project" => TasksProject(Id) -> projects::Project,
+    "tasks.heads" => TasksHeads(Id) -> projects::ProjectHeads,
     "remote.status" => RemoteStatus(Empty) -> remote::RemoteStatus,
     "remote.ping" => RemotePing(Empty) -> Empty,
     "devices.list" => DevicesList(Empty) -> Vec<remote::Device>,

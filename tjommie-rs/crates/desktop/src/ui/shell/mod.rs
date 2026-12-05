@@ -26,6 +26,7 @@ use crate::semantic::SemanticExt as _;
 use crate::theme::{Palette, Theme};
 use crate::ui::style::{hsla, r, shadows};
 use crate::zoom::Zoom;
+use gpui_kit::component::WindowExt as _;
 
 /// Below this width, in design px, the window is narrow (`sm` in the TypeScript): the sidebar becomes the compact
 /// navigation and the side panels (the browser panel, an exchange, a room's members) open as sheets over the content.
@@ -432,6 +433,13 @@ impl Render for Shell {
             sidebar::sidebar(&route, &data, window, cx)
         };
         let remote_only = pair_pc::remote_only(cx);
+        // A locked Mac shows nothing of its chats, not even their names in the sidebar.
+        let locked = crate::ui::unlock::locked(cx);
+        let sidebar = if locked {
+            div().into_any_element()
+        } else {
+            sidebar
+        };
         // 0.7.2: a paired device's Settings opens while its PC can't be reached; its PC sections say why in their place.
         let settings = matches!(route, Route::Settings(_) | Route::Account { .. })
             && connection::keeps_settings(&data.connection, remote_only);
@@ -441,9 +449,23 @@ impl Render for Shell {
             &data.saved,
             remote_only,
         );
-        let shown = match words.filter(|_| !settings) {
-            Some(words) => connection::screen(&data, words, window, cx),
-            None => screen(&route, window, cx),
+        // Dialogs and sheets draw on the window's own layers, above this shell: locked, they close, even one a shortcut
+        // opens meanwhile. What they held is dropped, as a lock should.
+        if locked && (window.has_active_dialog(cx) || window.has_active_sheet(cx)) {
+            window.defer(cx, |window, cx| {
+                guarded("close dialogs while locked", || {
+                    window.close_all_dialogs(cx);
+                    window.close_sheet(cx);
+                });
+            });
+        }
+        let shown = if locked {
+            crate::ui::unlock::screen(window, cx)
+        } else {
+            match words.filter(|_| !settings) {
+                Some(words) => connection::screen(&data, words, window, cx),
+                None => screen(&route, window, cx),
+            }
         };
         if data.connection == data::Connection::Ready
             && !UI_READY.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -531,11 +553,13 @@ impl Render for Shell {
                     // An open exchange takes the right panel's place (T4.1); the panel stays drawn, closed, beside it.
                     // Where the content is too narrow for both, they open as sheets over the main column (`overlaid`).
                     .relative()
+                    // Locked, neither panel shows: an exchange or a page could be open when the owner steps away.
                     .children(
                         crate::ui::chat::exchange::side(cx)
+                            .filter(|_| !locked)
                             .map(|side| sheet(side, side_over, chrome, theme)),
                     )
-                    .when_some(self.panel.clone(), |column, panel| {
+                    .when_some(self.panel.clone().filter(|_| !locked), |column, panel| {
                         column.child(sheet(panel, panel_over, chrome, theme))
                     }),
             )
@@ -586,8 +610,9 @@ impl Render for Shell {
                     )
                     .child(caption_buttons(theme))
             })
-            .child(toasts)
-            .children(notice.map(|notice| {
+            // Nor do toasts, the account notice or a flying avatar while locked: each can carry a chat's words or face.
+            .when(!locked, |shell| shell.child(toasts))
+            .children(notice.filter(|_| !locked).map(|notice| {
                 // Under the chat header's line, at the main column's right.
                 div()
                     .absolute()
@@ -596,7 +621,7 @@ impl Render for Shell {
                     .right(r(theme.space.s28))
                     .child(notice)
             }))
-            .children(flight)
+            .children(flight.filter(|_| !locked))
             .child(crate::motion::clock::painted())
     }
 }

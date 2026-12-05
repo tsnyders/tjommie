@@ -1,20 +1,27 @@
 //! Windows Credential Manager through `CredReadW`, `CredWriteW` and `CredDeleteW`, byte-compatible with the 0.4.2
 //! TypeScript daemon (`account-credentials.ts:28-51`): generic type, local-machine persistence, user name `Tjommie`,
 //! UTF-8 blobs of 1 to 2560 bytes. Target names and namespaces follow spec §3.7. The daemon never enumerates
-//! Credential Manager; every target is derived from the data root.
+//! Credential Manager; every target is derived from the data root. On a Mac the same targets are items of the user's
+//! Keychain ([`credman::keychain`]), so the module path and its callers stay the same (macOS plan M3.3a).
 
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
-use std::{fmt, io, ptr, slice};
+use std::{fmt, io};
+#[cfg(windows)]
+use std::{ptr, slice};
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
+#[cfg(windows)]
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, PWSTR};
 
 /// Credential Manager's limit for a generic blob, which the TypeScript transport also enforces.
 pub const MAX_BLOB: usize = 2560;
+#[cfg(windows)]
 const USER_NAME: &str = "Tjommie";
 
 /// Errors with the TypeScript daemon's fixed messages. They never carry key material or Windows detail.
@@ -28,8 +35,13 @@ impl fmt::Display for CredentialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidKey => "Enter a single API key of at most 2560 UTF-8 bytes, without whitespace.",
+            #[cfg(windows)]
             Self::Unavailable => {
                 "Tjommie could not access Windows Credential Manager. The API key was not exposed or saved to a file."
+            }
+            #[cfg(not(windows))]
+            Self::Unavailable => {
+                "Tjommie could not access the Keychain. The API key was not exposed or saved to a file."
             }
         })
     }
@@ -38,10 +50,12 @@ impl fmt::Display for CredentialError {
 impl std::error::Error for CredentialError {}
 
 /// Reads a generic credential's blob as UTF-8. A missing target is `None`.
+#[cfg(windows)]
 pub fn read(target: &str) -> io::Result<Option<String>> {
     credman::locked(|| read_unlocked(target))
 }
 
+#[cfg(windows)]
 /// `read`, for a caller that already holds [`credman::locked`].
 fn read_unlocked(target: &str) -> io::Result<Option<String>> {
     let mut pointer: *mut CREDENTIALW = ptr::null_mut();
@@ -76,11 +90,13 @@ fn read_unlocked(target: &str) -> io::Result<Option<String>> {
     }
 }
 
+#[cfg(windows)]
 /// Writes a generic, local-machine credential with user name `Tjommie`, exactly as the TypeScript daemon does.
 pub fn write(target: &str, value: &str) -> io::Result<()> {
     write_as(target, value, USER_NAME)
 }
 
+#[cfg(windows)]
 /// `write` with another user name: worker passwords use `Tjommie isolated worker` (`worker-credential.ps1`).
 pub fn write_as(target: &str, value: &str, user_name: &str) -> io::Result<()> {
     if value.is_empty() || value.len() > MAX_BLOB {
@@ -102,6 +118,7 @@ pub fn write_as(target: &str, value: &str, user_name: &str) -> io::Result<()> {
     credman::locked(|| unsafe { CredWriteW(&credential, 0) }).map_err(io::Error::from)
 }
 
+#[cfg(windows)]
 /// Deletes a generic credential. A missing target is not an error. One Windows keeps all the same is.
 pub fn delete(target: &str) -> io::Result<()> {
     credman::locked(|| {
@@ -112,12 +129,35 @@ pub fn delete(target: &str) -> io::Result<()> {
     })
 }
 
+#[cfg(windows)]
 fn delete_unlocked(target: &str) -> io::Result<()> {
     // SAFETY: plain call with a null-terminated target.
     match unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) } {
         Err(error) if error.code() != ERROR_NOT_FOUND.to_hresult() => Err(error.into()),
         _ => Ok(()),
     }
+}
+
+/// The Keychain item's bytes as UTF-8, lossy like the Windows read. A missing target is `None`.
+#[cfg(not(windows))]
+pub fn read(target: &str) -> io::Result<Option<String>> {
+    Ok(credman::keychain::read_blob(target)?
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Writes the Keychain item. Credential Manager's size limit holds here too, so a value moves between the two.
+#[cfg(not(windows))]
+pub fn write(target: &str, value: &str) -> io::Result<()> {
+    if value.is_empty() || value.len() > MAX_BLOB {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    credman::keychain::write_blob(target, value.as_bytes())
+}
+
+/// Deletes the Keychain item. A missing target is not an error.
+#[cfg(not(windows))]
+pub fn delete(target: &str) -> io::Result<()> {
+    credman::keychain::delete_blob(target)
 }
 
 /// `validateApiKey` from `account-credentials.ts`.
@@ -252,12 +292,12 @@ pub(crate) fn resolve(root: &Path) -> io::Result<String> {
     let text = absolute
         .to_str()
         .ok_or(io::ErrorKind::InvalidInput)?
-        .trim_end_matches('\\');
+        .trim_end_matches(std::path::MAIN_SEPARATOR);
     let bare = Path::new(text)
         .components()
         .all(|part| matches!(part, Component::Prefix(_) | Component::RootDir));
     Ok(if bare {
-        format!("{text}\\")
+        format!("{text}{}", std::path::MAIN_SEPARATOR)
     } else {
         text.to_owned()
     })
@@ -269,10 +309,19 @@ pub(crate) fn resolve(root: &Path) -> io::Result<String> {
 /// counts as production. Test and admin harnesses refuse such roots. It only opens the production root's folder
 /// for its identity, never anything inside it.
 pub fn is_production_root(root: &Path) -> bool {
+    #[cfg(windows)]
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return true;
     };
+    #[cfg(windows)]
     let production = Path::new(&local).join("Tjommie");
+    // The Mac's production root: `~/Library/Application Support/Tjommie` (desktop-host's `app_dirs`).
+    #[cfg(not(windows))]
+    let Some(home) = std::env::var_os("HOME") else {
+        return true;
+    };
+    #[cfg(not(windows))]
+    let production = Path::new(&home).join("Library/Application Support/Tjommie");
     let same_namespace = match (Namespace::new(root), Namespace::new(&production)) {
         (Ok(a), Ok(b)) => a.digest == b.digest,
         _ => true,

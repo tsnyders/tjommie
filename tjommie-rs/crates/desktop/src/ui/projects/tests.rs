@@ -508,9 +508,9 @@ fn dialog_fits_every_projects_dialog(cx: &mut TestAppContext) {
     let team = ["project_form.cancel", "project_form.save"];
     let task = ["task_form.cancel", "task_form.save"];
     click(cx, "projects.new");
-    assert_eq!(text("dialog.title"), "New project team");
-    dialog_fits(cx, &team);
-    click(cx, "project_form.cancel");
+    assert_eq!(text("dialog.title"), "New project");
+    dialog_fits(cx, &["project_setup.cancel", "project_setup.continue"]);
+    click(cx, "project_setup.cancel");
     click(cx, "projects.team.project");
     click(cx, "projects.edit");
     dialog_fits(cx, &team);
@@ -528,4 +528,807 @@ fn dialog_fits_every_projects_dialog(cx: &mut TestAppContext) {
     click(cx, "task_form.cancel");
     click(cx, "projects.archive");
     dialog_fits(cx, &["dialog.cancel", "dialog.confirm"]);
+}
+
+fn cowork_view(enabled: bool) -> protocol::cowork::CoworkView {
+    let settings = json!({ "enabled": enabled, "name": "Robin", "remote": "origin", "id": "me" });
+    serde_json::from_value(json!({
+        "projectId": "project", "settings": settings,
+        "me": { "name": "Robin", "branches": [], "work": [
+            { "task": "Login page", "branch": "tjommie/a", "base": "main", "files": ["src/login.rs", "src/own.rs"] }
+        ] },
+        "friends": [
+            { "id": "sam", "name": "Sam", "state": "friend", "updatedAt": STAMP, "idle": false,
+              "work": [], "branches": [{ "name": "feat/login", "files": ["src/login.rs"] }],
+              "overlap": ["src/login.rs"] },
+            { "id": "alex", "name": "Alex", "state": "pending", "updatedAt": STAMP, "idle": false,
+              "work": [], "branches": [], "overlap": [] }
+        ],
+        "lastSyncAt": STAMP, "problem": "offline"
+    }))
+    .unwrap()
+}
+
+fn cowork_rpc(enabled: bool) -> FakeRpc {
+    rpc(json!([]), json!([]))
+        .on::<method::CoworkGet>(move |_| Ok(cowork_view(enabled)))
+        .on::<method::CoworkSync>(|_| Ok(cowork_view(true)))
+        .on::<method::CoworkSetFriend>(|_| Ok(cowork_view(true)))
+        .on::<method::CoworkConfigure>(|params| {
+            Ok(cowork_view(params["enabled"].as_bool().unwrap()))
+        })
+}
+
+/// `cowork-card.test.tsx`: the overlap, the friends and the card's actions, on a device paired with the PC.
+#[gpui::test]
+fn cowork_shows_friends_and_acts_on_the_paired_pc(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        cowork_rpc(true),
+    );
+    cx.update(|_, cx| {
+        crate::ui::store::update(cx, |state| {
+            state.host = Some("pc-3".into());
+            true
+        })
+    });
+    draw(cx);
+    click(cx, "projects.team.project");
+    draw(cx);
+    assert!(text("cowork.state").starts_with("As Robin · synced"));
+    assert_eq!(text("cowork.problem"), "Couldn't sync: offline");
+    assert!(text("cowork.overlap.sam").contains("both changing src/login.rs."));
+    assert_eq!(text("cowork.me.work.0.file.0"), "src/login.rs, both of you");
+    assert_eq!(text("cowork.me.work.0.file.1"), "src/own.rs");
+    assert_eq!(
+        text("cowork.friend.sam.branch.0"),
+        "GitHub feat/login · 1 file"
+    );
+    assert_eq!(text("cowork.asks.alex"), "Add Alex as a friend?");
+    click(cx, "cowork.friend.alex.add");
+    click(cx, "cowork.friend.sam.remove");
+    click(cx, "cowork.sync");
+    assert_eq!(
+        calls_of(&calls.calls(), "cowork.setFriend"),
+        [
+            json!({ "projectId": "project", "friendId": "alex", "state": "friend" }),
+            json!({ "projectId": "project", "friendId": "sam", "state": "removed" })
+        ]
+    );
+    assert_eq!(
+        calls_of(&calls.calls(), "cowork.sync"),
+        [json!({ "projectId": "project" })]
+    );
+    // The PC's own syncs arrive as the project's event.
+    let reads = calls_of(&calls.calls(), "cowork.get").len();
+    cx.update(|_, cx| {
+        crate::ui::store::fake_event(cx, &protocol::Event::ProjectUpdated(project(json!([]))))
+    });
+    draw(cx);
+    assert!(calls_of(&calls.calls(), "cowork.get").len() > reads);
+    click(cx, "cowork.off");
+    assert_eq!(
+        calls_of(&calls.calls(), "cowork.configure"),
+        [json!({ "projectId": "project", "enabled": false, "name": "Robin", "remote": "origin" })]
+    );
+}
+
+#[gpui::test]
+fn cowork_says_what_it_shares_before_it_turns_on(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        cowork_rpc(false),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    assert!(node("cowork.me").is_none());
+    click(cx, "cowork.on");
+    draw(cx);
+    assert!(text("cowork_form.notice").contains("pushed to origin"));
+    assert!(calls_of(&calls.calls(), "cowork.configure").is_empty());
+    click(cx, "cowork_form.save");
+    draw(cx);
+    assert_eq!(
+        calls_of(&calls.calls(), "cowork.configure"),
+        [json!({ "projectId": "project", "enabled": true, "name": "Robin", "remote": "origin" })]
+    );
+    assert!(
+        node("cowork_form.notice").is_none(),
+        "saving closed the form"
+    );
+    assert!(node("cowork.sync").is_some());
+}
+
+/// A PC from before CoWork answers `unknown_method`; the team's page still works.
+#[gpui::test]
+fn cowork_on_an_older_pc_asks_for_an_update(cx: &mut TestAppContext) {
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        rpc(json!([]), json!([])),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    assert_eq!(
+        text("cowork.state"),
+        "Update Tjommie on that PC to use CoWork."
+    );
+    assert!(node("cowork.on").is_none());
+    assert!(node("projects.task.task-0").is_some());
+}
+
+fn github_rpc(signed_in: bool) -> FakeRpc {
+    let repos = json!([
+        { "fullName": "sam/harbour", "private": true, "description": "Shipping schedules", "updatedAt": STAMP },
+        { "fullName": "sam/notes", "private": false, "description": null, "updatedAt": STAMP }
+    ]);
+    let registered = json!({ "id": "repo-gh", "name": "harbour", "createdAt": STAMP });
+    let signed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(signed_in));
+    let (listing, finishing) = (signed.clone(), signed.clone());
+    rpc(json!([]), json!([]))
+        .on::<method::GithubAccounts>(move |_| {
+            Ok(if listing.load(std::sync::atomic::Ordering::SeqCst) {
+                serde_json::from_value(json!([{ "login": "sam" }])).unwrap()
+            } else {
+                vec![]
+            })
+        })
+        .on::<method::GithubSignIn>(|_| {
+            Ok(serde_json::from_value(json!({
+                "id": "a".repeat(32), "code": "AB12-CD34", "url": "https://github.com/login/device"
+            }))
+            .unwrap())
+        })
+        .on::<method::GithubSignInStatus>(move |_| {
+            finishing.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(
+                serde_json::from_value(json!({ "state": "done", "login": "sam", "message": null }))
+                    .unwrap(),
+            )
+        })
+        .on::<method::GithubRepos>(move |_| Ok(serde_json::from_value(repos.clone()).unwrap()))
+        .on::<method::GithubClone>(move |_| Ok(serde_json::from_value(registered.clone()).unwrap()))
+}
+
+/// A new team signs in to GitHub on the host: the code shows until GitHub says it's done, then the account's
+/// repositories list.
+#[gpui::test]
+fn a_new_team_signs_in_to_github_and_lists_the_accounts_repositories(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        github_rpc(false),
+    );
+    click(cx, "projects.new");
+    draw(cx);
+    assert_eq!(text("project_form.github.sign_in"), "Sign in to GitHub");
+    click(cx, "project_form.github.sign_in");
+    draw(cx);
+    assert!(text("project_form.github.code").contains("AB12-CD34"));
+    assert_eq!(calls_of(&calls.calls(), "github.signIn").len(), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    draw(cx);
+    draw(cx);
+    assert!(node("project_form.github.code").is_none(), "signed in");
+    assert!(node("project_form.github.repo.sam/harbour").is_some());
+    assert_eq!(
+        calls_of(&calls.calls(), "github.repos"),
+        [json!({ "login": "sam" })]
+    );
+}
+
+/// Cloning a repository registers it on the host and chooses it for the team, named after it; the search narrows the
+/// list.
+#[gpui::test]
+fn cloning_a_github_repository_chooses_it_for_the_new_team(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        github_rpc(true),
+    );
+    click(cx, "projects.new");
+    draw(cx);
+    draw(cx);
+    assert_eq!(ids("project_form.github.repo.").len(), 2);
+    click(cx, "project_form.github.search");
+    cx.simulate_input("harb");
+    draw(cx);
+    assert_eq!(
+        ids("project_form.github.repo."),
+        ["project_form.github.repo.sam/harbour"]
+    );
+    click(cx, "project_form.github.clone.sam/harbour");
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        calls_of(&calls.calls(), "github.clone"),
+        [json!({ "login": "sam", "repo": "sam/harbour" })]
+    );
+    assert!(
+        node("project_setup.repo.repo-gh").is_some(),
+        "the clone joins the project's repositories"
+    );
+}
+
+/// An agent made from the team's form gets the provider's default model and joins the team as a developer.
+#[gpui::test]
+fn a_new_teams_form_makes_an_agent_that_joins_as_a_developer(cx: &mut TestAppContext) {
+    let made = serde_json::to_value(bot("forge", "Forge", BotState::Idle)).unwrap();
+    let rpc = github_rpc(true)
+        .on::<method::ModelsList>(|_| {
+            Ok(serde_json::from_value(json!([
+                { "id": "haiku", "label": "Haiku", "isDefault": false },
+                { "id": "sonnet", "label": "Sonnet", "isDefault": true }
+            ]))
+            .unwrap())
+        })
+        .on::<method::BotsCreate>(move |_| Ok(serde_json::from_value(made.clone()).unwrap()));
+    let (cx, calls) = app(cx, Route::Projects, state(people(), vec![], vec![]), rpc);
+    click(cx, "projects.team.project");
+    click(cx, "projects.edit");
+    draw(cx);
+    click(cx, "project_form.agent.claude");
+    draw(cx);
+    assert!(
+        calls_of(&calls.calls(), "bots.create").is_empty(),
+        "no name, no agent"
+    );
+    assert!(node("project_form.agent.problem").is_some());
+    click(cx, "project_form.agent.name");
+    cx.simulate_input("Forge");
+    click(cx, "project_form.agent.claude");
+    draw(cx);
+    draw(cx);
+    let created = calls_of(&calls.calls(), "bots.create");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["name"], "Forge");
+    assert_eq!(created[0]["provider"], "claude");
+    assert_eq!(created[0]["model"], "sonnet");
+    cx.update(|_, cx| {
+        crate::ui::store::fake_event(
+            cx,
+            &protocol::Event::BotUpdated(bot("forge", "Forge", BotState::Idle)),
+        )
+    });
+    draw(cx);
+    assert!(node("project_form.role.forge.developer").unwrap().toggled);
+}
+
+// ---- New project: the setup steps (agent-led projects, stage 1) ----
+
+fn account_info(id: &str, provider: &str, label: &str) -> Value {
+    json!({
+        "id": id, "provider": provider, "label": label, "kind": "subscription",
+        "isDefault": false, "isFallback": false, "spendingCapUsd": null,
+        "createdAt": STAMP, "hasCredential": false, "setup": null, "limits": [], "signIn": null,
+        "spending": { "knownUsd": 0, "unknownRows": 0, "capUsd": null, "blocked": false }
+    })
+}
+
+/// GitHub as `github_rpc`, each clone its own repository; two Claude accounts and a Codex one; agents made as asked.
+fn setup_rpc() -> FakeRpc {
+    github_rpc(true)
+        .on::<method::GithubClone>(|params| {
+            let name = params["repo"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("sam/")
+                .to_owned();
+            Ok(serde_json::from_value(
+                json!({ "id": format!("repo-{name}"), "name": name, "createdAt": STAMP }),
+            )
+            .unwrap())
+        })
+        .on::<method::AccountsList>(|_| {
+            Ok(serde_json::from_value(json!([
+                account_info("claude-home", "claude", "Claude (Home)"),
+                account_info("claude-work", "claude", "Claude (Work)"),
+                account_info("codex-work", "codex", "Codex (Work)")
+            ]))
+            .unwrap())
+        })
+        .on::<method::ModelsList>(|_| {
+            Ok(serde_json::from_value(
+                json!([{ "id": "sonnet", "label": "Sonnet", "isDefault": true }]),
+            )
+            .unwrap())
+        })
+        .on::<method::BotsCreate>(|params| {
+            let mut made = bot("forge", "Forge", BotState::Idle);
+            made.account_id = Some(params["accountId"].as_str().map(str::to_owned));
+            Ok(made)
+        })
+        .on::<method::ProjectsCreateGuided>(|_| Ok(project(json!([]))))
+}
+
+fn step(cx: &mut gpui::VisualTestContext) -> String {
+    draw(cx);
+    text("project_setup.step")
+}
+
+fn forge_arrives(cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| {
+        crate::ui::store::fake_event(
+            cx,
+            &protocol::Event::BotUpdated(bot("forge", "Forge", BotState::Idle)),
+        )
+    });
+    draw(cx);
+}
+
+/// The whole path: two clones (the first is main), one account, a new lead, Create.
+#[gpui::test]
+fn setup_walks_four_steps_and_creates_a_guided_project(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        setup_rpc(),
+    );
+    click(cx, "projects.new");
+    assert_eq!(step(cx), "1 of 4 · Repositories");
+    click(cx, "project_form.github.clone.sam/harbour");
+    draw(cx);
+    click(cx, "project_form.github.clone.sam/notes");
+    draw(cx);
+    assert_eq!(
+        ids("project_setup.repo.")
+            .iter()
+            .filter(|id| id.matches('.').count() == 2)
+            .count(),
+        2
+    );
+    click(cx, "project_setup.continue");
+    assert_eq!(step(cx), "2 of 4 · Subscriptions");
+    click(cx, "project_setup.account.claude-work");
+    click(cx, "project_setup.continue");
+    assert_eq!(step(cx), "3 of 4 · Lead agent");
+    click(cx, "project_setup.agent.name");
+    cx.simulate_input("Forge");
+    click(cx, "project_setup.agent.claude");
+    draw(cx);
+    forge_arrives(cx);
+    assert!(
+        node("project_setup.lead.forge").unwrap().toggled,
+        "the first agent made is the lead"
+    );
+    click(cx, "project_setup.continue");
+    assert_eq!(step(cx), "4 of 4 · Start");
+    assert_eq!(text("project_setup.summary.lead"), "Lead: Forge");
+    click(cx, "project_setup.create");
+    draw(cx);
+    let created = calls_of(&calls.calls(), "projects.createGuided");
+    assert_eq!(created.len(), 1);
+    let guided = &created[0];
+    assert_eq!(guided["input"]["name"], "harbour");
+    assert_eq!(guided["input"]["repositoryId"], "repo-harbour");
+    assert_eq!(guided["input"]["baseRef"], "refs/heads/main");
+    assert_eq!(
+        guided["input"]["members"],
+        json!([{ "botId": "forge", "roles": ["lead"], "instructions": "" }])
+    );
+    assert_eq!(
+        guided["repositories"],
+        json!([{ "repositoryId": "repo-notes", "baseRef": "refs/heads/main", "targetRef": "refs/heads/main", "checks": [] }])
+    );
+    assert_eq!(guided["accountIds"], json!(["claude-work"]));
+    assert_eq!(guided["leadMayCreate"], json!(false));
+}
+
+#[gpui::test]
+fn continue_waits_for_each_step(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        setup_rpc(),
+    );
+    click(cx, "projects.new");
+    draw(cx);
+    assert!(
+        !node("project_setup.continue").unwrap().enabled,
+        "no repository yet"
+    );
+    click(cx, "project_form.github.clone.sam/harbour");
+    draw(cx);
+    assert!(node("project_setup.continue").unwrap().enabled);
+    click(cx, "project_setup.continue");
+    draw(cx);
+    assert!(
+        !node("project_setup.continue").unwrap().enabled,
+        "no account yet"
+    );
+    click(cx, "project_setup.account.codex-work");
+    click(cx, "project_setup.continue");
+    draw(cx);
+    assert!(
+        !node("project_setup.continue").unwrap().enabled,
+        "no lead yet"
+    );
+    click(cx, "project_setup.lead.dev");
+    draw(cx);
+    assert!(node("project_setup.continue").unwrap().enabled);
+    click(cx, "project_setup.back");
+    assert_eq!(step(cx), "2 of 4 · Subscriptions");
+    assert!(calls_of(&calls.calls(), "projects.createGuided").is_empty());
+}
+
+/// A new agent uses a chosen account of its provider, never one left out.
+#[gpui::test]
+fn the_new_agent_uses_a_chosen_account(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        setup_rpc(),
+    );
+    click(cx, "projects.new");
+    draw(cx);
+    click(cx, "project_form.github.clone.sam/harbour");
+    draw(cx);
+    click(cx, "project_setup.continue");
+    draw(cx);
+    click(cx, "project_setup.account.claude-work");
+    click(cx, "project_setup.continue");
+    draw(cx);
+    assert!(
+        node("project_setup.agent.codex").is_none(),
+        "no Codex account chosen, no Codex agent"
+    );
+    click(cx, "project_setup.agent.name");
+    cx.simulate_input("Forge");
+    click(cx, "project_setup.agent.claude");
+    draw(cx);
+    let made = calls_of(&calls.calls(), "bots.create");
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0]["accountId"], "claude-work");
+    assert_eq!(made[0]["provider"], "claude");
+}
+
+// ---- the team page's Setup card, account moves and a task's repository (stage 1, task 6) ----
+
+fn card_setup(extra: bool) -> Value {
+    json!({
+        "projectId": "project",
+        "repositories": if extra {
+            json!([{ "repositoryId": "repo-api", "baseRef": "refs/heads/trunk", "targetRef": "refs/heads/trunk", "checks": [] }])
+        } else {
+            json!([])
+        },
+        "accountIds": ["claude-home", "claude-work", "codex-work"],
+        "leadRequired": true,
+        "leadMayCreate": false,
+    })
+}
+
+fn card_rpc(members: Value, extra: bool) -> FakeRpc {
+    let read = card_setup(extra);
+    let made = task(5, "New task");
+    rpc(members, json!([]))
+        .on::<method::ProjectsRepositories>(|_| {
+            Ok(serde_json::from_value(json!([
+                { "id": "repo", "name": "ui", "createdAt": STAMP },
+                { "id": "repo-api", "name": "api", "createdAt": STAMP }
+            ]))
+            .unwrap())
+        })
+        .on::<method::ProjectsSetup>(move |_| Ok(serde_json::from_value(read.clone()).unwrap()))
+        .on::<method::ProjectsSetSetup>(|params| {
+            let mut saved = params.clone();
+            saved["leadRequired"] = json!(true);
+            Ok(serde_json::from_value(saved).unwrap())
+        })
+        .on::<method::AccountsList>(|_| {
+            Ok(serde_json::from_value(json!([
+                account_info("claude-home", "claude", "Claude (Home)"),
+                account_info("claude-work", "claude", "Claude (Work)"),
+                account_info("codex-work", "codex", "Codex (Work)")
+            ]))
+            .unwrap())
+        })
+        .on::<method::BotsUpdate>(|params| {
+            Ok(bot(params["id"].as_str().unwrap(), "Agent", BotState::Idle))
+        })
+        .on::<method::TasksCreate>(move |_| Ok(made.clone()))
+        .on::<method::TasksRepository>(|params| {
+            Ok(
+                serde_json::from_value(json!({ "taskId": params["id"], "repositoryId": null }))
+                    .unwrap(),
+            )
+        })
+        .on::<method::TasksSetRepository>(|params| {
+            Ok(serde_json::from_value(params.clone()).unwrap())
+        })
+}
+
+#[gpui::test]
+fn the_setup_card_lists_repositories_and_accounts(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        card_rpc(members, true),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    draw(cx);
+    assert!(text("project_setup_card.repo.repo-api").contains("api"));
+    assert!(
+        node("project_setup_card.account.claude-work")
+            .unwrap()
+            .toggled
+    );
+    assert!(!node("project_setup_card.lead_may_create").unwrap().toggled);
+    click(cx, "project_setup_card.lead_may_create");
+    draw(cx);
+    let saved = calls_of(&calls.calls(), "projects.setSetup");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["leadMayCreate"], json!(true));
+    assert_eq!(
+        saved[0]["accountIds"],
+        json!(["claude-home", "claude-work", "codex-work"])
+    );
+    assert_eq!(saved[0]["repositories"][0]["repositoryId"], "repo-api");
+}
+
+/// A PC from before project setup answers `unknown_method`; the team page still works.
+#[gpui::test]
+fn the_setup_card_on_an_older_pc_asks_for_an_update(cx: &mut TestAppContext) {
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        rpc(json!([]), json!([])),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    assert_eq!(
+        text("project_setup_card.state"),
+        "Update Tjommie on that PC to use project setup."
+    );
+    assert!(node("projects.task.task-0").is_some());
+}
+
+#[gpui::test]
+fn moving_agents_repins_each_member_of_that_provider(cx: &mut TestAppContext) {
+    let members = json!([
+        { "botId": "dev", "roles": ["lead", "developer"] }, { "botId": "dev2", "roles": ["developer"] },
+        { "botId": "review", "roles": ["reviewer"] }
+    ]);
+    let mut bots = people();
+    for bot in &mut bots {
+        if bot.id == "review" {
+            bot.provider = protocol::model::Provider::Codex;
+            bot.account_id = Some(Some("codex-work".into()));
+        }
+        if bot.id == "dev2" {
+            bot.account_id = Some(Some("claude-work".into()));
+        }
+    }
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(bots, vec![], vec![]),
+        card_rpc(members, false),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    draw(cx);
+    click(cx, "project_setup_card.move.claude.claude-work");
+    draw(cx);
+    assert_eq!(
+        calls_of(&calls.calls(), "bots.update"),
+        [json!({ "id": "dev", "patch": { "accountId": "claude-work" } })],
+        "only the Claude member not on it already"
+    );
+}
+
+#[gpui::test]
+fn a_task_can_choose_its_repository(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        card_rpc(members, true),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    click(cx, "projects.new_task");
+    draw(cx);
+    assert_eq!(text("task_form.repository.value"), "ui");
+    click(cx, "task_form.repository");
+    click(cx, "task_form.repository.repo-api");
+    click(cx, "task_form.title");
+    cx.simulate_input("Login API");
+    click(cx, "task_form.instructions");
+    cx.simulate_input("Add the endpoint.");
+    click(cx, "task_form.save");
+    draw(cx);
+    draw(cx);
+    assert_eq!(calls_of(&calls.calls(), "tasks.create").len(), 1);
+    assert_eq!(
+        calls_of(&calls.calls(), "tasks.setRepository"),
+        [json!({ "taskId": "task-5", "repositoryId": "repo-api" })]
+    );
+}
+
+#[gpui::test]
+fn a_task_in_a_one_repository_project_has_no_repository_picker(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        card_rpc(members, false),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    click(cx, "projects.new_task");
+    draw(cx);
+    assert!(node("task_form.repository").is_none());
+}
+
+// ---- final review fixes ----
+
+/// Final review 1: a task's page integrates against its own repository's target, not the main one's.
+#[gpui::test]
+fn a_tasks_page_uses_its_repositorys_target(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let rpc = card_rpc(members.clone(), true)
+        .on::<method::TasksHeads>(|_| {
+            Ok(serde_json::from_value(
+                json!({ "baseSha": "e".repeat(40), "targetSha": "d".repeat(40) }),
+            )
+            .unwrap())
+        })
+        .on::<method::TasksProject>(move |_| {
+            let mut overlaid = project_json(members.clone());
+            overlaid["repositoryId"] = json!("repo-api");
+            Ok(serde_json::from_value(overlaid).unwrap())
+        });
+    let (cx, calls) = app(cx, Route::Projects, state(people(), vec![], vec![]), rpc);
+    click(cx, "projects.team.project");
+    click(cx, "projects.task.task-0");
+    draw(cx);
+    assert!(text("projects.integration.source").contains(&"d".repeat(12)));
+    assert_eq!(
+        calls_of(&calls.calls(), "tasks.heads"),
+        [json!({ "id": "task-0" })]
+    );
+}
+
+/// Final review 4: a repository that fails to save keeps the editor open with the saved task, and Save again updates it.
+#[gpui::test]
+fn a_repository_that_fails_to_save_keeps_the_task_editor_open(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = failed.clone();
+    let saved = task(5, "Login API");
+    let rpc = card_rpc(members, true)
+        .on::<method::TasksSetRepository>(move |params| {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::BadParams,
+                    message: "That repository isn't in this project.".into(),
+                });
+            }
+            Ok(serde_json::from_value(params.clone()).unwrap())
+        })
+        .on::<method::TasksUpdate>(move |_| Ok(saved.clone()));
+    let (cx, calls) = app(cx, Route::Projects, state(people(), vec![], vec![]), rpc);
+    click(cx, "projects.team.project");
+    draw(cx);
+    click(cx, "projects.new_task");
+    draw(cx);
+    click(cx, "task_form.repository");
+    click(cx, "task_form.repository.repo-api");
+    click(cx, "task_form.title");
+    cx.simulate_input("Login API");
+    click(cx, "task_form.instructions");
+    cx.simulate_input("Add the endpoint.");
+    click(cx, "task_form.save");
+    draw(cx);
+    draw(cx);
+    assert!(
+        node("task_form.problem").is_some(),
+        "the editor stays open and says so"
+    );
+    assert!(text("task_form.problem").contains("isn't in this project"));
+    click(cx, "task_form.save");
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        calls_of(&calls.calls(), "tasks.create").len(),
+        1,
+        "never created twice"
+    );
+    assert_eq!(calls_of(&calls.calls(), "tasks.update").len(), 1);
+    assert_eq!(calls_of(&calls.calls(), "tasks.setRepository").len(), 2);
+    assert!(
+        node("task_form.problem").is_none(),
+        "closed once it's saved"
+    );
+}
+
+/// Final review 5: an extra repository's branches and checks can be edited on the Setup card.
+#[gpui::test]
+fn an_extra_repositorys_branches_and_checks_can_be_edited(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        card_rpc(members, true),
+    );
+    click(cx, "projects.team.project");
+    draw(cx);
+    draw(cx);
+    click(cx, "project_setup_card.repo.repo-api.edit");
+    draw(cx);
+    let clear = if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    };
+    click(cx, "project_setup_card.edit.target");
+    cx.simulate_keystrokes(clear);
+    cx.simulate_input("release");
+    click(cx, "project_setup_card.edit.checks");
+    cx.simulate_keystrokes(clear);
+    cx.simulate_input(r#"[{"id":"api","label":"API tests","command":"cargo","args":["test"]}]"#);
+    click(cx, "project_setup_card.edit.save");
+    draw(cx);
+    let saved = calls_of(&calls.calls(), "projects.setSetup");
+    assert_eq!(saved.len(), 1);
+    let extra = &saved[0]["repositories"][0];
+    assert_eq!(extra["repositoryId"], "repo-api");
+    assert_eq!(extra["baseRef"], "refs/heads/trunk");
+    assert_eq!(extra["targetRef"], "refs/heads/release");
+    assert_eq!(extra["checks"][0]["command"], "cargo");
+}
+
+/// Completion review: account switches are saved together, so a team whose agents use two providers can get its list
+/// (one switch at a time would always leave the other provider's agent out, which the PC refuses).
+#[gpui::test]
+fn account_switches_are_saved_together(cx: &mut TestAppContext) {
+    let members = json!([{ "botId": "dev", "roles": ["lead", "developer"] }]);
+    let mut empty = card_setup(false);
+    empty["accountIds"] = json!([]);
+    let rpc = card_rpc(members, false)
+        .on::<method::ProjectsSetup>(move |_| Ok(serde_json::from_value(empty.clone()).unwrap()));
+    let (cx, calls) = app(cx, Route::Projects, state(people(), vec![], vec![]), rpc);
+    click(cx, "projects.team.project");
+    draw(cx);
+    draw(cx);
+    assert!(
+        node("project_setup_card.accounts.save").is_none(),
+        "nothing to save yet"
+    );
+    click(cx, "project_setup_card.account.claude-home");
+    click(cx, "project_setup_card.account.codex-work");
+    draw(cx);
+    assert!(
+        calls_of(&calls.calls(), "projects.setSetup").is_empty(),
+        "not one at a time"
+    );
+    assert!(
+        node("project_setup_card.account.codex-work")
+            .unwrap()
+            .toggled
+    );
+    click(cx, "project_setup_card.accounts.save");
+    draw(cx);
+    let saved = calls_of(&calls.calls(), "projects.setSetup");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["accountIds"], json!(["claude-home", "codex-work"]));
 }

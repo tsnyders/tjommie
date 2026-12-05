@@ -754,6 +754,10 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                     };
                     let requested = patch.account_id.clone().flatten().or(kept);
                     let provider = patch.provider.unwrap_or(before.provider);
+                    // A project that limits its accounts keeps its agents on them.
+                    update.with_db(|db| {
+                        crate::project_setup::assert_bot_account(db, &params.id, requested.as_deref())
+                    })?;
                     update.with_db(|db| {
                         update
                             .accounts

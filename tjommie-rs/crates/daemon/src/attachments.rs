@@ -17,7 +17,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::future::ready;
 use std::io::{self, Read, Write};
-use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -228,7 +227,30 @@ impl Default for UploadLimits {
     }
 }
 
+/// Reads at `offset` without depending on the file's cursor.
+#[cfg(windows)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buffer, offset)
+}
+
 /// The bytes free to this user on the volume holding `directory`.
+#[cfg(unix)]
+fn free_bytes(directory: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a NUL-terminated path and one zeroed output struct, both alive for the call.
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut stats) } == 0)
+        .then(|| u64::from(stats.f_bavail).saturating_mul(stats.f_frsize))
+}
+
+/// The bytes free to this user on the volume holding `directory`.
+#[cfg(windows)]
 fn free_bytes(directory: &Path) -> Option<u64> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::core::PCWSTR;
@@ -588,7 +610,9 @@ impl Attachments {
     fn snapshot_path(&self, candidate: &Path) -> Option<PathBuf> {
         let file = Self::safe_file(&self.staging, candidate)?;
         let folder = file.parent()?;
-        let shared = folder.parent() == Some(self.staging.as_path())
+        // `safe_file` resolves links (a Mac's `/var` is `/private/var`), so the staging folder is compared resolved too.
+        let staging = fs::canonicalize(&self.staging).ok()?;
+        let shared = folder.parent() == Some(staging.as_path())
             && folder
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("share-"));
@@ -1217,9 +1241,7 @@ impl Attachments {
                     return Err(closed_transfer());
                 }
                 let want = buffer.len().min((lease.info.size - at) as usize);
-                let count = file
-                    .seek_read(&mut buffer[..want], at)
-                    .map_err(unreadable)?;
+                let count = read_at(file, &mut buffer[..want], at).map_err(unreadable)?;
                 if count == 0 {
                     return Err(incomplete());
                 }
@@ -1246,8 +1268,7 @@ impl Attachments {
             if lease.is_closed() {
                 return Err(closed_transfer());
             }
-            let read = file
-                .seek_read(&mut bytes[count..], input.offset + count as u64)
+            let read = read_at(file, &mut bytes[count..], input.offset + count as u64)
                 .map_err(unreadable)?;
             if read == 0 {
                 return Err(incomplete());
@@ -2102,6 +2123,9 @@ impl Attachments {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File, FileTimes};
+    #[cfg(target_os = "macos")]
+    use std::os::macos::fs::FileTimesExt;
+    #[cfg(windows)]
     use std::os::windows::fs::FileTimesExt;
 
     use super::{same_file, unchanged};

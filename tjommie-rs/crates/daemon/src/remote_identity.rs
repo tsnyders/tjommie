@@ -165,7 +165,27 @@ pub fn load_remote_identity(
     load().ok_or(IdentityError)
 }
 
+/// The name a new identity gets: `os.hostname()`, without a Mac's `.local`.
+#[cfg(unix)]
+pub fn host_name() -> String {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer and its length are passed together.
+    let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    let name = String::from_utf8_lossy(&buffer[..end]);
+    let name = name.strip_suffix(".local").unwrap_or(&name).trim();
+    if named && !name.is_empty() {
+        name.to_owned()
+    } else {
+        "This Mac".into()
+    }
+}
+
 /// The name a new identity gets: `os.hostname()`, the computer's DNS host name.
+#[cfg(windows)]
 pub fn host_name() -> String {
     use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
     use windows::core::PWSTR;

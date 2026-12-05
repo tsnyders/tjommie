@@ -415,6 +415,36 @@ pub fn process_env() -> Env {
         .collect()
 }
 
+/// What PATH a Mac daemon runs with (`main` sets it). An app opened from the Dock or Finder gets only the system folders,
+/// so the places Homebrew, npm and Claude Code's installer put `claude`, `codex`, `node`, `git` and `gh` are added after
+/// what PATH already holds, which keeps its order.
+pub fn mac_path(path: &str, home: &str) -> String {
+    let mut dirs: Vec<String> = path
+        .split(PATH_SEPARATOR)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let extra = [
+        "/opt/homebrew/bin".to_owned(),
+        "/usr/local/bin".to_owned(),
+        format!("{home}/.local/bin"),
+        format!("{home}/.npm-global/bin"),
+        "/usr/bin".to_owned(),
+        "/bin".to_owned(),
+        "/usr/sbin".to_owned(),
+        "/sbin".to_owned(),
+    ];
+    for dir in extra {
+        if !dir.starts_with("/.") && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs.join(&PATH_SEPARATOR.to_string())
+}
+
+/// PATH's separator: `;` on Windows, `:` on a Mac.
+const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
 /// `cliEnv(extra, base)`: `base` without inherited keys, config folders, endpoint overrides, secrets or cloud settings,
 /// then `extra` (secrets and cloud settings still dropped).
 pub fn cli_env(extra: &Env, base: &Env) -> Env {
@@ -471,7 +501,7 @@ fn node_env_mapped(cmd: &CliCommand, env: &Env, map_folder: &dyn Fn(&str) -> Str
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect();
-            safe.insert("PATH".into(), joined.join(";"));
+            safe.insert("PATH".into(), joined.join(&PATH_SEPARATOR.to_string()));
         }
     }
     // The Rust daemon never runs as Electron, so TypeScript's ELECTRON_RUN_AS_NODE has no counterpart.
@@ -715,7 +745,7 @@ impl SystemCli {
             .unwrap_or("");
         // Relative entries (`.`) would make the lookup depend on the daemon's working directory.
         let dirs: Vec<&Path> = path
-            .split(';')
+            .split(PATH_SEPARATOR)
             .map(Path::new)
             .filter(|dir| dir.is_absolute())
             .collect();
@@ -741,9 +771,14 @@ impl SystemCli {
             return Some(native);
         }
         // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH.
+        let node_exe = if runtime.platform == "win32" {
+            "node.exe"
+        } else {
+            "node"
+        };
         let node = dirs
             .iter()
-            .map(|dir| dir.join("node.exe"))
+            .map(|dir| dir.join(node_exe))
             .find(|file| file.exists())?;
         Some(command(&node, vec![text(&entry)]))
     }
@@ -990,8 +1025,97 @@ pub fn system32(program: &str) -> PathBuf {
     root.join("System32").join(program)
 }
 
+/// `killTree` on a Mac: SIGKILL to the CLI's process group (`spawn` makes every child a group leader), which takes its
+/// shells and MCP servers with it.
+#[cfg(unix)]
+pub fn kill_tree(pid: Option<u32>) {
+    if let Some(pid) = pid
+        .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+    {
+        // SAFETY: plain signal calls on a process group this daemon started.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+}
+
+/// `killTreeAndWait` on a Mac: SIGKILL to the group, then waits up to 2 s until none of it is still running, as Windows
+/// waits for taskkill's whole tree.
+// ponytail: a grandchild that left the group (setsid) escapes, as it would a Unix `kill -9 -pgid`; track sessions if a CLI does that.
+#[cfg(unix)]
+pub async fn kill_tree_and_wait(pid: Option<u32>) -> Result<(), KillTreeError> {
+    let Some(group) = pid
+        .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+    else {
+        return Err(KillTreeError {
+            pid,
+            report: None,
+            message: "Cannot stop a CLI without its process ID".into(),
+        });
+    };
+    // SAFETY: plain signal calls on a process group this daemon started.
+    let sent = unsafe { libc::killpg(group, libc::SIGKILL) } == 0;
+    let error = io::Error::last_os_error();
+    // SAFETY: as above, for a leader that was never a group of its own.
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while (sent || error.raw_os_error() == Some(libc::ESRCH)) && group_running(group) {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if (sent || error.raw_os_error() == Some(libc::ESRCH)) && !group_running(group) {
+        Ok(())
+    } else {
+        Err(KillTreeError {
+            pid,
+            report: None,
+            message: "Could not stop the CLI process tree. Try Stop again.".into(),
+        })
+    }
+}
+
+/// Whether any process of `group` still runs. One that has exited but isn't reaped yet (a zombie) has stopped; a group
+/// the Mac can't list counts as running.
+#[cfg(target_os = "macos")]
+fn group_running(group: libc::pid_t) -> bool {
+    let mut pids = [0 as libc::pid_t; 4096];
+    let size = libc::c_int::try_from(std::mem::size_of_val(&pids)).unwrap_or(libc::c_int::MAX);
+    // SAFETY: the buffer and its size in bytes are passed together.
+    let listed = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size) };
+    if listed < 0 {
+        return true;
+    }
+    pids.iter().filter(|pid| **pid > 0).any(|pid| {
+        // SAFETY: a zeroed plain struct and its size; macOS fills it or says how much it wrote.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let wanted =
+            libc::c_int::try_from(std::mem::size_of_val(&info)).unwrap_or(libc::c_int::MAX);
+        let wrote = unsafe {
+            libc::proc_pidinfo(
+                *pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                wanted,
+            )
+        };
+        wrote == wanted && info.pbi_status != libc::SZOMB
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn group_running(_group: libc::pid_t) -> bool {
+    false
+}
+
 /// `killTree`: stops a CLI and everything it started, without waiting. The CLIs start their own children (shells,
 /// MCP servers), so stopping one means stopping its whole tree.
+#[cfg(windows)]
 pub fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     let _ = crate::spawn::command(system32("taskkill.exe"))
@@ -1054,6 +1178,7 @@ impl std::error::Error for KillTreeError {}
 
 /// `killTreeAndWait`: Stop must wait for taskkill /T to finish, not just for the parent CLI's exit. The caller supplies
 /// only a PID from its own live child.
+#[cfg(windows)]
 pub async fn kill_tree_and_wait(pid: Option<u32>) -> Result<(), KillTreeError> {
     let Some(pid) = pid else {
         return Err(KillTreeError {
@@ -1212,6 +1337,17 @@ async fn targets_gone(root: u32, targets: &[u32], gone: &mut impl FnMut(u32) -> 
 
 /// `process.kill(pid, 0)` failing with ESRCH: no such process, or it has exited. A process this user may not open
 /// counts as still there.
+#[cfg(unix)]
+pub fn process_gone(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    (unsafe { libc::kill(pid, 0) }) == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(windows)]
 pub fn process_gone(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
@@ -1236,6 +1372,16 @@ pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err(format!("Refusing to open a non-https URL: {url}"));
     }
+    #[cfg(unix)]
+    let _ = crate::spawn::command("/usr/bin/open")
+        .arg(url)
+        .env_clear()
+        .envs(cli_env(&Env::new(), &process_env()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    #[cfg(windows)]
     let _ = crate::spawn::command(system32("rundll32.exe"))
         .args(["url.dll,FileProtocolHandler", url])
         .env_clear()
@@ -1261,5 +1407,58 @@ pub async fn wait_for_cli_exit(
             exit.wait().await;
             Ok(())
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod mac_tests {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use super::{kill_tree_and_wait, mac_path, process_gone};
+
+    /// Stop on a Mac: the CLI and a child it started both end, because `spawn` made the CLI a process group's leader.
+    #[tokio::test]
+    async fn stop_ends_the_cli_and_what_it_started() {
+        let mut command = crate::spawn::command("/bin/sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut child = tokio::process::Command::from(std::process::Command::from(command))
+            .spawn()
+            .unwrap();
+        let mut out = String::new();
+        let mut stdout = child.stdout.take().unwrap();
+        while !out.ends_with('\n') {
+            let mut byte = [0u8; 1];
+            tokio::io::AsyncReadExt::read_exact(&mut stdout, &mut byte)
+                .await
+                .unwrap();
+            out.push(byte[0] as char);
+        }
+        let grandchild: u32 = out.trim().parse().unwrap();
+        assert!(!process_gone(grandchild));
+        kill_tree_and_wait(child.id()).await.unwrap();
+        let _ = child.wait().await;
+        for _ in 0..50 {
+            if process_gone(grandchild) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the CLI's child was left running");
+    }
+
+    #[test]
+    fn a_mac_path_gains_the_tool_folders_after_its_own() {
+        assert_eq!(
+            mac_path("/usr/bin:/bin", "/Users/sam"),
+            "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/Users/sam/.local/bin:/Users/sam/.npm-global/bin:/usr/sbin:/sbin"
+        );
+        assert!(
+            !mac_path("", "").contains("/.local"),
+            "no HOME, no home folders"
+        );
     }
 }

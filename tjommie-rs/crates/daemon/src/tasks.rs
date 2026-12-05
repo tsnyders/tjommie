@@ -460,7 +460,7 @@ impl Tasks {
         attempt: &TaskAttempt,
     ) -> Result<Repository, RpcError> {
         let task = self.task(db, &attempt.task_id)?;
-        let project = self.projects.get(db, &task.input.project_id)?;
+        let project = self.projects.get_for_task(db, &task)?;
         self.projects.repository(db, &project.input.repository_id)
     }
 
@@ -532,7 +532,7 @@ impl Tasks {
         attempt: &TaskAttempt,
     ) -> Result<TaskExecutionContext, RpcError> {
         let task = self.task(db, &attempt.task_id)?;
-        let project = self.projects.active(db, &task.input.project_id)?;
+        let project = self.projects.active_for_task(db, &task)?;
         let member = project
             .input
             .members
@@ -731,7 +731,7 @@ impl Tasks {
     ) -> Result<WorkItem, RpcError> {
         let context = self.context(db, attempt)?;
         let task = self.task(db, &attempt.task_id)?;
-        let project = self.projects.active(db, &task.input.project_id)?;
+        let project = self.projects.active_for_task(db, &task)?;
         transaction(db, || {
             let queued = enqueue(
                 db,
@@ -790,7 +790,8 @@ impl Tasks {
                 return self.attempt(&db, &repeated);
             }
             let task = self.expected(&db, id, revision)?;
-            let project = self.projects.active(&db, &task.input.project_id)?;
+            let project = self.projects.active_for_task(&db, &task)?;
+            crate::project_setup::assert_lead(&db, &project)?;
             self.assignments(&db, &task.input)?;
             if let Some(current) = &task.current_attempt_id
                 && active_attempt(&self.attempt(&db, current)?)
@@ -1524,7 +1525,7 @@ impl Tasks {
     /// the project's current revision.
     pub fn accepted(&self, db: &Connection, attempt: &TaskAttempt) -> Result<bool, RpcError> {
         let task = self.task(db, &attempt.task_id)?;
-        let project = self.projects.get(db, &task.input.project_id)?;
+        let project = self.projects.get_for_task(db, &task)?;
         let Some(head) = attempt.head_sha.as_deref() else {
             return Ok(false);
         };
@@ -1755,7 +1756,7 @@ impl Tasks {
         let db = self.lock();
         let attempt = self.exact(&db, id, revision, sha)?;
         let task = self.task(&db, &attempt.task_id)?;
-        let project = self.projects.active(&db, &task.input.project_id)?;
+        let project = self.projects.active_for_task(&db, &task)?;
         let bot_id = match kind {
             EvaluationKind::Review => task.input.reviewer_id.clone(),
             EvaluationKind::Test => task.input.tester_id.clone(),

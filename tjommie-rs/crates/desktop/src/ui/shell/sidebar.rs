@@ -37,6 +37,12 @@ use crate::ui::style::{
 
 /// This PC's value in the host list; a saved PC's is its id (`THIS_PC`).
 pub(super) const THIS_PC: &str = "this-pc";
+/// What this computer is called in the host list: a Mac runs its own agents since the macOS plan's M3.4.
+pub(super) const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This PC"
+};
 /// What the host list says of this device where it reaches only saved PCs: it has no agents of its own yet.
 pub(super) const THIS_MAC: &str = "This Mac \u{2014} local agents coming later";
 /// A Recents row's height, in design px.
@@ -726,7 +732,7 @@ pub(super) fn host_rows(
     };
     let this_pc = (!remote_only).then(|| HostRow {
         value: THIS_PC.into(),
-        label: "This PC".into(),
+        label: THIS_COMPUTER.into(),
         status: None,
     });
     this_pc
@@ -764,7 +770,7 @@ pub(super) struct HostButton {
 pub(super) fn host_button(data: &ShellData, remote_only: bool) -> HostButton {
     let name: SharedString = match &data.host {
         None if remote_only => "No PC yet".into(),
-        None => "This PC".into(),
+        None => THIS_COMPUTER.into(),
         Some(id) => data
             .saved
             .iter()
@@ -1191,7 +1197,7 @@ mod tests {
         assert_eq!(
             host_rows(&hosts(), None, &Connection::Ready, false),
             [
-                row(THIS_PC, "This PC", None),
+                row(THIS_PC, THIS_COMPUTER, None),
                 row(HOME, "Home PC", Some("Not connected")),
                 row(WORK, "Work PC", Some("Not connected")),
             ]
@@ -1250,8 +1256,8 @@ mod tests {
         assert_eq!(
             host_button(&data, false),
             HostButton {
-                label: "Switch PC, now on This PC".into(),
-                name: "This PC".into(),
+                label: format!("Switch PC, now on {THIS_COMPUTER}").into(),
+                name: THIS_COMPUTER.into(),
                 initial: Some("T".into()),
             }
         );
