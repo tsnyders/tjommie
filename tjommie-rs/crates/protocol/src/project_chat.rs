@@ -1,0 +1,64 @@
+//! `projectChat.ts`: the project chat's data, kept apart from the strict wire objects so older apps never see it: how
+//! full an agent's memory is, agents' one-line descriptions, and the agents a project's lead drafts for the owner.
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::Provider;
+use crate::projects::ProjectRole;
+
+/// `chat.context`: the memory in use and the model's window as the provider last reported them; unknown is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatContext {
+    pub used: Option<u64>,
+    pub window: Option<u64>,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotDescription {
+    pub bot_id: String,
+    pub text: String,
+}
+
+/// `bots.setDescription` params. Empty text removes the description.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDescription {
+    pub bot_id: String,
+    pub text: String,
+}
+
+/// What a draft (or the New agent form) says the agent will be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDraftFields {
+    pub name: String,
+    pub role: ProjectRole,
+    pub provider: Provider,
+    pub model: String,
+    pub account_id: Option<String>,
+    pub description: String,
+    pub instructions: String,
+}
+
+/// A pending agent the project's lead drafted for the owner to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDraft {
+    pub id: String,
+    pub project_id: String,
+    pub lead_id: String,
+    pub fields: AgentDraftFields,
+    pub name_taken: bool,
+    pub created_at: String,
+}
+
+/// `projects.saveDraft` params: the draft with the owner's edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDraft {
+    pub id: String,
+    pub fields: AgentDraftFields,
+}

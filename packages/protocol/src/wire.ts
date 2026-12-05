@@ -6,6 +6,7 @@ import { remoteEvents, remoteMethods } from "./remote.ts";
 import { AttachmentIds, attachmentMethods } from "./attachments.ts";
 import { coworkMethods } from "./cowork.ts";
 import { githubMethods } from "./github.ts";
+import { projectChatMethods } from "./projectChat.ts";
 import { projectSetupMethods } from "./projectSetup.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
@@ -58,6 +59,7 @@ export const methods = {
   ...coworkMethods,
   ...githubMethods,
   ...projectSetupMethods,
+  ...projectChatMethods,
   ...remoteMethods,
   ...accountMethods,
   ...browserMethods,

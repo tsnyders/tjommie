@@ -20,6 +20,7 @@ pub mod google;
 pub mod mentions;
 pub mod model;
 pub mod native_browser;
+pub mod project_chat;
 pub mod project_setup;
 pub mod projects;
 pub mod relay;

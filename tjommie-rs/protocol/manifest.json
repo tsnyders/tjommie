@@ -7743,6 +7743,524 @@
       }
     },
     {
+      "name": "chat.context",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "used": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "used",
+          "window",
+          "model"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bots.descriptions",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {}
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "botId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 140
+            }
+          },
+          "required": [
+            "botId",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "bots.setDescription",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "botId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 140
+          }
+        },
+        "required": [
+          "botId",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "models.more",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "codex"
+            ]
+          }
+        },
+        "required": [
+          "provider"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "isDefault": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "isDefault"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "projects.drafts",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "projectId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "leadId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "fields": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40,
+                  "x-trim": true
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "lead",
+                    "developer",
+                    "reviewer",
+                    "tester"
+                  ]
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "claude",
+                    "codex"
+                  ]
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "accountId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 140
+                },
+                "instructions": {
+                  "type": "string",
+                  "maxLength": 20000
+                }
+              },
+              "required": [
+                "name",
+                "role",
+                "provider",
+                "model",
+                "accountId",
+                "description",
+                "instructions"
+              ],
+              "additionalProperties": false
+            },
+            "nameTaken": {
+              "type": "boolean"
+            },
+            "createdAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "projectId",
+            "leadId",
+            "fields",
+            "nameTaken",
+            "createdAt"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "projects.saveDraft",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "fields": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40,
+                "x-trim": true
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "lead",
+                  "developer",
+                  "reviewer",
+                  "tester"
+                ]
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "codex"
+                ]
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "accountId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 140
+              },
+              "instructions": {
+                "type": "string",
+                "maxLength": 20000
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "provider",
+              "model",
+              "accountId",
+              "description",
+              "instructions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "fields"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "brown",
+              "red",
+              "orange",
+              "amber",
+              "green",
+              "teal",
+              "blue",
+              "purple",
+              "pink",
+              "gray"
+            ]
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "circle",
+              "blob",
+              "rounded-square",
+              "pill",
+              "triangle",
+              "hexagon",
+              "cloud",
+              "droplet"
+            ]
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude",
+              "codex"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effectiveAccountId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usingFallback": {
+            "type": "boolean"
+          },
+          "autonomy": {
+            "type": "string",
+            "enum": [
+              "ask",
+              "folder",
+              "full"
+            ]
+          },
+          "homeFolder": {
+            "type": "string"
+          },
+          "projectFolder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "browser": {
+            "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "canMessage": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "working",
+              "waiting",
+              "paused",
+              "limited",
+              "needs_setup"
+            ]
+          },
+          "setupReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limitedUntil": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "color",
+          "shape",
+          "instructions",
+          "provider",
+          "model",
+          "autonomy",
+          "homeFolder",
+          "projectFolder",
+          "browser",
+          "paused",
+          "canMessage",
+          "state",
+          "setupReason",
+          "limitedUntil",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "projects.discardDraft",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "remote.status",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::model::{Message, Provider};
 use crate::{
     Wire, accounts, attachments, browser, contract, cowork, diagnostics, github, google, model,
-    project_setup, projects, remote, vault,
+    project_chat, project_setup, projects, remote, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -388,6 +388,13 @@ methods! {
     "tasks.setRepository" => TasksSetRepository(project_setup::TaskRepository) -> project_setup::TaskRepository,
     "tasks.project" => TasksProject(Id) -> projects::Project,
     "tasks.heads" => TasksHeads(Id) -> projects::ProjectHeads,
+    "chat.context" => ChatContext(Id) -> project_chat::ChatContext,
+    "bots.descriptions" => BotsDescriptions(Empty) -> Vec<project_chat::BotDescription>,
+    "bots.setDescription" => BotsSetDescription(project_chat::SetDescription) -> Empty,
+    "models.more" => ModelsMore(ProviderParams) -> Vec<model::ModelInfo>,
+    "projects.drafts" => ProjectsDrafts(Id) -> Vec<project_chat::AgentDraft>,
+    "projects.saveDraft" => ProjectsSaveDraft(project_chat::SaveDraft) -> model::Bot,
+    "projects.discardDraft" => ProjectsDiscardDraft(Id) -> Empty,
     "remote.status" => RemoteStatus(Empty) -> remote::RemoteStatus,
     "remote.ping" => RemotePing(Empty) -> Empty,
     "devices.list" => DevicesList(Empty) -> Vec<remote::Device>,

@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 126);
+    assert_eq!(METHODS.len(), 133);
 }
 
 #[test]
@@ -337,4 +337,33 @@ fn sign_in_codes_never_show_in_debug_output() {
     }
     // The code itself still reaches the wire.
     assert!(serde_json::to_string(&completion).unwrap().contains(code));
+}
+
+#[test]
+fn project_chat_shapes_round_trip() {
+    use protocol::model::Provider;
+    use protocol::project_chat::{AgentDraft, AgentDraftFields};
+    use protocol::projects::ProjectRole;
+    let draft = AgentDraft {
+        id: "d1".into(),
+        project_id: "p1".into(),
+        lead_id: "b1".into(),
+        fields: AgentDraftFields {
+            name: "Backend dev".into(),
+            role: ProjectRole::Developer,
+            provider: Provider::Claude,
+            model: "claude-opus-5-5".into(),
+            account_id: Some("a1".into()),
+            description: "Owns the API".into(),
+            instructions: "Work on the backend repository.".into(),
+        },
+        name_taken: false,
+        created_at: "2026-12-05T12:00:00.000Z".into(),
+    };
+    let value = serde_json::to_value(&draft).unwrap();
+    assert_eq!(value["fields"]["accountId"], "a1");
+    assert_eq!(value["nameTaken"], false);
+    assert_eq!(value["fields"]["role"], "developer");
+    assert_valid("projects.drafts", &json!([value.clone()]));
+    assert_eq!(serde_json::from_value::<AgentDraft>(value).unwrap(), draft);
 }
