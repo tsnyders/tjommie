@@ -66,6 +66,10 @@ pub fn model_label(provider: Provider, model: &str) -> String {
                 "sonnet" => "Sonnet (latest)",
                 "opus" => "Opus (latest)",
                 "haiku" => "Haiku (latest)",
+                "claude-fable-5-2" => "Fable 5.2",
+                "claude-opus-5-5" => "Opus 5.5",
+                "claude-sonnet-5-5" => "Sonnet 5.5",
+                "claude-haiku-5-5" => "Haiku 5.5",
                 other => other,
             };
             format!("Claude · {name}")
@@ -179,6 +183,31 @@ mod tests {
         bot.effective_account_id = Some(Some(account.into()));
         bot.using_fallback = Some(fallback);
         bot
+    }
+
+    #[test]
+    fn pinned_models_have_short_labels() {
+        assert_eq!(
+            model_label(Provider::Claude, "claude-fable-5-2"),
+            "Claude · Fable 5.2"
+        );
+        assert_eq!(
+            model_label(Provider::Claude, "claude-opus-5-5"),
+            "Claude · Opus 5.5"
+        );
+        assert_eq!(
+            model_label(Provider::Claude, "claude-sonnet-5-5"),
+            "Claude · Sonnet 5.5"
+        );
+        assert_eq!(
+            model_label(Provider::Claude, "claude-haiku-5-5"),
+            "Claude · Haiku 5.5"
+        );
+        // Any other id reads as typed.
+        assert_eq!(
+            model_label(Provider::Claude, "claude-opus-4-1"),
+            "Claude · claude-opus-4-1"
+        );
     }
 
     #[test]

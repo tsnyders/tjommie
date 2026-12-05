@@ -489,3 +489,34 @@ fn outside_kiln_on_a_mac_back_is_the_link_and_the_chip_is_the_one_it_was(cx: &mu
         );
     }
 }
+
+/// Agent settings lists every model too: the provider's listed ones, then its hidden ones under More models.
+#[gpui::test]
+fn agent_settings_lists_more_models(cx: &mut TestAppContext) {
+    use protocol::model::ModelInfo;
+    let model = |id: &str, label: &str| ModelInfo {
+        id: id.into(),
+        label: label.into(),
+        is_default: false,
+    };
+    let rpc = FakeRpc::new()
+        .on::<method::BotsNotes>(|_| {
+            Ok(Notes {
+                text: String::new(),
+            })
+        })
+        .on::<method::ModelsList>(move |_| Ok(vec![model("opus", "Claude Opus (latest)")]))
+        .on::<method::ModelsMore>(move |_| Ok(vec![model("x-hidden", "Hidden one")]));
+    let (cx, _) = app(
+        cx,
+        Route::BotSettings("b1".into()),
+        state(vec![made("b1", "Forge")], vec![], vec![]),
+        rpc,
+    );
+    click(cx, "bot_form.model");
+    draw(cx);
+    draw(cx);
+    assert!(node("bot_form.model.model.opus").is_some());
+    assert_eq!(text("bot_form.model.more"), "More models");
+    assert!(node("bot_form.model.model.x-hidden").is_some());
+}

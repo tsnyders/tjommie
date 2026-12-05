@@ -234,6 +234,10 @@ async fn lists_the_claude_models() {
             { "id": "sonnet", "label": "Claude Sonnet (latest)", "isDefault": true },
             { "id": "opus", "label": "Claude Opus (latest)", "isDefault": false },
             { "id": "haiku", "label": "Claude Haiku (latest)", "isDefault": false },
+            { "id": "claude-fable-5-2", "label": "Claude Fable 5.2", "isDefault": false },
+            { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "isDefault": false },
+            { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "isDefault": false },
+            { "id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "isDefault": false },
         ])
     );
     // Codex lists its models through its app server with the default account; this host has no Codex CLI.

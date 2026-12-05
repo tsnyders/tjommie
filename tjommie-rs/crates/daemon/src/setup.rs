@@ -471,6 +471,9 @@ struct Inner {
     fetch: Arc<dyn UsageFetch>,
     sign_ins: Mutex<HashMap<String, Arc<Attempt>>>,
     sandbox_setups: Mutex<HashSet<String>>,
+    /// Codex's `model/list` per account id: every list starts an app server, so it is asked once until the account's
+    /// setup is checked again (a sign-in, a status refresh).
+    codex_models: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 /// Provider setup over a CLI host. Cloning shares its sign-in and sandbox-setup state.
@@ -484,6 +487,7 @@ impl Setup {
             fetch,
             sign_ins: Mutex::default(),
             sandbox_setups: Mutex::default(),
+            codex_models: Mutex::default(),
         }))
     }
 
@@ -640,6 +644,11 @@ impl Setup {
         &self,
         account: &Account,
     ) -> Result<ProviderSetup, ProviderError> {
+        self.0
+            .codex_models
+            .lock()
+            .expect("codex models lock")
+            .remove(&account.id);
         match account.provider {
             Provider::Claude => self.claude_setup(account).await,
             Provider::Codex => self.codex_setup(account).await,
@@ -1262,36 +1271,49 @@ impl Setup {
         })
     }
 
-    /// `listModels`: Claude's aliases, or the Codex app server's visible models for the default account.
+    /// `listModels`: Claude's models, or the Codex app server's visible models for the default account. Codex with no
+    /// account set up lists nothing; Codex not installed is `NotInstalled`.
     pub fn list_models(
         &self,
         db: &Connection,
         provider: Provider,
     ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
+        self.models_where(db, provider, false)
+    }
+
+    /// `models.more`: the Codex models its app server marks hidden; Claude has none.
+    pub fn more_models(
+        &self,
+        db: &Connection,
+        provider: Provider,
+    ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
+        self.models_where(db, provider, true)
+    }
+
+    fn models_where(
+        &self,
+        db: &Connection,
+        provider: Provider,
+        hidden: bool,
+    ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
         if provider == Provider::Claude {
-            return Box::pin(async { Ok(crate::models::claude_models()) });
+            let models = if hidden {
+                Vec::new()
+            } else {
+                crate::models::claude_models()
+            };
+            return Box::pin(async { Ok(models) });
         }
-        let account = self.account_for(db, Provider::Codex);
+        let account = self.account_for(db, Provider::Codex).ok();
         let setup = self.clone();
         Box::pin(async move {
-            let cmd =
-                setup.0.cli.find_cli(Provider::Codex).ok_or_else(|| {
-                    RpcError::new(ErrorCode::NotInstalled, "Codex is not installed")
-                })?;
-            let account = account?;
-            let server = setup
-                .0
-                .cli
-                .start_codex_server(&cmd, &setup.account_env(&account), &account.folder, false)
-                .await
-                .map_err(rpc_error)?;
-            let listed = server.rpc.request("model/list", json!({})).await;
-            close_server(&server).await;
-            let data = listed.map_err(rpc_error)?;
-            let models = data["data"].as_array().cloned().unwrap_or_default();
+            let Some(account) = account else {
+                return Ok(Vec::new());
+            };
+            let models = setup.codex_model_list(&account).await?;
             Ok(models
                 .iter()
-                .filter(|model| model["hidden"] != Value::Bool(true))
+                .filter(|model| (model["hidden"] == Value::Bool(true)) == hidden)
                 .map(|model| ModelInfo {
                     id: model["model"].as_str().unwrap_or_default().to_string(),
                     label: model["displayName"]
@@ -1302,6 +1324,40 @@ impl Setup {
                 })
                 .collect())
         })
+    }
+
+    /// The account's whole `model/list`, from the cache or a short-lived app server.
+    async fn codex_model_list(&self, account: &Account) -> Result<Vec<Value>, RpcError> {
+        if let Some(models) = self
+            .0
+            .codex_models
+            .lock()
+            .expect("codex models lock")
+            .get(&account.id)
+        {
+            return Ok(models.clone());
+        }
+        let cmd = self
+            .0
+            .cli
+            .find_cli(Provider::Codex)
+            .ok_or_else(|| RpcError::new(ErrorCode::NotInstalled, "Codex is not installed"))?;
+        let server = self
+            .0
+            .cli
+            .start_codex_server(&cmd, &self.account_env(account), &account.folder, false)
+            .await
+            .map_err(rpc_error)?;
+        let listed = server.rpc.request("model/list", json!({})).await;
+        close_server(&server).await;
+        let data = listed.map_err(rpc_error)?;
+        let models = data["data"].as_array().cloned().unwrap_or_default();
+        self.0
+            .codex_models
+            .lock()
+            .expect("codex models lock")
+            .insert(account.id.clone(), models.clone());
+        Ok(models)
     }
 }
 

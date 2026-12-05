@@ -326,6 +326,8 @@ pub struct Composer {
     /// The agent's models, and the PC (`None`: this one) and provider they were asked of: a list is never shown for
     /// another PC or provider.
     models: Option<Vec<ModelInfo>>,
+    /// The provider's hidden models (`models.more`), under More models; an older PC has none.
+    more: Vec<ModelInfo>,
     models_for: Option<(Option<String>, Provider)>,
     /// Whether the connection was Ready when last drawn: a list that never came is asked for again when it's back.
     ready: bool,
@@ -386,6 +388,7 @@ impl Composer {
             problem: None,
             mention: None,
             models: None,
+            more: Vec::new(),
             models_for: None,
             ready: false,
             dictation: None,
@@ -411,6 +414,7 @@ impl Composer {
             .is_some_and(|(host, listed)| *host == state.host && *listed == provider);
         if !current {
             self.models = None;
+            self.more.clear();
         }
         let ask = ready && (!current || (self.models.is_none() && !self.ready));
         self.ready = ready;
@@ -420,13 +424,17 @@ impl Composer {
         let wanted = (state.host.clone(), provider);
         self.models_for = Some(wanted.clone());
         let call = store::request::<method::ModelsList>(cx, ProviderParams { provider });
+        let more = store::request::<method::ModelsMore>(cx, ProviderParams { provider });
         cx.spawn(async move |this, cx| {
             guarded_async("list the models", async move {
                 if let Ok(models) = call.await {
+                    // An older PC doesn't know `models.more`: it lists none.
+                    let more = more.await.unwrap_or_default();
                     let _ = this.update(cx, |this, cx| {
                         // A list for a PC or provider no longer shown is dropped.
                         if this.models_for.as_ref() == Some(&wanted) {
                             this.models = Some(models);
+                            this.more = more;
                             cx.notify();
                         }
                     });
@@ -1492,7 +1500,11 @@ impl Render for Composer {
             match label.rsplit_once(" · ") {
                 Some((provider, model)) => {
                     let account = account
-                        .then(|| provider.split_once(" · ").map(|(_, account)| account.to_owned()))
+                        .then(|| {
+                            provider
+                                .split_once(" · ")
+                                .map(|(_, account)| account.to_owned())
+                        })
                         .flatten();
                     (provider.to_owned(), model.to_owned(), account)
                 }
@@ -1519,7 +1531,10 @@ impl Render for Composer {
                     let (label, colour) = if model.is_empty() {
                         (provider.clone(), chip.content)
                     } else if let Some(account) = &account {
-                        (SharedString::from(format!("{account} · {model}")), colors.text.primary)
+                        (
+                            SharedString::from(format!("{account} · {model}")),
+                            colors.text.primary,
+                        )
                     } else {
                         (model.clone(), colors.text.primary)
                     };
@@ -1590,11 +1605,22 @@ impl Render for Composer {
             if kiln {
                 menu = menu.shrinks();
             }
-            let models = self.models.clone().unwrap_or_default();
-            if models.is_empty() {
+            let listed = self.models.clone();
+            let models = listed.clone().unwrap_or_default();
+            if listed.is_none() {
                 menu = menu.note("The other models show once this PC lists them.");
+            } else if models.is_empty() && bot.provider == Provider::Codex {
+                menu = menu.note("Sign in to Codex to see its models.");
             }
-            for model in models {
+            let more = self.more.clone();
+            let more_heading = (!more.is_empty()).then_some(models.len());
+            let all: Vec<ModelInfo> = models.into_iter().chain(more).collect();
+            for (place, model) in all.into_iter().enumerate() {
+                if more_heading == Some(place) {
+                    menu = menu
+                        .rule()
+                        .note_with_id(format!("composer.{id}.model.more"), "More models");
+                }
                 let (pick, value) = (entity.clone(), model.id.clone());
                 menu = menu.item(
                     MenuItem::new(
@@ -1608,7 +1634,12 @@ impl Render for Composer {
                     .checked(model.id == bot.model),
                 );
             }
-            menu
+            let other = SharedString::from(bot.id.clone());
+            menu.rule().item(MenuItem::new(
+                format!("composer.{id}.model.other"),
+                "Other model…",
+                move |window, cx| super::other_model::open(other.clone(), window, cx),
+            ))
         };
 
         // Attach works on every chat: another PC's takes the files as uploads. A PC from before uploads can't, and then
@@ -2702,6 +2733,58 @@ mod tests {
             assert_eq!(round.text, "Send, unavailable");
             assert!(!round.enabled, "nothing to send");
             assert!(round.focused, "the same button, still focused");
+        }
+
+        fn listed_and_more() -> FakeRpc {
+            let model = |id: &str, label: &str| ModelInfo {
+                id: id.into(),
+                label: label.into(),
+                is_default: false,
+            };
+            FakeRpc::new()
+                .on::<method::ModelsList>(move |_| Ok(vec![model("opus", "Claude Opus (latest)")]))
+                .on::<method::ModelsMore>(move |_| Ok(vec![model("x-hidden", "Hidden one")]))
+                .on::<method::BotsUpdate>(|_| Ok(bot("b1", "Forge", BotState::Idle)))
+        }
+
+        /// Every model: the listed ones, then More models (a provider's hidden ones), then Other model… for any id.
+        #[gpui::test]
+        fn menu_has_more_models_and_other(cx: &mut TestAppContext) {
+            let (cx, _) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(turns(2), false),
+                listed_and_more(),
+            );
+            draw(cx);
+            draw(cx);
+            click(cx, "composer.b1.model.open");
+            assert!(node("composer.b1.model.opus").is_some());
+            assert_eq!(text("composer.b1.model.more"), "More models");
+            assert!(node("composer.b1.model.x-hidden").is_some());
+            assert!(node("composer.b1.model.other").is_some());
+        }
+
+        /// Other model… takes any id the CLI accepts and saves it as typed.
+        #[gpui::test]
+        fn other_model_saves_the_typed_id(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(turns(2), false),
+                listed_and_more(),
+            );
+            draw(cx);
+            draw(cx);
+            click(cx, "composer.b1.model.open");
+            click(cx, "composer.b1.model.other");
+            click(cx, "other_model.field");
+            cx.simulate_input("claude-opus-4-1");
+            click(cx, "other_model.use");
+            draw(cx);
+            let updates = calls_to(&calls, "bots.update");
+            assert_eq!(updates.len(), 1, "{updates:?}");
+            assert_eq!(updates[0]["patch"]["model"], "claude-opus-4-1");
         }
 
         /// M4 review A2: a model list that didn't come is asked for again on the next connection. A list is for one
@@ -3847,8 +3930,10 @@ mod tests {
                     pill_now.0 + 6.,
                     "{why}: the menu's left edge is the pill's"
                 );
+                // Other model… is the menu's last row.
+                let last = rect(cx, "composer.b1.model.other");
                 assert_eq!(
-                    opus.1 + opus.3,
+                    last.1 + last.3,
                     pill_now.1 - 8. - 6.,
                     "{why}: 8 px over the pill"
                 );

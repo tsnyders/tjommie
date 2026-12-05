@@ -1124,3 +1124,92 @@ fn a_browser_event_names_a_native_browser_tool_and_takes_only_its_own_fields() {
     let fixtures = Fixtures::open(&folder.dir).unwrap();
     assert!(fixtures.next_turn("Ada", "hello").is_ok());
 }
+
+fn models_setup(folder: &Folder, with_accounts: bool) -> (Setup, rusqlite::Connection) {
+    let setup = Setup::new(folder.fixtures.host(), folder.fixtures.usage_fetch());
+    let db = common::test_db(&folder.root.0);
+    if with_accounts {
+        setup
+            .ensure_accounts(&db, &folder.root.0.join("accounts"), &folder.root.0)
+            .unwrap();
+    }
+    (setup, db)
+}
+
+#[tokio::test]
+async fn claude_lists_pinned_models() {
+    let folder = Folder::new();
+    let (setup, db) = models_setup(&folder, true);
+    let ids: Vec<String> = setup
+        .list_models(&db, Provider::Claude)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "sonnet",
+            "opus",
+            "haiku",
+            "claude-fable-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5"
+        ]
+    );
+    assert!(
+        setup
+            .more_models(&db, Provider::Claude)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn codex_more_lists_hidden_models() {
+    let folder = Folder::new();
+    let (setup, db) = models_setup(&folder, true);
+    let listed = setup.list_models(&db, Provider::Codex).await.unwrap();
+    assert!(listed.iter().all(|model| model.id != "gpt-5.2-internal"));
+    let more = setup.more_models(&db, Provider::Codex).await.unwrap();
+    assert_eq!(
+        more.iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["gpt-5.2-internal"]
+    );
+}
+
+#[tokio::test]
+async fn codex_lists_are_empty_when_not_signed_in() {
+    let folder = Folder::new();
+    let (setup, db) = models_setup(&folder, false);
+    assert!(
+        setup
+            .list_models(&db, Provider::Codex)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        setup
+            .more_models(&db, Provider::Codex)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn codex_model_list_is_cached_per_account() {
+    let folder = Folder::new();
+    let host = folder.fixtures.host();
+    let (setup, db) = models_setup(&folder, true);
+    setup.list_models(&db, Provider::Codex).await.unwrap();
+    setup.more_models(&db, Provider::Codex).await.unwrap();
+    setup.list_models(&db, Provider::Codex).await.unwrap();
+    assert_eq!(host.codex_servers_started(), 1);
+}

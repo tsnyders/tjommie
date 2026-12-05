@@ -1074,7 +1074,10 @@ mod tests {
     }
 
     /// A chat whose one reply is `body`.
-    fn open_reply<'a>(cx: &'a mut gpui::TestAppContext, body: &str) -> &'a mut gpui::VisualTestContext {
+    fn open_reply<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        body: &str,
+    ) -> &'a mut gpui::VisualTestContext {
         use crate::model::state::{Conversation, ConversationStatus};
         use crate::model::testing::FakeRpc;
         use crate::ui::shell::route::Route;

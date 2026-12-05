@@ -1192,9 +1192,15 @@ impl Inner {
 #[derive(Default)]
 pub struct FixtureHost {
     launch_attempts: AtomicUsize,
+    codex_servers: AtomicUsize,
 }
 
 impl FixtureHost {
+    /// How many Codex app servers (the in-memory one) were started.
+    pub fn codex_servers_started(&self) -> usize {
+        self.codex_servers.load(Ordering::SeqCst)
+    }
+
     /// How often something asked this host to start a process. Every ask was refused; a normal fixtures run has none.
     pub fn launch_attempts(&self) -> usize {
         self.launch_attempts.load(Ordering::SeqCst)
@@ -1234,6 +1240,7 @@ impl CliHost for FixtureHost {
         _cwd: &'a str,
         _ephemeral_auth: bool,
     ) -> BoxFuture<'a, Result<CodexServer, ProviderError>> {
+        self.codex_servers.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(codex_server()) })
     }
 
@@ -1374,6 +1381,7 @@ fn codex_answer(method: &str) -> Result<Value, String> {
         "model/list" => Ok(json!({ "data": [
             { "model": "gpt-5.4", "displayName": "GPT-5.4", "isDefault": true, "hidden": false },
             { "model": "gpt-5.3-codex", "displayName": "GPT-5.3 Codex", "isDefault": false, "hidden": false },
+            { "model": "gpt-5.2-internal", "displayName": "GPT-5.2 Internal", "isDefault": false, "hidden": true },
         ] })),
         "account/rateLimits/read" => Ok(json!({
             "ordinaryUsageAllowed": true,

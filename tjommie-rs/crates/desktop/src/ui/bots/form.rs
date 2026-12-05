@@ -66,6 +66,8 @@ pub struct FormState {
     /// The Account and model row's open tab, and each provider's models as read.
     tab: Provider,
     models: HashMap<Provider, Vec<ModelInfo>>,
+    /// Each provider's hidden models (`models.more`), listed under More models; an older PC has none.
+    more: HashMap<Provider, Vec<ModelInfo>>,
     model_problems: HashMap<Provider, SharedString>,
     reading: HashSet<Provider>,
     _fields: Vec<Subscription>,
@@ -113,6 +115,7 @@ impl FormState {
             instructions,
             folder,
             models: HashMap::new(),
+            more: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
             _fields: fields,
@@ -512,16 +515,19 @@ fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
         state.reading.insert(tab);
     });
     let call = store::request::<method::ModelsList>(cx, ProviderParams { provider: tab });
+    let more = store::request::<method::ModelsMore>(cx, ProviderParams { provider: tab });
     let state = state.clone();
     cx.spawn(async move |cx| {
         guarded_async("read a provider's models", async move {
             let read = call.await;
+            let more = more.await.unwrap_or_default();
             cx.update(|cx| {
                 state.update(cx, |state, cx| {
                     state.reading.remove(&tab);
                     match read {
                         Ok(models) => {
                             state.models.insert(tab, models);
+                            state.more.insert(tab, more);
                         }
                         Err(error) => {
                             state.model_problems.insert(tab, error_text(&error).into());
@@ -543,12 +549,13 @@ fn model_controls(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (form, tab, models, failed) = {
+    let (form, tab, models, more, failed) = {
         let state = state.read(cx);
         (
             state.form.clone(),
             state.tab,
             state.models.get(&state.tab).cloned(),
+            state.more.get(&state.tab).cloned().unwrap_or_default(),
             state.model_problems.get(&state.tab).cloned(),
         )
     };
@@ -636,37 +643,55 @@ fn model_controls(
             .flex()
             .flex_col()
             .gap(r(theme(cx).space.s4))
-            .children(models.iter().map(|info| {
-                let selected = form.provider == tab && form.model == info.id;
-                let shown = if tab == Provider::Claude {
-                    info.label.trim_start_matches("Claude ").to_owned()
-                } else {
-                    info.label.clone()
-                };
-                let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
-                let (provider, account) = (form.provider, form.account_id.clone());
-                choice(
-                    format!("bot_form.model.model.{}", info.id),
-                    shown,
-                    None,
-                    selected,
-                    true,
-                    move |_, cx| {
-                        state.update(cx, |state, cx| {
-                            state.form.account_id = if provider == tab {
-                                account.clone()
-                            } else {
-                                in_tab.clone()
-                            };
-                            state.form.provider = tab;
-                            state.form.model = id.clone();
-                            cx.notify();
-                        })
-                    },
-                    window,
-                    cx,
-                )
-            }))
+            .children(
+                models
+                    .iter()
+                    .chain(&more)
+                    .enumerate()
+                    .flat_map(|(place, info)| {
+                        let heading = (place == models.len()).then(|| {
+                            div()
+                                .semantic("bot_form.model.more", Role::Heading)
+                                .aria_label("More models")
+                                .pt(r(theme(cx).space.s8))
+                                .type_style(&theme(cx).typography.desktop.label)
+                                .text_color(hsla(palette(cx).text.tertiary))
+                                .child("More models")
+                                .into_any_element()
+                        });
+                        let selected = form.provider == tab && form.model == info.id;
+                        let shown = if tab == Provider::Claude {
+                            info.label.trim_start_matches("Claude ").to_owned()
+                        } else {
+                            info.label.clone()
+                        };
+                        let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
+                        let (provider, account) = (form.provider, form.account_id.clone());
+                        let row = choice(
+                            format!("bot_form.model.model.{}", info.id),
+                            shown,
+                            None,
+                            selected,
+                            true,
+                            move |_, cx| {
+                                state.update(cx, |state, cx| {
+                                    state.form.account_id = if provider == tab {
+                                        account.clone()
+                                    } else {
+                                        in_tab.clone()
+                                    };
+                                    state.form.provider = tab;
+                                    state.form.model = id.clone();
+                                    cx.notify();
+                                })
+                            },
+                            window,
+                            cx,
+                        )
+                        .into_any_element();
+                        heading.into_iter().chain(std::iter::once(row))
+                    }),
+            )
             .into_any_element(),
     };
     let theme = theme(cx);
@@ -693,7 +718,7 @@ fn model_controls(
                 .type_style(&theme.typography.desktop.meta)
                 .text_color(hsla(colors.text.tertiary))
                 .child(if tab == Provider::Claude {
-                    "Latest versions are picked automatically."
+                    "A (latest) model follows Claude's newest; a numbered one stays as it is."
                 } else {
                     "Models from Codex's own list."
                 }),

@@ -711,4 +711,10 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                 a.setup.list_models(&a.db(), params.provider)
             },
         ))
+        .on::<method::ModelsMore, _>(serve(
+            accounts,
+            |a, params: protocol::wire::ProviderParams| {
+                a.setup.more_models(&a.db(), params.provider)
+            },
+        ))
 }

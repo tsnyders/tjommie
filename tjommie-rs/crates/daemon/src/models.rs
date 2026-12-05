@@ -8,6 +8,10 @@ pub fn claude_models() -> Vec<ModelInfo> {
         ("sonnet", "Claude Sonnet (latest)", true),
         ("opus", "Claude Opus (latest)", false),
         ("haiku", "Claude Haiku (latest)", false),
+        ("claude-fable-5-2", "Claude Fable 5.2", false),
+        ("claude-opus-5-5", "Claude Opus 5.5", false),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5", false),
+        ("claude-haiku-5-5", "Claude Haiku 5.5", false),
     ]
     .map(|(id, label, is_default)| ModelInfo {
         id: id.to_owned(),

@@ -9,6 +9,7 @@ pub mod exchange;
 pub mod header;
 pub mod message_view;
 pub mod notices;
+pub mod other_model;
 pub mod rows;
 pub mod setup_banner;
 pub mod sign_in_toast;
