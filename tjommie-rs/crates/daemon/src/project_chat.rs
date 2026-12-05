@@ -71,10 +71,11 @@ pub fn brief(
     bot_id: &str,
 ) -> Result<String, RpcError> {
     let setup = crate::project_setup::get(db, project)?;
-    let mut lines = vec![
-        format!("Project: {}", project.input.name),
-        "Repositories:".to_owned(),
-    ];
+    // What became of the lead's drafts goes first, so a full brief never cuts it off.
+    let outcomes = draft_outcomes(db, &project.id, bot_id)?;
+    let mut lines = vec![format!("Project: {}", project.input.name)];
+    lines.extend(outcomes.iter().map(|(_, line)| line.clone()));
+    lines.push("Repositories:".to_owned());
     let main = tasks
         .projects
         .repository(db, &project.input.repository_id)?;
@@ -135,8 +136,17 @@ pub fn brief(
         }
     }
     lines.push(accounts_line(db, &setup.account_ids)?);
-    lines.extend(draft_outcomes(db, &project.id, bot_id)?);
-    Ok(fit(&lines))
+    let text = fit(&lines);
+    // Only what the brief says is told; anything it couldn't fit waits for the next one.
+    for (id, line) in &outcomes {
+        if text.lines().any(|said| said == line) {
+            db.execute(
+                "UPDATE project_agent_drafts SET told = 1 WHERE id = ?1",
+                [id],
+            )?;
+        }
+    }
+    Ok(text)
 }
 
 fn short_ref(reference: &str) -> &str {
@@ -219,12 +229,12 @@ fn accounts_line(db: &Connection, account_ids: &[String]) -> Result<String, RpcE
     Ok(format!("Accounts: {}", labels.join(", ")))
 }
 
-/// What the owner did with this lead's drafts since the last brief, once each.
+/// What the owner did with this lead's drafts since the last brief: each draft's id and its line.
 fn draft_outcomes(
     db: &Connection,
     project_id: &str,
     lead_id: &str,
-) -> Result<Vec<String>, RpcError> {
+) -> Result<Vec<(String, String)>, RpcError> {
     let mut statement = db.prepare(
         "SELECT id, name, state FROM project_agent_drafts
          WHERE project_id = ?1 AND lead_id = ?2 AND state IN ('saved', 'discarded') AND told = 0 ORDER BY created_at",
@@ -234,15 +244,10 @@ fn draft_outcomes(
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
-    let mut lines = Vec::new();
-    for (id, name, state) in told {
-        db.execute(
-            "UPDATE project_agent_drafts SET told = 1 WHERE id = ?1",
-            [&id],
-        )?;
-        lines.push(format!("The owner {state} {name}."));
-    }
-    Ok(lines)
+    Ok(told
+        .into_iter()
+        .map(|(id, name, state)| (id, format!("The owner {state} {name}.")))
+        .collect())
 }
 
 /// The lines joined, ending at the last whole line that fits [`MOST`].

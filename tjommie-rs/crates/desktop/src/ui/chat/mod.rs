@@ -54,6 +54,8 @@ pub fn screen(bot_id: &str, window: &mut Window, cx: &mut App) -> AnyElement {
                 guarded("close the exchange", || exchange::close(cx));
             })
             .detach();
+            // Opening the chat reads its project again: the agent may have joined or left one since.
+            project_panel::reopened(&id, cx);
             ChatScreen::new(id)
         })
         .into_any_element()

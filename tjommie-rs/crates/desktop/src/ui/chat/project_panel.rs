@@ -79,6 +79,17 @@ pub fn ensure(bot_id: &str, cx: &mut App) -> Entity<ProjectPanel> {
     panel
 }
 
+/// The chat with `bot_id` opened again: its pane data, if any, is read afresh (membership, setup, descriptions).
+pub fn reopened(bot_id: &str, cx: &mut App) {
+    let pane = cx
+        .try_global::<Panels>()
+        .and_then(|panels| panels.0.get(bot_id))
+        .cloned();
+    if let Some(pane) = pane {
+        pane.update(cx, |pane, cx| pane.reload(cx));
+    }
+}
+
 /// Whether `bot_id` is known to be in an active project (its pane data has been read).
 pub fn in_project(bot_id: &str, cx: &App) -> bool {
     cx.try_global::<Panels>()

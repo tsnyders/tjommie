@@ -463,19 +463,43 @@ fn save(
                 }
                 cx.update(|cx| form_task.update(cx, |form, _| form.described = true));
             }
-            // 3. The team.
-            let mut members = project.input.members.clone();
-            members.push(ProjectMember {
-                bot_id: bot_id.clone(),
-                roles: vec![role],
-                instructions: String::new(),
+            // 3. The team, as it is now: another window may have changed it since the form opened.
+            let read = cx.update(|cx| {
+                store::request::<method::ProjectsGet>(
+                    cx,
+                    protocol::wire::Id {
+                        id: project.id.clone(),
+                    },
+                )
             });
+            let current = match read.await {
+                Ok(current) => current,
+                Err(error) => {
+                    failed(
+                        &form_task,
+                        format!(
+                            "The agent is saved, but adding it to the team didn't work: {}. Save again to try once more.",
+                            error_text(&error).trim_end_matches('.')
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+            };
+            let mut members = current.input.members.clone();
+            if !members.iter().any(|member| member.bot_id == bot_id) {
+                members.push(ProjectMember {
+                    bot_id: bot_id.clone(),
+                    roles: vec![role],
+                    instructions: String::new(),
+                });
+            }
             let call = cx.update(|cx| {
                 store::request::<method::ProjectsUpdate>(
                     cx,
                     ProjectsUpdate {
-                        id: project.id.clone(),
-                        expected_revision: project.revision,
+                        id: current.id.clone(),
+                        expected_revision: current.revision,
                         patch: ProjectPatch {
                             members: Some(members),
                             ..ProjectPatch::default()

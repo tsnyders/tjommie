@@ -2405,7 +2405,9 @@ mod project_pane {
             is_default: id == "sonnet",
         };
         let project = team_project();
+        let read = project.clone();
         serving(used(None, None), true)
+            .on::<method::ProjectsGet>(move |_| Ok(read.clone()))
             .on::<method::ProjectsSetup>(move |_| {
                 Ok(
                     serde_json::from_value(json!({ "projectId": "p1", "repositories": [],
@@ -2487,6 +2489,36 @@ mod project_pane {
             json!({ "botId": "b2", "roles": ["developer"], "instructions": "" })
         );
         assert!(node("new_agent.save").is_none(), "the form closes");
+    }
+
+    /// Final review: the team changed after the form opened. The agent joins the team as it is now, at its revision,
+    /// keeping the member another window added.
+    #[gpui::test]
+    fn new_agent_joins_the_team_as_it_is_now(cx: &mut TestAppContext) {
+        let mut moved = team_project();
+        moved.revision = 4;
+        moved.input.members.push(protocol::projects::ProjectMember {
+            bot_id: "b3".into(),
+            roles: vec![protocol::projects::ProjectRole::Tester],
+            instructions: String::new(),
+        });
+        let rpc = making(&[], 0).on::<method::ProjectsGet>(move |_| Ok(moved.clone()));
+        let (cx, calls) = with_accounts(cx, rpc);
+        fill_new_agent(cx);
+        click(cx, "new_agent.save");
+        for _ in 0..6 {
+            draw(cx);
+        }
+        let updated = calls_to(&calls, "projects.update");
+        assert_eq!(updated.len(), 1, "{updated:?}");
+        assert_eq!(updated[0]["expectedRevision"], 4);
+        let members: Vec<&str> = updated[0]["patch"]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["botId"].as_str().unwrap())
+            .collect();
+        assert_eq!(members, ["b1", "b3", "b2"]);
     }
 
     #[gpui::test]
@@ -2667,6 +2699,36 @@ mod project_pane {
             [json!({ "id": "d1" })]
         );
         assert!(node("draft.d1.card").is_none());
+    }
+
+    /// Final review: an agent added to a project while the app runs gets its Project pane the next time its chat
+    /// opens, with no restart.
+    #[gpui::test]
+    fn joining_a_project_shows_when_the_chat_opens_again(cx: &mut TestAppContext) {
+        use crate::ui::shell::route::Navigate as _;
+        let joined = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listed = joined.clone();
+        let project = team_project();
+        let rpc = serving(used(None, None), true).on::<method::ProjectsList>(move |_| {
+            Ok(if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                vec![project.clone()]
+            } else {
+                vec![]
+            })
+        });
+        let (cx, _) = opened(cx, rpc, "");
+        assert!(node("project_panel.title").is_none(), "in no project yet");
+        joined.store(true, std::sync::atomic::Ordering::SeqCst);
+        cx.update(|_, cx| cx.navigate(Route::Agents));
+        draw(cx);
+        cx.update(|_, cx| cx.navigate(Route::Chat("b1".into())));
+        for _ in 0..30 {
+            draw(cx);
+        }
+        assert!(
+            cx.update(|_, cx| crate::ui::chat::project_panel::in_project("b1", cx)),
+            "read again as the chat opened"
+        );
     }
 
     /// The gauge is read again when a reply in this chat finishes.

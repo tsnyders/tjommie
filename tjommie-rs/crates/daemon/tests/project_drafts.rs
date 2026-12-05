@@ -235,3 +235,28 @@ async fn the_draft_agent_tool_drafts_for_the_lead() {
         1
     );
 }
+
+/// Final review: a brief already full of tasks still tells the lead what became of its drafts, and only marks told
+/// what it said.
+#[tokio::test]
+async fn a_full_brief_still_tells_the_lead() {
+    let f = fixture(TasksOptions::default());
+    let lead = led(&f);
+    for index in 0..40 {
+        let task: protocol::projects::TaskInput = serde_json::from_value(json!({
+            "projectId": f.project.id, "title": format!("{} {index:02}", "A long task title that fills the brief quickly and keeps on going for a while yet, and then some more"),
+            "instructions": "x", "acceptance": [], "assigneeId": f.bots[1].id,
+            "reviewerId": f.bots[2].id, "testerId": f.bots[3].id,
+        }))
+        .unwrap();
+        f.tasks.create(&f.db.lock().unwrap(), task).unwrap();
+    }
+    let db = f.db.lock().unwrap();
+    draft_agent(&db, &lead, &asked("Backend dev")).unwrap();
+    let id = pending(&db, &f.project.id).unwrap().remove(0).id;
+    discard(&db, &id).unwrap();
+    let project = f.projects.get(&db, &f.project.id).unwrap();
+    let text = daemon::project_chat::brief(&db, &f.tasks, &project, &lead).unwrap();
+    assert!(text.chars().count() <= 1500);
+    assert!(text.contains("The owner discarded Backend dev."), "{text}");
+}
