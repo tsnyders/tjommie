@@ -80,6 +80,7 @@ pub fn register(handlers: Handlers, services: &ProjectServices) -> Handlers {
     let (setup, set_setup, task_repository, set_task_repository, guided) =
         (s.clone(), s.clone(), s.clone(), s.clone(), s.clone());
     let (task_project, task_heads) = (s.clone(), s.clone());
+    let (drafts, save_draft, discard_draft) = (s.clone(), s.clone(), s.clone());
     let (evaluate, integrate, promote) = (s.clone(), s.clone(), s.clone());
     handlers
         .on::<method::ProjectsRepositories, _>(move |_, _| {
@@ -187,6 +188,39 @@ pub fn register(handlers: Handlers, services: &ProjectServices) -> Handlers {
                 let db = task_project.tasks.lock();
                 let task = task_project.tasks.task(&db, &params.id)?;
                 task_project.projects.get_for_task(&db, &task)
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsDrafts, _>(move |params, _| {
+            let result = (|| {
+                let db = drafts.projects.lock();
+                drafts.projects.get(&db, &params.id)?;
+                crate::project_drafts::pending(&db, &params.id)
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsSaveDraft, _>(move |params, _| {
+            let result = (|| {
+                let db = save_draft.projects.lock();
+                let project_id =
+                    crate::project_drafts::mark_saved(&db, &params.id, &params.bot_id)?;
+                let project = save_draft.projects.get(&db, &project_id)?;
+                save_draft
+                    .projects
+                    .emit(protocol::Event::ProjectUpdated(project));
+                Ok(protocol::wire::Empty {})
+            })();
+            async move { result }
+        })
+        .on::<method::ProjectsDiscardDraft, _>(move |params, _| {
+            let result = (|| {
+                let db = discard_draft.projects.lock();
+                let project_id = crate::project_drafts::discard(&db, &params.id)?;
+                let project = discard_draft.projects.get(&db, &project_id)?;
+                discard_draft
+                    .projects
+                    .emit(protocol::Event::ProjectUpdated(project));
+                Ok(protocol::wire::Empty {})
             })();
             async move { result }
         })

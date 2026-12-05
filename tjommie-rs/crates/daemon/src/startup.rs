@@ -1009,7 +1009,10 @@ fn assemble(
         &mut handlers,
         &mut routes,
         &context,
-        vec![crate::cowork::tool(late_tasks.cowork())],
+        vec![
+            crate::cowork::tool(late_tasks.cowork()),
+            crate::project_drafts::tool(late_tasks.tasks()),
+        ],
     )
     .map_err(rpc)?;
 

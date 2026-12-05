@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Bot, ModelInfo, Provider } from "./model.ts";
+import { ModelInfo, Provider } from "./model.ts";
 import { ProjectRole } from "./projects.ts";
 
 // The project chat's data, kept apart from the strict wire objects so older apps never see it: how full an agent's
@@ -38,6 +38,7 @@ export const projectChatMethods = {
   "bots.setDescription": { params: BotDescription, result: z.object({}) },
   "models.more": { params: z.object({ provider: Provider }), result: z.array(ModelInfo) },
   "projects.drafts": { params: ById, result: z.array(AgentDraft) },
-  "projects.saveDraft": { params: z.strictObject({ id: Id, fields: AgentDraftFields }), result: Bot },
+  // The owner made the agent (bots.create, then the team's update); this marks the draft saved as that agent.
+  "projects.saveDraft": { params: z.strictObject({ id: Id, botId: Id }), result: z.object({}) },
   "projects.discardDraft": { params: ById, result: z.object({}) },
 } as const;

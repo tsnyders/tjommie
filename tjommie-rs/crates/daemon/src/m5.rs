@@ -110,6 +110,11 @@ impl LateTasks {
         self.1.clone()
     }
 
+    /// The tasks service's cell, for tools built before it (the lead's `draft_agent`).
+    pub fn tasks(&self) -> Arc<OnceLock<Arc<Tasks>>> {
+        self.0.clone()
+    }
+
     fn get(&self) -> Option<&Arc<Tasks>> {
         self.0.get()
     }

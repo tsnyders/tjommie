@@ -630,7 +630,10 @@ impl Projects {
             updated_at: now_iso(),
             ..previous
         };
-        transaction(db, || self.save(db, &project))?;
+        transaction(db, || {
+            self.save(db, &project)?;
+            crate::project_drafts::discard_for_project(db, id)
+        })?;
         self.emit(Event::ProjectUpdated(project.clone()));
         Ok(project)
     }

@@ -393,7 +393,7 @@ methods! {
     "bots.setDescription" => BotsSetDescription(project_chat::SetDescription) -> Empty,
     "models.more" => ModelsMore(ProviderParams) -> Vec<model::ModelInfo>,
     "projects.drafts" => ProjectsDrafts(Id) -> Vec<project_chat::AgentDraft>,
-    "projects.saveDraft" => ProjectsSaveDraft(project_chat::SaveDraft) -> model::Bot,
+    "projects.saveDraft" => ProjectsSaveDraft(project_chat::SaveDraft) -> Empty,
     "projects.discardDraft" => ProjectsDiscardDraft(Id) -> Empty,
     "remote.status" => RemoteStatus(Empty) -> remote::RemoteStatus,
     "remote.ping" => RemotePing(Empty) -> Empty,

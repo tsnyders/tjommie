@@ -8026,216 +8026,22 @@
             "minLength": 1,
             "maxLength": 128
           },
-          "fields": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 40,
-                "x-trim": true
-              },
-              "role": {
-                "type": "string",
-                "enum": [
-                  "lead",
-                  "developer",
-                  "reviewer",
-                  "tester"
-                ]
-              },
-              "provider": {
-                "type": "string",
-                "enum": [
-                  "claude",
-                  "codex"
-                ]
-              },
-              "model": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "accountId": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "description": {
-                "type": "string",
-                "maxLength": 140
-              },
-              "instructions": {
-                "type": "string",
-                "maxLength": 20000
-              }
-            },
-            "required": [
-              "name",
-              "role",
-              "provider",
-              "model",
-              "accountId",
-              "description",
-              "instructions"
-            ],
-            "additionalProperties": false
+          "botId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
           }
         },
         "required": [
           "id",
-          "fields"
+          "botId"
         ],
         "additionalProperties": false
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "color": {
-            "type": "string",
-            "enum": [
-              "brown",
-              "red",
-              "orange",
-              "amber",
-              "green",
-              "teal",
-              "blue",
-              "purple",
-              "pink",
-              "gray"
-            ]
-          },
-          "shape": {
-            "type": "string",
-            "enum": [
-              "circle",
-              "blob",
-              "rounded-square",
-              "pill",
-              "triangle",
-              "hexagon",
-              "cloud",
-              "droplet"
-            ]
-          },
-          "instructions": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string",
-            "enum": [
-              "claude",
-              "codex"
-            ]
-          },
-          "model": {
-            "type": "string"
-          },
-          "accountId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "effectiveAccountId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "usingFallback": {
-            "type": "boolean"
-          },
-          "autonomy": {
-            "type": "string",
-            "enum": [
-              "ask",
-              "folder",
-              "full"
-            ]
-          },
-          "homeFolder": {
-            "type": "string"
-          },
-          "projectFolder": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "browser": {
-            "type": "boolean"
-          },
-          "paused": {
-            "type": "boolean"
-          },
-          "canMessage": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "idle",
-              "working",
-              "waiting",
-              "paused",
-              "limited",
-              "needs_setup"
-            ]
-          },
-          "setupReason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "limitedUntil": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "color",
-          "shape",
-          "instructions",
-          "provider",
-          "model",
-          "autonomy",
-          "homeFolder",
-          "projectFolder",
-          "browser",
-          "paused",
-          "canMessage",
-          "state",
-          "setupReason",
-          "limitedUntil",
-          "createdAt"
-        ],
+        "properties": {},
         "additionalProperties": false
       }
     },

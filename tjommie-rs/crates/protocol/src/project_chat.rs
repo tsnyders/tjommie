@@ -55,10 +55,11 @@ pub struct AgentDraft {
     pub created_at: String,
 }
 
-/// `projects.saveDraft` params: the draft with the owner's edits.
+/// `projects.saveDraft` params: the draft, and the agent the owner made from it (with `bots.create` and the team's
+/// update, as the New agent form does).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDraft {
     pub id: String,
-    pub fields: AgentDraftFields,
+    pub bot_id: String,
 }
