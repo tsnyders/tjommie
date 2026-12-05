@@ -144,6 +144,7 @@ impl Render for ChatScreen {
         self.load(cx);
         // The Project pane's data is read as the chat shows, so the panel opens on it.
         project_panel::ensure(&self.bot_id, cx);
+        project_panel::follow(&self.bot_id, cx);
         exchange::reconcile(cx);
         let open_exchange = exchange::open_id(cx);
         let panel_open = open_exchange.is_some() || BrowserPanel::open_now(cx);

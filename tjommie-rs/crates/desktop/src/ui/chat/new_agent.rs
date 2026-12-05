@@ -381,6 +381,14 @@ fn save(
         });
         return;
     }
+    // The daemon keeps descriptions to 140 characters: say so before anything is made.
+    if description.chars().count() > 140 {
+        form.update(cx, |form, cx| {
+            form.problem = Some("A description is at most 140 characters.".into());
+            cx.notify();
+        });
+        return;
+    }
     let input = BotInput {
         name,
         color: colour(store::state(cx).bots.len()),

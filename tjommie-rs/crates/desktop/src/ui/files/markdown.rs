@@ -579,7 +579,7 @@ pub fn styled(view: TextView, cx: &App) -> TextView {
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// The copy button in a code block's corner: it copies the block's code exactly (no fence, no language, no final
-/// newline) and shows a check for `COPIED_FOR`. Its id is `code.copy.<hash of the code>`.
+/// newline) and shows a check for `COPIED_FOR`. Its id is `code.copy.<hash of the code and its place>`.
 fn copy_action(
     block: &gpui_kit::base::text::CodeBlock,
     window: &mut Window,
@@ -588,8 +588,10 @@ fn copy_action(
     use std::hash::{Hash as _, Hasher as _};
     let code = block.code().to_string();
     let code = code.strip_suffix('\n').unwrap_or(&code).to_owned();
+    // The block's place in the reply too, so two identical blocks have their own buttons.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     code.hash(&mut hasher);
+    block.span.as_ref().map(|span| span.start).hash(&mut hasher);
     let id = SharedString::from(format!("code.copy.{:016x}", hasher.finish()));
     let copied = window.use_keyed_state(id.clone(), cx, |_, _| None::<Instant>);
     let left = copied
@@ -1127,6 +1129,16 @@ mod tests {
             copied.as_deref(),
             Some("sudo tailscale set --snat-subnet-routes=false")
         );
+    }
+
+    /// Completion review 4: two identical code blocks each have their own button.
+    #[gpui::test]
+    fn identical_code_blocks_have_their_own_buttons(cx: &mut gpui::TestAppContext) {
+        use crate::ui::testing::ids;
+        let _cx = open_reply(cx, "```\nls\n```\n\nAgain:\n\n```\nls\n```");
+        let buttons = ids("code.copy.");
+        assert_eq!(buttons.len(), 2, "{buttons:?}");
+        assert_ne!(buttons[0], buttons[1]);
     }
 
     /// Inline code is selected and copied as text; it gets no button.

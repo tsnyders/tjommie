@@ -76,6 +76,8 @@ pub fn draft_agent(db: &Connection, lead_id: &str, input: &DraftInput) -> Result
     }
     let account_id = first_account(db, &project, input.provider)?;
     let (model, description) = checked_model(input);
+    // A description is at most 140 characters (`bots.setDescription`), its note included.
+    let description: String = description.chars().take(140).collect();
     db.execute(
         "INSERT INTO project_agent_drafts (id, project_id, lead_id, name, role, provider, model, account_id, description,
            instructions, state, told, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 0, ?11)",

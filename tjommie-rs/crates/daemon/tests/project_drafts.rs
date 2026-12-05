@@ -260,3 +260,25 @@ async fn a_full_brief_still_tells_the_lead() {
     assert!(text.chars().count() <= 1500);
     assert!(text.contains("The owner discarded Backend dev."), "{text}");
 }
+
+/// Completion review 2: a draft's description is kept within 140 characters, its note included.
+#[tokio::test]
+async fn a_draft_description_fits_140_characters() {
+    let f = fixture(TasksOptions::default());
+    let lead = led(&f);
+    let db = f.db.lock().unwrap();
+    let mut input = asked("Backend dev");
+    input.description = "d".repeat(200);
+    input.model = "gpt-9".into();
+    draft_agent(&db, &lead, &input).unwrap();
+    let description = pending(&db, &f.project.id)
+        .unwrap()
+        .remove(0)
+        .fields
+        .description;
+    assert!(
+        description.chars().count() <= 140,
+        "{}",
+        description.chars().count()
+    );
+}

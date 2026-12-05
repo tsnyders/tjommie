@@ -2731,6 +2731,68 @@ mod project_pane {
         );
     }
 
+    /// Completion review 1: the lead's new draft shows above the message box after its reply, with the side panel
+    /// closed (as a chat starts).
+    #[gpui::test]
+    fn a_draft_shows_after_the_reply_with_the_panel_closed(cx: &mut TestAppContext) {
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drafted = ready.clone();
+        let rpc = serving(used(None, None), true).on::<method::ProjectsDrafts>(move |_| {
+            Ok(if drafted.load(std::sync::atomic::Ordering::SeqCst) {
+                vec![draft(false)]
+            } else {
+                vec![]
+            })
+        });
+        let mut app_state = chat(turns(2), false);
+        app_state.accounts = Some(vec![account("a1", "Personal")]);
+        let (cx, _) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert!(node("draft.d1.card").is_none());
+        ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                if let Some(conversation) = state.conversations.get_mut("b1") {
+                    conversation
+                        .messages
+                        .push(message("m9", "b1", "Drafted Backend dev.", 9));
+                }
+                true
+            })
+        });
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert!(
+            node("draft.d1.card").is_some(),
+            "the card shows with the panel closed"
+        );
+    }
+
+    /// Completion review 2: a description past 140 characters is caught before the agent is made.
+    #[gpui::test]
+    fn a_long_description_is_refused_before_the_agent_is_made(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, making(&[], 0));
+        click(cx, "project_panel.new_agent");
+        draw(cx);
+        click(cx, "new_agent.name");
+        cx.simulate_input("Backend dev");
+        click(cx, "new_agent.description");
+        cx.simulate_input(&"a".repeat(141));
+        click(cx, "new_agent.save");
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert_eq!(
+            node("new_agent.problem").unwrap().text,
+            "A description is at most 140 characters."
+        );
+        assert!(calls_to(&calls, "bots.create").is_empty());
+    }
+
     /// The gauge is read again when a reply in this chat finishes.
     #[gpui::test]
     fn the_gauge_is_read_again_after_a_reply(cx: &mut TestAppContext) {

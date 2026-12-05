@@ -90,6 +90,18 @@ pub fn reopened(bot_id: &str, cx: &mut App) {
     }
 }
 
+/// The chat with `bot_id` drew: after a reply its pane hasn't seen, the gauge, tasks and drafts are read again, whether
+/// or not the side panel shows the pane (the draft cards sit above the message box).
+pub fn follow(bot_id: &str, cx: &mut App) {
+    let pane = cx
+        .try_global::<Panels>()
+        .and_then(|panels| panels.0.get(bot_id))
+        .cloned();
+    if let Some(pane) = pane {
+        pane.update(cx, |pane, cx| pane.follow_replies(cx));
+    }
+}
+
 /// Whether `bot_id` is known to be in an active project (its pane data has been read).
 pub fn in_project(bot_id: &str, cx: &App) -> bool {
     cx.try_global::<Panels>()
