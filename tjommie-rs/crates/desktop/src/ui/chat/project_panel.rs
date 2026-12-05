@@ -213,6 +213,12 @@ impl ProjectPanel {
         .detach();
     }
 
+    /// Reads everything again: after the team changes here (New agent, a saved draft).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.started = false;
+        self.start(cx);
+    }
+
     /// Reads again after a reply this pane hasn't seen.
     fn follow_replies(&mut self, cx: &mut Context<Self>) {
         let reply = last_reply(&self.bot_id, cx);
@@ -337,6 +343,26 @@ impl Render for ProjectPanel {
             0 => "any account".to_owned(),
             1 => "1 account".to_owned(),
             count => format!("{count} accounts"),
+        };
+        let new_agent = {
+            let (pane, project, allowed) = (
+                cx.entity(),
+                project.clone(),
+                self.setup
+                    .as_ref()
+                    .map(|setup| setup.account_ids.clone())
+                    .unwrap_or_default(),
+            );
+            crate::ui::primitives::button::Pill::new("project_panel.new_agent", "New agent")
+                .small()
+                .on_press(move |window, cx| {
+                    let pane = pane.clone();
+                    let done: std::rc::Rc<dyn Fn(&mut App)> =
+                        std::rc::Rc::new(move |cx: &mut App| {
+                            pane.update(cx, |pane, cx| pane.reload(cx));
+                        });
+                    super::new_agent::open(project.clone(), allowed.clone(), done, window, cx)
+                })
         };
         let (gauge, share) = gauge_text(self.context.as_ref());
         let full = share.is_some_and(|share| share > NEARLY_FULL);
@@ -467,6 +493,14 @@ impl Render for ProjectPanel {
             })
             .child(heading("project_panel.team", "Team"))
             .children(members)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(r(theme.space.s8))
+                    .pt(r(theme.space.s12))
+                    .child(new_agent),
+            )
             .into_any_element()
     }
 }

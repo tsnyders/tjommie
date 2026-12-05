@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New agent in a project's Project view makes an agent with its name, role, model, account, description and instructions, and adds it to the team. If adding it to the team fails, the agent is kept and Save tries only that again.
 - An agent in a project has a Project view in its chat's side panel: the project's repositories, open tasks and accounts, how full the agent's memory is (with a warning when it is nearly full), and the team with each agent's role, model, account and description.
 - Chat about this project, on a project's page, opens its lead's chat. Before each message you send, every agent in a project gets a short brief on it: its repositories, team, open tasks and accounts. A team without a lead asks which agent to chat with.
 - Every Claude model can now be picked, including Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5, along with the models Codex keeps under More models. Other model… in a chat's model menu takes any model by its name.

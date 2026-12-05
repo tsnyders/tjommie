@@ -2384,6 +2384,166 @@ mod project_pane {
         assert!(!member.contains("Then check it."), "{member}");
     }
 
+    fn account(id: &str, label: &str) -> protocol::accounts::AccountInfo {
+        serde_json::from_value(json!({
+            "id": id, "provider": "claude", "label": label, "kind": "subscription", "isDefault": id == "a1",
+            "isFallback": false, "spendingCapUsd": null, "createdAt": STAMP, "hasCredential": true, "setup": null,
+            "limits": [], "signIn": null,
+            "spending": { "knownUsd": 0.0, "unknownRows": 0, "capUsd": null, "blocked": false }
+        }))
+        .unwrap()
+    }
+
+    /// `serving`, with the project allowing `allowed` accounts, the models listed, and New agent's calls answered;
+    /// the team's update fails `failing` times first.
+    fn making(allowed: &'static [&'static str], failing: usize) -> FakeRpc {
+        let made: protocol::model::Bot = bot("b2", "Backend dev", BotState::Idle);
+        let mut failures = failing;
+        let model = |id: &str| protocol::model::ModelInfo {
+            id: id.into(),
+            label: format!("Claude {id}"),
+            is_default: id == "sonnet",
+        };
+        let project = team_project();
+        serving(used(None, None), true)
+            .on::<method::ProjectsSetup>(move |_| {
+                Ok(
+                    serde_json::from_value(json!({ "projectId": "p1", "repositories": [],
+                    "accountIds": allowed, "leadRequired": true, "leadMayCreate": false }))
+                    .unwrap(),
+                )
+            })
+            .on::<method::ModelsList>(move |_| Ok(vec![model("sonnet"), model("opus")]))
+            .on::<method::ModelsMore>(|_| Ok(vec![]))
+            .on::<method::BotsCreate>(move |_| Ok(made.clone()))
+            .on::<method::BotsSetDescription>(|_| Ok(protocol::wire::Empty {}))
+            .on::<method::ProjectsUpdate>(move |_| {
+                if failures > 0 {
+                    failures -= 1;
+                    return Err(client::RpcError::Daemon {
+                        code: protocol::ErrorCode::Busy,
+                        message: "Stop project work before changing its configuration.".into(),
+                    });
+                }
+                Ok(project.clone())
+            })
+    }
+
+    fn with_accounts(
+        cx: &mut TestAppContext,
+        rpc: FakeRpc,
+    ) -> (&mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let mut app_state = chat(turns(2), false);
+        app_state.accounts = Some(vec![account("a1", "Personal"), account("a2", "Work")]);
+        let (cx, calls) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        click(cx, "chat.b1.panel");
+        for _ in 0..30 {
+            draw(cx);
+        }
+        (cx, calls)
+    }
+
+    fn fill_new_agent(cx: &mut gpui::VisualTestContext) {
+        click(cx, "project_panel.new_agent");
+        draw(cx);
+        click(cx, "new_agent.name");
+        cx.simulate_input("Backend dev");
+        click(cx, "new_agent.model.opus");
+        click(cx, "new_agent.description");
+        cx.simulate_input("Owns the API");
+        click(cx, "new_agent.instructions");
+        cx.simulate_input("Work in the backend.");
+    }
+
+    #[gpui::test]
+    fn new_agent_creates_describes_and_adds(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, making(&[], 0));
+        fill_new_agent(cx);
+        click(cx, "new_agent.save");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        let created = calls_to(&calls, "bots.create");
+        assert_eq!(created.len(), 1, "{created:?}");
+        assert_eq!(created[0]["name"], "Backend dev");
+        assert_eq!(created[0]["provider"], "claude");
+        assert_eq!(created[0]["model"], "opus");
+        assert_eq!(created[0]["accountId"], "a1");
+        assert_eq!(created[0]["instructions"], "Work in the backend.");
+        assert_eq!(
+            calls_to(&calls, "bots.setDescription"),
+            [json!({ "botId": "b2", "text": "Owns the API" })]
+        );
+        let updated = calls_to(&calls, "projects.update");
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0]["id"], "p1");
+        assert_eq!(updated[0]["expectedRevision"], 3);
+        assert_eq!(
+            updated[0]["patch"]["members"][1],
+            json!({ "botId": "b2", "roles": ["developer"], "instructions": "" })
+        );
+        assert!(node("new_agent.save").is_none(), "the form closes");
+    }
+
+    #[gpui::test]
+    fn lead_role_only_without_a_lead(cx: &mut TestAppContext) {
+        let (cx, _) = with_accounts(cx, making(&[], 0));
+        click(cx, "project_panel.new_agent");
+        draw(cx);
+        assert!(node("new_agent.role.developer").is_some());
+        assert!(
+            node("new_agent.role.lead").is_none(),
+            "this team has its lead"
+        );
+    }
+
+    #[gpui::test]
+    fn accounts_follow_the_project(cx: &mut TestAppContext) {
+        let (cx, _) = with_accounts(cx, making(&["a2"], 0));
+        click(cx, "project_panel.new_agent");
+        draw(cx);
+        assert!(node("new_agent.account.a2").is_some());
+        assert!(
+            node("new_agent.account.a1").is_none(),
+            "not one the project allows"
+        );
+    }
+
+    #[gpui::test]
+    fn failed_member_add_keeps_the_dialog_and_retries_only_that(cx: &mut TestAppContext) {
+        let (cx, calls) = with_accounts(cx, making(&[], 1));
+        fill_new_agent(cx);
+        click(cx, "new_agent.save");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            node("new_agent.problem").unwrap().text,
+            "The agent is saved, but adding it to the team didn't work: Stop project work before changing its \
+             configuration. Save again to try once more."
+        );
+        click(cx, "new_agent.save");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(calls_to(&calls, "bots.create").len(), 1, "made once");
+        assert_eq!(calls_to(&calls, "projects.update").len(), 2);
+        assert!(node("new_agent.save").is_none(), "closed once added");
+    }
+
+    /// New agent fits the window as every dialog must, its actions whole.
+    #[gpui::test]
+    fn new_agent_fits(cx: &mut TestAppContext) {
+        let (cx, _) = with_accounts(cx, making(&[], 0));
+        click(cx, "project_panel.new_agent");
+        draw(cx);
+        crate::ui::testing::dialog_fits(cx, &["dialog.cancel", "new_agent.save"]);
+    }
+
     /// The gauge is read again when a reply in this chat finishes.
     #[gpui::test]
     fn the_gauge_is_read_again_after_a_reply(cx: &mut TestAppContext) {

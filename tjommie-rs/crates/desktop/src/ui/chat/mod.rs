@@ -8,6 +8,7 @@ pub mod composer;
 pub mod exchange;
 pub mod header;
 pub mod message_view;
+pub mod new_agent;
 pub mod notices;
 pub mod other_model;
 pub mod project_panel;
