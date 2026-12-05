@@ -52,11 +52,25 @@ impl LateTasks {
         );
         let ended = self.0.clone();
         let cowork = self.1.clone();
+        let briefing = self.0.clone();
         let next_ended = base.turn_ended.clone();
         RunnerHooks {
             execution_context: Some(execution_context),
+            // The project brief for a turn from the owner's chat; CoWork's note for a developer's task turn. A turn
+            // is one or the other, never both.
             turn_note: Some(Arc::new(
-                move |core: &mut Core<'_>, _: &StoredBot, _: &WorkItem, execution| {
+                move |core: &mut Core<'_>, bot: &StoredBot, item: &WorkItem, execution| {
+                    if let Some(tasks) = briefing.get()
+                        && let Some(brief) = crate::project_chat::turn_note(
+                            core.db(),
+                            tasks,
+                            &bot.id,
+                            item,
+                            execution,
+                        )
+                    {
+                        return Some(brief);
+                    }
                     cowork.get()?.turn_note(core.db(), execution)
                 },
             )),

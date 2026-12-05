@@ -773,7 +773,11 @@ fn long_description_is_refused() {
     // 140 characters fit, counted as characters (é is one), not bytes.
     daemon::bots::set_description(&f.db, &bot.id, &"é".repeat(140)).unwrap();
     assert_eq!(
-        fails(daemon::bots::set_description(&f.db, &bot.id, &"a".repeat(141))),
+        fails(daemon::bots::set_description(
+            &f.db,
+            &bot.id,
+            &"a".repeat(141)
+        )),
         "A description is at most 140 characters."
     );
 }

@@ -49,6 +49,7 @@ pub mod native_browser_handlers;
 pub mod native_browser_mcp;
 pub mod paths;
 pub mod peer_wire;
+pub mod project_chat;
 pub mod project_checks;
 pub mod project_handlers;
 pub mod project_review;
