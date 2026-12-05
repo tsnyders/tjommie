@@ -917,3 +917,80 @@ async fn leaving_out_an_account_the_members_use_is_refused() {
     )
     .unwrap();
 }
+
+// ---- adding an agent doesn't wait for busy members (project chat, task 8) ----
+
+/// The fixture's team with developer A's task started: A is busy and the project has work running.
+fn busy_team(f: &Fixture) -> protocol::projects::Project {
+    let task = f.new_task(0);
+    f.tasks.start(&task.id, task.revision, "start-a").unwrap();
+    f.projects
+        .get(&f.db.lock().unwrap(), &f.project.id)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn adding_a_new_agent_does_not_wait_for_busy_members() {
+    let f = fixture(TasksOptions::default());
+    let project = busy_team(&f);
+    let newcomer = agent(&f, "Backend dev", None);
+    let mut members = project.input.members.clone();
+    members.push(member(&newcomer, &[ProjectRole::Developer]));
+    let db = f.db.lock().unwrap();
+    let saved = f
+        .projects
+        .update(
+            &db,
+            &project.id,
+            project.revision,
+            ProjectPatch {
+                members: Some(members),
+                ..ProjectPatch::default()
+            },
+        )
+        .unwrap();
+    assert!(saved.input.members.iter().any(|m| m.bot_id == newcomer));
+}
+
+#[tokio::test]
+async fn changing_a_busy_member_is_still_refused() {
+    let f = fixture(TasksOptions::default());
+    let project = busy_team(&f);
+    let mut members = project.input.members.clone();
+    members[0].roles = vec![ProjectRole::Developer, ProjectRole::Tester];
+    let db = f.db.lock().unwrap();
+    let refused = f
+        .projects
+        .update(
+            &db,
+            &project.id,
+            project.revision,
+            ProjectPatch {
+                members: Some(members),
+                ..ProjectPatch::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Busy);
+}
+
+#[tokio::test]
+async fn removing_a_busy_member_is_still_refused() {
+    let f = fixture(TasksOptions::default());
+    let project = busy_team(&f);
+    let members = project.input.members[1..].to_vec();
+    let db = f.db.lock().unwrap();
+    let refused = f
+        .projects
+        .update(
+            &db,
+            &project.id,
+            project.revision,
+            ProjectPatch {
+                members: Some(members),
+                ..ProjectPatch::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Busy);
+}

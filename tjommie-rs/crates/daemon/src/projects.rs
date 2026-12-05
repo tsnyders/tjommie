@@ -399,12 +399,15 @@ impl Projects {
         Ok(())
     }
 
-    /// `#members`: each bot and role once, every bot idle and in no other active project, unique check ids.
+    /// `#members`: each bot and role once, every bot idle and in no other active project, unique check ids. A member
+    /// kept exactly as it was in `before` (same roles and instructions) may stay busy: only new and changed ones must be
+    /// idle.
     fn members(
         &self,
         db: &Connection,
         project: &Project,
         except: Option<&str>,
+        before: Option<&Project>,
     ) -> Result<(), RpcError> {
         let mut ids = HashSet::new();
         for member in &project.input.members {
@@ -416,7 +419,10 @@ impl Projects {
                 ));
             }
             get_stored_bot(db, &member.bot_id)?;
-            self.assert_bot_idle(db, &member.bot_id)?;
+            let kept = before.is_some_and(|before| before.input.members.contains(member));
+            if !kept {
+                self.assert_bot_idle(db, &member.bot_id)?;
+            }
             if exists(
                 db,
                 "SELECT project_id FROM project_members WHERE bot_id = ?1 AND active = 1 AND project_id IS NOT ?2",
@@ -450,7 +456,7 @@ impl Projects {
 
     /// The member checks of a project not saved yet (guided creation runs them before anything is written).
     pub fn check_members(&self, db: &Connection, project: &Project) -> Result<(), RpcError> {
-        self.members(db, project, None)
+        self.members(db, project, None, None)
     }
 
     /// `#save`: the project row and its member bindings (`active` only while the project is).
@@ -502,7 +508,7 @@ impl Projects {
             created_at: timestamp.clone(),
             updated_at: timestamp,
         };
-        self.members(db, &project, None)?;
+        self.members(db, &project, None, None)?;
         match project.input.room_id.clone() {
             Some(room_id) => {
                 self.rooms.get_room(db, &room_id)?;
@@ -555,7 +561,9 @@ impl Projects {
                 "This project changed. Refresh it before saving.",
             ));
         }
-        if self.busy(db, id)? {
+        // Adding new agents and changing nothing else doesn't touch running work, so it doesn't wait for it.
+        let only_adds = only_adds_members(&previous, &patch);
+        if !only_adds && self.busy(db, id)? {
             return Err(RpcError::new(
                 ErrorCode::Busy,
                 "Stop project work before changing its configuration.",
@@ -583,7 +591,8 @@ impl Projects {
         }
         project.revision = previous.revision + 1;
         project.updated_at = now_iso();
-        self.members(db, &project, Some(id))?;
+        // Only an addition lets the members already there stay busy; any other change checks them all, as before.
+        self.members(db, &project, Some(id), only_adds.then_some(&previous))?;
         let repo = self.repository(db, &project.input.repository_id)?;
         self.worktrees.resolve_ref(&repo, &project.input.base_ref)?;
         self.worktrees
@@ -625,4 +634,22 @@ impl Projects {
         self.emit(Event::ProjectUpdated(project.clone()));
         Ok(project)
     }
+}
+
+/// Whether `patch` only adds members: it changes nothing but the member list, and that list keeps every member as it
+/// was, in front of the new ones.
+fn only_adds_members(previous: &Project, patch: &ProjectPatch) -> bool {
+    let ProjectPatch {
+        name: None,
+        base_ref: None,
+        target_ref: None,
+        room_id: None,
+        members: Some(members),
+        checks: None,
+    } = patch
+    else {
+        return false;
+    };
+    let kept = &previous.input.members;
+    members.len() > kept.len() && members.starts_with(kept)
 }
