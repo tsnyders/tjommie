@@ -230,5 +230,8 @@ async fn the_draft_agent_tool_drafts_for_the_lead() {
         tool.call(&f.bots[1].id, &input).await.unwrap_err(),
         "Only a project's lead can draft agents."
     );
-    assert_eq!(pending(&f.db.lock().unwrap(), &f.project.id).unwrap().len(), 1);
+    assert_eq!(
+        pending(&f.db.lock().unwrap(), &f.project.id).unwrap().len(),
+        1
+    );
 }

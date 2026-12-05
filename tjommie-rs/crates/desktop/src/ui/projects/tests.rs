@@ -1332,3 +1332,71 @@ fn account_switches_are_saved_together(cx: &mut TestAppContext) {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0]["accountIds"], json!(["claude-home", "codex-work"]));
 }
+
+// ---- Chat about this project (project-chat plan, task 10) ----
+
+fn route_now(cx: &mut gpui::VisualTestContext) -> Route {
+    cx.update(|_, cx| crate::ui::shell::route::current(cx))
+}
+
+/// The button opens the lead's chat, which already knows the project.
+#[gpui::test]
+fn chat_button_opens_the_leads_chat(cx: &mut TestAppContext) {
+    let members = json!([
+        { "botId": "dev", "roles": ["lead"] },
+        { "botId": "dev2", "roles": ["developer"] }
+    ]);
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        rpc(members, json!([])),
+    );
+    click(cx, "projects.team.project");
+    assert_eq!(text("projects.chat"), "Chat about this project");
+    click(cx, "projects.chat");
+    assert_eq!(route_now(cx), Route::Chat("dev".into()));
+}
+
+/// A team without a lead asks which agent to talk to, and remembers it on this device.
+#[gpui::test]
+fn chat_button_without_lead_asks_and_remembers(cx: &mut TestAppContext) {
+    use crate::ui::shell::route::Navigate as _;
+    let members = json!([
+        { "botId": "dev", "roles": ["developer"] },
+        { "botId": "test", "roles": ["tester"] }
+    ]);
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        rpc(members, json!([])),
+    );
+    click(cx, "projects.team.project");
+    click(cx, "projects.chat");
+    assert_eq!(route_now(cx), Route::Projects, "it asks first");
+    assert!(node("projects.chat.member.dev").is_some());
+    click(cx, "projects.chat.member.test");
+    assert_eq!(route_now(cx), Route::Chat("test".into()));
+    cx.update(|_, cx| cx.navigate(Route::Projects));
+    draw(cx);
+    click(cx, "projects.team.project");
+    click(cx, "projects.chat");
+    assert_eq!(route_now(cx), Route::Chat("test".into()), "remembered");
+}
+
+/// An archived team has no chat button.
+#[gpui::test]
+fn archived_project_has_no_chat_button(cx: &mut TestAppContext) {
+    let mut gone = project_json(json!([{ "botId": "dev", "roles": ["lead"] }]));
+    gone["state"] = json!("archived");
+    let gone: Project = serde_json::from_value(gone).unwrap();
+    let rpc = FakeRpc::new()
+        .on::<method::ProjectsList>(move |_| Ok(vec![gone.clone()]))
+        .on::<method::ProjectsRepositories>(|_| Ok(vec![]))
+        .on::<method::TasksList>(|_| Ok(vec![]));
+    let (cx, _) = app(cx, Route::Projects, state(people(), vec![], vec![]), rpc);
+    click(cx, "projects.team.project");
+    assert_eq!(text("projects.name"), "UI team");
+    assert!(node("projects.chat").is_none());
+}

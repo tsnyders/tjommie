@@ -184,6 +184,8 @@ pub struct ProjectsScreen {
     /// The task whose detail comes into view, and takes the focus, once it is read.
     bring: Option<String>,
     was_ready: bool,
+    /// The project whose "who to chat with" row shows (a team without a lead).
+    choosing_chat: Option<String>,
     detail_focus: FocusHandle,
     scroll: ScrollHandle,
     _refresh: Task<()>,
@@ -221,6 +223,7 @@ impl ProjectsScreen {
             problem: None,
             cleanup: None,
             open: HashSet::new(),
+            choosing_chat: None,
             reads: 0,
             bring: None,
             was_ready,
@@ -360,6 +363,38 @@ impl ProjectsScreen {
 }
 
 /// A pill that is unavailable while `enabled` is false.
+/// Which agent "Chat about this project" opens for a team without a lead, by project: kept while the app runs, on this
+/// device only (it isn't a project setting).
+#[derive(Default)]
+struct ChatChoices(std::collections::HashMap<String, String>);
+
+impl gpui::Global for ChatChoices {}
+
+/// The agent the project's chat is with: its lead, else the member chosen before on this device.
+fn chat_member(project: &Project, cx: &App) -> Option<String> {
+    let lead = project
+        .input
+        .members
+        .iter()
+        .find(|member| {
+            member
+                .roles
+                .contains(&protocol::projects::ProjectRole::Lead)
+        })
+        .map(|member| member.bot_id.clone());
+    lead.or_else(|| {
+        cx.try_global::<ChatChoices>()
+            .and_then(|choices| choices.0.get(&project.id).cloned())
+            .filter(|chosen| {
+                project
+                    .input
+                    .members
+                    .iter()
+                    .any(|member| &member.bot_id == chosen)
+            })
+    })
+}
+
 fn pill(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -762,6 +797,67 @@ impl ProjectsScreen {
                 },
             )
         };
+        let chat = active.then(|| {
+            let (screen, project) = (screen.clone(), project.clone());
+            pill(
+                "projects.chat",
+                "Chat about this project",
+                false,
+                true,
+                move |_, cx| match chat_member(&project, cx) {
+                    Some(bot_id) => cx.navigate(Route::Chat(bot_id)),
+                    None => screen.update(cx, |this, cx| {
+                        this.choosing_chat = Some(project.id.clone());
+                        cx.notify();
+                    }),
+                },
+            )
+        });
+        let choosing =
+            (active && self.choosing_chat.as_deref() == Some(project.id.as_str())).then(|| {
+                let bots = store::state(cx).bots.clone();
+                let buttons: Vec<AnyElement> = project
+                    .input
+                    .members
+                    .iter()
+                    .map(|member| {
+                        let name = bots
+                            .iter()
+                            .find(|bot| bot.id == member.bot_id)
+                            .map_or_else(|| member.bot_id.clone(), |bot| bot.name.clone());
+                        let (screen, project_id, bot_id) =
+                            (screen.clone(), project.id.clone(), member.bot_id.clone());
+                        pill(
+                            format!("projects.chat.member.{}", member.bot_id),
+                            name,
+                            false,
+                            true,
+                            move |_, cx| {
+                                cx.default_global::<ChatChoices>()
+                                    .0
+                                    .insert(project_id.clone(), bot_id.clone());
+                                screen.update(cx, |this, _| this.choosing_chat = None);
+                                cx.navigate(Route::Chat(bot_id.clone()));
+                            },
+                        )
+                    })
+                    .collect();
+                div()
+                    .semantic("projects.chat.members", Role::Group)
+                    .aria_label("Chat with which agent?")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(r(theme.space.s8))
+                    .child(line(
+                        "projects.chat.ask",
+                        Role::Paragraph,
+                        "This team has no lead. Chat with:",
+                        cx,
+                    ))
+                    .children(buttons)
+                    .into_any_element()
+            });
         let room = project.input.room_id.clone().map(|room| {
             div().mt(r(theme.space.s8)).child(
                 Link::new("projects.room", "Open team room")
@@ -798,12 +894,14 @@ impl ProjectsScreen {
                     .flex()
                     .flex_wrap()
                     .gap(r(theme.space.s8))
+                    .children(chat)
                     .child(edit)
                     .child(archive)
                     .child(new_task),
             )
             .into_any_element();
         let mut children = vec![header];
+        children.extend(choosing);
         children.extend(setup);
         children.extend(cowork);
         children.push(

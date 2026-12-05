@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Chat about this project, on a project's page, opens its lead's chat. Before each message you send, every agent in a project gets a short brief on it: its repositories, team, open tasks and accounts. A team without a lead asks which agent to chat with.
 - Every Claude model can now be picked, including Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5, along with the models Codex keeps under More models. Other model… in a chat's model menu takes any model by its name.
 - The model button under a chat's message box now shows which subscription account the agent is using, and says when it is on its fallback account.
 - Code in agent replies and Markdown files has a copy button: press it to copy the command or text exactly.
