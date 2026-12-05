@@ -741,3 +741,48 @@ fn checks_the_physical_data_root_when_its_configured_path_is_a_junction() {
         );
     }
 }
+
+// Descriptions (project chat): one line per agent, kept beside the bot row.
+
+#[test]
+fn descriptions_round_trip() {
+    let f = fixture();
+    let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
+    assert!(daemon::bots::descriptions(&f.db).unwrap().is_empty());
+    daemon::bots::set_description(&f.db, &bot.id, "  Finds and checks sources  ").unwrap();
+    let listed = daemon::bots::descriptions(&f.db).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bot_id, bot.id);
+    assert_eq!(listed[0].text, "Finds and checks sources");
+    assert!(fails(daemon::bots::set_description(&f.db, "nobody", "x")).contains("agent"));
+}
+
+#[test]
+fn empty_description_removes_it() {
+    let f = fixture();
+    let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
+    daemon::bots::set_description(&f.db, &bot.id, "Finds sources").unwrap();
+    daemon::bots::set_description(&f.db, &bot.id, "   ").unwrap();
+    assert!(daemon::bots::descriptions(&f.db).unwrap().is_empty());
+}
+
+#[test]
+fn long_description_is_refused() {
+    let f = fixture();
+    let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
+    // 140 characters fit, counted as characters (é is one), not bytes.
+    daemon::bots::set_description(&f.db, &bot.id, &"é".repeat(140)).unwrap();
+    assert_eq!(
+        fails(daemon::bots::set_description(&f.db, &bot.id, &"a".repeat(141))),
+        "A description is at most 140 characters."
+    );
+}
+
+#[test]
+fn deleting_a_bot_drops_its_description() {
+    let f = fixture();
+    let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
+    daemon::bots::set_description(&f.db, &bot.id, "Finds sources").unwrap();
+    daemon::bots::delete_bot(&f.db, &bot.id).unwrap();
+    assert_eq!(count(&f.db, "SELECT COUNT(*) FROM bot_descriptions"), 0);
+}

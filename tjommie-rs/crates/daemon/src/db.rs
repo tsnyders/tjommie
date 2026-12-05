@@ -10,9 +10,9 @@ use rusqlite::{Connection, MAIN_DB};
 
 /// `migrations` from `db.ts` in 0.4.2, copied byte for byte (SQLite keeps their text in `sqlite_master`, and 0.4.2 reads
 /// it back). Append-only. 13 (CoWork) came after 0.5.1; it only adds tables, and 0.4.2 skips migrations past its own 12, so
-/// it still opens the database (spec §5). 14 (project setup: extra repositories, accounts, flags, task repositories)
+/// it still opens the database (spec §5). 14 (project setup: extra repositories, accounts, flags, task repositories), 15 (project chat: agent descriptions, lead drafts)
 /// only adds tables too.
-pub const MIGRATIONS: [&str; 14] = [
+pub const MIGRATIONS: [&str; 15] = [
     include_str!("../migrations/01.sql"),
     include_str!("../migrations/02.sql"),
     include_str!("../migrations/03.sql"),
@@ -27,6 +27,7 @@ pub const MIGRATIONS: [&str; 14] = [
     include_str!("../migrations/12.sql"),
     include_str!("../migrations/13.sql"),
     include_str!("../migrations/14.sql"),
+    include_str!("../migrations/15.sql"),
 ];
 
 /// `openDb`. An existing database is backed up first, once per daemon version. An error names the file.

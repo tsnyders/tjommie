@@ -354,6 +354,41 @@ fn remove_with_retries(folder: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `bots.descriptions`: every agent's one-line description.
+pub fn descriptions(
+    db: &Connection,
+) -> Result<Vec<protocol::project_chat::BotDescription>, RpcError> {
+    let mut statement = db.prepare("SELECT bot_id, text FROM bot_descriptions ORDER BY bot_id")?;
+    let rows = statement.query_map([], |row| {
+        Ok(protocol::project_chat::BotDescription {
+            bot_id: row.get(0)?,
+            text: row.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// `bots.setDescription`: the trimmed text, at most 140 characters; empty removes it.
+pub fn set_description(db: &Connection, bot_id: &str, text: &str) -> Result<(), RpcError> {
+    get_stored_bot(db, bot_id)?;
+    let text = text.trim();
+    if text.chars().count() > 140 {
+        return Err(RpcError::new(
+            ErrorCode::BadParams,
+            "A description is at most 140 characters.",
+        ));
+    }
+    if text.is_empty() {
+        db.execute("DELETE FROM bot_descriptions WHERE bot_id = ?1", [bot_id])?;
+    } else {
+        db.execute(
+            "INSERT INTO bot_descriptions (bot_id, text) VALUES (?1, ?2) ON CONFLICT(bot_id) DO UPDATE SET text = excluded.text",
+            [bot_id, text],
+        )?;
+    }
+    Ok(())
+}
+
 /// Deletes the bot, its chat and its home folder. An attached project folder is never touched.
 pub fn delete_bot(db: &Connection, id: &str) -> Result<(), RpcError> {
     let bot = get_stored_bot(db, id)?;
@@ -969,6 +1004,22 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                         "The native browser needs the Tjommie desktop app.",
                     )),
                 }
+            }
+        })
+        .on::<method::BotsDescriptions, _>({
+            let db = notes.clone();
+            move |_, _| {
+                let listed = db.with_db(descriptions);
+                async move { listed }
+            }
+        })
+        .on::<method::BotsSetDescription, _>({
+            let db = notes.clone();
+            move |params, _| {
+                let saved = db
+                    .with_db(|db| set_description(db, &params.bot_id, &params.text))
+                    .map(|()| protocol::wire::Empty {});
+                async move { saved }
             }
         })
         .on::<method::BotsNotes, _>(move |Id { id }, _| {
