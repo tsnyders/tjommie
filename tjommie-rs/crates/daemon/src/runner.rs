@@ -32,6 +32,7 @@ use protocol::model::{
     ApprovalStatus, Bot, BotState, ErrorData, Message, MessageData, MessageKind, MessageStatus,
     Provider, SETUP_SIGN_IN_PREFIX, ToolApprovalData, UserMessageData, message_data,
 };
+use protocol::turns::TurnLine;
 use protocol::wire::{Empty, MessageDelta, Notify, method};
 use protocol::{ErrorCode, Event};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -575,6 +576,8 @@ struct Live {
     /// Tjommie approval id -> the provider's own request id, in the order they arrived.
     approvals: Vec<(String, String)>,
     idle_timer: Option<(u64, AbortHandle)>,
+    /// When its last turn ended: the longest idle CLI unloads first when too many are loaded.
+    idle_since: Option<std::time::Instant>,
     limit_timer: Option<(u64, AbortHandle)>,
 }
 
@@ -606,6 +609,12 @@ struct State {
     serial: u64,
     /// The memory gauge: each bot's live session's last reported (used, window). Cleared when the session closes.
     context: HashMap<String, (u64, Option<u64>)>,
+    /// Bots whose next turn waits for a free slot, first in line first (many-agents plan, task 1).
+    line: std::collections::VecDeque<String>,
+    /// How many turns may run at once; read from the settings table on first use.
+    turn_limit: Option<u32>,
+    /// The line clients last heard, so `turns.changed` goes out only when it changes.
+    last_line: Option<TurnLine>,
 }
 
 struct Inner {
@@ -647,11 +656,30 @@ impl Runner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
-        work(&mut Core {
+        let mut core = Core {
             runner: self,
             db: &db,
             st: &mut state,
-        })
+        };
+        let result = work(&mut core);
+        // Every change to who runs passes through here: start the next in line, unload the longest idle, tell clients.
+        core.settle_line();
+        result
+    }
+
+    /// `turns.line`.
+    pub fn turn_line(&self) -> TurnLine {
+        self.with(|core| core.line_now())
+    }
+
+    /// `turns.setLimit`: keeps the limit; lowering it stops nothing, raising it starts the next in line.
+    pub fn set_turn_limit(&self, limit: u32) -> Result<TurnLine, RpcError> {
+        self.with(|core| -> Result<(), RpcError> {
+            crate::turn_line::set_turn_limit(core.db, limit)?;
+            core.st.turn_limit = Some(limit);
+            Ok(())
+        })?;
+        Ok(self.turn_line())
     }
 
     /// Settles interrupted work before listening. Hooks may queue replies, but cannot start a CLI yet.
@@ -1485,6 +1513,12 @@ impl Core<'_> {
     }
 
     pub fn stop(&mut self, bot_id: &str) -> BoxFuture<'static, Result<(), ProviderError>> {
+        if self.st.line.iter().any(|waiting| waiting == bot_id) {
+            self.leave_line(bot_id);
+            if let Err(error) = self.end_waiting_work(bot_id) {
+                self.log("Tjommie: stopping waiting work failed", &error.message);
+            }
+        }
         let Some(id) = self.live_id(bot_id) else {
             return futures_util::future::ready(Ok(())).boxed();
         };
@@ -1710,6 +1744,7 @@ impl Core<'_> {
 
     /// Call only after deletion succeeds. Captured work survives the database cascade long enough for hooks.
     pub fn forget(&mut self, bot_id: &str) {
+        self.leave_line(bot_id);
         if !self.st.deleting.contains_key(bot_id)
             && self.live_id(bot_id).is_some()
             && let Err(error) = self.close_for_deletion(bot_id)
@@ -1830,6 +1865,111 @@ impl Core<'_> {
         self.pump(bot_id)
     }
 
+    /// How many turns may run at once.
+    fn turn_limit(&mut self) -> u32 {
+        if let Some(limit) = self.st.turn_limit {
+            return limit;
+        }
+        let limit = crate::turn_line::get_turn_limit(self.db)
+            .unwrap_or(crate::turn_line::DEFAULT_TURN_LIMIT);
+        self.st.turn_limit = Some(limit);
+        limit
+    }
+
+    fn running(&self) -> Vec<String> {
+        self.st
+            .live
+            .iter()
+            .filter(|(_, id)| self.st.lives[id].busy)
+            .map(|(bot_id, _)| bot_id.clone())
+            .collect()
+    }
+
+    fn running_count(&self) -> u32 {
+        u32::try_from(self.running().len()).unwrap_or(u32::MAX)
+    }
+
+    fn leave_line(&mut self, bot_id: &str) {
+        self.st.line.retain(|waiting| waiting != bot_id);
+    }
+
+    pub fn line_now(&mut self) -> TurnLine {
+        TurnLine {
+            limit: self.turn_limit(),
+            running: self.running(),
+            waiting: self.st.line.iter().cloned().collect(),
+        }
+    }
+
+    /// A stopped agent's turns still waiting in line end as interrupted, as a deleted agent's do.
+    fn end_waiting_work(&mut self, bot_id: &str) -> Result<(), RpcError> {
+        let result = TurnResult {
+            outcome: TurnOutcome::Interrupted,
+            text: None,
+            text_message_id: None,
+            error: None,
+        };
+        while let Some(item) = next_queued(self.db, bot_id)? {
+            set_status(self.db, &item.id, WorkStatus::Interrupted)?;
+            self.turn_ended_hook(&item, &result);
+        }
+        Ok(())
+    }
+
+    /// After every runner call: free slots go to the first in line (one that can't start now leaves the line and comes
+    /// back when pumped again), more CLIs loaded than twice the limit unload the longest idle, and clients hear a changed
+    /// line.
+    fn settle_line(&mut self) {
+        if !self.st.ready {
+            return;
+        }
+        let limit = self.turn_limit();
+        let mut tries = self.st.line.len();
+        while tries > 0 && self.running_count() < limit {
+            tries -= 1;
+            let Some(head) = self.st.line.front().cloned() else {
+                break;
+            };
+            self.pump_logged(&head);
+            if self.st.line.front() == Some(&head) {
+                self.st.line.pop_front();
+            }
+        }
+        self.trim_loaded(limit);
+        let line = self.line_now();
+        if self.st.last_line.as_ref() != Some(&line) {
+            self.st.last_line = Some(line.clone());
+            self.send(Event::TurnsChanged(line));
+        }
+    }
+
+    fn trim_loaded(&mut self, limit: u32) {
+        let allowed = 2 * limit as usize;
+        let loaded = self
+            .st
+            .live
+            .iter()
+            .filter(|(_, id)| self.st.lives[id].session.is_some())
+            .count();
+        if loaded <= allowed {
+            return;
+        }
+        let mut idle: Vec<(Option<std::time::Instant>, String, LiveId)> = self
+            .st
+            .live
+            .iter()
+            .filter(|(_, id)| {
+                let live = &self.st.lives[id];
+                live.session.is_some() && !live.busy && live.retiring.is_none()
+            })
+            .map(|(bot_id, id)| (self.st.lives[id].idle_since, bot_id.clone(), *id))
+            .collect();
+        idle.sort_by_key(|(since, _, _)| *since);
+        for (_, bot_id, id) in idle.into_iter().take(loaded - allowed) {
+            self.close_session(&bot_id, id);
+        }
+    }
+
     fn pump_logged(&mut self, bot_id: &str) {
         if let Err(error) = self.pump(bot_id) {
             self.log("Tjommie: starting queued work failed", &error.message);
@@ -1884,9 +2024,19 @@ impl Core<'_> {
             return Ok(());
         }
         let Some(item) = next_queued(self.db, bot_id)? else {
+            self.leave_line(bot_id);
             self.arm_idle(bot_id, live);
             return Ok(());
         };
+        // The turn limit: start only with a free slot and nobody ahead in line; otherwise wait at the back.
+        let first = self.st.line.front().is_none_or(|head| head == bot_id);
+        if self.running_count() >= self.turn_limit() || !first {
+            if !self.st.line.iter().any(|waiting| waiting == bot_id) {
+                self.st.line.push_back(bot_id.to_owned());
+            }
+            return Ok(());
+        }
+        self.leave_line(bot_id);
         if let Some(AccountSelection::Ready(selected)) = &selection {
             match &self.live(live).context {
                 Some(current)
@@ -1903,6 +2053,7 @@ impl Core<'_> {
         let item = Arc::new(item);
         let state = self.lv(live);
         state.busy = true; // set before any await, so a second pump can't start another turn
+        state.idle_since = None;
         state.sent = false;
         state.item = Some(item.clone());
         state.stop_requested = false;
@@ -2764,6 +2915,7 @@ impl Core<'_> {
             // The CLI started a turn by itself, for example after a background task finished.
             let state = self.lv(live);
             state.busy = true;
+            state.idle_since = None;
             state.sent = true;
             state.item = None;
             self.emit_bot(bot_id);
@@ -3282,6 +3434,7 @@ impl Core<'_> {
         };
         let state = self.lv(live);
         state.busy = false;
+        state.idle_since = Some(std::time::Instant::now());
         state.sent = false;
         state.item = None;
         state.stop_requested = false;
@@ -3399,6 +3552,7 @@ impl Core<'_> {
             set_status(self.db, &item.id, WorkStatus::Queued)?;
             let state = self.lv(live);
             state.busy = false;
+            state.idle_since = Some(std::time::Instant::now());
             state.sent = false;
             state.item = None;
             self.turn_requeued_hook(&item);
@@ -3588,6 +3742,20 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             async move { message }
         })
         .on::<method::PaseoProfiles, _>(|_, _| async { Ok(crate::paseo::profiles()) })
+        .on::<method::TurnsLine, _>({
+            let runner = runner.clone();
+            move |_, _| {
+                let line = runner.turn_line();
+                async move { Ok(line) }
+            }
+        })
+        .on::<method::TurnsSetLimit, _>({
+            let runner = runner.clone();
+            move |params, _| {
+                let line = runner.set_turn_limit(params.limit);
+                async move { line }
+            }
+        })
         .on::<method::ChatHandOver, _>({
             let runner = runner.clone();
             move |params, _| {

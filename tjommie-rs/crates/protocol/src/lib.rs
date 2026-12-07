@@ -26,6 +26,7 @@ pub mod projects;
 pub mod relay;
 pub mod remote;
 pub mod speech;
+pub mod turns;
 pub mod vault;
 pub mod vault_host;
 pub mod wire;

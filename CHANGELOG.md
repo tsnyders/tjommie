@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agents take turns: at most 3 work at once (change it in Settings, Agents), and the rest wait in line, so an @everyone in a big team no longer starts every agent together. When many agents have been used, the one idle longest is unloaded first.
 - Antigravity and OpenCode agents: Settings, Accounts has a section for each, and their models can be picked in a chat, New agent and an agent's form. Each uses the sign-in of its own command (agy or opencode) on this computer, so there is one account for each. When the command is missing, its section says how to install it; restart Tjommie afterwards to add its account. OpenCode agents ask before editing files or running commands unless they have Full autonomy.
 - Each account card in Settings, Accounts lists the agents that use it, naming the first few and counting the rest. Import agents… copies agents from another account onto this one, with their name, look and instructions; a model the account doesn't have becomes its default, and a name already in use gets the account's name after it. The originals stay where they are.
 - Import from Paseo…, on an account card, lists the Paseo agent profiles on this computer for that account's provider, grouped by their part in the flow (leads, workers, specialists, security, review) and filterable by family (Kuumba, ShelfTech, General); an account named for Kuumba or ShelfTech opens on that family's agents. Tick the ones you want, or Select all in a group, and they become agents on that account, with the profile's notes as their instructions.

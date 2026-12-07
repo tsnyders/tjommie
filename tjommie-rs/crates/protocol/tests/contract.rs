@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 135);
+    assert_eq!(METHODS.len(), 137);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn event_names_equal_the_manifest() {
         sorted(EVENTS.iter().copied()),
         sorted(manifest.events.iter().map(|event| event.name.as_str()))
     );
-    assert_eq!(EVENTS.len(), 27);
+    assert_eq!(EVENTS.len(), 28);
 }
 
 macro_rules! wire_types {
