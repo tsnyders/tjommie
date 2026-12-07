@@ -600,3 +600,26 @@ fn a_waiting_agent_says_its_place(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(text("chat.b2.state"), "Waiting for a turn (2nd in line)");
 }
+
+/// Many-agents plan, task 4: a card shows its agent's description.
+#[gpui::test]
+fn a_card_shows_its_description(cx: &mut TestAppContext) {
+    let bots = vec![
+        bot("b1", "Forge", BotState::Idle),
+        bot("b2", "Scout", BotState::Idle),
+    ];
+    let (_cx, _) = app(
+        cx,
+        Route::Agents,
+        crate::model::state::AppState {
+            bot_descriptions: Some(vec![protocol::project_chat::BotDescription {
+                bot_id: "b1".into(),
+                text: "Reviews pull requests".into(),
+            }]),
+            ..state(bots, vec![], vec![])
+        },
+        FakeRpc::new(),
+    );
+    assert_eq!(text("agents.card.b1.description"), "Reviews pull requests");
+    assert!(node("agents.card.b2.description").is_none());
+}

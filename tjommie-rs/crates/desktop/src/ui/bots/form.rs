@@ -15,7 +15,9 @@ use gpui::{
     Styled as _, Subscription, Toggled, Window, div,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use protocol::bot_details::{BotDetails, Effort};
 use protocol::model::{Bot, BotColor, BotShape, ModelInfo, Provider};
+use protocol::project_chat::SetDescription;
 use protocol::wire::{ProviderParams, method};
 
 use super::rows;
@@ -23,7 +25,8 @@ use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{account_help, accounts_of, chosen_account, picker_state};
 use crate::model::attachments::file_name;
 use crate::model::bot_form::{BotForm, can_message_summary};
-use crate::model::labels::{error_text, model_label};
+use crate::model::connection::RequestError;
+use crate::model::labels::{clamp_effort, effort_label, efforts_for, error_text, model_label};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, label, problem};
 use crate::ui::primitives::avatar::{BotAvatar, bot_color};
@@ -70,8 +73,19 @@ pub struct FormState {
     more: HashMap<Provider, Vec<ModelInfo>>,
     model_problems: HashMap<Provider, SharedString>,
     reading: HashSet<Provider>,
+    /// The agent's one-line description and thinking level (many-agents plan, task 4), saved after the agent is made or
+    /// saved, and what they were when the form opened. `paseo_id` is kept as it was.
+    pub description: Entity<InputState>,
+    description_text: String,
+    effort: Option<Effort>,
+    paseo_id: Option<String>,
+    saved_description: String,
+    saved_effort: Option<Effort>,
     _fields: Vec<Subscription>,
 }
+
+/// A description's longest, in characters.
+const DESCRIPTION_MAX: usize = 120;
 
 impl FormState {
     pub fn new(form: BotForm, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -82,7 +96,22 @@ impl FormState {
             InputState::new(window, cx)
                 .default_value(form.project_folder.clone().unwrap_or_default())
         });
+        let description =
+            cx.new(|cx| InputState::new(window, cx).placeholder("What this agent is for"));
         let fields = vec![
+            cx.subscribe(&description, |this, field, event: &InputEvent, cx| {
+                guarded("describe an agent", || {
+                    if matches!(event, InputEvent::Change) {
+                        this.description_text = field
+                            .read(cx)
+                            .value()
+                            .chars()
+                            .take(DESCRIPTION_MAX)
+                            .collect();
+                        cx.notify();
+                    }
+                });
+            }),
             cx.subscribe(&name, |this, field, event: &InputEvent, cx| {
                 guarded("name an agent", || {
                     if matches!(event, InputEvent::Change) {
@@ -118,8 +147,96 @@ impl FormState {
             more: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
+            description,
+            description_text: String::new(),
+            effort: None,
+            paseo_id: None,
+            saved_description: String::new(),
+            saved_effort: None,
             _fields: fields,
         }
+    }
+
+    /// An existing agent's description and details, from the store.
+    pub fn load_details(&mut self, bot_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = store::state(cx);
+        let text = state
+            .bot_descriptions
+            .iter()
+            .flatten()
+            .find(|description| description.bot_id == bot_id)
+            .map(|description| description.text.clone())
+            .unwrap_or_default();
+        let details = state
+            .bot_details
+            .iter()
+            .flatten()
+            .find(|details| details.bot_id == bot_id)
+            .cloned();
+        self.description
+            .update(cx, |field, cx| field.set_value(text.clone(), window, cx));
+        self.description_text = text.clone();
+        self.saved_description = text;
+        self.effort = details.as_ref().and_then(|details| details.effort);
+        self.saved_effort = self.effort();
+        self.paseo_id = details.and_then(|details| details.paseo_id);
+    }
+
+    /// The thinking level, within what the chosen provider takes.
+    pub fn effort(&self) -> Option<Effort> {
+        clamp_effort(self.effort, self.form.provider)
+    }
+
+    pub fn details_changed(&self) -> bool {
+        self.description_text.trim() != self.saved_description || self.effort() != self.saved_effort
+    }
+
+    /// The description and details `save_details` keeps, for the store once they're saved.
+    pub fn saved_values(&self, bot_id: &str) -> (String, BotDetails) {
+        (
+            self.description_text.trim().to_owned(),
+            BotDetails {
+                bot_id: bot_id.to_owned(),
+                effort: self.effort(),
+                paseo_id: self.paseo_id.clone(),
+            },
+        )
+    }
+
+    /// Saves what changed of the description and thinking level for `bot_id`.
+    pub fn save_details(
+        &self,
+        bot_id: &str,
+        cx: &App,
+    ) -> futures::future::BoxFuture<'static, Result<(), RequestError>> {
+        use futures::FutureExt as _;
+        let text = self.description_text.trim().to_owned();
+        let description = (text != self.saved_description).then(|| {
+            store::request::<method::BotsSetDescription>(
+                cx,
+                SetDescription {
+                    bot_id: bot_id.to_owned(),
+                    text: text.clone(),
+                },
+            )
+        });
+        let details = BotDetails {
+            bot_id: bot_id.to_owned(),
+            effort: self.effort(),
+            paseo_id: self.paseo_id.clone(),
+        };
+        let set = (self.effort() != self.saved_effort)
+            .then(|| store::request::<method::BotsSetDetails>(cx, details.clone()));
+        async move {
+            if let Some(call) = description {
+                call.await?;
+            }
+            if let Some(call) = set {
+                call.await?;
+            }
+            Ok(())
+        }
+        .boxed()
     }
 
     /// Puts a whole form in (a suggestion): the fields show it too.
@@ -220,11 +337,25 @@ pub fn fields(
         )
     };
     let instructions = state.read(cx).instructions.clone();
+    let thinking = thinking_row(state, window, cx);
+    let description = state.read(cx).description.clone();
     let theme = theme(cx);
     div()
         .flex()
         .flex_col()
         .child(identity)
+        .child(
+            div()
+                .mt(r(theme.space.s16))
+                .flex()
+                .flex_col()
+                .child(label("Description", cx))
+                .child(TextField::new(
+                    "bot_form.description",
+                    "Description",
+                    &description,
+                )),
+        )
         .child(
             div()
                 .mt(r(theme.space.s24))
@@ -244,6 +375,7 @@ pub fn fields(
                 .flex_col()
                 .gap(r(theme.space.s8))
                 .child(model)
+                .children(thinking)
                 .child(folder)
                 .child(autonomy)
                 .child(browser)
@@ -251,6 +383,73 @@ pub fn fields(
                 .child(routines_row),
         )
         .into_any_element()
+}
+
+/// Keeps a saved description and details in the store, as the daemon now has them.
+pub fn remember_details(cx: &mut App, (text, details): (String, BotDetails)) {
+    store::update(cx, |state| {
+        let descriptions = state.bot_descriptions.get_or_insert_with(Vec::new);
+        descriptions.retain(|description| description.bot_id != details.bot_id);
+        if !text.is_empty() {
+            descriptions.push(protocol::project_chat::BotDescription {
+                bot_id: details.bot_id.clone(),
+                text,
+            });
+        }
+        let all = state.bot_details.get_or_insert_with(Vec::new);
+        all.retain(|each| each.bot_id != details.bot_id);
+        if details.effort.is_some() || details.paseo_id.is_some() {
+            all.push(details);
+        }
+        true
+    });
+}
+
+/// Thinking: the provider's levels and Default; none for a provider that takes no level (OpenCode).
+fn thinking_row(
+    state: &Entity<FormState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (provider, effort) = {
+        let state = state.read(cx);
+        (state.form.provider, state.effort())
+    };
+    let offered = efforts_for(provider);
+    if offered.is_empty() {
+        return None;
+    }
+    // Closed at first, saying the level, so the form stays short.
+    let open = rows::is_open("bot_form.effort", false, window, cx);
+    let value = (!open).then(|| div().child(effort_label(effort)).into_any_element());
+    let state = state.clone();
+    Some(rows::row(
+        "bot_form.effort",
+        "sparkles",
+        "Thinking",
+        value,
+        false,
+        move |_, _| {
+            let group = offered.iter().fold(
+                RadioGroup::new("bot_form.effort.levels", "Thinking", effort)
+                    .look(Look::Segmented)
+                    .choice(None, "default", "Default"),
+                |group, level| {
+                    group.choice(Some(*level), level.as_str(), effort_label(Some(*level)))
+                },
+            );
+            div()
+                .child(group.on_choose(move |next, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.effort = next;
+                        cx.notify();
+                    })
+                }))
+                .into_any_element()
+        },
+        window,
+        cx,
+    ))
 }
 
 /// The avatar, the name, and the colour and shape pickers (`Identity`): each picker one radio group, whose arrows

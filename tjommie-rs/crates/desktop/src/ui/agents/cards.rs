@@ -276,6 +276,13 @@ pub(super) fn bot_card(
         .icon("settings"),
     );
     let card_id = format!("agents.card.{}", bot.id);
+    // Its one-line description, when it has one (many-agents plan, task 4).
+    let description = store::state(cx)
+        .bot_descriptions
+        .iter()
+        .flatten()
+        .find(|description| description.bot_id == bot.id && !description.text.is_empty())
+        .map(|description| description.text.clone());
     card(card_id.clone(), Role::Article, name.clone(), cx)
         .min_h(r(196.))
         .pt(r(theme.space.s16))
@@ -317,6 +324,17 @@ pub(super) fn bot_card(
                         .child(provider_name(bot.provider)),
                 ),
         )
+        .children(description.map(|text| {
+            div()
+                .semantic(format!("{card_id}.description"), Role::Paragraph)
+                .aria_label(SharedString::from(text.clone()))
+                .mt(r(theme.space.s4))
+                .min_w_0()
+                .truncate()
+                .type_style(&theme.typography.desktop.small)
+                .text_color(hsla(colors.text.secondary))
+                .child(text)
+        }))
         .child(doing)
         .child(
             div()

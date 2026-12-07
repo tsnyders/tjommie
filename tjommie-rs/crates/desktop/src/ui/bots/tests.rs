@@ -520,3 +520,107 @@ fn agent_settings_lists_more_models(cx: &mut TestAppContext) {
     assert_eq!(text("bot_form.model.more"), "More models");
     assert!(node("bot_form.model.model.x-hidden").is_some());
 }
+
+/// Many-agents plan, task 4: New agent saves the description and thinking level after making the agent.
+#[gpui::test]
+fn new_agent_saves_description_and_thinking(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::BotsCreate>(|params| {
+            Ok(made("b9", params["name"].as_str().unwrap_or_default()))
+        })
+        .on::<method::BotsSetDescription>(|_| Ok(Empty {}))
+        .on::<method::BotsSetDetails>(|_| Ok(Empty {}));
+    let (cx, calls) = app(cx, Route::NewBot, state(vec![], vec![], vec![]), rpc);
+    click(cx, "bot_form.name");
+    cx.simulate_input("Harbour");
+    click(cx, "bot_form.description");
+    cx.simulate_input("Reviews pull requests");
+    click(cx, "bot_form.effort");
+    click(cx, "bot_form.effort.levels.high");
+    click(cx, "new_bot.create");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        calls_of(&calls.calls(), "bots.setDescription"),
+        [serde_json::json!({ "botId": "b9", "text": "Reviews pull requests" })]
+    );
+    assert_eq!(
+        calls_of(&calls.calls(), "bots.setDetails"),
+        [serde_json::json!({ "botId": "b9", "effort": "high", "paseoId": null })]
+    );
+}
+
+/// Changing the thinking level keeps the Paseo profile the agent came from; an unchanged description isn't sent.
+#[gpui::test]
+fn editing_keeps_the_paseo_origin(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::BotsNotes>(|_| {
+            Ok(Notes {
+                text: String::new(),
+            })
+        })
+        .on::<method::BotsUpdate>(|_| Ok(made("b1", "Forge")))
+        .on::<method::BotsSetDescription>(|_| Ok(Empty {}))
+        .on::<method::BotsSetDetails>(|_| Ok(Empty {}));
+    let details = protocol::bot_details::BotDetails {
+        bot_id: "b1".into(),
+        effort: Some(protocol::bot_details::Effort::Low),
+        paseo_id: Some("p1".into()),
+    };
+    let (cx, calls) = app(
+        cx,
+        Route::BotSettings("b1".into()),
+        crate::model::state::AppState {
+            bot_details: Some(vec![details]),
+            ..state(vec![made("b1", "Forge")], vec![], vec![])
+        },
+        rpc,
+    );
+    click(cx, "bot_form.effort");
+    click(cx, "bot_form.effort.levels.max");
+    click(cx, "bot_settings.save");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        calls_of(&calls.calls(), "bots.setDetails"),
+        [serde_json::json!({ "botId": "b1", "effort": "max", "paseoId": "p1" })]
+    );
+    assert!(calls_of(&calls.calls(), "bots.setDescription").is_empty());
+}
+
+/// The thinking choices are the provider's: Codex has no Max, OpenCode has none.
+#[gpui::test]
+fn thinking_follows_the_provider(cx: &mut TestAppContext) {
+    use crate::model::labels::{clamp_effort, efforts_for};
+    use protocol::bot_details::Effort;
+    use protocol::model::Provider;
+    assert!(!efforts_for(Provider::Codex).contains(&Effort::Max));
+    assert!(efforts_for(Provider::Claude).contains(&Effort::Max));
+    assert!(efforts_for(Provider::OpenCode).is_empty());
+    assert_eq!(
+        clamp_effort(Some(Effort::Max), Provider::Codex),
+        Some(Effort::Xhigh)
+    );
+    assert_eq!(clamp_effort(Some(Effort::High), Provider::OpenCode), None);
+    assert_eq!(clamp_effort(None, Provider::Claude), None);
+    let mut open = made("b1", "Forge");
+    open.provider = Provider::OpenCode;
+    let rpc = FakeRpc::new().on::<method::BotsNotes>(|_| {
+        Ok(Notes {
+            text: String::new(),
+        })
+    });
+    let (_cx, _) = app(
+        cx,
+        Route::BotSettings("b1".into()),
+        state(vec![open], vec![], vec![]),
+        rpc,
+    );
+    assert!(
+        node("bot_form.effort").is_none(),
+        "OpenCode has no thinking level"
+    );
+    assert!(node("bot_form.description").is_some());
+}

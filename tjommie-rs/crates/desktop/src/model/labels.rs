@@ -4,6 +4,7 @@
 use client::RpcError;
 use jiff::tz::TimeZone;
 use protocol::ErrorCode;
+use protocol::bot_details::Effort;
 use protocol::model::{Autonomy, Bot, BotState, Provider};
 
 use super::format::clock;
@@ -92,6 +93,39 @@ pub fn state_label(state: BotState, limited_until: Option<&str>, zone: &TimeZone
         },
         BotState::NeedsSetup => "Needs setup".to_owned(),
         BotState::Idle => "Idle".to_owned(),
+    }
+}
+
+/// The thinking levels a provider's CLI takes (many-agents plan, task 4): Claude Code and Antigravity Low to Max,
+/// Codex Low to Extra high, OpenCode none.
+pub fn efforts_for(provider: Provider) -> &'static [Effort] {
+    use Effort::{High, Low, Max, Medium, Xhigh};
+    match provider {
+        Provider::Claude | Provider::Antigravity => &[Low, Medium, High, Xhigh, Max],
+        Provider::Codex => &[Low, Medium, High, Xhigh],
+        Provider::OpenCode => &[],
+    }
+}
+
+/// `effort` within what `provider` takes: the highest offered at or below it, else none.
+pub fn clamp_effort(effort: Option<Effort>, provider: Provider) -> Option<Effort> {
+    let effort = effort?;
+    efforts_for(provider)
+        .iter()
+        .copied()
+        .filter(|offered| *offered <= effort)
+        .max()
+}
+
+/// "Default", "Low" … "Extra high", "Max".
+pub fn effort_label(effort: Option<Effort>) -> &'static str {
+    match effort {
+        None => "Default",
+        Some(Effort::Low) => "Low",
+        Some(Effort::Medium) => "Medium",
+        Some(Effort::High) => "High",
+        Some(Effort::Xhigh) => "Extra high",
+        Some(Effort::Max) => "Max",
     }
 }
 

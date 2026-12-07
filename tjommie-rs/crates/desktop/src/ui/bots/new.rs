@@ -147,7 +147,18 @@ fn create(screen: &Entity<NewBot>, cx: &mut App) {
                     )
                 })
             });
+            let (details, saved) = cx.update(|cx| {
+                let form = screen.read(cx).form.read(cx);
+                (form.save_details(&bot.id, cx), form.saved_values(&bot.id))
+            });
             let mut failed = Vec::new();
+            match details.await {
+                Ok(()) => cx.update(|cx| super::form::remember_details(cx, saved)),
+                Err(error) => failed.push(format!(
+                    "its description or thinking level ({})",
+                    error_text(&error)
+                )),
+            }
             for routine in &routines {
                 if let Err(error) = save_routine(&rpc, &bot.id, None, routine).await {
                     failed.push(format!("{} ({})", routine.name, error_text(&error)));

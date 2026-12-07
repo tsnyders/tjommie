@@ -1784,8 +1784,9 @@ impl<E: Environment> AppConnection<E> {
     /// The turn line, once per connection; `turns.changed` keeps it. An older daemon has none: it stays unknown.
     fn spawn_turn_line(self: &Arc<Self>, daemon: Daemon<E::Link>, id: u64) {
         let this = Arc::clone(self);
+        let (lines, daemon) = (daemon.clone(), daemon);
         self.env.spawn(Box::pin(async move {
-            let Ok(line) = daemon.call::<method::TurnsLine>(Empty {}).await else {
+            let Ok(line) = lines.call::<method::TurnsLine>(Empty {}).await else {
                 return;
             };
             let mut s = this.lock();
@@ -1794,6 +1795,23 @@ impl<E: Environment> AppConnection<E> {
             }
             s.store
                 .update(|state| set(&mut state.turn_line, Some(line)));
+        }));
+        let this = Arc::clone(self);
+        let (details, descriptions) = (daemon.clone(), daemon);
+        self.env.spawn(Box::pin(async move {
+            // Agents' details and descriptions, read once per connection; the desktop keeps them as it saves.
+            let (details, descriptions) = futures::join!(
+                details.call::<method::BotsDetails>(Empty {}),
+                descriptions.call::<method::BotsDescriptions>(Empty {}),
+            );
+            let mut s = this.lock();
+            if s.ready_id() != Some(id) {
+                return;
+            }
+            s.store.update(|state| {
+                set(&mut state.bot_details, details.ok())
+                    | set(&mut state.bot_descriptions, descriptions.ok())
+            });
         }));
     }
 

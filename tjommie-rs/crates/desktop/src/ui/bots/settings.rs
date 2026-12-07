@@ -85,7 +85,11 @@ pub struct BotSettings {
 
 impl BotSettings {
     fn new(bot: Bot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let form = cx.new(|cx| FormState::new(form_from_bot(&bot), window, cx));
+        let form = cx.new(|cx| {
+            let mut form = FormState::new(form_from_bot(&bot), window, cx);
+            form.load_details(&bot.id, window, cx);
+            form
+        });
         cx.observe(&form, |_, _, cx| {
             guarded("follow the form", || cx.notify());
         })
@@ -164,7 +168,8 @@ impl Render for BotSettings {
         let form = self.form.read(cx).form.clone();
         let name_error = name_problem(&form.name, &state.bots, Some(&bot.id));
         let patch = patch_for(&self.opened, &form, &state.bots);
-        let dirty = patch != BotPatch::default();
+        let details_changed = self.form.read(cx).details_changed();
+        let dirty = patch != BotPatch::default() || details_changed;
         let mine: Vec<protocol::model::Routine> = state
             .routines
             .iter()
@@ -275,15 +280,36 @@ impl Render for BotSettings {
                 .variant(PillVariant::Primary)
                 .disabled(!can_save)
                 .on_press(move |_, cx| {
-                    let call = store::request::<method::BotsUpdate>(
-                        cx,
-                        BotsUpdate {
-                            id: id.clone(),
-                            patch: patch.clone(),
-                        },
-                    );
+                    use futures::FutureExt as _;
+                    let update = (patch != BotPatch::default()).then(|| {
+                        store::request::<method::BotsUpdate>(
+                            cx,
+                            BotsUpdate {
+                                id: id.clone(),
+                                patch: patch.clone(),
+                            },
+                        )
+                    });
+                    let form = screen.read(cx).form.read(cx);
+                    let details = form.save_details(&id, cx);
+                    let saved = form.saved_values(&id);
+                    let call = async move {
+                        if let Some(update) = update {
+                            update.await?;
+                        }
+                        details.await
+                    }
+                    .boxed();
                     let chat = chat.clone();
-                    run(&screen, call, move |cx| cx.navigate(chat), cx);
+                    run(
+                        &screen,
+                        call,
+                        move |cx| {
+                            super::form::remember_details(cx, saved);
+                            cx.navigate(chat)
+                        },
+                        cx,
+                    );
                 })
         };
         let failed = self

@@ -136,6 +136,9 @@ pub struct AppState {
     pub conversations: BTreeMap<String, Conversation>,
     /// Which agents' turns run and which wait in line; `None` until the daemon says (an older one never does).
     pub turn_line: Option<protocol::turns::TurnLine>,
+    /// Each agent's thinking level and Paseo origin, and its one-line description; `None` until read.
+    pub bot_details: Option<Vec<protocol::bot_details::BotDetails>>,
+    pub bot_descriptions: Option<Vec<protocol::project_chat::BotDescription>>,
 }
 
 /// `initialState`.
@@ -155,6 +158,8 @@ impl Default for AppState {
             notifications: Vec::new(),
             conversations: BTreeMap::new(),
             turn_line: None,
+            bot_details: None,
+            bot_descriptions: None,
         }
     }
 }
