@@ -772,3 +772,90 @@ fn no_duplicates_says_so(cx: &mut TestAppContext) {
     click(cx, "agents.duplicates");
     assert_eq!(text("duplicates.none"), "No duplicate agents.");
 }
+
+/// Final review: an Import all the daemon stops part way, run again, updates what it already made instead of making it
+/// again (the second Create would be refused for its taken name).
+#[gpui::test]
+fn a_stopped_import_resumes_without_copying_again(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let profile = |id: &str, name: &str, notes: &str| protocol::project_chat::PaseoProfile {
+        id: id.into(),
+        name: name.into(),
+        provider: "claude".into(),
+        model: "sonnet".into(),
+        notes: notes.into(),
+        mode: "auto".into(),
+        thinking: "high".into(),
+    };
+    let profiles = vec![
+        profile("p1", "Kuumba - Small Worker", "Small edits."),
+        profile("p2", "Kuumba - Code Reviewer", "Reviews code."),
+    ];
+    let account: protocol::accounts::AccountInfo = serde_json::from_value(serde_json::json!({
+        "id": "a1", "provider": "claude", "label": "Claude Kuumba", "kind": "subscription", "isDefault": true,
+        "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-12-01T00:00:00Z",
+        "hasCredential": true, "setup": null, "limits": [], "signIn": null,
+        "spending": { "knownUsd": 0.0, "unknownRows": 0, "capUsd": null, "blocked": false }
+    }))
+    .unwrap();
+    let creates = Arc::new(AtomicUsize::new(0));
+    let rpc = FakeRpc::new()
+        .on::<method::PaseoProfiles>(move |_| Ok(profiles.clone()))
+        .on::<method::ModelsList>(|_| Ok(vec![]))
+        .on::<method::BotsCreate>(move |params| {
+            let n = creates.fetch_add(1, Ordering::SeqCst);
+            if n == 1 {
+                return Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Internal,
+                    message: "The disk is full.".into(),
+                });
+            }
+            let mut made = bot(
+                &format!("n{n}"),
+                params["name"].as_str().unwrap_or_default(),
+                BotState::Idle,
+            );
+            made.account_id = Some(Some("a1".into()));
+            made.instructions = params["instructions"].as_str().unwrap_or_default().into();
+            Ok(made)
+        })
+        .on::<method::BotsUpdate>(|_| Ok(bot("n0", "Small Worker", BotState::Idle)))
+        .on::<method::BotsSetDescription>(|_| Ok(protocol::wire::Empty {}))
+        .on::<method::BotsSetDetails>(|_| Ok(protocol::wire::Empty {}));
+    let (cx, calls) = app(
+        cx,
+        Route::Agents,
+        crate::model::state::AppState {
+            accounts: Some(vec![account]),
+            bot_details: Some(vec![]),
+            ..state(vec![], vec![], vec![])
+        },
+        rpc,
+    );
+    click(cx, "agents.import_all");
+    for _ in 0..6 {
+        draw(cx);
+    }
+    click(cx, "import_all.go");
+    for _ in 0..10 {
+        draw(cx);
+    }
+    assert!(text("import_all.problem").contains("The disk is full."));
+    assert_eq!(
+        text("import_all.account.a1"),
+        "Claude Kuumba: 2 agents — 1 new, 1 updated"
+    );
+    let before = calls.calls().len();
+    click(cx, "import_all.go");
+    for _ in 0..10 {
+        draw(cx);
+    }
+    let again: Vec<&str> = calls.calls()[before..]
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| name.starts_with("bots."))
+        .collect();
+    assert_eq!(again.first(), Some(&"bots.update"), "{again:?}");
+    assert!(node("import_all.go").is_none(), "closed");
+}

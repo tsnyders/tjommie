@@ -252,6 +252,9 @@ use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 struct Importing {
     /// `None` while Paseo and the models are read.
     plan: Option<ImportPlan>,
+    /// What the plan is made from, kept to plan again after a refusal.
+    profiles: Vec<PaseoProfile>,
+    models: HashMap<Provider, Vec<ModelInfo>>,
     busy: bool,
     done: usize,
     problem: Option<SharedString>,
@@ -261,6 +264,8 @@ struct Importing {
 pub fn open(window: &mut Window, cx: &mut App) {
     let form = cx.new(|_| Importing {
         plan: None,
+        profiles: Vec::new(),
+        models: HashMap::new(),
         busy: false,
         done: 0,
         problem: None,
@@ -289,18 +294,11 @@ pub fn open(window: &mut Window, cx: &mut App) {
                     .into_iter()
                     .collect();
                 cx.update(|cx| {
-                    let state = store::state(cx);
-                    let plan = plan_import(
-                        &profiles,
-                        &state.accounts.clone().unwrap_or_default(),
-                        &state.bots,
-                        &state.bot_details.clone().unwrap_or_default(),
-                        &models,
-                    );
-                    form.update(cx, |form, cx| {
-                        form.plan = Some(plan);
-                        cx.notify();
-                    })
+                    form.update(cx, |form, _| {
+                        form.profiles = profiles;
+                        form.models = models;
+                    });
+                    replan(&form, cx);
                 });
             })
             .await;
@@ -439,6 +437,26 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Plans from what Tjommie has now: after a refusal, the agents already made are updated, not made again.
+fn replan(form: &Entity<Importing>, cx: &mut App) {
+    let state = store::state(cx);
+    let (accounts, bots, details) = (
+        state.accounts.clone().unwrap_or_default(),
+        state.bots.clone(),
+        state.bot_details.clone().unwrap_or_default(),
+    );
+    form.update(cx, |form, cx| {
+        form.plan = Some(plan_import(
+            &form.profiles,
+            &accounts,
+            &bots,
+            &details,
+            &form.models,
+        ));
+        cx.notify();
+    });
+}
+
 fn step_account(step: &ImportStep) -> &str {
     match step {
         ImportStep::Create { account_id, .. } | ImportStep::Update { account_id, .. } => account_id,
@@ -542,7 +560,8 @@ fn run(form: Entity<Importing>, handle: gpui::AnyWindowHandle, cx: &mut App) {
                             form.busy = false;
                             form.problem = Some(error_text(&error).into());
                             cx.notify();
-                        })
+                        });
+                        replan(&form, cx);
                     });
                     return;
                 }

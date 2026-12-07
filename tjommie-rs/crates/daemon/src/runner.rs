@@ -755,6 +755,21 @@ impl Runner {
         })
     }
 
+    /// The person's Stop (`chat.stop`): an agent not working also loses the turns it waits for, in line or not (a pause
+    /// may have taken it out). Other stops (a changed model, a spending cap) keep them.
+    pub fn stop_waiting(&self, bot_id: &str) -> BoxFuture<'static, Result<(), ProviderError>> {
+        self.with(|core| {
+            let busy = core.live_id(bot_id).is_some_and(|id| core.live(id).busy);
+            if !busy {
+                core.leave_line(bot_id);
+                if let Err(error) = core.end_waiting_work(bot_id) {
+                    core.log("Tjommie: stopping waiting work failed", &error.message);
+                }
+            }
+            core.stop(bot_id)
+        })
+    }
+
     pub fn stop(&self, bot_id: &str) -> BoxFuture<'static, Result<(), ProviderError>> {
         self.with(|core| core.stop(bot_id))
     }
@@ -1513,12 +1528,6 @@ impl Core<'_> {
     }
 
     pub fn stop(&mut self, bot_id: &str) -> BoxFuture<'static, Result<(), ProviderError>> {
-        if self.st.line.iter().any(|waiting| waiting == bot_id) {
-            self.leave_line(bot_id);
-            if let Err(error) = self.end_waiting_work(bot_id) {
-                self.log("Tjommie: stopping waiting work failed", &error.message);
-            }
-        }
         let Some(id) = self.live_id(bot_id) else {
             return futures_util::future::ready(Ok(())).boxed();
         };
@@ -3779,7 +3788,7 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             }
         })
         .on::<method::ChatStop, _>(move |params, _| {
-            let stopping = stop.stop(&params.bot_id);
+            let stopping = stop.stop_waiting(&params.bot_id);
             async move {
                 stopping
                     .await

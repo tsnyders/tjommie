@@ -96,7 +96,7 @@ async fn stop_and_delete_leave_the_line() {
         h.runner.submit(bot, "go", &[]).unwrap();
     }
     settle().await;
-    drop(h.runner.stop(&b[2]));
+    drop(h.runner.stop_waiting(&b[2]));
     h.runner.forget(&b[3]);
     settle().await;
     assert!(
@@ -189,4 +189,55 @@ async fn the_turn_limit_defaults_to_3_and_stays_between_1_and_10() {
         assert_eq!(error.code, ErrorCode::BadParams);
         assert_eq!(error.message, "Choose between 1 and 10 agents");
     }
+}
+
+/// Final review: the person's Stop ends an agent's waiting work even after a pause took it out of the line.
+#[tokio::test]
+async fn stop_ends_waiting_work_after_a_pause_took_it_out_of_line() {
+    let (h, b) = limited(1, 2);
+    h.runner.submit(&b[0], "go", &[]).unwrap();
+    h.runner.submit(&b[1], "go", &[]).unwrap();
+    settle().await;
+    set_paused(&h.db(), &b[1], true).unwrap();
+    finish(&h, 0).await;
+    assert!(
+        h.runner.turn_line().waiting.is_empty(),
+        "paused, it left the line"
+    );
+    drop(h.runner.stop_waiting(&b[1]));
+    set_paused(&h.db(), &b[1], false).unwrap();
+    h.runner.pump(&b[1]);
+    settle().await;
+    assert!(running(&h).is_empty(), "the stopped turn doesn't start");
+    let status: String = h
+        .db()
+        .query_row(
+            "SELECT status FROM work_items WHERE bot_id = ?1",
+            [&b[1]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "interrupted");
+}
+
+/// Changing an agent (its model or provider) stops its session but keeps the turn it waits for.
+#[tokio::test]
+async fn changing_an_agent_keeps_its_waiting_work() {
+    let (h, b) = limited(1, 2);
+    h.runner.submit(&b[0], "go", &[]).unwrap();
+    h.runner.submit(&b[1], "go", &[]).unwrap();
+    settle().await;
+    drop(h.runner.stop(&b[1]));
+    settle().await;
+    let status: String = h
+        .db()
+        .query_row(
+            "SELECT status FROM work_items WHERE bot_id = ?1",
+            [&b[1]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "queued");
+    finish(&h, 0).await;
+    assert_eq!(running(&h), [b[1].clone()], "it still gets its turn");
 }
