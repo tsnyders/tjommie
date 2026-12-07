@@ -17,6 +17,7 @@
 - More CLIs loaded than 2 × limit: the one idle longest shuts down.
 - @everyone that would wake more than 10 agents asks first: heading "Wake N agents?", body "This wakes N agents. They take turns, L at a time.", buttons Cancel / Send.
 - Thinking level choices: Default, Low, Medium, High, Extra high, Max (wire `low|medium|high|xhigh|max`; Default = none sent). Builder's call: Extra high added because 9 Paseo profiles use `xhigh`.
+- Only what the provider covers (person, 2026-12-07): Claude and Antigravity Low–Max; Codex Low–Extra high; OpenCode none (no Thinking row). Imports clamp to the provider's list (Max on Codex → Extra high; anything on OpenCode → Default).
 - Import: Kuumba Claude → Claude account whose label contains "kuumba", ShelfTech Claude → label contains "shelftech", else the default Claude account; codex/antigravity/opencode → that provider's default account. Mode `plan` → Ask, else Own folder; never Full. Paseo is never written.
 - Duplicates: same effective account, provider, model and non-empty trimmed instructions; the oldest (`created_at`) stays.
 - Strict wire: no new fields on `Bot`, `BotInput`, `Settings`. `PaseoProfile` is unreleased and may change.
@@ -107,11 +108,12 @@
 
 **Interfaces:**
 - Consumes: Task 3 `BotDetails`, `Effort`, `method::BotsDetails`, `method::BotsSetDetails`; existing `method::BotsDescriptions`, `method::BotsSetDescription`.
-- Produces: `labels::effort_label(effort: Option<Effort>) -> &'static str` ("Default", "Low", "Medium", "High", "Extra high", "Max").
+- Produces: `labels::effort_label(effort: Option<Effort>) -> &'static str` ("Default", "Low", "Medium", "High", "Extra high", "Max"); `labels::efforts_for(provider: Provider) -> &'static [Effort]`; `labels::clamp_effort(effort: Option<Effort>, provider: Provider) -> Option<Effort>` (highest offered at or below it; none offered → None).
 
 - [ ] **Step 1: Failing tests:**
   - `new_agent_saves_description_and_thinking` — fill `bot_form.description` "Reviews pull requests", choose `bot_form.effort` High, save → `bots.create`, then `bots.setDescription {botId, text}` and `bots.setDetails {botId, effort:"high", paseoId:null}`.
   - `editing_keeps_the_paseo_origin` — bot with details `{effort:"low", paseoId:"p1"}`, change thinking to Max, save → `bots.setDetails {effort:"max", paseoId:"p1"}`.
+  - `thinking_follows_the_provider` — `efforts_for(Codex)` has no Max; `efforts_for(OpenCode)` is empty and an OpenCode agent's form has no `bot_form.effort`; `clamp_effort(Some(Max), Codex) == Some(Xhigh)`; switching an agent from Claude (Max) to Codex shows Extra high chosen.
   - `a_card_shows_its_description` — `text("agents.b1.description") == "Reviews pull requests"`; no description → no node.
 - [ ] **Step 2: Run** → FAIL.
 - [ ] **Step 3: Implement.** Description: one-line `TextInput` `bot_form.description`, placeholder "What this agent is for", under the name, max 120 characters. Thinking: a `rows::row` titled "Thinking" with `RadioGroup` `bot_form.effort` (Segmented) of the six choices. Saves send only what changed, after the create/update succeeds.
@@ -129,7 +131,7 @@
 - Produces (pure, unit-tested):
   - `account_for<'a>(profile: &PaseoProfile, accounts: &'a [AccountInfo]) -> Option<&'a AccountInfo>`
   - `description_of(notes: &str) -> String` — first sentence of the first line containing a lowercase letter, at most 120 characters.
-  - `effort_of(thinking: &str) -> Option<Effort>`; `autonomy_of(mode: &str) -> Autonomy`.
+  - `effort_of(thinking: &str, provider: Provider) -> Option<Effort>` (parsed, then `clamp_effort`); `autonomy_of(mode: &str) -> Autonomy`.
   - `plan_import(profiles: &[PaseoProfile], accounts: &[AccountInfo], bots: &[Bot], details: &[BotDetails], models: &HashMap<Provider, Vec<ModelInfo>>) -> ImportPlan`
   - `struct ImportPlan { steps: Vec<ImportStep>, skipped: usize }`; `enum ImportStep { Create { account_id: String, input: BotInput, description: String, details: BotDetails }, Update { bot_id: String, patch: BotPatch, description: String, details: BotDetails } }` (`details.bot_id` empty for Create, filled after creating).
 
