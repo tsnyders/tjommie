@@ -357,9 +357,7 @@ async fn a_fresh_data_root_reports_both_providers_ready_and_signing_in_is_refuse
     let mut run = Run::start().await;
     let setup = run.ok("setup.status", json!({})).await;
     for entry in setup.as_array().unwrap() {
-        assert_eq!(entry["installed"], true, "{entry}");
-        assert_eq!(entry["signedIn"], true, "{entry}");
-        assert_eq!(entry["account"], "fixtures@example.com", "{entry}");
+        signed_in(entry);
     }
     let models = run.ok("models.list", json!({ "provider": "codex" })).await;
     assert!(!models.as_array().unwrap().is_empty());
@@ -397,17 +395,28 @@ async fn a_setup_change_says_both_providers_are_signed_in_on_the_event_as_well_a
     let mut run = Run::start().await;
     // `setup.status` checks both providers, and its own `setup.changed` carries the same reports.
     let setup = run.ok("setup.status", json!({})).await;
-    assert_eq!(setup.as_array().map(Vec::len), Some(2), "{setup}");
+    // Claude and Codex, and Antigravity and OpenCode, whose fixture commands are there too.
+    assert_eq!(setup.as_array().map(Vec::len), Some(4), "{setup}");
     let changed = run.events("setup.changed");
     assert!(!changed.is_empty(), "the setup check sent setup.changed");
     for reports in changed {
         let entries = reports.as_array().unwrap();
-        assert_eq!(entries.len(), 2, "{reports}");
+        assert_eq!(entries.len(), 4, "{reports}");
         for entry in entries {
-            assert_eq!(entry["installed"], true, "{entry}");
-            assert_eq!(entry["signedIn"], true, "{entry}");
-            assert_eq!(entry["account"], "fixtures@example.com", "{entry}");
+            signed_in(entry);
         }
     }
     run.finish().await;
+}
+
+/// A fixture provider reads as installed and signed in. Claude and Codex name the fixtures' account; Antigravity and
+/// OpenCode use their own command's sign-in, which names none.
+fn signed_in(entry: &Value) {
+    assert_eq!(entry["installed"], true, "{entry}");
+    assert_eq!(entry["signedIn"], true, "{entry}");
+    let account = match entry["provider"].as_str() {
+        Some("claude" | "codex") => json!("fixtures@example.com"),
+        _ => Value::Null,
+    };
+    assert_eq!(entry["account"], account, "{entry}");
 }
