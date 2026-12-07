@@ -1789,12 +1789,13 @@ impl<E: Environment> AppConnection<E> {
             let Ok(line) = lines.call::<method::TurnsLine>(Empty {}).await else {
                 return;
             };
+            let work = lines.call::<method::LiveList>(Empty {}).await.ok();
             let mut s = this.lock();
             if s.ready_id() != Some(id) {
                 return;
             }
             s.store
-                .update(|state| set(&mut state.turn_line, Some(line)));
+                .update(|state| set(&mut state.turn_line, Some(line)) | set(&mut state.live, work));
         }));
         let this = Arc::clone(self);
         let (details, descriptions) = (daemon.clone(), daemon);

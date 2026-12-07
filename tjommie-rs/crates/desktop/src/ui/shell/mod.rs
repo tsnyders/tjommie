@@ -649,6 +649,7 @@ fn sheet(panel: AnyView, over: bool, chrome: Chrome, theme: &Theme) -> AnyElemen
 fn screen(route: &Route, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
     match route {
         Route::Agents => crate::ui::agents::screen(window, cx),
+        Route::Live => crate::ui::live::screen(window, cx),
         Route::Projects => crate::ui::projects::screen(window, cx),
         Route::Routines => crate::ui::routines::screen(window, cx),
         Route::NewBot => crate::ui::bots::new::screen(window, cx),

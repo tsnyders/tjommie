@@ -115,9 +115,10 @@ impl RecentsMotion {
 }
 
 /// The five sections, in the order they show: id key, icon, name, where they go.
-fn sections() -> [(&'static str, &'static str, &'static str, Route); 5] {
+fn sections() -> [(&'static str, &'static str, &'static str, Route); 6] {
     [
         ("agents", "bot", "Agents", Route::Agents),
+        ("live", "signal", "Live", Route::Live),
         ("rooms", "messages-square", "Rooms", Route::Rooms),
         ("projects", "folder-git-2", "Projects", Route::Projects),
         ("routines", "calendar-clock", "Routines", Route::Routines),
@@ -1705,7 +1706,8 @@ mod tests {
         let agents = node("sidebar.nav.agents")
             .expect("sidebar.nav.agents")
             .bounds;
-        let rooms = node("sidebar.nav.rooms").expect("sidebar.nav.rooms").bounds;
+        // The row under Agents (Live, since Live work).
+        let rooms = node("sidebar.nav.live").expect("sidebar.nav.live").bounds;
         assert!(
             (agents.height - want.nav_h).abs() <= 0.5,
             "{chrome:?} {density:?} nav height: expected {}, got {}",

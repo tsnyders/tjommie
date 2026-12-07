@@ -139,6 +139,8 @@ pub struct AppState {
     /// Each agent's thinking level and Paseo origin, and its one-line description; `None` until read.
     pub bot_details: Option<Vec<protocol::bot_details::BotDetails>>,
     pub bot_descriptions: Option<Vec<protocol::project_chat::BotDescription>>,
+    /// Live work: every agent at work or in line; `None` until the daemon says (an older one never does).
+    pub live: Option<Vec<protocol::live::LiveWork>>,
 }
 
 /// `initialState`.
@@ -160,6 +162,7 @@ impl Default for AppState {
             turn_line: None,
             bot_details: None,
             bot_descriptions: None,
+            live: None,
         }
     }
 }
@@ -320,6 +323,7 @@ pub fn apply_event(state: &mut AppState, event: &Event) -> bool {
             set_changed(&mut state.settings, Some(settings.clone()))
         }
         Event::TurnsChanged(line) => set_changed(&mut state.turn_line, Some(line.clone())),
+        Event::LiveChanged(work) => set_changed(&mut state.live, Some(work.clone())),
         Event::RoutineUpdated(routine) => {
             let next = upsert(&state.routines, routine.clone());
             set_changed(&mut state.routines, next)

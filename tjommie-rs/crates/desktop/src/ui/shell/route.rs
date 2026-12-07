@@ -40,6 +40,8 @@ pub enum AccountAction {
 pub enum Route {
     #[default]
     Agents,
+    /// Live work: every agent at work and in line.
+    Live,
     Chat(BotId),
     /// The rooms list, the sidebar's Rooms (`/room/` without an id).
     Rooms,

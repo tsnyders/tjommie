@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live, in the sidebar, shows every agent at work and in line: what it works on and in which repository, how far along its to-do list it is (or how many tools it has used), how long it has run, its tokens and memory, and how much of its account's limit is left. It updates as they work; a row opens the agent's chat.
 - Projects can watch a Linear team's open tickets (optionally only some Linear projects or labels). Every agent in the project sees them in its brief and can read any of them in full, read only, without its own Linear link.
 - Settings, Accounts has a Linear section: add a Linear account with a personal API key (Tjommie checks it with Linear first and keeps it in this computer's credential store), and remove it.
 - A project's page has a Linear card: connect a Linear account and team, optionally narrow it to some Linear projects or labels, change or disconnect it, and see how many open tickets it watches and when they were last read.
