@@ -68,6 +68,22 @@ fn of_the_pc(section: Section) -> bool {
 }
 
 /// Settings on `section`.
+/// Add subscription (or, with `key`, Add API key) for `provider`, opened from outside Settings: the chat's accounts
+/// dialog. The same dialogs, with their own accounts state.
+pub fn open_add_account(
+    provider: protocol::model::Provider,
+    key: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let accounts = gpui::AppContext::new(cx, accounts::Accounts::new);
+    if key {
+        account_dialogs::open_add_key(provider, accounts, window, cx);
+    } else {
+        account_dialogs::open_add_subscription(provider, accounts, window, cx);
+    }
+}
+
 pub fn screen(section: Section, window: &mut Window, cx: &mut App) -> AnyElement {
     let nav = nav(section, window, cx);
     // 0.7.2: where Settings stays open without the PC, the PC's sections aren't drawn, so they send nothing and keep

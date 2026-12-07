@@ -53,7 +53,7 @@ use crate::model::dictation::{
     DraftEdit, InsertionRange, TRANSCRIPT_ADDED, TRANSCRIPT_MOVED, insert_transcript, move_range,
 };
 use crate::model::document_ranges::Signal;
-use crate::model::labels::{chip_label, error_text, model_label};
+use crate::model::labels::{error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
 use crate::model::state::Connection;
@@ -1697,25 +1697,31 @@ impl Render for Composer {
             });
         let listing = mention_list.is_some();
 
-        // "Claude · Work account" and "Opus (latest)": the account sits with the provider, the model stands out.
+        // "Claude" and "Opus (latest)": the model pill names the model; the account has its own pill.
         let (provider, model, account) = {
-            let accounts = store::state(cx).accounts.clone();
-            let label = chip_label(&bot, accounts.as_deref());
-            let account = label != model_label(bot.provider, &bot.model);
-            match label.rsplit_once(" · ") {
-                Some((provider, model)) => {
-                    let account = account
-                        .then(|| {
-                            provider
-                                .split_once(" · ")
-                                .map(|(_, account)| account.to_owned())
-                        })
-                        .flatten();
-                    (provider.to_owned(), model.to_owned(), account)
-                }
+            let label = model_label(bot.provider, &bot.model);
+            match label.split_once(" · ") {
+                Some((provider, model)) => (provider.to_owned(), model.to_owned(), None::<String>),
                 None => (label, String::new(), None),
             }
         };
+        // The account pill: the account in use, opening the provider's accounts. An older PC without accounts has none.
+        let account_pill = store::state(cx).accounts.clone().map(|accounts| {
+            let in_use = bot
+                .effective_account_id
+                .clone()
+                .flatten()
+                .and_then(|id| accounts.iter().find(|account| account.id == id).cloned());
+            let label: SharedString = in_use
+                .map_or_else(|| "No account".to_owned(), |account| account.label)
+                .into();
+            let bot_id = bot.id.clone();
+            crate::ui::primitives::button::Pill::new(format!("composer.{id}.account"), label)
+                .small()
+                .variant(crate::ui::primitives::button::PillVariant::Grey)
+                .on_press(move |window, cx| super::accounts_dialog::open(&bot_id, window, cx))
+                .into_any_element()
+        });
         if self.picker_closed.get() {
             self.step = PickerStep::Provider;
         }
@@ -2353,6 +2359,7 @@ impl Render for Composer {
                             .gap(r(theme.space.s8))
                             .child(attach)
                             .child(mention)
+                            .children(account_pill)
                             .child(model_pill)
                             .child(div().flex_1())
                             .child(mic)
@@ -2411,6 +2418,7 @@ impl Render for Composer {
                                     .gap(r(theme.space.s4))
                                     .pb(r(FIELD_INSET))
                                     .child(mention)
+                                    .children(account_pill)
                                     .child(model_pill),
                             ),
                     )

@@ -2,6 +2,7 @@
 //! pinned under it. The thread loads when the chat opens, and again when a new connection clears it; older pages load
 //! as you reach the top. An unknown or deleted agent has no chat: the app goes back to Agents.
 
+pub mod accounts_dialog;
 pub mod add_more;
 pub mod approval;
 pub mod bubbles;

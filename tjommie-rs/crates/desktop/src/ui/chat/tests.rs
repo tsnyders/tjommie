@@ -3162,6 +3162,107 @@ mod project_pane {
         crate::ui::testing::dialog_fits(cx, &["dialog.cancel", "add_more.send"]);
     }
 
+    // ---- the account pill (chat picker plan, task 5) ----
+
+    /// Lead dev's chat on account a1; the project allows `allowed`; `accounts` false is an older PC.
+    fn accounting<'a>(
+        cx: &'a mut TestAppContext,
+        allowed: &'static [&'static str],
+        accounts: bool,
+    ) -> (&'a mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let rpc =
+            making(allowed, 0).on::<method::BotsUpdate>(|_| Ok(bot("b1", "Forge", BotState::Idle)));
+        let mut app_state = chat(turns(2), false);
+        app_state.bots[0].effective_account_id = Some(Some("a1".into()));
+        app_state.accounts =
+            accounts.then(|| vec![account("a1", "Personal"), account("a2", "Work")]);
+        let (cx, calls) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        (cx, calls)
+    }
+
+    #[gpui::test]
+    fn account_pill_shows_the_active_account(cx: &mut TestAppContext) {
+        let (_cx, _) = accounting(cx, &[], true);
+        assert!(
+            node("composer.b1.account")
+                .unwrap()
+                .text
+                .contains("Personal")
+        );
+        assert!(
+            !node("composer.b1.model.open")
+                .unwrap()
+                .text
+                .contains("Personal"),
+            "the model pill is the model"
+        );
+    }
+
+    #[gpui::test]
+    fn choosing_an_account_updates_the_agent(cx: &mut TestAppContext) {
+        let (cx, calls) = accounting(cx, &[], true);
+        click(cx, "composer.b1.account");
+        draw(cx);
+        assert!(node("accounts.row.a1").unwrap().text.contains("In use"));
+        click(cx, "accounts.row.a2");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "bots.update"),
+            [json!({ "id": "b1", "patch": { "accountId": "a2" } })]
+        );
+        assert!(node("accounts.row.a2").is_none(), "closed");
+        assert!(cx.update(|_, cx| crate::ui::chat::catching_up::is("b1", cx)));
+    }
+
+    #[gpui::test]
+    fn a_disallowed_account_is_disabled(cx: &mut TestAppContext) {
+        let (cx, _) = accounting(cx, &["a1"], true);
+        click(cx, "composer.b1.account");
+        draw(cx);
+        let work = node("accounts.row.a2").unwrap();
+        assert!(!work.enabled);
+        assert!(
+            work.text.contains("Not allowed in this project"),
+            "{}",
+            work.text
+        );
+    }
+
+    #[gpui::test]
+    fn add_account_opens_add_subscription(cx: &mut TestAppContext) {
+        let (cx, _) = accounting(cx, &[], true);
+        click(cx, "composer.b1.account");
+        draw(cx);
+        click(cx, "accounts.add.subscription");
+        draw(cx);
+        assert!(
+            text("dialog.title").contains("subscription"),
+            "{}",
+            text("dialog.title")
+        );
+    }
+
+    #[gpui::test]
+    fn accounts_dialog_fits(cx: &mut TestAppContext) {
+        let (cx, _) = accounting(cx, &[], true);
+        click(cx, "composer.b1.account");
+        draw(cx);
+        crate::ui::testing::dialog_fits(cx, &["dialog.cancel"]);
+    }
+
+    #[gpui::test]
+    fn an_older_pc_shows_only_the_model_pill(cx: &mut TestAppContext) {
+        let (_cx, _) = accounting(cx, &[], false);
+        assert!(node("composer.b1.account").is_none());
+        assert!(node("composer.b1.model.open").is_some());
+    }
+
     /// The gauge is read again when a reply in this chat finishes.
     #[gpui::test]
     fn the_gauge_is_read_again_after_a_reply(cx: &mut TestAppContext) {

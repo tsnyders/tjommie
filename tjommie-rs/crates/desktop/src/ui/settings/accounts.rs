@@ -142,7 +142,7 @@ pub(super) struct Accounts {
 }
 
 impl Accounts {
-    fn new(cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let clock = cx.spawn(async move |this, cx| {
             guarded_async("keep the accounts' clock", async move {
                 loop {
