@@ -3069,14 +3069,21 @@ impl Core<'_> {
         }
         // Late usage still counts, against the account the session ran on.
         if let ProviderEvent::Usage(usage) = &event {
-            if let Err(error) = self.record_usage(bot_id, usage, identity, key) {
-                self.log("Tjommie: recording usage failed", &error.message);
-            }
-            // This turn's tokens, for Live work (cached input aside).
-            if let Some(live) = self.live_id(bot_id)
+            let new = match self.record_usage(bot_id, usage, identity, key) {
+                Ok(new) => new,
+                Err(error) => {
+                    self.log("Tjommie: recording usage failed", &error.message);
+                    false
+                }
+            };
+            // This turn's tokens, for Live work: a new report from the session running now, uncached input plus output
+            // (which already holds any reasoning). Late usage from an old session is billed above but not counted here.
+            if new
+                && let Some(live) = self.live_id(bot_id)
                 && self.live(live).busy
+                && self.session_serial(live) == Some(serial)
             {
-                let tokens = usage.tokens.input + usage.tokens.output + usage.tokens.reasoning;
+                let tokens = usage.tokens.input + usage.tokens.output;
                 self.lv(live).turn_tokens += tokens.max(0.0) as u64;
             }
             return;
@@ -3414,7 +3421,7 @@ impl Core<'_> {
         usage: &Usage,
         identity: &AccountRunContext,
         key: &str,
-    ) -> Result<(), RpcError> {
+    ) -> Result<bool, RpcError> {
         let provider = identity.provider;
         let account_id = identity.effective_account_id.clone();
         let estimated = if usage.cost_usd.is_none() {
@@ -3463,7 +3470,8 @@ impl Core<'_> {
                 bot_id: bot_id.to_owned(),
             }));
         }
-        Ok(())
+        // Whether this report was new (a repeated event id is kept once).
+        Ok(inserted)
     }
 
     fn on_limit(&mut self, bot_id: &str, live: LiveId, limit: &Limit) -> Result<(), RpcError> {

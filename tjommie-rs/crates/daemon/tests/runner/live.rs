@@ -151,3 +151,66 @@ async fn a_deleted_agent_leaves_live_work() {
     settle().await;
     assert!(entry(&h, &bot.id).is_none());
 }
+
+fn tokens_usage(event_id: Option<&str>, reasoning: f64) -> ProviderEvent {
+    ProviderEvent::Usage(daemon::providers::Usage {
+        model: "haiku".into(),
+        tokens: daemon::providers::TokenUsage {
+            input: 3.0,
+            cached_input: 10.0,
+            output: 4.0,
+            reasoning,
+        },
+        cost_usd: Some(0.01),
+        total_cost_usd: Some(0.01),
+        event_id: event_id.map(str::to_owned),
+    })
+}
+
+/// Final review: output already holds the reasoning tokens, so they aren't added again (nor cached input).
+#[tokio::test]
+async fn reasoning_is_not_counted_twice() {
+    let h = harness();
+    let bot = h.bot(json!({}));
+    h.runner.submit(&bot.id, "go", &[]).unwrap();
+    settle().await;
+    h.session(0).emit(tokens_usage(None, 2.0));
+    settle().await;
+    assert_eq!(
+        entry(&h, &bot.id).unwrap().turn_tokens,
+        7,
+        "input 3 + output 4"
+    );
+}
+
+/// Final review: a usage report the CLI repeats (same event id) counts once, as billing does.
+#[tokio::test]
+async fn a_repeated_usage_report_counts_once() {
+    let h = harness();
+    let bot = h.bot(json!({}));
+    h.runner.submit(&bot.id, "go", &[]).unwrap();
+    settle().await;
+    h.session(0).emit(tokens_usage(Some("e1"), 0.0));
+    h.session(0).emit(tokens_usage(Some("e1"), 0.0));
+    settle().await;
+    assert_eq!(entry(&h, &bot.id).unwrap().turn_tokens, 7);
+}
+
+/// Final review: an old session's late usage is billed but doesn't count toward the next turn's tokens.
+#[tokio::test]
+async fn an_old_sessions_late_usage_stays_out_of_the_new_turn() {
+    let h = harness();
+    let bot = h.bot(json!({}));
+    h.runner.submit(&bot.id, "First", &[]).unwrap();
+    settle().await;
+    let first = h.session(0);
+    h.runner.bot_changed(&bot.id, true).unwrap();
+    first.emit(turn_done(true, None));
+    settle().await;
+    h.runner.submit(&bot.id, "Second", &[]).unwrap();
+    wait_for(|| h.session_count() > 1).await;
+    settle().await;
+    first.emit(tokens_usage(Some("late"), 0.0));
+    settle().await;
+    assert_eq!(entry(&h, &bot.id).expect("working").turn_tokens, 0);
+}
