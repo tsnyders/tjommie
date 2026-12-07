@@ -16,6 +16,10 @@ use protocol::linear::{LinearAccount, LinearTeam, LinearTeamFilters, ProjectLine
 
 #[derive(Default)]
 struct FakeState {
+    /// When set, a tickets read waits until it is notified.
+    gate: Option<Arc<tokio::sync::Notify>>,
+    /// How many tickets reads have started.
+    reads: usize,
     refuse_viewer: bool,
     tickets: Vec<Result<Vec<Ticket>, LinearError>>,
     details: HashMap<String, TicketDetail>,
@@ -70,7 +74,14 @@ impl LinearApi for FakeLinear {
         } else {
             state.tickets[0].clone()
         };
-        Box::pin(async move { next })
+        let gate = state.gate.clone();
+        state.reads += 1;
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            next
+        })
     }
     fn ticket<'a>(
         &'a self,
@@ -83,7 +94,10 @@ impl LinearApi for FakeLinear {
 }
 
 #[derive(Default, Clone)]
-struct Keys(Arc<Mutex<HashMap<String, String>>>);
+struct Keys(
+    Arc<Mutex<HashMap<String, String>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl LinearKeys for Keys {
     fn read(&self, id: &str) -> std::io::Result<Option<String>> {
@@ -94,6 +108,9 @@ impl LinearKeys for Keys {
         Ok(())
     }
     fn delete(&self, id: &str) -> std::io::Result<()> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("Keychain is locked"));
+        }
         self.0.lock().unwrap().remove(id);
         Ok(())
     }
@@ -353,6 +370,7 @@ fn detail(team: &str) -> TicketDetail {
             created_at: "2026-12-06T11:00:00.000Z".into(),
             body: "Seen at store 4.".into(),
         }],
+        more_comments: false,
     }
 }
 
@@ -392,4 +410,74 @@ async fn a_ticket_of_another_team_is_refused() {
         w.linear.ticket_text(Some("p1"), "OPS-9").await,
         Err("That ticket isn't in this project's Linear team.".to_owned())
     );
+}
+
+// ---- final review fixes ----
+
+/// A refresh still waiting on Linear when the project is disconnected doesn't bring its tickets back.
+#[tokio::test]
+async fn a_refresh_that_lands_after_a_disconnect_is_dropped() {
+    let w = linked().await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    w.fake.0.lock().unwrap().gate = Some(gate.clone());
+    let refreshing = {
+        let linear = w.linear.clone();
+        tokio::spawn(async move { linear.refresh("p1").await })
+    };
+    // Wait until the refresh is waiting on Linear.
+    let started = w.fake.0.lock().unwrap().reads;
+    while w.fake.0.lock().unwrap().reads == started {
+        tokio::task::yield_now().await;
+    }
+    w.fake.0.lock().unwrap().gate = None;
+    w.linear.set_link("p1", None).await.unwrap();
+    gate.notify_one();
+    refreshing.await.unwrap();
+    assert!(
+        w.linear.watched("p1").is_none(),
+        "the late answer is dropped"
+    );
+    assert_eq!(
+        w.linear.tickets_text(Some("p1")),
+        "This project has no Linear connection."
+    );
+}
+
+/// The key never reaches an agent, even when Linear's own text holds it.
+#[tokio::test]
+async fn the_key_is_hidden_from_tickets_and_refused_in_a_full_ticket() {
+    let w = world();
+    let leaky = Ticket {
+        title: format!("Rotate {KEY} today"),
+        ..ticket("SHE-3", "2026-12-07")
+    };
+    w.fake.0.lock().unwrap().tickets = vec![Ok(vec![leaky])];
+    w.linear.add_account(KEY).await.unwrap();
+    w.linear.set_link("p1", Some(link())).await.unwrap();
+    assert!(!w.linear.tickets_text(Some("p1")).contains(KEY));
+    let watched = w.linear.watched("p1").unwrap();
+    assert!(!brief_block(&watched).contains(KEY));
+    let mut leaked = detail("t1");
+    leaked.description = format!("The key is {KEY}");
+    w.fake
+        .0
+        .lock()
+        .unwrap()
+        .details
+        .insert("SHE-2".into(), leaked);
+    assert_eq!(
+        w.linear.ticket_text(Some("p1"), "SHE-2").await,
+        Err("That ticket holds this Linear account's key, so Tjommie won't show it. Remove the key from the ticket in Linear.".to_owned())
+    );
+}
+
+/// A key Keychain won't delete leaves the account and its projects as they were, to try again.
+#[tokio::test]
+async fn a_key_that_cant_be_deleted_changes_nothing() {
+    let w = linked().await;
+    w.keys.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(w.linear.remove_account("u1").is_err());
+    assert_eq!(w.linear.accounts().unwrap().len(), 1);
+    assert!(w.linear.state("p1").unwrap().linear.is_some());
+    assert!(w.linear.watched("p1").is_some());
 }

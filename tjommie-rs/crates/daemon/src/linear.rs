@@ -59,6 +59,8 @@ pub struct Linear {
     api: Arc<dyn LinearApi>,
     keys: Arc<dyn LinearKeys>,
     cache: Mutex<HashMap<String, Watched>>,
+    /// Each project's link generation: a change bumps it, and a refresh that began before the change is dropped.
+    generations: Mutex<HashMap<String, u64>>,
 }
 
 fn bad(message: impl Into<String>) -> RpcError {
@@ -79,6 +81,7 @@ impl Linear {
             api,
             keys,
             cache: Mutex::new(HashMap::new()),
+            generations: Mutex::new(HashMap::new()),
         })
     }
 
@@ -88,6 +91,26 @@ impl Linear {
 
     fn cache(&self) -> MutexGuard<'_, HashMap<String, Watched>> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn generation(&self, project_id: &str) -> u64 {
+        self.generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// A project's link changed: its cached tickets go, and refreshes still waiting on Linear are dropped.
+    fn forget(&self, project_id: &str) {
+        *self
+            .generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(project_id.to_owned())
+            .or_insert(0) += 1;
+        self.cache().remove(project_id);
     }
 
     fn key(&self, account_id: &str) -> Result<String, RpcError> {
@@ -128,11 +151,11 @@ impl Linear {
             .filter(|link| link.link.account_id == id)
             .map(|link| link.project_id)
             .collect();
-        linear_store::delete_account(&self.db(), id)?;
+        // The key first: if the credential store refuses, nothing has changed and Remove can be tried again.
         self.keys.delete(id).map_err(unavailable)?;
-        let mut cache = self.cache();
+        linear_store::delete_account(&self.db(), id)?;
         for project_id in gone {
-            cache.remove(&project_id);
+            self.forget(&project_id);
         }
         Ok(())
     }
@@ -187,7 +210,7 @@ impl Linear {
     ) -> Result<ProjectLinearState, RpcError> {
         let Some(link) = link else {
             linear_store::set_link(&self.db(), project_id, None)?;
-            self.cache().remove(project_id);
+            self.forget(project_id);
             return self.state(project_id);
         };
         if !self
@@ -210,21 +233,33 @@ impl Linear {
             team_name: team.name,
         };
         linear_store::set_link(&self.db(), project_id, Some(&stored))?;
-        self.cache().remove(project_id);
+        self.forget(project_id);
         self.refresh(project_id).await;
         self.state(project_id)
     }
 
     /// Reads a project's watched tickets again. A failure keeps the last tickets and says why.
     pub async fn refresh(&self, project_id: &str) {
+        let generation = self.generation(project_id);
         let stored = match linear_store::link_of(&self.db(), project_id) {
             Ok(Some(stored)) => stored,
             _ => return,
         };
-        let read = match self.key(&stored.link.account_id) {
-            Ok(key) => self.api.tickets(&key, &stored.link).await,
-            Err(error) => Err(LinearError::Failed(error.message)),
+        let (read, key) = match self.key(&stored.link.account_id) {
+            Ok(key) => (self.api.tickets(&key, &stored.link).await, Some(key)),
+            Err(error) => (Err(LinearError::Failed(error.message)), None),
         };
+        // The link changed while Linear answered: this answer is for a link that no longer is.
+        if self.generation(project_id) != generation {
+            return;
+        }
+        let read = read.map(|tickets| match &key {
+            Some(key) => tickets
+                .into_iter()
+                .map(|ticket| hide_key(ticket, key))
+                .collect(),
+            None => tickets,
+        });
         let mut cache = self.cache();
         let entry = cache
             .entry(project_id.to_owned())
@@ -349,7 +384,19 @@ impl Linear {
                 format!("- {} ({day}): {}", comment.author, comment.body.trim())
             }));
         }
-        Ok(text.join("\n"))
+        if detail.more_comments {
+            text.push("(More comments in Linear.)".to_owned());
+        }
+        let text = text.join("\n");
+        // Never hand an agent the account's key, even when the ticket itself holds it.
+        let key = linear_store::link_of(&self.db(), project_id)
+            .ok()
+            .flatten()
+            .and_then(|stored| self.keys.read(&stored.link.account_id).ok().flatten());
+        if key.is_some_and(|key| !key.is_empty() && text.contains(&key)) {
+            return Err(KEY_IN_TICKET.to_owned());
+        }
+        Ok(text)
     }
 
     fn project_of(&self, bot_id: &str) -> Option<String> {
@@ -468,6 +515,23 @@ pub fn tools(cell: Arc<OnceLock<Arc<Linear>>>) -> Vec<McpTool> {
 }
 
 pub const NO_LINK: &str = "This project has no Linear connection.";
+pub const KEY_IN_TICKET: &str = "That ticket holds this Linear account's key, so Tjommie won't show it. Remove the key from the ticket in Linear.";
+
+/// A watched ticket with the account's key, wherever Linear's text holds it, hidden.
+fn hide_key(ticket: Ticket, key: &str) -> Ticket {
+    if key.is_empty() {
+        return ticket;
+    }
+    let hide = |text: String| text.replace(key, "[hidden]");
+    Ticket {
+        identifier: hide(ticket.identifier),
+        title: hide(ticket.title),
+        state: hide(ticket.state),
+        assignee: ticket.assignee.map(hide),
+        updated_at: ticket.updated_at,
+        url: hide(ticket.url),
+    }
+}
 pub const OTHER_TEAM: &str = "That ticket isn't in this project's Linear team.";
 
 /// Reads every linked project's tickets now and every 5 minutes, while the service lives.

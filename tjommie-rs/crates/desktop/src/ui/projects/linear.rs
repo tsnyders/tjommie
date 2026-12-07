@@ -1,10 +1,12 @@
 //! A project's Linear card (Linear per project, task 6): connect a Linear account and team, optionally only some Linear
 //! projects or labels, change or disconnect it, and see what it watches. The host PC's daemon reads Linear.
 
+use std::time::Duration;
+
 use client::RpcError;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use gpui_kit::component::WindowExt as _;
 use protocol::ErrorCode;
@@ -44,16 +46,30 @@ pub(super) struct LinearCard {
     unsupported: bool,
     problem: Option<SharedString>,
     busy: bool,
+    /// Reads the link again every minute while the card shows, so a refresh the daemon did in the background appears.
+    _poll: Task<()>,
 }
+
+/// How often a showing card reads its project's Linear state again.
+const POLL: Duration = Duration::from_secs(60);
 
 impl LinearCard {
     fn new(project_id: String, cx: &mut Context<Self>) -> Self {
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                if this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut card = LinearCard {
             project_id,
             state: None,
             unsupported: false,
             problem: None,
             busy: false,
+            _poll: poll,
         };
         card.reload(cx);
         card

@@ -1601,3 +1601,22 @@ fn no_linear_account_points_to_settings(cx: &mut TestAppContext) {
     );
     assert!(node("project_linear.save").is_none());
 }
+
+/// Final review: the card reads again while it shows, so a refusal found in the background appears.
+#[gpui::test]
+fn the_linear_card_reads_again_while_it_shows(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(true, true),
+    );
+    open_project(cx);
+    let reads = calls_of(&calls.calls(), "projects.linear").len();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(61));
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert!(calls_of(&calls.calls(), "projects.linear").len() > reads);
+}

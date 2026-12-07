@@ -39,6 +39,8 @@ pub struct TicketDetail {
     pub description: String,
     pub labels: Vec<String>,
     pub comments: Vec<Comment>,
+    /// Linear has more comments than one read brings.
+    pub more_comments: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +82,17 @@ const TEAMS: &str = "query { teams(first: 100) { nodes { id key name } } }";
 const FILTERS: &str = "query($team: String!) { team(id: $team) { projects(first: 100) { nodes { id name } } labels(first: 200) { nodes { id name } } } }";
 const TICKET_FIELDS: &str = "identifier title url updatedAt state { name } assignee { name }";
 
-/// The watched tickets' query: the team's issues not completed or cancelled, narrowed to the chosen Linear projects and
-/// labels only when some are chosen.
+/// How many pages of 100 tickets a refresh reads at most.
+const TICKET_PAGES: usize = 10;
+
+/// The watched tickets' first page.
 pub fn tickets_query(link: &ProjectLinearLink) -> Value {
+    tickets_query_after(link, None)
+}
+
+/// The watched tickets' query: the team's issues not completed or cancelled, narrowed to the chosen Linear projects and
+/// labels only when some are chosen; the page after `after`.
+pub fn tickets_query_after(link: &ProjectLinearLink, after: Option<&str>) -> Value {
     let mut filter = json!({
         "team": { "id": { "eq": link.team_id } },
         "state": { "type": { "nin": ["completed", "canceled"] } },
@@ -93,15 +103,19 @@ pub fn tickets_query(link: &ProjectLinearLink) -> Value {
     if !link.label_ids.is_empty() {
         filter["labels"] = json!({ "some": { "id": { "in": link.label_ids } } });
     }
+    let mut variables = json!({ "filter": filter });
+    if let Some(after) = after {
+        variables["after"] = json!(after);
+    }
     json!({
-        "query": format!("query($filter: IssueFilter!) {{ issues(filter: $filter, first: 100, orderBy: updatedAt) {{ nodes {{ {TICKET_FIELDS} }} }} }}"),
-        "variables": { "filter": filter },
+        "query": format!("query($filter: IssueFilter!, $after: String) {{ issues(filter: $filter, first: 100, after: $after, orderBy: updatedAt) {{ nodes {{ {TICKET_FIELDS} }} pageInfo {{ hasNextPage endCursor }} }} }}"),
+        "variables": variables,
     })
 }
 
 fn ticket_query(identifier: &str) -> Value {
     json!({
-        "query": format!("query($id: String!) {{ issue(id: $id) {{ {TICKET_FIELDS} description team {{ id }} labels {{ nodes {{ name }} }} comments(first: 50) {{ nodes {{ body createdAt user {{ name }} }} }} }} }}"),
+        "query": format!("query($id: String!) {{ issue(id: $id) {{ {TICKET_FIELDS} description team {{ id }} labels {{ nodes {{ name }} }} comments(first: 100) {{ nodes {{ body createdAt user {{ name }} }} pageInfo {{ hasNextPage }} }} }} }}"),
         "variables": { "id": identifier },
     })
 }
@@ -172,6 +186,19 @@ fn ticket_of(issue: &Value) -> Ticket {
     }
 }
 
+/// One page of tickets, and the cursor of the next page when Linear has more.
+pub fn parse_tickets_page(data: &Value) -> Result<(Vec<Ticket>, Option<String>), LinearError> {
+    let tickets = nodes(&data["issues"], "issues")?
+        .iter()
+        .map(ticket_of)
+        .collect();
+    let info = &data["issues"]["pageInfo"];
+    let next = (info["hasNextPage"] == true)
+        .then(|| info["endCursor"].as_str().map(str::to_owned))
+        .flatten();
+    Ok((tickets, next))
+}
+
 /// The tickets, most recently updated first.
 pub fn parse_tickets(data: &Value) -> Result<Vec<Ticket>, LinearError> {
     let mut tickets: Vec<Ticket> = nodes(&data["issues"], "issues")?
@@ -213,6 +240,7 @@ pub fn parse_ticket(data: &Value) -> Result<Option<TicketDetail>, LinearError> {
         description: text(issue, "description"),
         labels,
         comments,
+        more_comments: issue["comments"]["pageInfo"]["hasNextPage"] == true,
     }))
 }
 
@@ -301,7 +329,23 @@ impl LinearApi for HttpsLinear {
     }
 
     fn tickets<'a>(&'a self, key: &'a str, link: &'a ProjectLinearLink) -> Answer<'a, Vec<Ticket>> {
-        Box::pin(async move { parse_tickets(&self.post(key, tickets_query(link)).await?) })
+        Box::pin(async move {
+            let mut tickets = Vec::new();
+            let mut after: Option<String> = None;
+            for _ in 0..TICKET_PAGES {
+                let page = self
+                    .post(key, tickets_query_after(link, after.as_deref()))
+                    .await?;
+                let (more, next) = parse_tickets_page(&page)?;
+                tickets.extend(more);
+                match next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            Ok(tickets)
+        })
     }
 
     fn ticket<'a>(&'a self, key: &'a str, identifier: &'a str) -> Answer<'a, Option<TicketDetail>> {

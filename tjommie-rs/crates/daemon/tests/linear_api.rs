@@ -3,7 +3,7 @@
 
 use daemon::linear_api::{
     LinearError, interpret, parse_filters, parse_teams, parse_ticket, parse_tickets, parse_viewer,
-    tickets_query,
+    tickets_query, tickets_query_after,
 };
 use protocol::linear::{LinearChoice, LinearTeam, ProjectLinearLink};
 use serde_json::json;
@@ -146,4 +146,45 @@ fn graphql_errors_and_refusals_say_why() {
         LinearError::Refused.message(),
         "Linear refused this account's key. Add it again in Settings, Accounts."
     );
+}
+
+/// Final review: more than 100 open tickets are read page by page.
+#[test]
+fn tickets_are_read_page_by_page() {
+    let first = tickets_query(&link(&[], &[]));
+    assert!(
+        first["query"]
+            .as_str()
+            .unwrap()
+            .contains("pageInfo { hasNextPage endCursor }")
+    );
+    assert!(
+        first["variables"]
+            .get("after")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    let next = tickets_query_after(&link(&[], &[]), Some("c100"));
+    assert_eq!(next["variables"]["after"], "c100");
+    let page = json!({ "issues": { "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": "c200" } } });
+    let (tickets, cursor) = daemon::linear_api::parse_tickets_page(&page).unwrap();
+    assert!(tickets.is_empty());
+    assert_eq!(cursor.as_deref(), Some("c200"));
+    let last = json!({ "issues": { "nodes": [], "pageInfo": { "hasNextPage": false, "endCursor": "c300" } } });
+    assert_eq!(
+        daemon::linear_api::parse_tickets_page(&last).unwrap().1,
+        None
+    );
+}
+
+/// A ticket with more comments than one page says the rest are in Linear.
+#[test]
+fn a_ticket_says_when_its_comments_continue_in_linear() {
+    let detail = parse_ticket(&json!({ "issue": {
+        "identifier": "SHE-2", "title": "New", "url": "u", "updatedAt": "2026-12-06", "description": "",
+        "state": { "name": "Todo" }, "assignee": null, "team": { "id": "t1" }, "labels": { "nodes": [] },
+        "comments": { "nodes": [], "pageInfo": { "hasNextPage": true } }
+    } }))
+    .unwrap()
+    .unwrap();
+    assert!(detail.more_comments);
 }
