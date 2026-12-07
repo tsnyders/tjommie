@@ -3587,6 +3587,7 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             };
             async move { message }
         })
+        .on::<method::PaseoProfiles, _>(|_, _| async { Ok(crate::paseo::profiles()) })
         .on::<method::ChatHandOver, _>({
             let runner = runner.clone();
             move |params, _| {

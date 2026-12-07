@@ -47,7 +47,9 @@ fn healthy(account: &Account) -> ProviderSetup {
         error: None,
     };
     match fields {
-        None if matches!(account.provider, Provider::Antigravity) => ProviderSetup::Antigravity(setup),
+        None if matches!(account.provider, Provider::Antigravity) => {
+            ProviderSetup::Antigravity(setup)
+        }
         None if matches!(account.provider, Provider::OpenCode) => ProviderSetup::OpenCode(setup),
         None => ProviderSetup::Claude(setup),
         Some(sandbox) => ProviderSetup::Codex(CodexSetup { setup, sandbox }),
