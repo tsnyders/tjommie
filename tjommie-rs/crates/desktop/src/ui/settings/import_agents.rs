@@ -294,12 +294,16 @@ pub fn open(account_id: &str, window: &mut Window, cx: &mut App) {
                             )
                         })
                         .collect();
-                    create_all(inputs, cx, move |_, failed, cx| match failed {
+                    // What was made before a refusal is unticked, so trying again doesn't make it twice.
+                    let ids: Vec<String> = picked.iter().map(|each| each.id.clone()).collect();
+                    create_all(inputs, cx, move |made, failed, cx| match failed {
                         None => {
                             let _ = handle.update(cx, |_, window, cx| window.close_dialog(cx));
                         }
                         Some(why) => form.update(cx, |form, cx| {
                             form.busy = false;
+                            form.chosen
+                                .retain(|id| !ids.iter().take(made).any(|done| done == id));
                             form.problem = Some(why.into());
                             cx.notify();
                         }),

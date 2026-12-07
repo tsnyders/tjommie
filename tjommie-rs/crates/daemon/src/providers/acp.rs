@@ -26,6 +26,20 @@ use crate::cli::{CliCommand, CliExit, CliHost, wait_for_cli_exit};
 /// How long one turn may run before Tjommie gives up waiting for its end.
 const TURN_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// The environment `<cli> acp` starts with: the session's own, and for OpenCode, which edits and runs commands without
+/// asking unless its config says otherwise, every permission set to ask when the agent has less than Full autonomy (its
+/// questions then come as `session/request_permission`). Antigravity's `agy acp` asks by default.
+pub fn launch_env(label: &str, options: &StartOptions) -> BTreeMap<String, String> {
+    let mut env = options.env.clone();
+    if label == "OpenCode" && options.autonomy != Autonomy::Full {
+        env.insert(
+            "OPENCODE_CONFIG_CONTENT".into(),
+            json!({ "permission": "ask" }).to_string(),
+        );
+    }
+    env
+}
+
 /// `<cli> acp` with `env`, in `cwd`, without any handshake.
 pub async fn start_acp_server<H: CliHost + ?Sized>(
     host: &H,
@@ -124,7 +138,12 @@ impl Inner {
     async fn start(self: Arc<Self>) -> Result<(), ProviderError> {
         let (server, stderr) = self
             .host
-            .start_acp_server(&self.cmd, &self.options.env, &self.options.cwd, self.label)
+            .start_acp_server(
+                &self.cmd,
+                &launch_env(self.label, &self.options),
+                &self.options.cwd,
+                self.label,
+            )
             .await?;
         let server = Arc::new(server);
         let rpc = Arc::clone(&server.rpc);

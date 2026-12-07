@@ -951,11 +951,23 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
 
     let users = bots_on(&account.id, data.bots);
     let users = (!users.is_empty()).then(|| {
-        let names: Vec<&str> = users.iter().map(|bot| bot.name.as_str()).collect();
-        let words = if users.len() == 1 {
-            format!("1 agent: {}", names.join(", "))
+        // The first few by name, the rest counted, so a long list stays in the card.
+        const NAMED: usize = 4;
+        let names: Vec<&str> = users
+            .iter()
+            .take(NAMED)
+            .map(|bot| bot.name.as_str())
+            .collect();
+        let more = users.len().saturating_sub(NAMED);
+        let named = if more > 0 {
+            format!("{} and {more} more", names.join(", "))
         } else {
-            format!("{} agents: {}", users.len(), names.join(", "))
+            names.join(", ")
+        };
+        let words = if users.len() == 1 {
+            format!("1 agent: {named}")
+        } else {
+            format!("{} agents: {named}", users.len())
         };
         let faces = users.iter().take(5).enumerate().map(|(index, bot)| {
             div()
@@ -970,8 +982,8 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
             .gap(r(theme.space.s6))
             .type_style(&theme.typography.desktop.small)
             .text_color(hsla(colors.text.secondary))
-            .child(div().flex().children(faces))
-            .child(words)
+            .child(div().flex_none().flex().children(faces))
+            .child(div().min_w_0().flex_1().child(words))
     });
 
     super::card(cx)
@@ -1134,7 +1146,14 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         .iter()
         .find_map(|each| each.setup.as_ref())
         .or(data.fallback);
-    let installed = setup.is_none_or(|setup| report_of(setup).installed);
+    // Antigravity's and OpenCode's account comes with their command: none means it isn't installed.
+    let installed = match setup {
+        Some(setup) => report_of(setup).installed,
+        None => {
+            !(matches!(provider, Provider::Antigravity | Provider::OpenCode)
+                && data.mine.is_empty())
+        }
+    };
     let version = setup.and_then(|setup| report_of(setup).version.clone());
     let sandbox = match setup {
         Some(ProviderSetup::Codex(codex)) => Some(codex.sandbox),
@@ -1208,14 +1227,14 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             }
             Provider::Antigravity => {
                 let said = format!(
-                    "Install Antigravity{on_host} and its agy command, sign in by running agy once, then check again."
+                    "Install Antigravity{on_host} and its agy command, sign in by running agy once, then restart Tjommie."
                 );
                 (said.clone(), div().child(said))
             }
             Provider::OpenCode => {
                 let lead = format!("Install OpenCode{on_host} with ");
                 (
-                    format!("{lead}curl -fsSL https://opencode.ai/install | bash, then check again."),
+                    format!("{lead}curl -fsSL https://opencode.ai/install | bash, then restart Tjommie."),
                     div()
                         .child(lead)
                         .child(
@@ -1226,7 +1245,7 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
                                 .type_style(&theme.typography.desktop.code)
                                 .child("curl -fsSL https://opencode.ai/install | bash"),
                         )
-                        .child(", then check again."),
+                        .child(", then restart Tjommie."),
                 )
             }
             Provider::Codex => {
@@ -2263,7 +2282,7 @@ mod tests {
 mod per_account {
     use gpui::TestAppContext;
     use protocol::accounts::AccountInfo;
-    use protocol::model::BotState;
+    use protocol::model::{Bot, BotState};
     use protocol::wire::method;
     use serde_json::{Value, json};
 
@@ -2330,6 +2349,26 @@ mod per_account {
         cx: &mut TestAppContext,
         profiles: Vec<Value>,
     ) -> (&mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        paseo_on(cx, profiles, "Work")
+    }
+
+    /// `paseo` with account a2 labelled `label`.
+    fn paseo_on<'a>(
+        cx: &'a mut TestAppContext,
+        profiles: Vec<Value>,
+        label: &str,
+    ) -> (&'a mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        paseo_with(cx, profiles, label, usize::MAX)
+    }
+
+    /// `paseo_on` where the daemon makes `allowed` agents and refuses the next.
+    fn paseo_with<'a>(
+        cx: &'a mut TestAppContext,
+        profiles: Vec<Value>,
+        label: &str,
+        allowed: usize,
+    ) -> (&'a mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let made_so_far = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let profiles: Vec<protocol::project_chat::PaseoProfile> = profiles
             .into_iter()
             .map(|profile| serde_json::from_value(profile).unwrap())
@@ -2344,14 +2383,23 @@ mod per_account {
             })
             .on::<method::ModelsList>(|_| Ok(vec![]))
             .on::<method::PaseoProfiles>(move |_| Ok(profiles.clone()))
-            .on::<method::BotsCreate>(move |_| Ok(made.clone()));
+            .on::<method::BotsCreate>(move |_| {
+                if made_so_far.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < allowed {
+                    Ok(made.clone())
+                } else {
+                    Err(client::RpcError::Daemon {
+                        code: protocol::ErrorCode::NameTaken,
+                        message: "There's already an agent called Completion Reviewer".into(),
+                    })
+                }
+            });
         let (cx, calls) = app(
             cx,
             Route::Settings(Section::Accounts),
             AppState {
                 accounts: Some(vec![
                     account("a1", "claude", "Personal"),
-                    account("a2", "claude", "Work"),
+                    account("a2", "claude", label),
                 ]),
                 ..state(vec![], vec![], vec![])
             },
@@ -2390,6 +2438,108 @@ mod per_account {
         draw(cx);
         assert!(node("paseo.profile.k-small").is_none(), "only ShelfTech's");
         assert!(node("paseo.profile.s-small").is_some());
+    }
+
+    /// An account named for a family (Paseo's ShelfTech agents run on a ShelfTech Claude account) opens on that
+    /// family's agents; the pills still show the others.
+    #[gpui::test]
+    fn opens_on_the_accounts_own_family(cx: &mut TestAppContext) {
+        let (cx, _) = paseo_on(cx, uniform(), "Claude Shelftech");
+        assert!(node("paseo.profile.s-small").is_some());
+        assert!(
+            node("paseo.profile.k-small").is_none(),
+            "Kuumba's wait under their pill"
+        );
+        click(cx, "paseo.family.kuumba");
+        assert!(node("paseo.profile.k-small").is_some());
+        assert!(node("paseo.profile.s-small").is_none());
+    }
+
+    #[gpui::test]
+    fn a_kuumba_account_opens_on_kuumba(cx: &mut TestAppContext) {
+        let (_cx, _) = paseo_on(cx, uniform(), "Claude Kuumba");
+        assert!(node("paseo.profile.k-small").is_some());
+        assert!(node("paseo.profile.s-small").is_none());
+    }
+
+    /// An import the daemon stops part way keeps the dialog open with why, and unticks the agents it already made,
+    /// so trying again doesn't make them twice (completion review 4).
+    #[gpui::test]
+    fn a_half_made_import_unticks_what_it_made(cx: &mut TestAppContext) {
+        let (cx, rpc) = paseo_with(cx, uniform(), "Work", 1);
+        click(cx, "paseo.profile.k-small");
+        click(cx, "paseo.profile.k-review");
+        click(cx, "paseo.go");
+        for _ in 0..6 {
+            draw(cx);
+        }
+        assert_eq!(calls(&rpc, "bots.create").len(), 2);
+        assert!(text("paseo.problem").contains("Completion Reviewer"));
+        assert_eq!(
+            text("paseo.go"),
+            "Import 1 agent",
+            "only the one not made is still ticked"
+        );
+    }
+
+    /// Select all ticks every agent a flow group shows, and then reads Clear and unticks them.
+    #[gpui::test]
+    fn select_all_ticks_a_group(cx: &mut TestAppContext) {
+        let (cx, _) = paseo(cx, uniform());
+        assert_eq!(text("paseo.group.workers.all"), "Select all");
+        click(cx, "paseo.group.workers.all");
+        assert_eq!(
+            text("paseo.go"),
+            "Import 2 agents",
+            "Kuumba's and ShelfTech's Small Worker"
+        );
+        assert_eq!(text("paseo.group.workers.all"), "Clear");
+        click(cx, "paseo.profile.k-lead");
+        click(cx, "paseo.group.workers.all");
+        assert_eq!(
+            text("paseo.go"),
+            "Import 1 agent",
+            "only the workers were cleared"
+        );
+    }
+
+    /// A card with many agents names the first few and counts the rest, inside the card.
+    #[gpui::test]
+    fn a_long_agent_list_is_cut_short(cx: &mut TestAppContext) {
+        let bots: Vec<Bot> = (1..=7)
+            .map(|n| {
+                let mut each = bot(
+                    &format!("b{n}"),
+                    &format!("Agent number {n}"),
+                    BotState::Idle,
+                );
+                each.account_id = Some(Some("a1".into()));
+                each
+            })
+            .collect();
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Accounts),
+            AppState {
+                accounts: Some(vec![account("a1", "claude", "Personal")]),
+                ..state(bots, vec![], vec![])
+            },
+            FakeRpc::new().on::<method::UsageQuery>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Unavailable,
+                    message: "No usage".into(),
+                })
+            }),
+        );
+        assert_eq!(
+            text("settings.accounts.a1.users"),
+            "7 agents: Agent number 1, Agent number 2, Agent number 3, Agent number 4 and 3 more"
+        );
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(900.)));
+        draw(cx);
+        let card = cx.debug_bounds("settings.accounts.a1").unwrap();
+        let users = cx.debug_bounds("settings.accounts.a1.users").unwrap();
+        assert!(users.right() <= card.right(), "{users:?} inside {card:?}");
     }
 
     #[gpui::test]
@@ -2454,6 +2604,22 @@ mod per_account {
         assert!(
             node("settings.accounts.opencode.add").is_some(),
             "an OpenCode section too"
+        );
+    }
+
+    /// Antigravity's and OpenCode's account comes with their command, so a section with none means it isn't installed:
+    /// it says how, and to restart Tjommie after, which then makes the account (completion review 2).
+    #[gpui::test]
+    fn a_missing_command_says_how_to_install_it(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx);
+        let install = text("settings.accounts.opencode.install");
+        assert!(
+            install.contains("opencode.ai/install") && install.contains("restart Tjommie"),
+            "{install}"
+        );
+        assert!(
+            node("settings.accounts.antigravity.install").is_none(),
+            "Antigravity has its account, so its command is there"
         );
     }
 

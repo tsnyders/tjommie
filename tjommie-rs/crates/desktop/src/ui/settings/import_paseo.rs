@@ -56,6 +56,18 @@ pub fn role(name: &str) -> String {
     name.split(" — ").next().unwrap_or(name).trim().to_owned()
 }
 
+/// The family an account is named for ("Claude Shelftech" → ShelfTech), which the dialog opens on; else All.
+fn own_family(label: &str) -> &'static str {
+    let label = label.to_lowercase();
+    if label.contains("shelftech") {
+        "ShelfTech"
+    } else if label.contains("kuumba") {
+        "Kuumba"
+    } else {
+        "All"
+    }
+}
+
 /// Where a role sits in the flow, in order.
 pub const FLOWS: [(&str, &str); 6] = [
     ("leads", "Leads"),
@@ -134,7 +146,7 @@ pub fn open(account_id: &str, window: &mut Window, cx: &mut App) {
     };
     let form = cx.new(|_| Importing {
         profiles: None,
-        family: "All",
+        family: own_family(&target.label),
         chosen: Vec::new(),
         busy: false,
         problem: None,
@@ -254,6 +266,27 @@ fn body(form: &Entity<Importing>, target: &AccountInfo, cx: &App) -> AnyElement 
         if in_flow.is_empty() {
             continue;
         }
+        // Select all ticks what this group shows; with all ticked it reads Clear and unticks them.
+        let group_ids: Vec<String> = in_flow.iter().map(|profile| profile.id.clone()).collect();
+        let all_on = group_ids.iter().all(|id| state.chosen.contains(id));
+        let select_all = {
+            let form = form.clone();
+            Pill::new(
+                format!("paseo.group.{key}.all"),
+                if all_on { "Clear" } else { "Select all" },
+            )
+            .small()
+            .variant(PillVariant::Grey)
+            .on_press(move |_, cx| {
+                form.update(cx, |form, cx| {
+                    form.chosen.retain(|chosen| !group_ids.contains(chosen));
+                    if !all_on {
+                        form.chosen.extend(group_ids.iter().cloned());
+                    }
+                    cx.notify();
+                })
+            })
+        };
         let rows = in_flow.into_iter().map(|profile| {
             let (form, id) = (form.clone(), profile.id.clone());
             let on = state.chosen.contains(&profile.id);
@@ -284,12 +317,20 @@ fn body(form: &Entity<Importing>, target: &AccountInfo, cx: &App) -> AnyElement 
         groups = groups
             .child(
                 div()
-                    .semantic(format!("paseo.group.{key}"), gpui::Role::Heading)
-                    .aria_label(heading)
                     .pt(r(theme.space.s12))
-                    .type_style(&theme.typography.desktop.label)
-                    .text_color(hsla(colors.text.tertiary))
-                    .child(heading),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(r(theme.space.s8))
+                    .child(
+                        div()
+                            .semantic(format!("paseo.group.{key}"), gpui::Role::Heading)
+                            .aria_label(heading)
+                            .type_style(&theme.typography.desktop.label)
+                            .text_color(hsla(colors.text.tertiary))
+                            .child(heading),
+                    )
+                    .child(select_all),
             )
             .child(
                 div()
@@ -384,12 +425,16 @@ fn import(
                 input
             })
             .collect();
-        create_all(inputs, cx, move |_, failed, cx| match failed {
+        // What was made before a refusal is unticked, so trying again doesn't make it twice.
+        let ids: Vec<String> = picked.iter().map(|each| each.id.clone()).collect();
+        create_all(inputs, cx, move |made, failed, cx| match failed {
             None => {
                 let _ = handle.update(cx, |_, window, cx| window.close_dialog(cx));
             }
             Some(why) => form.update(cx, |form, cx| {
                 form.busy = false;
+                form.chosen
+                    .retain(|id| !ids.iter().take(made).any(|done| done == id));
                 form.problem = Some(why.into());
                 cx.notify();
             }),

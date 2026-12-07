@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use daemon::cli::{ChildExit, CliExit, CliHost, KillTree};
-use daemon::providers::acp::AcpSession;
+use daemon::providers::acp::{AcpSession, launch_env};
 use daemon::providers::codex_rpc::{CodexServer, JsonRpcLines};
 use daemon::providers::{ApprovalAnswer, ProviderEvent, ProviderSession, StartOptions, TurnResult};
 use protocol::model::Autonomy;
@@ -426,4 +426,23 @@ async fn a_cli_that_exits_mid_turn_fails_the_turn() {
             .any(|event| matches!(event, ProviderEvent::TurnDone(_))),
         "the exit fails the turn, once: {events:?}"
     );
+}
+
+/// OpenCode acts without asking unless its config says otherwise, so an agent short of Full autonomy launches it with
+/// every permission set to ask; Antigravity's `agy acp` asks by default (it auto-approves only with a flag Tjommie never
+/// passes).
+#[test]
+fn opencode_asks_before_acting_unless_the_agent_has_full_autonomy() {
+    let mut folder = options();
+    folder.env.insert("KEEP".into(), "1".into());
+    let env = launch_env("OpenCode", &folder);
+    assert_eq!(env.get("KEEP").map(String::as_str), Some("1"));
+    let content: Value =
+        serde_json::from_str(env.get("OPENCODE_CONFIG_CONTENT").expect("set")).unwrap();
+    assert_eq!(content, json!({ "permission": "ask" }));
+
+    let mut full = options();
+    full.autonomy = Autonomy::Full;
+    assert!(!launch_env("OpenCode", &full).contains_key("OPENCODE_CONFIG_CONTENT"));
+    assert!(!launch_env("Antigravity", &folder).contains_key("OPENCODE_CONFIG_CONTENT"));
 }
