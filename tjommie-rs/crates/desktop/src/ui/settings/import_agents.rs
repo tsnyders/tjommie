@@ -32,6 +32,32 @@ fn default_model(provider: Provider, models: &[ModelInfo]) -> String {
         })
 }
 
+/// An agent name's longest, in characters (the daemon's limit).
+const NAME_MAX: usize = 40;
+
+/// `name`, or when it's taken (lowercase, as the daemon compares) `name (label)`, then `name (label 2)` and on, cut so
+/// the whole stays within the daemon's 40 characters with the suffix kept.
+fn unique_name(name: &str, label: &str, taken: &[String]) -> String {
+    let name: String = name.trim().chars().take(NAME_MAX).collect();
+    if !taken.contains(&name.to_lowercase()) {
+        return name;
+    }
+    let label: String = label.trim().chars().take(NAME_MAX / 2).collect();
+    (1..)
+        .map(|n| {
+            let suffix = if n == 1 {
+                format!(" ({label})")
+            } else {
+                format!(" ({label} {n})")
+            };
+            let room = NAME_MAX.saturating_sub(suffix.chars().count());
+            let base: String = name.chars().take(room).collect();
+            format!("{}{suffix}", base.trim_end())
+        })
+        .find(|candidate| !taken.contains(&candidate.to_lowercase()))
+        .unwrap_or(name)
+}
+
 /// One copy onto `target`: see the module's rule. `taken` holds every agent name already in use (lowercase).
 pub fn copy_input(
     name: &str,
@@ -42,12 +68,7 @@ pub fn copy_input(
     target_models: &[ModelInfo],
     taken: &[String],
 ) -> BotInput {
-    let name = name.trim();
-    let name = if taken.contains(&name.to_lowercase()) {
-        format!("{name} ({})", target.label)
-    } else {
-        name.to_owned()
-    };
+    let name = unique_name(name, &target.label, taken);
     let (provider, model) = from;
     // Kept when the target lists it, or when the target's provider is the same and lists nothing to check against.
     let listed = target_models.iter().any(|listed| listed.id == model);
@@ -58,7 +79,7 @@ pub fn copy_input(
     };
     let (color, shape) = look;
     BotInput {
-        name: name.chars().take(40).collect(),
+        name,
         color,
         shape,
         instructions: instructions.to_owned(),
@@ -328,4 +349,45 @@ pub fn open(account_id: &str, window: &mut Window, cx: &mut App) {
                     .child(go),
             )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_name;
+
+    fn taken(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn a_free_name_is_kept() {
+        assert_eq!(
+            unique_name(" Scout ", "Work", &taken(&["Reviewer"])),
+            "Scout"
+        );
+    }
+
+    #[test]
+    fn a_taken_name_gets_the_account_then_a_number() {
+        assert_eq!(
+            unique_name("Scout", "Work", &taken(&["scout"])),
+            "Scout (Work)"
+        );
+        assert_eq!(
+            unique_name("Scout", "Work", &taken(&["Scout", "Scout (Work)"])),
+            "Scout (Work 2)"
+        );
+    }
+
+    #[test]
+    fn a_long_name_keeps_room_for_its_suffix() {
+        let long = "A".repeat(40);
+        let name = unique_name(&long, "Work", &taken(&[&long]));
+        assert_eq!(name.chars().count(), 40, "{name}");
+        assert!(name.ends_with(" (Work)"), "{name}");
+        let label = "L".repeat(60);
+        let name = unique_name(&long, &label, &taken(&[&long]));
+        assert!(name.chars().count() <= 40, "{name}");
+        assert_ne!(name.to_lowercase(), long.to_lowercase());
+    }
 }

@@ -35,7 +35,8 @@ pub fn profiles_in(home: &Path) -> Vec<PaseoProfile> {
 
 /// `paseo.profiles`: the daemon user's Paseo profiles.
 pub fn profiles() -> Vec<PaseoProfile> {
-    std::env::var_os("HOME")
-        .map(|home| profiles_in(Path::new(&home)))
+    // The platform's home: HOME on a Mac, the user's profile on Windows.
+    std::env::home_dir()
+        .map(|home| profiles_in(&home))
         .unwrap_or_default()
 }

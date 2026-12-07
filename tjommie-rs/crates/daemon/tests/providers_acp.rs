@@ -375,6 +375,35 @@ async fn stop_cancels_the_turn() {
 }
 
 #[tokio::test]
+async fn a_turn_cut_short_is_not_a_success() {
+    for (stop, error) in [
+        (
+            "max_tokens",
+            "The model reached its output limit before it finished.",
+        ),
+        (
+            "max_turn_requests",
+            "The agent reached its limit of steps for one turn.",
+        ),
+        ("something_new", "The turn ended early (something_new)."),
+    ] {
+        let mut h = started(|_| {}).await;
+        h.acp.send("Work").await.unwrap();
+        h.events();
+        h.end_turn(stop);
+        settle().await;
+        assert_eq!(
+            h.events(),
+            [ProviderEvent::TurnDone(TurnResult {
+                ok: false,
+                error: Some(error.into())
+            })],
+            "{stop}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_cli_that_exits_mid_turn_fails_the_turn() {
     let mut h = started(|_| {}).await;
     h.acp.send("Work").await.unwrap();

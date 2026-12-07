@@ -357,20 +357,32 @@ impl Inner {
             self.emit(ProviderEvent::TextEnd);
         }
         let done = match result {
-            Ok(response) => match response["stopReason"].as_str() {
-                Some("cancelled") => TurnResult {
+            // Only `end_turn` is a finished turn; a turn cut short fails with why.
+            Ok(response) => {
+                let failed = |why: String| TurnResult {
                     ok: false,
-                    error: None,
-                },
-                Some("refusal") => TurnResult {
-                    ok: false,
-                    error: Some("The model refused to answer.".into()),
-                },
-                _ => TurnResult {
-                    ok: true,
-                    error: None,
-                },
-            },
+                    error: Some(why),
+                };
+                match response["stopReason"].as_str() {
+                    Some("end_turn") => TurnResult {
+                        ok: true,
+                        error: None,
+                    },
+                    Some("cancelled") => TurnResult {
+                        ok: false,
+                        error: None,
+                    },
+                    Some("refusal") => failed("The model refused to answer.".into()),
+                    Some("max_tokens") => {
+                        failed("The model reached its output limit before it finished.".into())
+                    }
+                    Some("max_turn_requests") => {
+                        failed("The agent reached its limit of steps for one turn.".into())
+                    }
+                    Some(other) => failed(format!("The turn ended early ({other}).")),
+                    None => failed("The turn ended without saying why.".into()),
+                }
+            }
             // A CLI that exited says so through its exit; another failure ends the turn here.
             Err(_) if exited => return,
             Err(error) => TurnResult {
