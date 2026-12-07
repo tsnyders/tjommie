@@ -214,3 +214,22 @@ async fn an_old_sessions_late_usage_stays_out_of_the_new_turn() {
     settle().await;
     assert_eq!(entry(&h, &bot.id).expect("working").turn_tokens, 0);
 }
+
+/// Completion review: running token counts (Claude's, per message) show during the turn; a message seen again counts
+/// at its latest figure.
+#[tokio::test]
+async fn running_tokens_show_during_the_turn() {
+    let h = harness();
+    let bot = h.bot(json!({}));
+    h.runner.submit(&bot.id, "go", &[]).unwrap();
+    settle().await;
+    let running = |id: &str, tokens: u64| ProviderEvent::TurnTokens {
+        message_id: id.into(),
+        tokens,
+    };
+    h.session(0).emit(running("m1", 30));
+    h.session(0).emit(running("m1", 35));
+    h.session(0).emit(running("m2", 10));
+    settle().await;
+    assert_eq!(entry(&h, &bot.id).unwrap().turn_tokens, 45);
+}

@@ -163,6 +163,12 @@ pub enum ProviderEvent {
     Limit(Limit),
     /// The CLI's to-do list for the turn, whole each time it changes (Live work).
     Plan(Vec<PlanStep>),
+    /// A running token count for one of the turn's messages (uncached input plus output), for Live work only; billing
+    /// stays with `Usage`. A message seen again carries its latest figure.
+    TurnTokens {
+        message_id: String,
+        tokens: u64,
+    },
     TurnDone(TurnResult),
     Exit {
         error: Option<String>,
@@ -206,6 +212,7 @@ pub fn redact_provider_event(mut event: ProviderEvent, key: Option<&str>) -> Pro
         }
         ProviderEvent::Context { .. } => {}
         ProviderEvent::Plan(steps) => steps.iter_mut().for_each(|step| redact(&mut step.text)),
+        ProviderEvent::TurnTokens { message_id, .. } => redact(message_id),
         ProviderEvent::Limit(limit) => {
             redact_option(&mut limit.resets_at);
             redact_option(&mut limit.limit_id);

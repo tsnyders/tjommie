@@ -482,7 +482,12 @@ impl Inner {
         let args = claude_args(&self.options, &files)?;
         let options = LaunchOptions {
             cwd: self.options.cwd.clone(),
-            env: self.options.env.clone(),
+            // Claude Code's TodoWrite list (its newer task tools off), which Live work reads as the turn's steps.
+            env: {
+                let mut env = self.options.env.clone();
+                env.insert("CLAUDE_CODE_ENABLE_TASKS".into(), "false".into());
+                env
+            },
             claude_api_key: self.options.api_key.clone(),
         };
         Ok(self.host.launch(&self.cmd, args, options).await?)
@@ -588,6 +593,12 @@ impl Inner {
                         used: context.used,
                         window: crate::models::claude_window(model),
                     });
+                    if let Some(message_id) = context.message_id.clone() {
+                        self.emit(ProviderEvent::TurnTokens {
+                            message_id,
+                            tokens: context.tokens,
+                        });
+                    }
                 }
                 if !texts.is_empty() {
                     // Text normally arrives as deltas first. If it didn't, send the whole block now.

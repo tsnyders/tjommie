@@ -62,6 +62,9 @@ pub enum ClaudeLine {
 pub struct ContextUse {
     pub used: u64,
     pub model: Option<String>,
+    /// The message's id and its uncached input plus output tokens, for Live work's running count.
+    pub message_id: Option<String>,
+    pub tokens: u64,
 }
 
 fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
@@ -152,6 +155,8 @@ pub fn parse_claude_line(line: &str) -> ClaudeLine {
                         + count("cache_creation_input_tokens")
                         + count("cache_read_input_tokens"),
                     model: text(message, "model").map(str::to_owned),
+                    message_id: text(message, "id").map(str::to_owned),
+                    tokens: count("input_tokens") + count("output_tokens"),
                 }
             });
             ClaudeLine::Assistant {

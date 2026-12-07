@@ -598,6 +598,8 @@ struct Live {
     tools: u32,
     plan: Vec<crate::providers::PlanStep>,
     turn_tokens: u64,
+    /// Running counts per message (Claude's), shown until the turn's usage is larger.
+    running: HashMap<String, u64>,
     limit_timer: Option<(u64, AbortHandle)>,
 }
 
@@ -1999,6 +2001,7 @@ impl Core<'_> {
         state.tools = 0;
         state.plan.clear();
         state.turn_tokens = 0;
+        state.running.clear();
     }
 
     fn end_record(&mut self, live: LiveId) {
@@ -2008,6 +2011,7 @@ impl Core<'_> {
         state.tools = 0;
         state.plan.clear();
         state.turn_tokens = 0;
+        state.running.clear();
     }
 
     /// Live work: every working agent, then every one in line.
@@ -2050,7 +2054,7 @@ impl Core<'_> {
                         .find(|step| step.status == StepStatus::Doing)
                         .map(|step| step.text.clone()),
                     tools: live.tools,
-                    turn_tokens: live.turn_tokens,
+                    turn_tokens: live.turn_tokens.max(live.running.values().sum()),
                     context_used: context.map(|(used, _)| used),
                     context_window: context.and_then(|(_, window)| window),
                 }
@@ -3142,6 +3146,12 @@ impl Core<'_> {
             ProviderEvent::Approval(approval) => self.on_approval(bot_id, live, approval),
             ProviderEvent::Plan(steps) => {
                 self.lv(live).plan = steps;
+                Ok(())
+            }
+            ProviderEvent::TurnTokens { message_id, tokens } => {
+                if self.live(live).busy {
+                    self.lv(live).running.insert(message_id, tokens);
+                }
                 Ok(())
             }
             ProviderEvent::Usage(_) | ProviderEvent::Context { .. } => Ok(()),

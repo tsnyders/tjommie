@@ -396,6 +396,59 @@ async fn claude_todo_write_becomes_a_plan() {
     fake.exit_with(Some(0), None);
 }
 
+/// Completion review: Claude Code keeps its TodoWrite list (its newer task tools off), so Live work sees its steps.
+#[tokio::test]
+async fn claude_sessions_keep_the_todo_list() {
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, fake) = fake_child(4323);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    claude.start().await.unwrap();
+    let launches = host.launches.lock().unwrap();
+    let (_, _, options) = launches.last().expect("launched");
+    assert_eq!(
+        options
+            .env
+            .get("CLAUDE_CODE_ENABLE_TASKS")
+            .map(String::as_str),
+        Some("false")
+    );
+    drop(launches);
+    fake.exit_with(Some(0), None);
+}
+
+/// Completion review: each assistant message's tokens (uncached input plus output) as a running count for Live work.
+#[tokio::test]
+async fn claude_messages_report_running_tokens() {
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, mut fake) = fake_child(4324);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    let mut events = claude.subscribe();
+    claude.start().await.unwrap();
+    fake.print(
+        &json!({ "type": "assistant", "message": { "id": "msg_1", "model": "claude-sonnet-5-5",
+        "usage": { "input_tokens": 10, "cache_read_input_tokens": 500, "output_tokens": 20 },
+        "content": [{ "type": "text", "text": "Looking." }] } })
+        .to_string(),
+    )
+    .await;
+    let running: Vec<ProviderEvent> = drain(&mut events)
+        .into_iter()
+        .filter(|event| matches!(event, ProviderEvent::TurnTokens { .. }))
+        .collect();
+    assert_eq!(
+        running,
+        [ProviderEvent::TurnTokens {
+            message_id: "msg_1".into(),
+            tokens: 30
+        }]
+    );
+    fake.exit_with(Some(0), None);
+}
+
 // describe("ClaudeSession cost accounting")
 
 fn usages(events: Vec<ProviderEvent>) -> Vec<Usage> {

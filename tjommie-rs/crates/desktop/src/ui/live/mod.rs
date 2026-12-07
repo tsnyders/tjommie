@@ -196,9 +196,15 @@ pub fn screen(window: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 /// A thin bar for a share, 0 to 1.
-fn bar(share: f64, cx: &App) -> AnyElement {
+fn bar(id: String, label: &str, share: f64, cx: &App) -> AnyElement {
     let colors = palette(cx);
+    let percent = (share.clamp(0.0, 1.0) * 100.0).round();
     div()
+        .semantic(id, Role::Meter)
+        .aria_label(SharedString::from(label.to_owned()))
+        .aria_numeric_value(percent)
+        .aria_min_numeric_value(0.0)
+        .aria_max_numeric_value(100.0)
         .h(r(4.))
         .w_full()
         .overflow_hidden()
@@ -268,11 +274,14 @@ fn row(
         details.push(line("progress", progress(work), false));
         if work.steps_total > 0 {
             details.push(bar(
+                format!("live.{id}.steps_bar"),
+                "Steps done",
                 f64::from(work.steps_done) / f64::from(work.steps_total),
                 cx,
             ));
         }
         let mut facts: Vec<AnyElement> = Vec::new();
+        let mut memory: Option<AnyElement> = None;
         if let Some(started) = &work.started_at {
             facts.push(line("elapsed", elapsed(started, now), false));
         }
@@ -293,6 +302,12 @@ fn row(
                 format!("Memory {}%", (share * 100.0).round()),
                 false,
             ));
+            memory = Some(bar(
+                format!("live.{id}.memory_bar"),
+                "Memory used",
+                share,
+                cx,
+            ));
         }
         details.push(
             div()
@@ -302,6 +317,7 @@ fn row(
                 .children(facts)
                 .into_any_element(),
         );
+        details.extend(memory);
         details.extend(account_line(bot, accounts).map(|said| line("account", said, false)));
     }
     let open = id.clone();
@@ -442,6 +458,8 @@ mod tests {
         assert_eq!(text("live.b1.progress"), "2 of 3 steps · Run the tests");
         assert_eq!(text("live.b1.tokens"), "18.2k tokens this turn");
         assert_eq!(text("live.b1.memory"), "Memory 21%");
+        assert!(node("live.b1.memory_bar").is_some(), "memory has its bar");
+        assert!(node("live.b1.steps_bar").is_some(), "and the steps theirs");
         assert!(!text("live.b1.elapsed").is_empty());
     }
 

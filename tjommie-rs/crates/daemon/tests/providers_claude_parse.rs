@@ -405,7 +405,9 @@ fn assistant_line_reports_context() {
             context,
             Some(ContextUse {
                 used: 42_000,
-                model: Some("claude-opus-5-5".into())
+                model: Some("claude-opus-5-5".into()),
+                message_id: None,
+                tokens: 1012,
             })
         ),
         other => panic!("expected an assistant line, got {other:?}"),
