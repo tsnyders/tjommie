@@ -623,3 +623,92 @@ fn a_card_shows_its_description(cx: &mut TestAppContext) {
     assert_eq!(text("agents.card.b1.description"), "Reviews pull requests");
     assert!(node("agents.card.b2.description").is_none());
 }
+
+/// Many-agents plan, task 5: Import all shows what it will do per account, then makes and updates the agents in order.
+#[gpui::test]
+fn import_all_previews_then_imports(cx: &mut TestAppContext) {
+    let profile =
+        |id: &str, name: &str, provider: &str, notes: &str| protocol::project_chat::PaseoProfile {
+            id: id.into(),
+            name: name.into(),
+            provider: provider.into(),
+            model: "sonnet".into(),
+            notes: notes.into(),
+            mode: "auto".into(),
+            thinking: "high".into(),
+        };
+    let profiles = vec![
+        profile("p1", "Kuumba - Small Worker", "claude", "Small edits."),
+        profile("p2", "Kuumba - Code Reviewer", "claude", "Reviews code."),
+        profile("p3", "Lead Developer", "codex", "Leads."),
+    ];
+    let account: protocol::accounts::AccountInfo = serde_json::from_value(serde_json::json!({
+        "id": "a1", "provider": "claude", "label": "Claude Kuumba", "kind": "subscription", "isDefault": true,
+        "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-12-01T00:00:00Z",
+        "hasCredential": true, "setup": null, "limits": [], "signIn": null,
+        "spending": { "knownUsd": 0.0, "unknownRows": 0, "capUsd": null, "blocked": false }
+    }))
+    .unwrap();
+    let mut reviewer = bot("b1", "Reviewer", BotState::Idle);
+    reviewer.account_id = Some(Some("a1".into()));
+    reviewer.instructions = "Reviews code.".into();
+    let updated = reviewer.clone();
+    let rpc = FakeRpc::new()
+        .on::<method::PaseoProfiles>(move |_| Ok(profiles.clone()))
+        .on::<method::ModelsList>(|_| Ok(vec![]))
+        .on::<method::BotsCreate>(|params| {
+            Ok(bot(
+                "n1",
+                params["name"].as_str().unwrap_or_default(),
+                BotState::Idle,
+            ))
+        })
+        .on::<method::BotsUpdate>(move |_| Ok(updated.clone()))
+        .on::<method::BotsSetDescription>(|_| Ok(protocol::wire::Empty {}))
+        .on::<method::BotsSetDetails>(|_| Ok(protocol::wire::Empty {}));
+    let (cx, calls) = app(
+        cx,
+        Route::Agents,
+        crate::model::state::AppState {
+            accounts: Some(vec![account]),
+            bot_details: Some(vec![]),
+            ..state(vec![reviewer], vec![], vec![])
+        },
+        rpc,
+    );
+    click(cx, "agents.import_all");
+    for _ in 0..6 {
+        draw(cx);
+    }
+    assert_eq!(
+        text("import_all.account.a1"),
+        "Claude Kuumba: 2 agents — 1 new, 1 updated"
+    );
+    assert_eq!(
+        text("import_all.skipped"),
+        "1 profile has no matching account. Add one in Settings, Accounts."
+    );
+    assert_eq!(text("import_all.go"), "Import 2 agents");
+    click(cx, "import_all.go");
+    for _ in 0..10 {
+        draw(cx);
+    }
+    let order: Vec<&str> = calls
+        .calls()
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with("bots."))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "bots.create",
+            "bots.setDescription",
+            "bots.setDetails",
+            "bots.update",
+            "bots.setDescription",
+            "bots.setDetails"
+        ]
+    );
+    assert!(node("import_all.go").is_none(), "closed");
+}

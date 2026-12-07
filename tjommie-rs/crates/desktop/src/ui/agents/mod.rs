@@ -10,6 +10,7 @@
 //! the search always there, a glass capsule across the page under it.
 
 pub(crate) mod cards;
+pub(crate) mod import_all;
 
 use std::collections::HashMap;
 
@@ -378,6 +379,19 @@ impl AgentsScreen {
                 .on_press(|_, cx| cx.navigate(Route::NewBot))
                 .into_any_element()
         };
+        // Import all from Paseo (many-agents plan, task 5).
+        let import: AnyElement = if capsule.is_some() {
+            IconButton::new("agents.import_all", "download", "Import all")
+                .variant(IconVariant::Grey)
+                .on_press(import_all::open)
+                .into_any_element()
+        } else {
+            Pill::new("agents.import_all", "Import all")
+                .small()
+                .icon("download")
+                .on_press(import_all::open)
+                .into_any_element()
+        };
         let row = div()
             .flex()
             .items_end()
@@ -411,6 +425,7 @@ impl AgentsScreen {
                     .flex()
                     .items_center()
                     .gap(r(theme.space.s8))
+                    .child(import)
                     .child(filter)
                     .children(search)
                     .child(new),
