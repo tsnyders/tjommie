@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use protocol::ErrorCode;
@@ -13,11 +13,13 @@ use protocol::linear::{
 };
 use protocol::wire::{Empty, method};
 use rusqlite::Connection;
+use serde_json::{Value, json};
 
 use crate::context::Db;
 use crate::ids::now_iso;
 use crate::linear_api::{LinearApi, LinearError, Ticket, TicketDetail};
 use crate::linear_store::{self, StoredLink};
+use crate::mcp::{McpTool, ToolFuture};
 use crate::server::{Handlers, RpcError};
 use crate::win::cred::{self, Namespace};
 
@@ -278,6 +280,191 @@ impl Linear {
         }
         Ok(detail)
     }
+}
+
+impl Linear {
+    /// The brief's Linear part for `bot_id`'s project, from the cache. `db` is the runner's own connection: the brief is
+    /// built under its lock, so this never takes the service's.
+    pub fn brief_for(&self, db: &Connection, bot_id: &str) -> Option<String> {
+        let project = crate::project_chat::active_project_of(db, bot_id).ok()??;
+        self.watched(&project.id)
+            .map(|watched| brief_block(&watched))
+    }
+
+    /// `linear_tickets`: every watched ticket, one per line.
+    pub fn tickets_text(&self, project_id: Option<&str>) -> String {
+        let Some(watched) = project_id.and_then(|project_id| self.watched(project_id)) else {
+            return NO_LINK.to_owned();
+        };
+        if watched.tickets.is_empty() {
+            return format!("No open tickets in {}.", watched.team_key);
+        }
+        watched
+            .tickets
+            .iter()
+            .map(ticket_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `linear_ticket`: one ticket in full, from the project's team only.
+    pub async fn ticket_text(
+        &self,
+        project_id: Option<&str>,
+        identifier: &str,
+    ) -> Result<String, String> {
+        let Some(project_id) = project_id else {
+            return Err(NO_LINK.to_owned());
+        };
+        let detail = self.ticket(project_id, identifier).await?;
+        let ticket = &detail.ticket;
+        let mut text = vec![
+            format!("{}: {}", ticket.identifier, ticket.title),
+            format!("Status: {}", ticket.state),
+            format!(
+                "Assignee: {}",
+                ticket.assignee.as_deref().unwrap_or("unassigned")
+            ),
+            format!(
+                "Labels: {}",
+                if detail.labels.is_empty() {
+                    "none".to_owned()
+                } else {
+                    detail.labels.join(", ")
+                }
+            ),
+            format!("Link: {}", ticket.url),
+            String::new(),
+            if detail.description.trim().is_empty() {
+                "(No description.)".to_owned()
+            } else {
+                detail.description.trim().to_owned()
+            },
+        ];
+        if !detail.comments.is_empty() {
+            text.push(String::new());
+            text.push("Comments:".to_owned());
+            text.extend(detail.comments.iter().map(|comment| {
+                let day: String = comment.created_at.chars().take(10).collect();
+                format!("- {} ({day}): {}", comment.author, comment.body.trim())
+            }));
+        }
+        Ok(text.join("\n"))
+    }
+
+    fn project_of(&self, bot_id: &str) -> Option<String> {
+        crate::project_chat::active_project_of(&self.db(), bot_id)
+            .ok()
+            .flatten()
+            .map(|project| project.id)
+    }
+}
+
+/// `- SHE-12 [In Progress] Title — Assignee`.
+fn ticket_line(ticket: &Ticket) -> String {
+    format!(
+        "- {} [{}] {} — {}",
+        ticket.identifier,
+        ticket.state,
+        ticket.title,
+        ticket.assignee.as_deref().unwrap_or("unassigned")
+    )
+}
+
+/// The most watched tickets the brief lists, and its Linear part's longest, in characters.
+const BRIEF_TICKETS: usize = 20;
+const BRIEF_MOST: usize = 1500;
+
+/// The brief's Linear part: up to 20 tickets within 1500 characters, then how many more, then the tool to read one.
+pub fn brief_block(watched: &Watched) -> String {
+    if watched.tickets.is_empty() {
+        return format!("Linear tickets ({}): none open.", watched.team_key);
+    }
+    let head = format!("Linear tickets ({}):", watched.team_key);
+    let tail = "Read one in full with the linear_ticket tool.";
+    let mut lines = vec![head];
+    let mut used = lines[0].chars().count() + tail.chars().count() + 40;
+    let mut shown = 0;
+    for ticket in watched.tickets.iter().take(BRIEF_TICKETS) {
+        let line = ticket_line(ticket);
+        let size = line.chars().count() + 1;
+        if used + size > BRIEF_MOST {
+            break;
+        }
+        used += size;
+        lines.push(line);
+        shown += 1;
+    }
+    let more = watched.tickets.len() - shown;
+    if more > 0 {
+        lines.push(format!("and {more} more"));
+    }
+    if watched.problem.is_some() {
+        lines.push(
+            "(Linear couldn't be read just now; these are the last tickets read.)".to_owned(),
+        );
+    }
+    lines.push(tail.to_owned());
+    lines.join("\n")
+}
+
+/// The agents' read-only Linear tools, under Tjommie's own MCP server.
+pub fn tools(cell: Arc<OnceLock<Arc<Linear>>>) -> Vec<McpTool> {
+    let list = {
+        let cell = cell.clone();
+        McpTool::define(
+            "linear_tickets",
+            "Lists your project's open Linear tickets (the ones it watches), most recently updated first. Read only.",
+            json!({ "type": "object", "properties": {} }),
+            |_: &Value| Ok(()),
+            move |bot_id: String, ()| -> ToolFuture {
+                let cell = cell.clone();
+                Box::pin(async move {
+                    let Some(linear) = cell.get().cloned() else {
+                        return Ok(NO_LINK.to_owned());
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        let project = linear.project_of(&bot_id);
+                        linear.tickets_text(project.as_deref())
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                })
+            },
+        )
+    };
+    let one = McpTool::define(
+        "linear_ticket",
+        "Reads one of your project's Linear tickets in full: status, assignee, labels, link, description and comments. Read only.",
+        json!({
+            "type": "object",
+            "properties": { "identifier": { "type": "string", "description": "The ticket's identifier, like SHE-12." } },
+            "required": ["identifier"]
+        }),
+        |input: &Value| {
+            input["identifier"]
+                .as_str()
+                .map(str::to_owned)
+                .filter(|identifier| !identifier.trim().is_empty())
+                .ok_or_else(|| "Give the ticket's identifier, like SHE-12.".to_owned())
+        },
+        move |bot_id: String, identifier: String| -> ToolFuture {
+            let cell = cell.clone();
+            Box::pin(async move {
+                let Some(linear) = cell.get().cloned() else {
+                    return Err(NO_LINK.to_owned());
+                };
+                let project = {
+                    let linear = linear.clone();
+                    tokio::task::spawn_blocking(move || linear.project_of(&bot_id))
+                        .await
+                        .map_err(|error| error.to_string())?
+                };
+                linear.ticket_text(project.as_deref(), &identifier).await
+            })
+        },
+    );
+    vec![list, one]
 }
 
 pub const NO_LINK: &str = "This project has no Linear connection.";

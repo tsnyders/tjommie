@@ -34,7 +34,11 @@ use crate::worktrees::Worktrees;
 /// The tasks service, set once [`install`] has built it. Until then the runner's task hooks do nothing, which is right:
 /// no work can run before the daemon finishes starting.
 #[derive(Clone, Default)]
-pub struct LateTasks(Arc<OnceLock<Arc<Tasks>>>, Arc<OnceLock<Arc<Cowork>>>);
+pub struct LateTasks(
+    Arc<OnceLock<Arc<Tasks>>>,
+    Arc<OnceLock<Arc<Cowork>>>,
+    Arc<OnceLock<Arc<crate::linear::Linear>>>,
+);
 
 impl LateTasks {
     /// `base` with the task hooks put in front of it: `executionContext`, and the task part of `turnStarted`,
@@ -53,6 +57,7 @@ impl LateTasks {
         let ended = self.0.clone();
         let cowork = self.1.clone();
         let briefing = self.0.clone();
+        let linear = self.2.clone();
         let next_ended = base.turn_ended.clone();
         RunnerHooks {
             execution_context: Some(execution_context),
@@ -69,7 +74,14 @@ impl LateTasks {
                             execution,
                         )
                     {
-                        return Some(brief);
+                        // The project's watched Linear tickets follow its brief.
+                        let tickets = linear
+                            .get()
+                            .and_then(|linear| linear.brief_for(core.db(), &bot.id));
+                        return Some(match tickets {
+                            Some(tickets) => format!("{brief}\n\n{tickets}"),
+                            None => brief,
+                        });
                     }
                     cowork.get()?.turn_note(core.db(), execution)
                 },
@@ -113,6 +125,11 @@ impl LateTasks {
     /// CoWork, once [`install`] has built it: for the `cowork_status` tool, which `/mcp` needs before then.
     pub fn cowork(&self) -> Arc<OnceLock<Arc<Cowork>>> {
         self.1.clone()
+    }
+
+    /// The Linear service's cell, for the brief and the agents' Linear tools.
+    pub fn linear(&self) -> Arc<OnceLock<Arc<crate::linear::Linear>>> {
+        self.2.clone()
     }
 
     /// The tasks service's cell, for tools built before it (the lead's `draft_agent`).

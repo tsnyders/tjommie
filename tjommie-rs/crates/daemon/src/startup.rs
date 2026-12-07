@@ -970,6 +970,7 @@ fn assemble(
         Arc::new(Namespace::new(&paths.root)?),
     );
     handlers = crate::linear::register(handlers, linear.clone());
+    let _ = late_tasks.linear().set(linear.clone());
     crate::linear::watch(&linear);
     let publisher = tokio::spawn({
         let remote = remote.clone();
@@ -1021,7 +1022,10 @@ fn assemble(
         vec![
             crate::cowork::tool(late_tasks.cowork()),
             crate::project_drafts::tool(late_tasks.tasks()),
-        ],
+        ]
+        .into_iter()
+        .chain(crate::linear::tools(late_tasks.linear()))
+        .collect(),
     )
     .map_err(rpc)?;
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use common::{TempRoot, test_db};
-use daemon::linear::{Linear, LinearKeys};
+use daemon::linear::{Linear, LinearKeys, Watched, brief_block};
 use daemon::linear_api::{LinearApi, LinearError, Ticket, TicketDetail};
 use futures_util::future::BoxFuture;
 use protocol::ErrorCode;
@@ -271,4 +271,125 @@ async fn no_answer_ever_carries_the_key() {
         w.linear.watched("p1").map(|watched| watched.tickets),
     );
     assert!(!said.contains(KEY));
+}
+
+// ---- task 4: what agents read ----
+
+#[test]
+fn the_brief_lists_up_to_20_tickets() {
+    let mut tickets: Vec<Ticket> = (1..=25)
+        .map(|n| ticket(&format!("SHE-{n}"), "2026-12-06"))
+        .collect();
+    tickets[0].state = "In Progress".into();
+    tickets[0].assignee = Some("Sam Example".into());
+    let watched = Watched {
+        team_key: "SHE".into(),
+        tickets,
+        read_at: None,
+        problem: None,
+    };
+    let block = brief_block(&watched);
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(lines[0], "Linear tickets (SHE):");
+    assert_eq!(lines[1], "- SHE-1 [In Progress] Fix SHE-1 — Sam Example");
+    assert_eq!(lines[2], "- SHE-2 [Todo] Fix SHE-2 — unassigned");
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with("- ")).count(),
+        20
+    );
+    assert!(block.contains("and 5 more"), "{block}");
+    assert!(
+        block.ends_with("Read one in full with the linear_ticket tool."),
+        "{block}"
+    );
+    assert!(block.chars().count() <= 1500);
+    let none = Watched {
+        team_key: "SHE".into(),
+        tickets: vec![],
+        read_at: None,
+        problem: None,
+    };
+    assert_eq!(brief_block(&none), "Linear tickets (SHE): none open.");
+}
+
+#[tokio::test]
+async fn tools_say_when_there_is_no_link() {
+    let w = world();
+    assert_eq!(
+        w.linear.tickets_text(None),
+        "This project has no Linear connection."
+    );
+    assert_eq!(
+        w.linear.tickets_text(Some("p1")),
+        "This project has no Linear connection."
+    );
+    assert_eq!(
+        w.linear.ticket_text(Some("p1"), "SHE-1").await,
+        Err("This project has no Linear connection.".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn linear_tickets_lists_every_watched_ticket() {
+    let w = linked().await;
+    let text = w.linear.tickets_text(Some("p1"));
+    assert_eq!(
+        text,
+        "- SHE-2 [Todo] Fix SHE-2 — unassigned\n- SHE-1 [Todo] Fix SHE-1 — unassigned"
+    );
+}
+
+fn detail(team: &str) -> TicketDetail {
+    TicketDetail {
+        ticket: Ticket {
+            assignee: Some("Sam Example".into()),
+            ..ticket("SHE-2", "2026-12-06")
+        },
+        team_id: team.into(),
+        description: "The till prints twice.".into(),
+        labels: vec!["Bug".into()],
+        comments: vec![daemon::linear_api::Comment {
+            author: "Ann Example".into(),
+            created_at: "2026-12-06T11:00:00.000Z".into(),
+            body: "Seen at store 4.".into(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn linear_ticket_reads_one_in_full() {
+    let w = linked().await;
+    w.fake
+        .0
+        .lock()
+        .unwrap()
+        .details
+        .insert("SHE-2".into(), detail("t1"));
+    let text = w.linear.ticket_text(Some("p1"), " SHE-2 ").await.unwrap();
+    for part in [
+        "SHE-2: Fix SHE-2",
+        "Status: Todo",
+        "Assignee: Sam Example",
+        "Labels: Bug",
+        "https://linear.app/x/issue/SHE-2",
+        "The till prints twice.",
+        "Ann Example (2026-12-06): Seen at store 4.",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_ticket_of_another_team_is_refused() {
+    let w = linked().await;
+    w.fake
+        .0
+        .lock()
+        .unwrap()
+        .details
+        .insert("OPS-9".into(), detail("t9"));
+    assert_eq!(
+        w.linear.ticket_text(Some("p1"), "OPS-9").await,
+        Err("That ticket isn't in this project's Linear team.".to_owned())
+    );
 }
