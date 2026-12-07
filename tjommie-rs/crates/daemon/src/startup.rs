@@ -962,6 +962,15 @@ fn assemble(
     });
     let _ = context.late.remote.set(remote.clone());
     handlers = remote.handlers(handlers);
+    // Linear per project (read only): accounts, project links, and every linked project's open tickets read every 5
+    // minutes for its agents.
+    let linear = crate::linear::Linear::new(
+        db.clone(),
+        Arc::new(crate::linear_api::HttpsLinear::new().map_err(std::io::Error::other)?),
+        Arc::new(Namespace::new(&paths.root)?),
+    );
+    handlers = crate::linear::register(handlers, linear.clone());
+    crate::linear::watch(&linear);
     let publisher = tokio::spawn({
         let remote = remote.clone();
         async move {
