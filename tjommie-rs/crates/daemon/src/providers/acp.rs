@@ -311,6 +311,12 @@ impl Inner {
                     summary: title,
                 });
             }
+            // The agent's plan, for Live work.
+            Some("plan") => {
+                if let Some(plan) = super::plan_of(&update["entries"], "content") {
+                    self.emit(ProviderEvent::Plan(plan));
+                }
+            }
             Some("tool_call_update") => {
                 let id = update["toolCallId"].as_str().unwrap_or_default().to_owned();
                 match update["status"].as_str() {

@@ -2952,7 +2952,9 @@ impl Core<'_> {
             ),
             ProviderEvent::ToolDone { id, ok } => self.tool_done(live, &id, ok),
             ProviderEvent::Approval(approval) => self.on_approval(bot_id, live, approval),
-            ProviderEvent::Usage(_) | ProviderEvent::Context { .. } => Ok(()),
+            ProviderEvent::Usage(_) | ProviderEvent::Context { .. } | ProviderEvent::Plan(_) => {
+                Ok(())
+            }
             ProviderEvent::Limit(limit) => self.on_limit(bot_id, live, &limit),
             ProviderEvent::TurnDone(turn) => self.finish_turn(bot_id, turn.ok, turn.error),
             ProviderEvent::Exit {

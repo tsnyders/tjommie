@@ -95,6 +95,45 @@ pub struct TurnResult {
     pub error: Option<String>,
 }
 
+/// A step of a CLI's to-do list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepStatus {
+    Pending,
+    Doing,
+    Done,
+}
+
+impl StepStatus {
+    /// The CLIs' words: `completed`, `in_progress` / `inProgress`; anything else is pending.
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "completed" | "done" => StepStatus::Done,
+            "in_progress" | "inProgress" => StepStatus::Doing,
+            _ => StepStatus::Pending,
+        }
+    }
+}
+
+/// A to-do list as the CLIs write it: an array of objects with the step's text under `text_key` and a `status`.
+pub fn plan_of(items: &serde_json::Value, text_key: &str) -> Option<Vec<PlanStep>> {
+    let items = items.as_array()?;
+    Some(
+        items
+            .iter()
+            .map(|item| PlanStep {
+                text: item[text_key].as_str().unwrap_or_default().to_owned(),
+                status: StepStatus::from_word(item["status"].as_str().unwrap_or_default()),
+            })
+            .collect(),
+    )
+}
+
 /// What every CLI adapter reports, whatever its CLI prints.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
@@ -122,6 +161,8 @@ pub enum ProviderEvent {
         window: Option<u64>,
     },
     Limit(Limit),
+    /// The CLI's to-do list for the turn, whole each time it changes (Live work).
+    Plan(Vec<PlanStep>),
     TurnDone(TurnResult),
     Exit {
         error: Option<String>,
@@ -164,6 +205,7 @@ pub fn redact_provider_event(mut event: ProviderEvent, key: Option<&str>) -> Pro
             redact_option(&mut usage.event_id);
         }
         ProviderEvent::Context { .. } => {}
+        ProviderEvent::Plan(steps) => steps.iter_mut().for_each(|step| redact(&mut step.text)),
         ProviderEvent::Limit(limit) => {
             redact_option(&mut limit.resets_at);
             redact_option(&mut limit.limit_id);

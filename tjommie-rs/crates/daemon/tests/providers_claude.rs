@@ -351,6 +351,51 @@ async fn emits_no_activity_for_tool_loading_and_emits_a_plain_label_for_the_sele
     fake.exit_with(Some(0), None);
 }
 
+/// Live work, task 1: Claude Code's TodoWrite list becomes a plan, beside its activity line.
+#[tokio::test]
+async fn claude_todo_write_becomes_a_plan() {
+    use daemon::providers::{PlanStep, StepStatus};
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, mut fake) = fake_child(4322);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    let mut events = claude.subscribe();
+    claude.start().await.unwrap();
+    let todos = json!({ "todos": [
+        { "content": "Read the till code", "activeForm": "Reading the till code", "status": "completed" },
+        { "content": "Fix the double print", "activeForm": "Fixing the double print", "status": "in_progress" },
+        { "content": "Run the tests", "activeForm": "Running the tests", "status": "pending" }
+    ] });
+    fake.print(&json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "todo-1", "name": "TodoWrite", "input": todos }] } }).to_string())
+        .await;
+    let plan: Vec<Vec<PlanStep>> = drain(&mut events)
+        .into_iter()
+        .filter_map(|event| match event {
+            ProviderEvent::Plan(steps) => Some(steps),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        plan,
+        [vec![
+            PlanStep {
+                text: "Read the till code".into(),
+                status: StepStatus::Done
+            },
+            PlanStep {
+                text: "Fix the double print".into(),
+                status: StepStatus::Doing
+            },
+            PlanStep {
+                text: "Run the tests".into(),
+                status: StepStatus::Pending
+            },
+        ]]
+    );
+    fake.exit_with(Some(0), None);
+}
+
 // describe("ClaudeSession cost accounting")
 
 fn usages(events: Vec<ProviderEvent>) -> Vec<Usage> {

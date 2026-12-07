@@ -470,3 +470,33 @@ async fn ignores_a_thinking_level_the_cli_does_not_offer() {
         "only the model"
     );
 }
+
+/// Live work, task 1: an ACP `plan` session update becomes a plan; an unknown status counts as pending.
+#[tokio::test]
+async fn acp_plan_updates_become_a_plan() {
+    use daemon::providers::{PlanStep, StepStatus};
+    let mut h = started(|_| {}).await;
+    h.acp.send("Plan it").await.unwrap();
+    h.update(json!({ "sessionUpdate": "plan", "entries": [
+        { "content": "Read the till code", "priority": "high", "status": "completed" },
+        { "content": "Fix the double print", "priority": "high", "status": "in_progress" },
+        { "content": "Run the tests", "priority": "medium", "status": "someday" }
+    ] }));
+    assert_eq!(
+        h.events(),
+        [ProviderEvent::Plan(vec![
+            PlanStep {
+                text: "Read the till code".into(),
+                status: StepStatus::Done
+            },
+            PlanStep {
+                text: "Fix the double print".into(),
+                status: StepStatus::Doing
+            },
+            PlanStep {
+                text: "Run the tests".into(),
+                status: StepStatus::Pending
+            },
+        ])]
+    );
+}

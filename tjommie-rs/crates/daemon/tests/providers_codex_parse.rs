@@ -597,3 +597,35 @@ fn preserves_independent_codex_quota_windows_including_an_exhausted_unknown_rese
         ])
     );
 }
+
+/// Live work, task 1: Codex's plan updates become a plan.
+#[test]
+fn codex_plan_updates_become_a_plan() {
+    use daemon::providers::{PlanStep, StepStatus};
+    let events = map_codex_notification(
+        "turn/plan/updated",
+        &json!({ "threadId": "t", "turnId": "u", "explanation": null, "plan": [
+            { "step": "Read the till code", "status": "completed" },
+            { "step": "Fix the double print", "status": "inProgress" },
+            { "step": "Run the tests", "status": "pending" }
+        ] }),
+        MODEL,
+    );
+    assert_eq!(
+        events,
+        [ProviderEvent::Plan(vec![
+            PlanStep {
+                text: "Read the till code".into(),
+                status: StepStatus::Done
+            },
+            PlanStep {
+                text: "Fix the double print".into(),
+                status: StepStatus::Doing
+            },
+            PlanStep {
+                text: "Run the tests".into(),
+                status: StepStatus::Pending
+            },
+        ])]
+    );
+}

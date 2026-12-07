@@ -600,6 +600,15 @@ impl Inner {
                     self.emit(ProviderEvent::TextEnd);
                 }
                 for tool in tools {
+                    // Claude Code's to-do list, for Live work.
+                    if tool.name == "TodoWrite"
+                        && let Some(plan) = tool
+                            .input
+                            .get("todos")
+                            .and_then(|todos| super::plan_of(todos, "content"))
+                    {
+                        self.emit(ProviderEvent::Plan(plan));
+                    }
                     let Some(summary) =
                         tool_summary(&tool.name, &tool.input).filter(|summary| !summary.is_empty())
                     else {

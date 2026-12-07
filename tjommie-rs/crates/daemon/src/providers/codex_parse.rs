@@ -281,6 +281,12 @@ pub fn map_codex_notification(method: &str, params: &Value, model: &str) -> Vec<
                 windows: Some(detailed),
             })]
         }
+        // Codex's to-do list, for Live work.
+        "turn/plan/updated" => params
+            .get("plan")
+            .and_then(|plan| super::plan_of(plan, "step"))
+            .map(|plan| vec![ProviderEvent::Plan(plan)])
+            .unwrap_or_default(),
         "turn/completed" => {
             let Some(turn) = params.get("turn").and_then(Value::as_object) else {
                 return vec![];
