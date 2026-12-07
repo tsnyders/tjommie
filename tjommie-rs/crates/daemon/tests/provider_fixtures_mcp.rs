@@ -347,6 +347,7 @@ async fn an_mcp_event_without_a_tjommie_server_fails_the_turn_with_a_message() {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: Vec::new(),
+        effort: None,
     };
     let session: Arc<dyn ProviderSession> =
         fixture_session_factory(fixtures)(&bot, options).expect("the factory makes a session");

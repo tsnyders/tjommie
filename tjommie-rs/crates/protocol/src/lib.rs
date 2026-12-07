@@ -12,6 +12,7 @@ mod contract;
 
 pub mod accounts;
 pub mod attachments;
+pub mod bot_details;
 pub mod browser;
 pub mod cowork;
 pub mod diagnostics;

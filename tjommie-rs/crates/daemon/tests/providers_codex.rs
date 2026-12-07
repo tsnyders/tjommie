@@ -39,6 +39,7 @@ fn options() -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: vec![],
+        effort: None,
     }
 }
 

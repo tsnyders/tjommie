@@ -89,6 +89,7 @@ fn options(mcp_servers: Vec<McpServer>) -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers,
+        effort: None,
     }
 }
 

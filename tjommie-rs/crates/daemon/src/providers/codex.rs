@@ -114,6 +114,14 @@ pub fn codex_config(options: &StartOptions, windows: bool) -> Value {
         (server.name().to_string(), config)
     });
     config.insert("mcp_servers".into(), servers.collect::<Map<_, _>>().into());
+    // The thinking level as Codex's reasoning effort; Codex stops at xhigh, so Max asks for that.
+    if let Some(effort) = options.effort {
+        let effort = match effort {
+            protocol::bot_details::Effort::Max => "xhigh",
+            other => other.as_str(),
+        };
+        config.insert("model_reasoning_effort".into(), json!(effort));
+    }
     config.into()
 }
 

@@ -2522,6 +2522,10 @@ impl Core<'_> {
                 .as_ref()
                 .and_then(|prepared| prepared.max_budget_usd),
             mcp_servers: Vec::new(),
+            effort: crate::bot_details::of(self.db, &turn.bot.id)
+                .ok()
+                .flatten()
+                .and_then(|details| details.effort),
         };
         let (bot, item) = (turn.bot.clone(), turn.item.clone());
         let built = self.mcp_servers(&bot, &item).and_then(|servers| {

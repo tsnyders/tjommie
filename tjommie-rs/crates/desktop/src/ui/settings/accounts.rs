@@ -2341,7 +2341,7 @@ mod per_account {
     }
 
     fn profile(id: &str, name: &str, provider: &str) -> Value {
-        json!({ "id": id, "name": name, "provider": provider, "model": "sonnet", "notes": format!("Notes of {name}.") })
+        json!({ "id": id, "name": name, "provider": provider, "model": "sonnet", "notes": format!("Notes of {name}."), "mode": "auto", "thinking": "medium" })
     }
 
     /// Settings with `profiles` in Paseo, Import from Paseo… opened on account a2 (Claude, "Work").

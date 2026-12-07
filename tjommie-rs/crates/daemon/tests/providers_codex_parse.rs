@@ -454,7 +454,29 @@ fn options() -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: vec![],
+        effort: None,
     }
+}
+
+/// Many-agents plan, task 3: the thinking level as Codex's reasoning effort; Codex has no Max, so Max asks for xhigh.
+#[test]
+fn codex_config_sets_the_reasoning_effort() {
+    use protocol::bot_details::Effort;
+    for (effort, said) in [(Effort::High, "high"), (Effort::Max, "xhigh")] {
+        let options = StartOptions {
+            effort: Some(effort),
+            ..options()
+        };
+        assert_eq!(
+            codex_config(&options, false)["model_reasoning_effort"],
+            said
+        );
+    }
+    assert!(
+        codex_config(&options(), false)
+            .get("model_reasoning_effort")
+            .is_none()
+    );
 }
 
 #[test]

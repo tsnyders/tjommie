@@ -1022,6 +1022,27 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                 async move { saved }
             }
         })
+        .on::<method::BotsDetails, _>({
+            let db = notes.clone();
+            move |_, _| {
+                let listed = db.with_db(crate::bot_details::all);
+                async move { listed }
+            }
+        })
+        .on::<method::BotsSetDetails, _>({
+            let db = notes.clone();
+            move |params, _| {
+                // A new thinking level applies from the agent's next session.
+                let saved = db.with_db(|db| crate::bot_details::set(db, &params)).and_then(|()| {
+                    match db.late.runner.get() {
+                        Some(runner) => runner.bot_changed(&params.bot_id, false),
+                        None => Ok(()),
+                    }
+                });
+                let saved = saved.map(|()| protocol::wire::Empty {});
+                async move { saved }
+            }
+        })
         .on::<method::BotsNotes, _>(move |Id { id }, _| {
             let text = notes
                 .with_db(|db| get_stored_bot(db, &id))

@@ -248,6 +248,8 @@ pub struct StartOptions {
     pub api_key: Option<ApiKey>,
     /// An additional provider estimate threshold, not an external billing guarantee.
     pub max_budget_usd: Option<f64>,
+    /// The agent's thinking level; `None` leaves the CLI's default (many-agents plan, task 3).
+    pub effort: Option<protocol::bot_details::Effort>,
     pub mcp_servers: Vec<McpServer>,
 }
 

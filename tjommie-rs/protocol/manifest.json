@@ -7853,6 +7853,12 @@
             },
             "notes": {
               "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "thinking": {
+              "type": "string"
             }
           },
           "required": [
@@ -7860,7 +7866,9 @@
             "name",
             "provider",
             "model",
-            "notes"
+            "notes",
+            "mode",
+            "thinking"
           ],
           "additionalProperties": false
         }
@@ -8229,6 +8237,116 @@
           "running",
           "waiting"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bots.details",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {}
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "botId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "paseoId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "botId",
+            "effort",
+            "paseoId"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "name": "bots.setDetails",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "botId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paseoId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "botId",
+          "effort",
+          "paseoId"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
         "additionalProperties": false
       }
     },

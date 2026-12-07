@@ -30,6 +30,7 @@ fn base(cwd: &Path) -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: vec![],
+        effort: None,
     }
 }
 
@@ -65,6 +66,21 @@ fn maps_autonomy_to_claudes_permission_modes() {
         ],
         ["manual", "acceptEdits", "bypassPermissions"]
     );
+}
+
+/// Many-agents plan, task 3: the agent's thinking level goes right after its model.
+#[test]
+fn claude_args_pass_the_thinking_level() {
+    let root = temp_root();
+    let options = StartOptions {
+        effort: Some(protocol::bot_details::Effort::Xhigh),
+        ..base(root.path())
+    };
+    let args = claude_args(&options, &files()).unwrap();
+    let model = args.iter().position(|arg| arg == "--model").unwrap();
+    assert_eq!(args[model + 2..model + 4], ["--effort", "xhigh"]);
+    let plain = claude_args(&base(root.path()), &files()).unwrap();
+    assert!(!plain.iter().any(|arg| arg == "--effort"));
 }
 
 #[test]

@@ -8,6 +8,7 @@ import { coworkMethods } from "./cowork.ts";
 import { githubMethods } from "./github.ts";
 import { projectChatMethods } from "./projectChat.ts";
 import { TurnLine, turnMethods } from "./turns.ts";
+import { botDetailMethods } from "./botDetails.ts";
 import { projectSetupMethods } from "./projectSetup.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
@@ -62,6 +63,7 @@ export const methods = {
   ...projectSetupMethods,
   ...projectChatMethods,
   ...turnMethods,
+  ...botDetailMethods,
   ...remoteMethods,
   ...accountMethods,
   ...browserMethods,

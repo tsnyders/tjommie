@@ -24,6 +24,7 @@ pub mod account_runtime;
 pub mod accounts_store;
 pub mod approvals;
 pub mod attachments;
+pub mod bot_details;
 pub mod bots;
 pub mod browser_stream;
 pub mod chat;

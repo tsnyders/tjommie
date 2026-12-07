@@ -57,6 +57,7 @@ fn start_options(cwd: &str) -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: Vec::new(),
+        effort: None,
     }
 }
 

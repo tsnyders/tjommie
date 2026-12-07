@@ -27,6 +27,8 @@ pub fn profiles_in(home: &Path) -> Vec<PaseoProfile> {
                     provider: field(profile, "provider"),
                     model: field(profile, "model"),
                     notes: field(profile, "notes"),
+                    mode: field(profile, "modeId"),
+                    thinking: field(profile, "thinkingOptionId"),
                 })
                 .collect()
         })

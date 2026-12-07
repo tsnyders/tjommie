@@ -73,6 +73,14 @@ pub fn claude_args(
     ]
     .map(String::from)
     .into();
+    if let Some(effort) = options.effort
+        && let Some(model) = args.iter().position(|arg| arg == "--model")
+    {
+        args.splice(
+            model + 2..model + 2,
+            ["--effort".to_owned(), effort.as_str().to_owned()],
+        );
+    }
     if !options.mcp_servers.is_empty() {
         args.extend(["--mcp-config".into(), files.mcp.clone()]);
     }

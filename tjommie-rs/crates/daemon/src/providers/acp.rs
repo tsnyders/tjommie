@@ -223,7 +223,36 @@ impl Inner {
             cli_session_id: session_id.clone(),
         });
         self.set_model(&rpc, &session_id, &result).await;
+        self.set_effort(&rpc, &session_id, &result).await;
         Ok(())
+    }
+
+    /// The agent's thinking level, when the session offers a `thought_level` option with that value; else nothing.
+    async fn set_effort(&self, rpc: &JsonRpcLines, session_id: &str, opened: &Value) {
+        let Some(effort) = self.options.effort else {
+            return;
+        };
+        let offered = opened["configOptions"].as_array().and_then(|options| {
+            options.iter().find_map(|option| {
+                let fits = option["category"] == "thought_level"
+                    && option["options"].as_array().is_some_and(|values| {
+                        values.iter().any(|value| {
+                            value["value"]
+                                .as_str()
+                                .is_some_and(|value| value.eq_ignore_ascii_case(effort.as_str()))
+                        })
+                    });
+                fits.then(|| option["id"].clone())
+            })
+        });
+        if let Some(id) = offered {
+            let _ = rpc
+                .request(
+                    "session/set_config_option",
+                    json!({ "sessionId": session_id, "configId": id, "value": effort.as_str() }),
+                )
+                .await;
+        }
     }
 
     /// The agent's model: through the session's "model" config option when it has one, else `session/set_model`. A

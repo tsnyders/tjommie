@@ -21,6 +21,14 @@ fn reads_paseo_profiles() {
     assert_eq!(profiles[0].name, "Kuumba - Small Worker — Gemini");
     assert_eq!(profiles[0].notes, "Small edits.");
     assert_eq!(profiles[1].notes, "", "notes are optional");
+    assert_eq!(
+        (profiles[0].mode.as_str(), profiles[0].thinking.as_str()),
+        ("auto", "low")
+    );
+    assert_eq!(
+        (profiles[1].mode.as_str(), profiles[1].thinking.as_str()),
+        ("", "")
+    );
 }
 
 #[test]

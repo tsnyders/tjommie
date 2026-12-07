@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::model::{Message, Provider};
 use crate::{
-    Wire, accounts, attachments, browser, contract, cowork, diagnostics, github, google, model,
-    project_chat, project_setup, projects, remote, turns, vault,
+    Wire, accounts, attachments, bot_details, browser, contract, cowork, diagnostics, github,
+    google, model, project_chat, project_setup, projects, remote, turns, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -392,6 +392,8 @@ methods! {
     "chat.handOver" => ChatHandOver(project_chat::HandOver) -> Empty,
     "paseo.profiles" => PaseoProfiles(Empty) -> Vec<project_chat::PaseoProfile>,
     "turns.line" => TurnsLine(Empty) -> turns::TurnLine,
+    "bots.details" => BotsDetails(Empty) -> Vec<bot_details::BotDetails>,
+    "bots.setDetails" => BotsSetDetails(bot_details::BotDetails) -> Empty,
     "turns.setLimit" => TurnsSetLimit(turns::SetTurnLimit) -> turns::TurnLine,
     "bots.descriptions" => BotsDescriptions(Empty) -> Vec<project_chat::BotDescription>,
     "bots.setDescription" => BotsSetDescription(project_chat::SetDescription) -> Empty,

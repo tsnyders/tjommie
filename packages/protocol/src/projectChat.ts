@@ -39,7 +39,9 @@ export const projectChatMethods = {
   // Paseo's agent profiles on the host computer, read-only, to import as agents.
   "paseo.profiles": {
     params: z.object({}),
-    result: z.array(z.strictObject({ id: z.string(), name: z.string(), provider: z.string(), model: z.string(), notes: z.string() })),
+    result: z.array(
+      z.strictObject({ id: z.string(), name: z.string(), provider: z.string(), model: z.string(), notes: z.string(), mode: z.string(), thinking: z.string() }),
+    ),
   },
   "bots.descriptions": { params: z.object({}), result: z.array(BotDescription) },
   "bots.setDescription": { params: BotDescription, result: z.object({}) },

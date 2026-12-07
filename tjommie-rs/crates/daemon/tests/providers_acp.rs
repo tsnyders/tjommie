@@ -30,6 +30,7 @@ fn options() -> StartOptions {
         api_key: None,
         max_budget_usd: None,
         mcp_servers: vec![],
+        effort: None,
     }
 }
 
@@ -88,9 +89,12 @@ fn build(change: impl FnOnce(&mut StartOptions), load_ok: bool) -> Harness {
             sent.lock().unwrap().push(message.clone());
             let answer = match message["method"].as_str() {
                 Some("initialize") => Some(json!({ "result": { "protocolVersion": 1 } })),
-                Some("session/new") => Some(
-                    json!({ "result": { "sessionId": "s1", "configOptions": [{ "id": "model" }] } }),
-                ),
+                Some("session/new") => {
+                    Some(json!({ "result": { "sessionId": "s1", "configOptions": [
+                        { "id": "model" },
+                        { "id": "effort", "category": "thought_level", "options": [{ "value": "low" }, { "value": "high" }] }
+                    ] } }))
+                }
                 Some("session/load") if load_ok => {
                     // A replayed message the session must ignore.
                     let rpc = weak.upgrade().unwrap();
@@ -445,4 +449,24 @@ fn opencode_asks_before_acting_unless_the_agent_has_full_autonomy() {
     full.autonomy = Autonomy::Full;
     assert!(!launch_env("OpenCode", &full).contains_key("OPENCODE_CONFIG_CONTENT"));
     assert!(!launch_env("Antigravity", &folder).contains_key("OPENCODE_CONFIG_CONTENT"));
+}
+
+/// Many-agents plan, task 3: the thinking level, when the CLI offers one with that value.
+#[tokio::test]
+async fn sets_the_thinking_level_when_offered() {
+    let h = started(|options| options.effort = Some(protocol::bot_details::Effort::High)).await;
+    let set = h.requests("session/set_config_option");
+    assert_eq!(set.len(), 2, "{set:?}");
+    assert_eq!(set[1]["params"]["configId"], "effort");
+    assert_eq!(set[1]["params"]["value"], "high");
+}
+
+#[tokio::test]
+async fn ignores_a_thinking_level_the_cli_does_not_offer() {
+    let h = started(|options| options.effort = Some(protocol::bot_details::Effort::Max)).await;
+    assert_eq!(
+        h.requests("session/set_config_option").len(),
+        1,
+        "only the model"
+    );
 }

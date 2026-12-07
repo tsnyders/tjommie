@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 137);
+    assert_eq!(METHODS.len(), 139);
 }
 
 #[test]
@@ -385,6 +385,8 @@ fn new_providers_and_paseo_profiles_round_trip() {
         provider: "antigravity".into(),
         model: "gemini-4-hydrogen".into(),
         notes: "Small, well-specified edits.".into(),
+        mode: "auto".into(),
+        thinking: "low".into(),
     };
     assert_valid(
         "paseo.profiles",
