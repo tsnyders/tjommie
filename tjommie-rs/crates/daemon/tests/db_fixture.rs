@@ -54,8 +54,9 @@ fn schema(db: &Connection) -> Vec<SchemaObject> {
 
 /// The schema with migrations 13 (CoWork), 14 (project setup) and 15 (project chat) and 16 (hand-overs), all Rust only, set apart: the rest must still equal
 /// the TypeScript schema, and they add exactly their tables and those tables' primary-key indexes.
-const RUST_ONLY: [&str; 9] = [
+const RUST_ONLY: [&str; 10] = [
     "bot_descriptions",
+    "chat_handover_reads",
     "chat_handovers",
     "cowork_friends",
     "cowork_settings",
@@ -78,6 +79,7 @@ fn typescript_part(db: &Connection) -> Vec<SchemaObject> {
         added,
         [
             ("index", "sqlite_autoindex_bot_descriptions_1"),
+            ("index", "sqlite_autoindex_chat_handover_reads_1"),
             ("index", "sqlite_autoindex_chat_handovers_1"),
             ("index", "sqlite_autoindex_cowork_friends_1"),
             ("index", "sqlite_autoindex_cowork_settings_1"),
@@ -87,6 +89,7 @@ fn typescript_part(db: &Connection) -> Vec<SchemaObject> {
             ("index", "sqlite_autoindex_project_flags_1"),
             ("index", "sqlite_autoindex_task_repositories_1"),
             ("table", "bot_descriptions"),
+            ("table", "chat_handover_reads"),
             ("table", "chat_handovers"),
             ("table", "cowork_friends"),
             ("table", "cowork_settings"),

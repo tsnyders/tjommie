@@ -1,1 +1,1 @@
-ALTER TABLE chat_handovers ADD COLUMN read_by TEXT;
+CREATE TABLE IF NOT EXISTS chat_handover_reads (bot_id TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, read_by TEXT NOT NULL);

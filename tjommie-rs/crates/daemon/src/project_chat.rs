@@ -79,10 +79,14 @@ pub fn hand_over(db: &Connection, bot_id: &str, from_bot_id: &str) -> Result<(),
     get_stored_bot(db, bot_id)?;
     get_stored_bot(db, from_bot_id)?;
     db.execute(
-        "INSERT INTO chat_handovers (bot_id, from_bot_id, created_at, read_by) VALUES (?1, ?2, ?3, NULL)
-         ON CONFLICT(bot_id) DO UPDATE SET from_bot_id = excluded.from_bot_id, created_at = excluded.created_at,
-           read_by = NULL",
+        "INSERT INTO chat_handovers (bot_id, from_bot_id, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(bot_id) DO UPDATE SET from_bot_id = excluded.from_bot_id, created_at = excluded.created_at",
         params![bot_id, from_bot_id, crate::ids::now_iso()],
+    )?;
+    // A new hand-over belongs to no turn yet.
+    db.execute(
+        "DELETE FROM chat_handover_reads WHERE bot_id = ?1",
+        [bot_id],
     )?;
     Ok(())
 }
@@ -93,7 +97,8 @@ fn read_hand_over(db: &Connection, bot_id: &str, reader: &str) -> Result<Option<
     let block = hand_over_block(db, bot_id)?;
     if block.is_some() {
         db.execute(
-            "UPDATE chat_handovers SET read_by = ?2 WHERE bot_id = ?1",
+            "INSERT INTO chat_handover_reads (bot_id, read_by) VALUES (?1, ?2)
+             ON CONFLICT(bot_id) DO UPDATE SET read_by = excluded.read_by",
             [bot_id, reader],
         )?;
     }
@@ -174,10 +179,16 @@ pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, 
 /// keeps it for the next.
 pub fn turn_finished(db: &Connection, item: &WorkItem, ok: bool) -> Result<(), RpcError> {
     if ok && item.source == WorkSource::You {
-        db.execute(
-            "DELETE FROM chat_handovers WHERE bot_id = ?1 AND read_by = ?2",
+        let owned = db.execute(
+            "DELETE FROM chat_handover_reads WHERE bot_id = ?1 AND read_by = ?2",
             [&item.bot_id, &item.id],
         )?;
+        if owned > 0 {
+            db.execute(
+                "DELETE FROM chat_handovers WHERE bot_id = ?1",
+                [&item.bot_id],
+            )?;
+        }
     }
     Ok(())
 }
