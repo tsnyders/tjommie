@@ -1320,7 +1320,8 @@ impl Composer {
             patch.model = Some(model);
         }
         let here = target == *self.bot_id;
-        let update = (patch != BotPatch::default()).then(|| {
+        // Another agent is always asked, even with nothing to change: its update refuses while it works on a task.
+        let update = (!here || patch != BotPatch::default()).then(|| {
             store::request::<method::BotsUpdate>(
                 cx,
                 BotsUpdate {

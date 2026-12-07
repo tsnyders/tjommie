@@ -2992,6 +2992,30 @@ mod project_pane {
         );
     }
 
+    /// Final review 1: a busy agent refuses even when the chosen model is the one it has.
+    #[gpui::test]
+    fn a_busy_agent_on_the_same_model_still_refuses(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, true, &[], true, false);
+        click(cx, "composer.b1.model.open");
+        click(cx, "composer.b1.provider.claude");
+        draw(cx);
+        click(cx, "composer.b1.model.sonnet");
+        draw(cx);
+        click(cx, "composer.b1.agent.b2");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            text("composer.b1.problem"),
+            "This agent is working on a task."
+        );
+        assert!(calls_to(&calls, "chat.handOver").is_empty());
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b1".into())
+        );
+    }
+
     #[gpui::test]
     fn an_older_pc_still_opens_the_agent(cx: &mut TestAppContext) {
         let (cx, _) = picking(cx, true, &[], false, true);

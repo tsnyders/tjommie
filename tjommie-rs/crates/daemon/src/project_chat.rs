@@ -50,7 +50,7 @@ pub fn turn_note(
     let logged = |part: &str, error: RpcError| {
         eprintln!("Tjommie: the {part} failed: {}", error.message);
     };
-    let hand = hand_over_block(db, bot_id).unwrap_or_else(|error| {
+    let hand = read_hand_over(db, bot_id, &item.id).unwrap_or_else(|error| {
         logged("hand-over", error);
         None
     });
@@ -79,15 +79,29 @@ pub fn hand_over(db: &Connection, bot_id: &str, from_bot_id: &str) -> Result<(),
     get_stored_bot(db, bot_id)?;
     get_stored_bot(db, from_bot_id)?;
     db.execute(
-        "INSERT INTO chat_handovers (bot_id, from_bot_id, created_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(bot_id) DO UPDATE SET from_bot_id = excluded.from_bot_id, created_at = excluded.created_at",
+        "INSERT INTO chat_handovers (bot_id, from_bot_id, created_at, read_by) VALUES (?1, ?2, ?3, NULL)
+         ON CONFLICT(bot_id) DO UPDATE SET from_bot_id = excluded.from_bot_id, created_at = excluded.created_at,
+           read_by = NULL",
         params![bot_id, from_bot_id, crate::ids::now_iso()],
     )?;
     Ok(())
 }
 
-/// The waiting hand-over's block: the other chat's last messages, newest kept within the limit. One older than
-/// [`HAND_OVER_FOR`] is deleted and gives nothing.
+/// The waiting hand-over's block for the turn `reader` (a work item's id), which then owns it: only that turn's good
+/// end uses it up (`turn_finished`), so a turn that started earlier can't take a newer hand-over with it.
+fn read_hand_over(db: &Connection, bot_id: &str, reader: &str) -> Result<Option<String>, RpcError> {
+    let block = hand_over_block(db, bot_id)?;
+    if block.is_some() {
+        db.execute(
+            "UPDATE chat_handovers SET read_by = ?2 WHERE bot_id = ?1",
+            [bot_id, reader],
+        )?;
+    }
+    Ok(block)
+}
+
+/// The waiting hand-over's block: the other chat's last messages, newest kept within the limit (the newest cut to fit
+/// when it alone is too long). One older than [`HAND_OVER_FOR`] is deleted and gives nothing.
 pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, RpcError> {
     let waiting: Option<(String, String)> = db
         .query_row(
@@ -131,20 +145,26 @@ pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, 
     }
     let header = format!("Conversation so far, with {}:", from.name);
     // The newest lines that fit, in their order.
-    let mut kept: Vec<&String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     let mut size = header.chars().count();
     for line in lines.iter().rev() {
         let next = size + 1 + line.chars().count();
         if next > HAND_OVER_MOST {
+            if kept.is_empty() {
+                // The newest alone is too long: its start, cut to what is left.
+                let room = HAND_OVER_MOST.saturating_sub(size + 2);
+                let cut: String = line.chars().take(room).collect();
+                kept.push(format!("{cut}…"));
+            }
             break;
         }
         size = next;
-        kept.push(line);
+        kept.push(line.clone());
     }
     kept.reverse();
     Ok(Some(
         std::iter::once(header.clone())
-            .chain(kept.into_iter().cloned())
+            .chain(kept)
             .collect::<Vec<_>>()
             .join("\n"),
     ))
@@ -155,8 +175,8 @@ pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, 
 pub fn turn_finished(db: &Connection, item: &WorkItem, ok: bool) -> Result<(), RpcError> {
     if ok && item.source == WorkSource::You {
         db.execute(
-            "DELETE FROM chat_handovers WHERE bot_id = ?1",
-            [&item.bot_id],
+            "DELETE FROM chat_handovers WHERE bot_id = ?1 AND read_by = ?2",
+            [&item.bot_id, &item.id],
         )?;
     }
     Ok(())

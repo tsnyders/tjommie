@@ -237,6 +237,7 @@ async fn a_failed_turn_keeps_the_hand_over() {
     say(&db, &from.id, "you", "Fix the login page");
     hand_over(&db, &to.id, &from.id).unwrap();
     let turn = item(&to.id, WorkSource::You);
+    turn_note(&db, &f.tasks, &to.id, &turn, None).unwrap();
     turn_finished(&db, &turn, false).unwrap();
     assert!(
         hand_over_block(&db, &to.id).unwrap().is_some(),
@@ -247,5 +248,46 @@ async fn a_failed_turn_keeps_the_hand_over() {
         hand_over_block(&db, &to.id).unwrap(),
         None,
         "gone after a good one"
+    );
+}
+
+/// Final review 2: a newest message longer than the whole limit is cut to fit, not dropped with the rest.
+#[tokio::test]
+async fn a_long_newest_message_is_cut_to_fit() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Short and earlier");
+    say(
+        &db,
+        &from.id,
+        "you",
+        &format!("Newest {}", "y".repeat(5000)),
+    );
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let block = hand_over_block(&db, &to.id).unwrap().unwrap();
+    assert!(block.chars().count() <= 3000, "{}", block.chars().count());
+    let start: String = block.chars().take(80).collect();
+    assert!(
+        block.contains("Person: Newest yyy"),
+        "the newest is kept, cut: {start}"
+    );
+}
+
+/// Final review 3: a turn that started before a new hand-over doesn't use it up when it finishes.
+#[tokio::test]
+async fn an_earlier_turn_doesnt_use_up_a_newer_hand_over() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Fix the login page");
+    let earlier = item(&to.id, WorkSource::You);
+    // The earlier turn was already prepared, with no hand-over waiting.
+    turn_note(&db, &f.tasks, &to.id, &earlier, None);
+    hand_over(&db, &to.id, &from.id).unwrap();
+    turn_finished(&db, &earlier, true).unwrap();
+    assert!(
+        hand_over_block(&db, &to.id).unwrap().is_some(),
+        "still waiting for its turn"
     );
 }

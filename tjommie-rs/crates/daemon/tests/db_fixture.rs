@@ -133,7 +133,7 @@ fn typescript_schema() -> Vec<SchemaObject> {
 }
 
 #[test]
-fn opens_a_v0_4_2_database_at_version_16_with_the_same_rows() {
+fn opens_a_v0_4_2_database_at_version_17_with_the_same_rows() {
     let dir = temp();
     let file = fixture_copy(&dir);
     let before = row_counts(&Connection::open(&file).unwrap());
@@ -143,7 +143,7 @@ fn opens_a_v0_4_2_database_at_version_16_with_the_same_rows() {
     );
 
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 16);
+    assert_eq!(user_version(&db), 17);
     let after: Vec<_> = row_counts(&db)
         .into_iter()
         .filter(|(table, _)| !RUST_ONLY.contains(&table.as_str()))
@@ -156,7 +156,7 @@ fn opens_a_v0_4_2_database_at_version_16_with_the_same_rows() {
 fn a_fresh_database_has_the_typescript_schema() {
     let dir = temp();
     let db = db::open(&dir.path().join("tjommie.db")).unwrap();
-    assert_eq!(user_version(&db), 16);
+    assert_eq!(user_version(&db), 17);
     assert_eq!(typescript_part(&db), typescript_schema());
 }
 
@@ -188,7 +188,7 @@ fn creates_the_pending_routine_approval_index_on_an_existing_version_3_database(
             .any(|detail| detail.contains("USING INDEX approvals_pending_routine_by_bot")),
         "{plan:?}"
     );
-    assert_eq!(user_version(&db), 16);
+    assert_eq!(user_version(&db), 17);
 }
 
 // T1.3 first-open backup (spec §5, release R1): `data\backup\tjommie-<version>.db`, once per app version.
