@@ -389,6 +389,7 @@ methods! {
     "tasks.project" => TasksProject(Id) -> projects::Project,
     "tasks.heads" => TasksHeads(Id) -> projects::ProjectHeads,
     "chat.context" => ChatContext(Id) -> project_chat::ChatContext,
+    "chat.handOver" => ChatHandOver(project_chat::HandOver) -> Empty,
     "bots.descriptions" => BotsDescriptions(Empty) -> Vec<project_chat::BotDescription>,
     "bots.setDescription" => BotsSetDescription(project_chat::SetDescription) -> Empty,
     "models.more" => ModelsMore(ProviderParams) -> Vec<model::ModelInfo>,

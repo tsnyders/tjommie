@@ -34,6 +34,8 @@ export type AgentDraft = z.infer<typeof AgentDraft>;
 const ById = z.object({ id: z.string() });
 export const projectChatMethods = {
   "chat.context": { params: ById, result: ChatContext },
+  // The chosen agent's next answer first reads the recent conversation of the chat the owner came from.
+  "chat.handOver": { params: z.strictObject({ botId: Id, fromBotId: Id }), result: z.object({}) },
   "bots.descriptions": { params: z.object({}), result: z.array(BotDescription) },
   "bots.setDescription": { params: BotDescription, result: z.object({}) },
   "models.more": { params: z.object({ provider: Provider }), result: z.array(ModelInfo) },

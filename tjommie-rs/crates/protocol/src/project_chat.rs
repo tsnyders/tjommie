@@ -55,6 +55,14 @@ pub struct AgentDraft {
     pub created_at: String,
 }
 
+/// `chat.handOver` params: `bot_id`'s next answer in its own chat first reads the recent conversation of `from_bot_id`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandOver {
+    pub bot_id: String,
+    pub from_bot_id: String,
+}
+
 /// `projects.saveDraft` params: the draft, and the agent the owner made from it (with `bots.create` and the team's
 /// update, as the New agent form does).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
