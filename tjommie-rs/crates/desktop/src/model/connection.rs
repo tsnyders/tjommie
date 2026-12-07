@@ -1672,6 +1672,7 @@ impl<E: Environment> AppConnection<E> {
                 }
             }
             self.spawn_setup_status(daemon.clone(), id);
+            self.spawn_turn_line(daemon.clone(), id);
             self.catch_up_all(&mut s, id);
             if let Target::Remote(host) = &target {
                 let wait = self.default_wait(&s);
@@ -1778,6 +1779,22 @@ impl<E: Environment> AppConnection<E> {
                 arrival.events.push(message);
             }
         }
+    }
+
+    /// The turn line, once per connection; `turns.changed` keeps it. An older daemon has none: it stays unknown.
+    fn spawn_turn_line(self: &Arc<Self>, daemon: Daemon<E::Link>, id: u64) {
+        let this = Arc::clone(self);
+        self.env.spawn(Box::pin(async move {
+            let Ok(line) = daemon.call::<method::TurnsLine>(Empty {}).await else {
+                return;
+            };
+            let mut s = this.lock();
+            if s.ready_id() != Some(id) {
+                return;
+            }
+            s.store
+                .update(|state| set(&mut state.turn_line, Some(line)));
+        }));
     }
 
     /// `setup.status` runs both CLIs' checks, so it's asked once per connection and never polled. If the check fails, both

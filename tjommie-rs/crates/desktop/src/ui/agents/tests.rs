@@ -568,3 +568,35 @@ fn outside_kiln_on_a_mac_agents_keeps_its_search_button_and_its_new_agent_pill(
         assert_eq!(cards(), ["agents.card.b3"], "{said}");
     }
 }
+
+/// Many-agents plan, task 2: an idle agent whose turn waits says its place in line, on its card and in its chat.
+#[gpui::test]
+fn a_waiting_agent_says_its_place(cx: &mut TestAppContext) {
+    let bots = vec![
+        bot("b1", "Forge", BotState::Working),
+        bot("b2", "Scout", BotState::Idle),
+    ];
+    let line = protocol::turns::TurnLine {
+        limit: 1,
+        running: vec!["b1".into()],
+        waiting: vec!["b9".into(), "b2".into()],
+    };
+    let (cx, _) = app(
+        cx,
+        Route::Agents,
+        crate::model::state::AppState {
+            turn_line: Some(line),
+            ..state(bots, vec![], vec![])
+        },
+        FakeRpc::new(),
+    );
+    assert_eq!(
+        text("agents.card.b2.state"),
+        "Waiting for a turn (2nd in line)"
+    );
+    assert_eq!(text("agents.card.b1.state"), "Working");
+    use crate::ui::shell::route::Navigate as _;
+    cx.update(|_, cx| cx.navigate(Route::Chat("b2".into())));
+    draw(cx);
+    assert_eq!(text("chat.b2.state"), "Waiting for a turn (2nd in line)");
+}

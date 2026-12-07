@@ -19,7 +19,7 @@ use protocol::model::{Bot, BotState};
 use protocol::wire::{BotsPause, method};
 
 use crate::guard::guarded_async;
-use crate::model::labels::{error_text, model_label, state_label};
+use crate::model::labels::{error_text, model_label, state_label, waiting_words};
 use crate::motion::flight;
 use crate::semantic::SemanticExt as _;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
@@ -46,7 +46,9 @@ struct Problem(Option<SharedString>);
 fn state_pill(bot: &Bot, cx: &App) -> Option<AnyElement> {
     let theme = theme(cx);
     let colors = palette(cx);
+    let waiting = waiting_words(bot, store::state(cx).turn_line.as_ref());
     let words = match bot.state {
+        BotState::Idle if waiting.is_some() => waiting.unwrap_or_default(),
         BotState::Idle => return None,
         BotState::Waiting => "Needs you".to_owned(),
         BotState::NeedsSetup => "Needs setup".to_owned(),

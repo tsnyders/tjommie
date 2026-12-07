@@ -134,6 +134,8 @@ pub struct AppState {
     /// Routine failures not shown yet, listed again on each connection.
     pub notifications: Vec<PendingNotification>,
     pub conversations: BTreeMap<String, Conversation>,
+    /// Which agents' turns run and which wait in line; `None` until the daemon says (an older one never does).
+    pub turn_line: Option<protocol::turns::TurnLine>,
 }
 
 /// `initialState`.
@@ -152,6 +154,7 @@ impl Default for AppState {
             rooms: Vec::new(),
             notifications: Vec::new(),
             conversations: BTreeMap::new(),
+            turn_line: None,
         }
     }
 }
@@ -311,6 +314,7 @@ pub fn apply_event(state: &mut AppState, event: &Event) -> bool {
         Event::SettingsChanged(settings) => {
             set_changed(&mut state.settings, Some(settings.clone()))
         }
+        Event::TurnsChanged(line) => set_changed(&mut state.turn_line, Some(line.clone())),
         Event::RoutineUpdated(routine) => {
             let next = upsert(&state.routines, routine.clone());
             set_changed(&mut state.routines, next)

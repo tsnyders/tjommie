@@ -95,6 +95,35 @@ pub fn state_label(state: BotState, limited_until: Option<&str>, zone: &TimeZone
     }
 }
 
+/// An agent's place in the turn line, first is 1; `None` when it isn't waiting.
+pub fn line_place(line: &protocol::turns::TurnLine, bot_id: &str) -> Option<usize> {
+    line.waiting
+        .iter()
+        .position(|waiting| waiting == bot_id)
+        .map(|index| index + 1)
+}
+
+/// "Waiting for a turn (2nd in line)".
+pub fn waiting_label(place: usize) -> String {
+    let suffix = match (place % 10, place % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("Waiting for a turn ({place}{suffix} in line)")
+}
+
+/// What an idle agent waiting for its turn says instead of Idle; `None` otherwise.
+pub fn waiting_words(bot: &Bot, line: Option<&protocol::turns::TurnLine>) -> Option<String> {
+    (bot.state == BotState::Idle)
+        .then_some(line)
+        .flatten()
+        .and_then(|line| line_place(line, &bot.id))
+        .map(waiting_label)
+}
+
 /// The short state, for tight rows (the mention popover, the Agents overview's chips).
 pub fn short_state(state: BotState) -> &'static str {
     match state {
@@ -168,6 +197,33 @@ mod tests {
     use client::CloseReason;
 
     use super::*;
+
+    #[test]
+    fn waiting_label_counts_places() {
+        for (place, said) in [
+            (1, "1st"),
+            (2, "2nd"),
+            (3, "3rd"),
+            (4, "4th"),
+            (11, "11th"),
+            (12, "12th"),
+            (13, "13th"),
+            (21, "21st"),
+            (22, "22nd"),
+        ] {
+            assert_eq!(
+                waiting_label(place),
+                format!("Waiting for a turn ({said} in line)")
+            );
+        }
+        let line = protocol::turns::TurnLine {
+            limit: 1,
+            running: vec!["b1".into()],
+            waiting: vec!["b3".into(), "b2".into()],
+        };
+        assert_eq!(line_place(&line, "b2"), Some(2));
+        assert_eq!(line_place(&line, "b1"), None);
+    }
 
     fn account(id: &str, label: &str) -> protocol::accounts::AccountInfo {
         serde_json::from_value(serde_json::json!({

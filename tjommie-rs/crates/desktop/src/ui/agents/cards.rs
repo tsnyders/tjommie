@@ -15,7 +15,7 @@ use protocol::wire::{BotsPause, method};
 
 use super::AgentsScreen;
 use crate::guard::guarded_async;
-use crate::model::labels::{DELETED_BOT, error_text, short_state};
+use crate::model::labels::{DELETED_BOT, error_text, short_state, waiting_words};
 use crate::model::overview::{next_routine_line, room_line, talking_with, task_line};
 use crate::model::setup::provider_name;
 use crate::motion::flight;
@@ -62,19 +62,34 @@ pub(crate) fn pose(state: BotState) -> Pose {
     }
 }
 
-/// The chip beside the avatar (`StateChip`; `.pill-needs`, `.pill-working`, `.pill-quiet`, `.pill-idle`).
-pub(crate) fn state_pill(bot: &Bot, cx: &App) -> AnyElement {
-    let theme = theme(cx);
-    let colors = palette(cx);
-    let (label, icon): (&str, Option<&str>) = match bot.state {
+/// A state's words and icon on the chip.
+fn plain_state(bot: &Bot) -> (&'static str, Option<&'static str>) {
+    match bot.state {
         BotState::Waiting => ("Waiting for you", None),
         BotState::Working => (short_state(bot.state), Some("loader-circle")),
         BotState::Paused => (short_state(bot.state), Some("pause")),
         BotState::Limited => (short_state(bot.state), Some("hourglass")),
         BotState::NeedsSetup => (short_state(bot.state), Some("plug")),
         BotState::Idle => (short_state(bot.state), None),
+    }
+}
+
+/// The chip beside the avatar (`StateChip`; `.pill-needs`, `.pill-working`, `.pill-quiet`, `.pill-idle`).
+pub(crate) fn state_pill(bot: &Bot, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let colors = palette(cx);
+    // An idle agent whose turn waits in line says its place (many-agents plan, task 2).
+    let waiting = waiting_words(bot, store::state(cx).turn_line.as_ref());
+    let (label, icon): (String, Option<&str>) = match bot.state {
+        BotState::Idle if waiting.is_some() => (waiting.unwrap_or_default(), Some("clock")),
+        _ => {
+            let (label, icon) = plain_state(bot);
+            (label.to_owned(), icon)
+        }
     };
     let pill = div()
+        .semantic(format!("agents.card.{}.state", bot.id), Role::Status)
+        .aria_label(SharedString::from(label.clone()))
         .flex()
         .flex_none()
         .items_center()

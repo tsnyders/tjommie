@@ -730,3 +730,72 @@ fn dialog_fits_every_room_dialog(cx: &mut TestAppContext) {
     assert_eq!(text("dialog.title"), "New room");
     dialog_fits(cx, &form);
 }
+
+/// Many-agents plan, task 2: the Everyone room with `count` agents and a limit of 3.
+fn big_everyone(count: usize) -> AppState {
+    let bots: Vec<Bot> = (1..=count)
+        .map(|n| bot(&format!("b{n}"), &format!("Agent {n}"), BotState::Idle))
+        .collect();
+    AppState {
+        turn_line: Some(protocol::turns::TurnLine {
+            limit: 3,
+            running: vec![],
+            waiting: vec![],
+        }),
+        ..state(bots, vec![everyone()], vec![])
+    }
+}
+
+#[test]
+fn the_everyone_check_names_the_count_and_the_limit() {
+    use super::composer::everyone_check;
+    assert_eq!(everyone_check(10, 3), None);
+    assert_eq!(
+        everyone_check(12, 3),
+        Some((
+            "Wake 12 agents?".to_owned(),
+            "This wakes 12 agents. They take turns, 3 at a time.".to_owned()
+        ))
+    );
+}
+
+#[gpui::test]
+fn everyone_in_a_big_room_asks_first(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Room("team".into()),
+        big_everyone(12),
+        rpc(vec![]),
+    );
+    type_in(cx, "@everyone hi");
+    cx.simulate_keystrokes("escape");
+    click(cx, "room.composer.send");
+    assert_eq!(text("dialog.title"), "Wake 12 agents?");
+    assert!(
+        calls_of(&calls.calls(), "room.post").is_empty(),
+        "not before Send"
+    );
+    click(cx, "dialog.confirm");
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert_eq!(calls_of(&calls.calls(), "room.post").len(), 1);
+}
+
+#[gpui::test]
+fn everyone_in_a_small_room_sends_at_once(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Room("team".into()),
+        big_everyone(10),
+        rpc(vec![]),
+    );
+    type_in(cx, "@everyone hi");
+    cx.simulate_keystrokes("escape");
+    click(cx, "room.composer.send");
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(node("dialog.title").is_none());
+    assert_eq!(calls_of(&calls.calls(), "room.post").len(), 1);
+}

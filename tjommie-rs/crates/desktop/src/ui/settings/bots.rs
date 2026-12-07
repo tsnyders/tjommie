@@ -1,7 +1,9 @@
-//! Agents in Settings (`app/settings/page.tsx`'s `BotsSection`): how many agent-to-agent requests one chain may make.
+//! Agents in Settings (`app/settings/page.tsx`'s `BotsSection`): how many agents work at once, and how many
+//! agent-to-agent requests one chain may make.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement as _, SharedString, Window};
 use protocol::model::SettingsPatch;
+use protocol::turns::SetTurnLimit;
 use protocol::wire::method;
 
 use crate::guard::guarded_async;
@@ -11,6 +13,7 @@ use crate::ui::primitives::settings_row::SettingsRow;
 use crate::ui::store;
 
 const LIMIT: &str = "Requests between agents per chain";
+const TURNS: &str = "Agents working at once";
 
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     // Why the last change failed, kept while the section shows.
@@ -56,7 +59,49 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
         Some(control) => row.control(control),
         None => row,
     };
+    // How many agents work at once (many-agents plan, task 2); an older daemon has no limit, so no row.
+    let turns = store::state(cx).turn_line.as_ref().map(|line| {
+        let failed = failed.clone();
+        SettingsRow::new(TURNS)
+            .description("The rest wait in line and start as each one finishes.")
+            .control(
+                Stepper::new("settings.bots.turn_limit", TURNS, line.limit, 1, 10).on_choose(
+                    move |next, _, cx| {
+                        let call = store::request::<method::TurnsSetLimit>(
+                            cx,
+                            SetTurnLimit { limit: next },
+                        );
+                        let failed = failed.clone();
+                        cx.spawn(async move |cx| {
+                            guarded_async("change the turn limit", async move {
+                                let outcome = call.await;
+                                cx.update(|cx| {
+                                    if let Ok(line) = &outcome {
+                                        store::update(cx, |state| {
+                                            state.turn_line = Some(line.clone());
+                                            true
+                                        });
+                                    }
+                                    failed.update(cx, |failed, cx| {
+                                        *failed =
+                                            outcome.err().map(|error| error_text(&error).into());
+                                        cx.notify();
+                                    })
+                                });
+                            })
+                            .await;
+                        })
+                        .detach();
+                    },
+                ),
+            )
+    });
     super::frame("bots", "Agents", "", cx)
+        .children(turns.map(|row| {
+            gpui::div()
+                .child(super::heading("Agents working together", cx))
+                .child(super::card(cx).child(row))
+        }))
         .child(super::heading("Agents asking each other", cx))
         .child(super::card(cx).child(row))
         .children(said.map(|text| problem("settings.bots.problem", text, cx)))
@@ -102,5 +147,35 @@ mod tests {
         assert_eq!(set.len(), 1);
         assert_eq!(set[0].1["chainLimit"], 6);
         assert!(text("settings.bots.problem").contains("The limit can't change now."));
+    }
+
+    /// Many-agents plan, task 2: how many agents work at once.
+    #[gpui::test]
+    fn the_turn_limit_stepper_sets_it(cx: &mut gpui::TestAppContext) {
+        let line = protocol::turns::TurnLine {
+            limit: 3,
+            running: vec![],
+            waiting: vec![],
+        };
+        let answer = protocol::turns::TurnLine {
+            limit: 4,
+            ..line.clone()
+        };
+        let rpc = FakeRpc::new().on::<method::TurnsSetLimit>(move |_| Ok(answer.clone()));
+        let state = AppState {
+            turn_line: Some(line),
+            ..with_limit(5)
+        };
+        let (cx, calls) = app(cx, Route::Settings(Section::Bots), state, rpc);
+        assert_eq!(text("settings.bots.turn_limit.value"), "3");
+        click(cx, "settings.bots.turn_limit.more");
+        draw(cx);
+        let set: Vec<_> = calls
+            .calls()
+            .into_iter()
+            .filter(|(name, _)| *name == "turns.setLimit")
+            .collect();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set[0].1["limit"], 4);
     }
 }

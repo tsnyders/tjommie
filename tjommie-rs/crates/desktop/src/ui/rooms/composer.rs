@@ -34,6 +34,19 @@ use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
 /// Said after a post that mentions none of the room's agents, until something is typed.
 pub const NOBODY: &str = "No agent was mentioned, so nobody will reply. Type @ to ask an agent.";
 
+/// A post that wakes more agents than this asks first (many-agents plan, task 2).
+pub const EVERYONE_ASKS_OVER: usize = 10;
+
+/// The question before a post that wakes `woken` agents, `limit` at a time; `None` when it wakes 10 or fewer.
+pub fn everyone_check(woken: usize, limit: u32) -> Option<(String, String)> {
+    (woken > EVERYONE_ASKS_OVER).then(|| {
+        (
+            format!("Wake {woken} agents?"),
+            format!("This wakes {woken} agents. They take turns, {limit} at a time."),
+        )
+    })
+}
+
 /// What @everyone stands for in the mention list.
 pub fn everyone_label(count: usize) -> String {
     let agents = if count == 1 { "agent" } else { "agents" };
@@ -228,6 +241,34 @@ impl RoomComposer {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, _) = self.typed(cx);
+        if self.busy || text.trim().is_empty() {
+            return;
+        }
+        let (bots, members) = self.members(cx);
+        let woken = find_mentions(&text, &pairs(&bots), &pairs(&members)).len();
+        let limit = store::state(cx)
+            .turn_line
+            .as_ref()
+            .map_or(3, |line| line.limit);
+        if let Some((heading, body)) = everyone_check(woken, limit) {
+            let this = cx.entity();
+            crate::ui::primitives::dialog::open_confirm(
+                window,
+                cx,
+                heading,
+                body,
+                "Send",
+                false,
+                move |window, cx| this.update(cx, |this, cx| this.post(window, cx)),
+            );
+            return;
+        }
+        self.post(window, cx);
+    }
+
+    /// Posts what was typed.
+    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (text, _) = self.typed(cx);
         if self.busy || text.trim().is_empty() {
             return;
