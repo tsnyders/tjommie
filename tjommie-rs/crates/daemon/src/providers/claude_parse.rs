@@ -156,7 +156,10 @@ pub fn parse_claude_line(line: &str) -> ClaudeLine {
                         + count("cache_read_input_tokens"),
                     model: text(message, "model").map(str::to_owned),
                     message_id: text(message, "id").map(str::to_owned),
-                    tokens: count("input_tokens") + count("output_tokens"),
+                    // As the turn's end counts them: new and cache-written input, and output.
+                    tokens: count("input_tokens")
+                        + count("cache_creation_input_tokens")
+                        + count("output_tokens"),
                 }
             });
             ClaudeLine::Assistant {

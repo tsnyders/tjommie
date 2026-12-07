@@ -486,6 +486,8 @@ impl Inner {
             env: {
                 let mut env = self.options.env.clone();
                 env.insert("CLAUDE_CODE_ENABLE_TASKS".into(), "false".into());
+                // Current models list TodoWrite only with the to-do tools switched on as well.
+                env.insert("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into());
                 env
             },
             claude_api_key: self.options.api_key.clone(),

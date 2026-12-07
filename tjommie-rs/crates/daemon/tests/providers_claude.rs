@@ -414,6 +414,14 @@ async fn claude_sessions_keep_the_todo_list() {
             .map(String::as_str),
         Some("false")
     );
+    // Current models (Sonnet 5.5, Opus 5.5) list TodoWrite only with the to-do tools switched on too.
+    assert_eq!(
+        options
+            .env
+            .get("CLAUDE_CODE_ENABLE_TODO_TOOLS")
+            .map(String::as_str),
+        Some("1")
+    );
     drop(launches);
     fake.exit_with(Some(0), None);
 }
@@ -430,7 +438,7 @@ async fn claude_messages_report_running_tokens() {
     claude.start().await.unwrap();
     fake.print(
         &json!({ "type": "assistant", "message": { "id": "msg_1", "model": "claude-sonnet-5-5",
-        "usage": { "input_tokens": 10, "cache_read_input_tokens": 500, "output_tokens": 20 },
+        "usage": { "input_tokens": 10, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 500, "output_tokens": 20 },
         "content": [{ "type": "text", "text": "Looking." }] } })
         .to_string(),
     )
@@ -443,7 +451,7 @@ async fn claude_messages_report_running_tokens() {
         running,
         [ProviderEvent::TurnTokens {
             message_id: "msg_1".into(),
-            tokens: 30
+            tokens: 130
         }]
     );
     fake.exit_with(Some(0), None);
