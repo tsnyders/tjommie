@@ -47,6 +47,8 @@ impl AccountOps for Ops {
                 setup: fields("0.160.0"),
                 sandbox: CodexSandboxReadiness::Ready,
             }),
+            Provider::Antigravity => ProviderSetup::Antigravity(fields("1.5.20")),
+            Provider::OpenCode => ProviderSetup::OpenCode(fields("2.4.2")),
         };
         Box::pin(async move { Ok(setup) })
     }

@@ -975,6 +975,7 @@ async fn providers_look_installed_and_signed_in_without_any_cli_or_network() {
         let (fields, sandbox) = match checked {
             ProviderSetup::Claude(fields) => (fields, None),
             ProviderSetup::Codex(codex) => (codex.setup, Some(codex.sandbox)),
+            ProviderSetup::Antigravity(fields) | ProviderSetup::OpenCode(fields) => (fields, None),
         };
         assert!(fields.installed, "{provider:?}");
         assert!(fields.signed_in, "{provider:?}");
@@ -1212,4 +1213,75 @@ async fn codex_model_list_is_cached_per_account() {
     setup.more_models(&db, Provider::Codex).await.unwrap();
     setup.list_models(&db, Provider::Codex).await.unwrap();
     assert_eq!(host.codex_servers_started(), 1);
+}
+
+// ---- Antigravity and OpenCode (providers and imports plan, task 3) ----
+
+#[tokio::test]
+async fn ensures_one_account_for_each_new_provider() {
+    let folder = Folder::new();
+    let (_setup, db) = models_setup(&folder, true);
+    let accounts = daemon::accounts_store::list_accounts(&db, false).unwrap();
+    for (provider, label) in [
+        (Provider::Antigravity, "Antigravity"),
+        (Provider::OpenCode, "OpenCode"),
+    ] {
+        let made: Vec<_> = accounts
+            .iter()
+            .filter(|account| account.provider == provider)
+            .collect();
+        assert_eq!(made.len(), 1, "{provider:?}");
+        assert_eq!(made[0].label, label);
+    }
+}
+
+#[tokio::test]
+async fn a_second_antigravity_account_is_refused() {
+    let folder = Folder::new();
+    let (_setup, db) = models_setup(&folder, true);
+    let refused = daemon::accounts_store::create_account(
+        &db,
+        daemon::accounts_store::AccountInput {
+            id: None,
+            provider: Provider::Antigravity,
+            label: "Work Gemini".into(),
+            kind: protocol::accounts::AccountKind::Subscription,
+            folder: folder
+                .root
+                .0
+                .join("accounts")
+                .join("gemini-2")
+                .to_string_lossy()
+                .into_owned(),
+            credential_ref: None,
+            is_default: false,
+            is_fallback: false,
+            spending_cap_usd: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "One Antigravity account for now: it uses the sign-in of the agy command."
+    );
+}
+
+#[tokio::test]
+async fn new_providers_list_no_hidden_models() {
+    let folder = Folder::new();
+    let (setup, db) = models_setup(&folder, true);
+    assert!(
+        setup
+            .more_models(&db, Provider::Antigravity)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        setup
+            .more_models(&db, Provider::OpenCode)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

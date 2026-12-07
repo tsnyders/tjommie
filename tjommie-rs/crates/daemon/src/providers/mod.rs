@@ -5,6 +5,7 @@
 //! `Record<string, unknown>` (tool inputs, permission suggestions, RPC params) stay `serde_json` values: they are passed
 //! back to the CLI unread.
 
+pub mod acp;
 pub mod activity_labels;
 pub mod claude;
 pub mod claude_files;

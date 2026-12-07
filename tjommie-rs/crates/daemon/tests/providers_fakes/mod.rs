@@ -163,6 +163,27 @@ impl CliHost for FakeHost {
         Box::pin(async move { Ok(launch.expect("a queued fake child")(&args)) })
     }
 
+    fn start_acp_server<'a>(
+        &'a self,
+        cmd: &'a CliCommand,
+        env: &'a BTreeMap<String, String>,
+        cwd: &'a str,
+        _label: &'static str,
+    ) -> BoxFuture<'a, Result<(CodexServer, Arc<Mutex<String>>), ProviderError>> {
+        self.server_starts
+            .lock()
+            .unwrap()
+            .push((env.clone(), cwd.to_owned(), false));
+        let _ = cmd;
+        let queued = self.servers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match queued {
+                Some(server) => Ok((server.await?, Arc::default())),
+                None => Err(ProviderError::Failed("no fake ACP server queued".into())),
+            }
+        })
+    }
+
     fn start_codex_server<'a>(
         &'a self,
         cmd: &'a CliCommand,

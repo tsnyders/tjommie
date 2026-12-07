@@ -172,6 +172,21 @@ pub trait CliHost: Send + Sync {
         ))
     }
 
+    /// `<cli> acp` for Antigravity and OpenCode, without a handshake; also its last stderr line. Tests replace this to
+    /// drive an ACP session's RPC directly.
+    #[allow(clippy::type_complexity)]
+    fn start_acp_server<'a>(
+        &'a self,
+        cmd: &'a CliCommand,
+        env: &'a Env,
+        cwd: &'a str,
+        label: &'static str,
+    ) -> BoxFuture<'a, Result<(CodexServer, Arc<std::sync::Mutex<String>>), ProviderError>> {
+        Box::pin(crate::providers::acp::start_acp_server(
+            self, cmd, env, cwd, label,
+        ))
+    }
+
     /// `prepareProviderDirectories`: lets the worker boundary reach these folders. Nothing to do without one.
     fn prepare_provider_directories(
         &self,
@@ -428,6 +443,7 @@ pub fn mac_path(path: &str, home: &str) -> String {
         "/opt/homebrew/bin".to_owned(),
         "/usr/local/bin".to_owned(),
         format!("{home}/.local/bin"),
+        format!("{home}/.opencode/bin"),
         format!("{home}/.npm-global/bin"),
         "/usr/bin".to_owned(),
         "/bin".to_owned(),
@@ -543,20 +559,26 @@ impl Runtime {
     }
 }
 
-fn npm_entry(name: Provider) -> PathBuf {
+/// The CLI's npm entry; Antigravity and OpenCode install as native commands, with none.
+fn npm_entry(name: Provider) -> Option<PathBuf> {
     let parts: &[&str] = match name {
         Provider::Claude => &["@anthropic-ai", "claude-code", "cli.js"],
         Provider::Codex => &["@openai", "codex", "bin", "codex.js"],
+        Provider::Antigravity | Provider::OpenCode => return None,
     };
-    parts
-        .iter()
-        .fold(PathBuf::from("node_modules"), |path, part| path.join(part))
+    Some(
+        parts
+            .iter()
+            .fold(PathBuf::from("node_modules"), |path, part| path.join(part)),
+    )
 }
 
 fn cli_name(name: Provider) -> &'static str {
     match name {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "agy",
+        Provider::OpenCode => "opencode",
     }
 }
 
@@ -726,7 +748,7 @@ impl SystemCli {
                     return Some(command(&file, vec![]));
                 }
             }
-            let entry = root.join(npm_entry(name));
+            let entry = root.join(npm_entry(name)?);
             if !entry.exists() {
                 return None;
             }
@@ -761,9 +783,10 @@ impl SystemCli {
         {
             return Some(command(&file, vec![]));
         }
+        let npm = npm_entry(name)?;
         let entry = dirs
             .iter()
-            .map(|dir| dir.join(npm_entry(name)))
+            .map(|dir| dir.join(&npm))
             .find(|entry| entry.exists())?;
         if name == Provider::Codex
             && let Some(native) = npm_codex(&entry, runtime)
@@ -1454,7 +1477,7 @@ mod mac_tests {
     fn a_mac_path_gains_the_tool_folders_after_its_own() {
         assert_eq!(
             mac_path("/usr/bin:/bin", "/Users/sam"),
-            "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/Users/sam/.local/bin:/Users/sam/.npm-global/bin:/usr/sbin:/sbin"
+            "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/Users/sam/.local/bin:/Users/sam/.opencode/bin:/Users/sam/.npm-global/bin:/usr/sbin:/sbin"
         );
         assert!(
             !mac_path("", "").contains("/.local"),

@@ -481,6 +481,7 @@ impl CliHost for Claude {
             Provider::Claude if self.installed.load(Ordering::SeqCst) => "claude",
             Provider::Claude => return None,
             Provider::Codex => "codex",
+            Provider::Antigravity | Provider::OpenCode => return None,
         };
         Some(CliCommand {
             file: file.into(),

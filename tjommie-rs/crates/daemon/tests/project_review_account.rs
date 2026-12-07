@@ -36,6 +36,7 @@ fn healthy(account: &Account) -> ProviderSetup {
     let (version, fields) = match account.provider {
         Provider::Claude => ("2.1.314", None),
         Provider::Codex => ("0.160.0", Some(CodexSandboxReadiness::Ready)),
+        Provider::Antigravity | Provider::OpenCode => ("1.0.0", None),
     };
     let setup = SetupFields {
         installed: true,
@@ -46,6 +47,8 @@ fn healthy(account: &Account) -> ProviderSetup {
         error: None,
     };
     match fields {
+        None if matches!(account.provider, Provider::Antigravity) => ProviderSetup::Antigravity(setup),
+        None if matches!(account.provider, Provider::OpenCode) => ProviderSetup::OpenCode(setup),
         None => ProviderSetup::Claude(setup),
         Some(sandbox) => ProviderSetup::Codex(CodexSetup { setup, sandbox }),
     }

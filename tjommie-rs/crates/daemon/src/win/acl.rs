@@ -291,6 +291,8 @@ pub fn plan_targets(
         let (mode, name) = match bot.provider {
             Provider::Claude => (Mode::Deny, "Claude"),
             Provider::Codex => (Mode::RemoveDeny, "Codex"),
+            Provider::Antigravity => (Mode::RemoveDeny, "Antigravity"),
+            Provider::OpenCode => (Mode::RemoveDeny, "OpenCode"),
         };
         let missing = format!("{name} bot folder is missing; nothing to protect.");
         let present = planner.add(

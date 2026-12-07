@@ -142,6 +142,8 @@ fn first_account(
         refused(match provider {
             Provider::Claude => "This project has no Claude account.",
             Provider::Codex => "This project has no Codex account.",
+            Provider::Antigravity => "This project has no Antigravity account.",
+            Provider::OpenCode => "This project has no OpenCode account.",
         })
     })
 }
@@ -157,7 +159,8 @@ fn checked_model(input: &DraftInput) -> (String, String) {
                     .iter()
                     .any(|info| info.id == model)
         }
-        Provider::Codex => !model.is_empty(),
+        // These list their models only by starting a session: a model is kept as asked.
+        Provider::Codex | Provider::Antigravity | Provider::OpenCode => !model.is_empty(),
     };
     let description = input.description.trim();
     if known {
@@ -184,6 +187,8 @@ fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "antigravity",
+        Provider::OpenCode => "opencode",
     }
 }
 

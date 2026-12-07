@@ -367,6 +367,7 @@ fn fields(setup: &ProviderSetup) -> &SetupFields {
     match setup {
         ProviderSetup::Claude(fields) => fields,
         ProviderSetup::Codex(codex) => &codex.setup,
+        ProviderSetup::Antigravity(fields) | ProviderSetup::OpenCode(fields) => fields,
     }
 }
 
@@ -374,6 +375,7 @@ fn fields_mut(setup: &mut ProviderSetup) -> &mut SetupFields {
     match setup {
         ProviderSetup::Claude(fields) => fields,
         ProviderSetup::Codex(codex) => &mut codex.setup,
+        ProviderSetup::Antigravity(fields) | ProviderSetup::OpenCode(fields) => fields,
     }
 }
 
@@ -621,7 +623,9 @@ impl AccountRuntime {
                 }
                 state.setups.insert(id.into(), setup);
             }
-            if stored.kind == AccountKind::Subscription && signed_in {
+            // Antigravity and OpenCode report no usage or limits: nothing to read.
+            let reports_usage = matches!(stored.provider, Provider::Claude | Provider::Codex);
+            if stored.kind == AccountKind::Subscription && signed_in && reports_usage {
                 let before = self.quota_mark(id)?;
                 let ops = &self.0.options.ops;
                 if ops.uses_legacy_limit_probe() {

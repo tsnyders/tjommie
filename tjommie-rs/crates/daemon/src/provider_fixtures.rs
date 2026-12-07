@@ -1211,6 +1211,8 @@ fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "antigravity",
+        Provider::OpenCode => "opencode",
     }
 }
 

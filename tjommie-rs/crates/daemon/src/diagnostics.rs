@@ -83,6 +83,8 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
             .map(|setup| match setup {
                 ProviderSetup::Claude(fields) => (Provider::Claude, fields.version),
                 ProviderSetup::Codex(codex) => (Provider::Codex, codex.setup.version),
+                ProviderSetup::Antigravity(fields) => (Provider::Antigravity, fields.version),
+                ProviderSetup::OpenCode(fields) => (Provider::OpenCode, fields.version),
             })
             .collect();
         let report = context.with_db(|db| {

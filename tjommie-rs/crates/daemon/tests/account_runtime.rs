@@ -98,6 +98,8 @@ fn healthy(account: &Account) -> ProviderSetup {
             setup: fields,
             sandbox: CodexSandboxReadiness::Ready,
         }),
+        Provider::Antigravity => ProviderSetup::Antigravity(fields),
+        Provider::OpenCode => ProviderSetup::OpenCode(fields),
     }
 }
 

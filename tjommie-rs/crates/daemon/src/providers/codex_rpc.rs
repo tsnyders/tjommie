@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde_json::{Number, Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -71,6 +71,8 @@ type OnRequest = Arc<dyn Fn(RpcId, &str, Value) + Send + Sync>;
 /// `params` stay JSON (`unknown` in TypeScript): the session's mappers decode them.
 pub struct JsonRpcLines {
     write: Write,
+    /// Every message carries `"jsonrpc": "2.0"` (the Agent Client Protocol's servers refuse one without).
+    tagged: bool,
     next_id: AtomicU64,
     pending: Pending,
     on_notification: Mutex<Option<OnNotification>>,
@@ -84,11 +86,29 @@ impl JsonRpcLines {
     ) -> Self {
         JsonRpcLines {
             write: Box::new(write),
+            tagged: false,
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             on_notification: Mutex::new(None),
             on_request: Mutex::new(None),
         }
+    }
+
+    /// `new`, with `"jsonrpc": "2.0"` on every message.
+    pub fn tagged(
+        write: impl Fn(String) -> Result<(), ProviderError> + Send + Sync + 'static,
+    ) -> Self {
+        JsonRpcLines {
+            tagged: true,
+            ..JsonRpcLines::new(write)
+        }
+    }
+
+    fn line(&self, mut message: Value) -> String {
+        if self.tagged {
+            message["jsonrpc"] = json!("2.0");
+        }
+        message.to_string()
     }
 
     pub fn set_on_notification(&self, handler: impl Fn(&str, Value) + Send + Sync + 'static) {
@@ -122,7 +142,7 @@ impl JsonRpcLines {
             .insert(id, sender);
         // Not under the lock: a test's write can answer at once.
         let written =
-            (self.write)(json!({ "id": id, "method": method, "params": params }).to_string());
+            (self.write)(self.line(json!({ "id": id, "method": method, "params": params })));
         if written.is_err() {
             self.pending.lock().expect("pending lock").remove(&id);
         }
@@ -146,18 +166,18 @@ impl JsonRpcLines {
             None => json!({ "method": method }),
             Some(params) => json!({ "method": method, "params": params }),
         };
-        let _ = (self.write)(message.to_string()); // a closed stdin already failed every pending request
+        let _ = (self.write)(self.line(message)); // a closed stdin already failed every pending request
     }
 
     pub fn respond(&self, id: &RpcId, result: Value) {
-        let _ = (self.write)(json!({ "id": id.to_value(), "result": result }).to_string());
+        let _ = (self.write)(self.line(json!({ "id": id.to_value(), "result": result })));
     }
 
     pub fn respond_error(&self, id: &RpcId, code: i64, message: &str) {
-        let _ = (self.write)(
-            json!({ "id": id.to_value(), "error": { "code": code, "message": message } })
-                .to_string(),
-        );
+        let _ =
+            (self.write)(self.line(
+                json!({ "id": id.to_value(), "error": { "code": code, "message": message } }),
+            ));
     }
 
     pub fn handle_line(&self, line: &str) {
@@ -243,6 +263,34 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
         ]);
     }
     args.push("app-server".into());
+    let (server, _) =
+        launch_rpc_server(host, cmd, args, env, cwd, "codex app-server", false).await?;
+    let client_info =
+        json!({ "clientInfo": { "name": "tjommie", "title": "Tjommie", "version": "0.1.0" } });
+    if let Err(error) = server
+        .rpc
+        .request_with_timeout("initialize", client_info, Duration::from_secs(30))
+        .await
+    {
+        (server.close)();
+        wait_for_cli_exit(&server.exit, server.retirement.as_ref()).await?;
+        return Err(error);
+    }
+    server.rpc.notify("initialized", None);
+    Ok(server)
+}
+
+/// A JSON-RPC-over-lines CLI process (`label` names it in errors; `tagged` adds `"jsonrpc": "2.0"`), without any
+/// handshake. Also returns the CLI's last stderr line, which ACP sessions report when the CLI exits.
+pub async fn launch_rpc_server<H: CliHost + ?Sized>(
+    host: &H,
+    cmd: &CliCommand,
+    args: Vec<String>,
+    env: &BTreeMap<String, String>,
+    cwd: &str,
+    label: &'static str,
+    tagged: bool,
+) -> Result<(CodexServer, Arc<Mutex<String>>), ProviderError> {
     let options = LaunchOptions {
         cwd: cwd.into(),
         env: env.clone(),
@@ -260,9 +308,9 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
 
     let (lines, lines_out) = mpsc::unbounded_channel::<String>();
     let input = Arc::new(Mutex::new(Some(lines)));
-    let rpc = Arc::new(JsonRpcLines::new({
+    let write = {
         let input = Arc::clone(&input);
-        move |line| {
+        move |line: String| {
             let input = input.lock().expect("stdin lock");
             let sent = input
                 .as_ref()
@@ -270,19 +318,30 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
             if sent {
                 Ok(())
             } else {
-                Err(ProviderError::Failed(
-                    "codex app-server's input is closed".into(),
-                ))
+                Err(ProviderError::Failed(format!("{label}'s input is closed")))
             }
         }
-    }));
+    };
+    let rpc = Arc::new(if tagged {
+        JsonRpcLines::tagged(write)
+    } else {
+        JsonRpcLines::new(write)
+    });
     tokio::spawn(write_lines(stdin, lines_out, Arc::downgrade(&rpc)));
     tokio::spawn(super::read_lines(stdout, {
         let rpc = Arc::clone(&rpc);
         move |line| rpc.handle_line(&line)
     }));
-    // Codex logs to stderr; drain it so a full pipe can never block the process.
-    tokio::spawn(drain(stderr));
+    // The CLI logs to stderr; read it so a full pipe can never block the process, keeping its last line.
+    let last_stderr = Arc::new(Mutex::new(String::new()));
+    tokio::spawn(super::read_lines(stderr, {
+        let last = Arc::clone(&last_stderr);
+        move |line| {
+            if !line.trim().is_empty() {
+                *last.lock().expect("stderr lock") = line;
+            }
+        }
+    }));
 
     let kill_timer: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::default();
     exit.on_exit({
@@ -298,7 +357,7 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
             // Later writes fail at once, as Node's EPIPE does, instead of waiting out their timeout.
             input.lock().expect("stdin lock").take();
             rpc.fail_all(ProviderError::Failed(match exit {
-                CliExit::Exited { .. } => "codex app-server exited".into(),
+                CliExit::Exited { .. } => format!("{label} exited"),
                 CliExit::Failed(error) => error.clone(),
             }));
         }
@@ -330,25 +389,17 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
         }
     });
 
-    let client_info =
-        json!({ "clientInfo": { "name": "tjommie", "title": "Tjommie", "version": "0.1.0" } });
-    if let Err(error) = rpc
-        .request_with_timeout("initialize", client_info, Duration::from_secs(30))
-        .await
-    {
-        close();
-        wait_for_cli_exit(&exit, retirement.as_ref()).await?;
-        return Err(error);
-    }
-    rpc.notify("initialized", None);
-    Ok(CodexServer {
-        rpc,
-        pid,
-        exit,
-        kill_tree,
-        close,
-        retirement,
-    })
+    Ok((
+        CodexServer {
+            rpc,
+            pid,
+            exit,
+            kill_tree,
+            close,
+            retirement,
+        },
+        last_stderr,
+    ))
 }
 
 async fn write_lines(
@@ -365,8 +416,4 @@ async fn write_lines(
         }
     }
     let _ = stdin.shutdown().await;
-}
-
-async fn drain(mut stderr: Box<dyn AsyncRead + Send + Unpin>) {
-    let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
 }

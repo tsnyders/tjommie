@@ -58,6 +58,8 @@ pub fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "antigravity",
+        Provider::OpenCode => "opencode",
     }
 }
 
@@ -65,6 +67,8 @@ pub(crate) fn provider_from(name: &str) -> rusqlite::Result<Provider> {
     match name {
         "claude" => Ok(Provider::Claude),
         "codex" => Ok(Provider::Codex),
+        "antigravity" => Ok(Provider::Antigravity),
+        "opencode" => Ok(Provider::OpenCode),
         other => Err(rusqlite::Error::InvalidColumnType(
             0,
             format!("provider {other}"),
@@ -243,6 +247,23 @@ pub fn create_account(db: &Connection, input: AccountInput) -> Result<StoredAcco
         input.is_fallback,
         input.credential_ref.as_deref(),
     )?;
+    // Antigravity and OpenCode use their own command's sign-in, so a second account would be the same one.
+    if let Some(cli) = match input.provider {
+        Provider::Antigravity => Some(("Antigravity", "agy")),
+        Provider::OpenCode => Some(("OpenCode", "opencode")),
+        Provider::Claude | Provider::Codex => None,
+    } && list_accounts(db, false)?
+        .iter()
+        .any(|account| account.provider == input.provider)
+    {
+        return Err(RpcError::new(
+            ErrorCode::BadState,
+            format!(
+                "One {} account for now: it uses the sign-in of the {} command.",
+                cli.0, cli.1
+            ),
+        ));
+    }
     let transaction = db.unchecked_transaction()?;
     let provider = provider_name(input.provider);
     let is_default = input.is_default

@@ -371,8 +371,14 @@ fn project_chat_shapes_round_trip() {
 #[test]
 fn new_providers_and_paseo_profiles_round_trip() {
     use protocol::model::Provider;
-    assert_eq!(serde_json::to_value(Provider::Antigravity).unwrap(), "antigravity");
-    assert_eq!(serde_json::to_value(Provider::OpenCode).unwrap(), "opencode");
+    assert_eq!(
+        serde_json::to_value(Provider::Antigravity).unwrap(),
+        "antigravity"
+    );
+    assert_eq!(
+        serde_json::to_value(Provider::OpenCode).unwrap(),
+        "opencode"
+    );
     let profile = protocol::project_chat::PaseoProfile {
         id: "p1".into(),
         name: "Kuumba - Small Worker — Gemini".into(),
@@ -380,5 +386,8 @@ fn new_providers_and_paseo_profiles_round_trip() {
         model: "gemini-4-hydrogen".into(),
         notes: "Small, well-specified edits.".into(),
     };
-    assert_valid("paseo.profiles", &json!([serde_json::to_value(&profile).unwrap()]));
+    assert_valid(
+        "paseo.profiles",
+        &json!([serde_json::to_value(&profile).unwrap()]),
+    );
 }

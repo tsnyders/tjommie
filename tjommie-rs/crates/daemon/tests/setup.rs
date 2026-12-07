@@ -213,10 +213,10 @@ impl CliHost for Host {
     }
 
     fn find_cli(&self, name: Provider) -> Option<CliCommand> {
-        let file = if name == Provider::Claude {
-            "claude"
-        } else {
-            "codex"
+        let file = match name {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+            Provider::Antigravity | Provider::OpenCode => return None,
         };
         Some(CliCommand {
             file: file.into(),

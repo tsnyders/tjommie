@@ -323,6 +323,8 @@ fn model_name(provider: Provider, model: &str) -> String {
         .unwrap_or_else(|| match provider {
             Provider::Claude => format!("Claude {model}"),
             Provider::Codex => format!("Codex {model}"),
+            Provider::Antigravity => format!("Antigravity {model}"),
+            Provider::OpenCode => format!("OpenCode {model}"),
         })
 }
 

@@ -215,17 +215,23 @@ pub type Log = Arc<dyn Fn(&str, &str) + Send + Sync>;
 /// can't confirm ends as `CliExit::Failed`, which the providers report as an exit with an error: a crashed turn.
 pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
     Arc::new(move |bot: &StoredBot, options: StartOptions| {
-        let claude = bot.provider == Provider::Claude;
-        let Some(cmd) = host.find_cli(bot.provider) else {
-            return Err(format!(
-                "{} is not installed",
-                if claude { "Claude Code" } else { "Codex" }
-            ));
+        let label = match bot.provider {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex",
+            Provider::Antigravity => "Antigravity",
+            Provider::OpenCode => "OpenCode",
         };
-        Ok(if claude {
-            Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
-        } else {
-            Arc::new(CodexSession::new(host.clone(), cmd, options))
+        let Some(cmd) = host.find_cli(bot.provider) else {
+            return Err(format!("{label} is not installed"));
+        };
+        Ok(match bot.provider {
+            Provider::Claude => {
+                Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
+            }
+            Provider::Codex => Arc::new(CodexSession::new(host.clone(), cmd, options)),
+            Provider::Antigravity | Provider::OpenCode => Arc::new(
+                crate::providers::acp::AcpSession::new(host.clone(), cmd, options, label),
+            ),
         })
     })
 }

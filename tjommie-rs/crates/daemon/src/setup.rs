@@ -216,6 +216,8 @@ fn provider_title(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::OpenCode => "OpenCode",
     }
 }
 
@@ -230,6 +232,8 @@ fn setup_of(
             setup: fields,
             sandbox,
         }),
+        Provider::Antigravity => ProviderSetup::Antigravity(fields),
+        Provider::OpenCode => ProviderSetup::OpenCode(fields),
     }
 }
 
@@ -510,7 +514,17 @@ impl Setup {
         accounts_dir: &Path,
         data_root: &Path,
     ) -> Result<Vec<Account>, RpcError> {
-        for provider in [Provider::Claude, Provider::Codex] {
+        for provider in [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Antigravity,
+            Provider::OpenCode,
+        ] {
+            // Antigravity's and OpenCode's account comes with their command: none where it isn't installed.
+            let optional = matches!(provider, Provider::Antigravity | Provider::OpenCode);
+            if optional && self.0.cli.find_cli(provider).is_none() {
+                continue;
+            }
             if list_accounts(db, true)?
                 .iter()
                 .any(|entry| entry.provider == provider)
@@ -525,7 +539,12 @@ impl Setup {
                 rusqlite::params![
                     id,
                     provider_name(provider),
-                    if provider == Provider::Claude { "Claude" } else { "Codex" },
+                    match provider {
+                        Provider::Claude => "Claude",
+                        Provider::Codex => "Codex",
+                        Provider::Antigravity => "Antigravity",
+                        Provider::OpenCode => "OpenCode",
+                    },
                     folder.to_string_lossy(),
                     now_iso()
                 ],
@@ -599,15 +618,16 @@ impl Setup {
     }
 
     pub fn account_env_from(&self, account: &Account, base: &Env) -> Env {
-        let key = if account.provider == Provider::Claude {
-            "CLAUDE_CONFIG_DIR"
-        } else {
-            "CODEX_HOME"
+        // Antigravity and OpenCode keep their own sign-in: no account folder of Tjommie's replaces it.
+        let key = match account.provider {
+            Provider::Claude => Some("CLAUDE_CONFIG_DIR"),
+            Provider::Codex => Some("CODEX_HOME"),
+            Provider::Antigravity | Provider::OpenCode => None,
         };
-        let mut env = self.0.cli.cli_env_from(
-            &Env::from([(key.to_string(), account.folder.clone())]),
-            base,
-        );
+        let extra = key
+            .map(|key| Env::from([(key.to_string(), account.folder.clone())]))
+            .unwrap_or_default();
+        let mut env = self.0.cli.cli_env_from(&extra, base);
         if account.provider == Provider::Claude && account.kind == AccountKind::Subscription {
             keep_to_own_folder(&mut env, &account.folder);
         }
@@ -617,8 +637,19 @@ impl Setup {
     /// `checkSetup`: both providers' default accounts. TypeScript's version rejects when a check ends in a worker
     /// termination; here the account runtime's outcome stands in, "could not be checked".
     pub fn check_setup(&self, db: &Connection) -> BoxFuture<'static, Vec<ProviderSetup>> {
-        let accounts = [Provider::Claude, Provider::Codex]
-            .map(|provider| (provider, self.account_for(db, provider)));
+        // Antigravity and OpenCode only where their account exists (their command is installed).
+        let accounts: Vec<_> = [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Antigravity,
+            Provider::OpenCode,
+        ]
+        .into_iter()
+        .map(|provider| (provider, self.account_for(db, provider)))
+        .filter(|(provider, account)| {
+            account.is_ok() || matches!(provider, Provider::Claude | Provider::Codex)
+        })
+        .collect();
         let setup = self.clone();
         Box::pin(async move {
             let mut setups = Vec::new();
@@ -652,7 +683,47 @@ impl Setup {
         match account.provider {
             Provider::Claude => self.claude_setup(account).await,
             Provider::Codex => self.codex_setup(account).await,
+            Provider::Antigravity | Provider::OpenCode => self.acp_setup(account).await,
         }
+    }
+
+    /// Antigravity and OpenCode: installed and its version. They sign in with their own command, which Tjommie doesn't
+    /// read: an installed one counts as signed in, and a turn that needs a sign-in says so.
+    async fn acp_setup(&self, account: &Account) -> Result<ProviderSetup, ProviderError> {
+        let provider = account.provider;
+        let Some(cmd) = self.0.cli.find_cli(provider) else {
+            return Ok(not_installed(provider));
+        };
+        let version = self
+            .0
+            .cli
+            .run_cli(
+                &cmd,
+                &["--version".to_string()],
+                &process_env(),
+                RUN_TIMEOUT,
+            )
+            .await?;
+        let fields = SetupFields {
+            installed: true,
+            version: (version.code == Some(0))
+                .then(|| {
+                    parse_version(&version.stdout).or_else(|| {
+                        let text = version.stdout.trim();
+                        (!text.is_empty()).then(|| text.to_owned())
+                    })
+                })
+                .flatten(),
+            signed_in: true,
+            account: None,
+            plan: None,
+            error: None,
+        };
+        Ok(setup_of(
+            provider,
+            fields,
+            CodexSandboxReadiness::Unavailable,
+        ))
     }
 
     async fn claude_setup(&self, account: &Account) -> Result<ProviderSetup, ProviderError> {
@@ -915,10 +986,11 @@ impl Setup {
                 "Install this account's provider before removing its local sign-in.",
             )
         })?;
-        let args: Vec<String> = if account.provider == Provider::Claude {
-            vec!["auth".into(), "logout".into()]
-        } else {
-            vec!["logout".into()]
+        let args: Vec<String> = match account.provider {
+            Provider::Claude => vec!["auth".into(), "logout".into()],
+            Provider::Codex => vec!["logout".into()],
+            // Their sign-in is their own command's: removing the account here leaves it.
+            Provider::Antigravity | Provider::OpenCode => return Ok(()),
         };
         match self
             .0
@@ -984,11 +1056,7 @@ impl Setup {
             let mut sign_ins = self.0.sign_ins.lock().expect("sign-ins lock");
             if let Some(running) = sign_ins.get(&account.folder) {
                 let url = running.url.lock().expect("url lock").clone();
-                let name = if provider == Provider::Claude {
-                    "Claude"
-                } else {
-                    "Codex"
-                };
+                let name = provider_title(provider);
                 let Some(url) = url.filter(|_| running.provider == provider) else {
                     return Err(RpcError::new(
                         ErrorCode::Busy,
@@ -1020,6 +1088,12 @@ impl Setup {
         let started = match provider {
             Provider::Claude => self.start_claude_sign_in(&account, &attempt).await,
             Provider::Codex => self.start_codex_sign_in(&account, &attempt).await,
+            Provider::Antigravity => Err(bad_state(
+                "Antigravity signs in with its own command: run `agy` in a terminal and sign in there.",
+            )),
+            Provider::OpenCode => Err(bad_state(
+                "OpenCode signs in with its own command: run `opencode auth login` in a terminal.",
+            )),
         };
         if started.is_err() {
             attempt.finish(false);
@@ -1304,6 +1378,16 @@ impl Setup {
             };
             return Box::pin(async { Ok(models) });
         }
+        if matches!(provider, Provider::Antigravity | Provider::OpenCode) {
+            let account = self.account_for(db, provider).ok();
+            let setup = self.clone();
+            return Box::pin(async move {
+                match account {
+                    Some(account) if !hidden => setup.acp_model_list(&account).await,
+                    _ => Ok(Vec::new()),
+                }
+            });
+        }
         let account = self.account_for(db, Provider::Codex).ok();
         let setup = self.clone();
         Box::pin(async move {
@@ -1324,6 +1408,56 @@ impl Setup {
                 })
                 .collect())
         })
+    }
+
+    /// Antigravity's and OpenCode's models, from a short ACP session (cached per account): its "model" config option's
+    /// choices, else its `models.availableModels`; the current one is the default. Not installed lists nothing.
+    async fn acp_model_list(&self, account: &Account) -> Result<Vec<ModelInfo>, RpcError> {
+        if let Some(models) = self
+            .0
+            .codex_models
+            .lock()
+            .expect("codex models lock")
+            .get(&account.id)
+        {
+            return Ok(acp_models(models));
+        }
+        let Some(cmd) = self.0.cli.find_cli(account.provider) else {
+            return Ok(Vec::new());
+        };
+        let label = provider_title(account.provider);
+        let (server, _) = self
+            .0
+            .cli
+            .start_acp_server(&cmd, &self.account_env(account), &account.folder, label)
+            .await
+            .map_err(rpc_error)?;
+        let initialize = json!({ "protocolVersion": 1, "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false } });
+        let opened = match server
+            .rpc
+            .request_with_timeout("initialize", initialize, Duration::from_secs(60))
+            .await
+        {
+            Ok(_) => {
+                server
+                    .rpc
+                    .request(
+                        "session/new",
+                        json!({ "cwd": account.folder, "mcpServers": [] }),
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        close_server(&server).await;
+        let opened = opened.map_err(rpc_error)?;
+        let listed = acp_listed(&opened);
+        self.0
+            .codex_models
+            .lock()
+            .expect("codex models lock")
+            .insert(account.id.clone(), listed.clone());
+        Ok(acp_models(&listed))
     }
 
     /// The account's whole `model/list`, from the cache or a short-lived app server.
@@ -1443,4 +1577,49 @@ async fn run_sandbox_setup(
         ));
     }
     Ok(())
+}
+
+/// An ACP `session/new` result's models as `{ id, label, isDefault }` values: its "model" config option's choices, else
+/// `models.availableModels`.
+fn acp_listed(opened: &Value) -> Vec<Value> {
+    if let Some(option) = opened["configOptions"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+    {
+        let current = option["currentValue"].as_str().unwrap_or_default();
+        return option["options"]
+            .as_array()
+            .map(|choices| {
+                choices
+                    .iter()
+                    .filter_map(|choice| {
+                        let id = choice["value"].as_str()?;
+                        Some(json!({ "id": id, "label": choice["name"].as_str().unwrap_or(id), "isDefault": id == current }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    let current = opened["models"]["currentModelId"]
+        .as_str()
+        .unwrap_or_default();
+    opened["models"]["availableModels"]
+        .as_array()
+        .map(|models| {
+            models
+                .iter()
+                .filter_map(|model| {
+                    let id = model["modelId"].as_str()?;
+                    Some(json!({ "id": id, "label": model["name"].as_str().unwrap_or(id), "isDefault": id == current }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn acp_models(listed: &[Value]) -> Vec<ModelInfo> {
+    listed
+        .iter()
+        .filter_map(|model| serde_json::from_value(model.clone()).ok())
+        .collect()
 }
