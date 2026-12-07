@@ -10,6 +10,7 @@
 //! the search always there, a glass capsule across the page under it.
 
 pub(crate) mod cards;
+pub(crate) mod duplicates;
 pub(crate) mod import_all;
 
 use std::collections::HashMap;
@@ -392,6 +393,19 @@ impl AgentsScreen {
                 .on_press(import_all::open)
                 .into_any_element()
         };
+        // Remove duplicates (many-agents plan, task 6).
+        let dedupe: AnyElement = if capsule.is_some() {
+            IconButton::new("agents.duplicates", "copy", "Remove duplicates")
+                .variant(IconVariant::Grey)
+                .on_press(duplicates::open)
+                .into_any_element()
+        } else {
+            Pill::new("agents.duplicates", "Remove duplicates")
+                .small()
+                .icon("copy")
+                .on_press(duplicates::open)
+                .into_any_element()
+        };
         let row = div()
             .flex()
             .items_end()
@@ -425,6 +439,7 @@ impl AgentsScreen {
                     .flex()
                     .items_center()
                     .gap(r(theme.space.s8))
+                    .child(dedupe)
                     .child(import)
                     .child(filter)
                     .children(search)

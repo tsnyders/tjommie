@@ -712,3 +712,63 @@ fn import_all_previews_then_imports(cx: &mut TestAppContext) {
     );
     assert!(node("import_all.go").is_none(), "closed");
 }
+
+/// Many-agents plan, task 6: Remove duplicates lists each set's kept agent and ticks the rest; what stays ticked goes.
+#[gpui::test]
+fn remove_duplicates_lists_then_deletes(cx: &mut TestAppContext) {
+    let agent = |id: &str, name: &str, instructions: &str, made: &str| {
+        let mut each = bot(id, name, BotState::Idle);
+        each.account_id = Some(Some("a1".into()));
+        each.instructions = instructions.into();
+        each.created_at = made.into();
+        each
+    };
+    let bots = vec![
+        agent("b1", "Reviewer", "Review.", "2026-12-01"),
+        agent("b2", "Reviewer (Work)", "Review.", "2026-12-02"),
+        agent("b3", "Reviewer (Work 2)", "Review.", "2026-12-03"),
+        agent("c1", "Writer", "Write.", "2026-12-01"),
+        agent("c2", "Writer (Work)", "Write.", "2026-12-04"),
+        agent("d1", "Lone", "Alone.", "2026-12-01"),
+    ];
+    let rpc = FakeRpc::new().on::<method::BotsDelete>(|_| Ok(protocol::wire::Empty {}));
+    let (cx, calls) = app(cx, Route::Agents, state(bots, vec![], vec![]), rpc);
+    click(cx, "agents.duplicates");
+    assert_eq!(text("duplicates.group.b1"), "Keeping Reviewer");
+    assert_eq!(text("duplicates.group.c1"), "Keeping Writer");
+    assert_eq!(
+        text("duplicates.note"),
+        "Their chats are deleted with them."
+    );
+    assert_eq!(text("duplicates.go"), "Remove 3 agents");
+    click(cx, "duplicates.bot.b3");
+    assert_eq!(text("duplicates.go"), "Remove 2 agents");
+    click(cx, "duplicates.go");
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let deleted: Vec<serde_json::Value> = calls
+        .calls()
+        .into_iter()
+        .filter(|(name, _)| *name == "bots.delete")
+        .map(|(_, params)| params["id"].clone())
+        .collect();
+    assert_eq!(deleted, [serde_json::json!("b2"), serde_json::json!("c2")]);
+    assert!(node("duplicates.go").is_none(), "closed");
+}
+
+#[gpui::test]
+fn no_duplicates_says_so(cx: &mut TestAppContext) {
+    let bots = vec![
+        bot("b1", "Forge", BotState::Idle),
+        bot("b2", "Scout", BotState::Idle),
+    ];
+    let (cx, _) = app(
+        cx,
+        Route::Agents,
+        state(bots, vec![], vec![]),
+        FakeRpc::new(),
+    );
+    click(cx, "agents.duplicates");
+    assert_eq!(text("duplicates.none"), "No duplicate agents.");
+}
