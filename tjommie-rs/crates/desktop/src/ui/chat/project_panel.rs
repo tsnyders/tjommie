@@ -121,6 +121,62 @@ pub fn project_of(bot_id: &str, cx: &App) -> Option<(Project, Vec<String>)> {
     Some((project, allowed))
 }
 
+/// What Describe it to AI shows the AI will read: the repositories, the team and the open tasks, as the pane has them.
+pub fn context_lines(bot_id: &str, cx: &App) -> Vec<String> {
+    let Some(pane) = cx
+        .try_global::<Panels>()
+        .and_then(|panels| panels.0.get(bot_id))
+    else {
+        return Vec::new();
+    };
+    let pane = pane.read(cx);
+    let Some(project) = &pane.project else {
+        return Vec::new();
+    };
+    let name_of = |id: &str| {
+        pane.repositories
+            .iter()
+            .find(|repository| repository.id == id)
+            .map_or_else(|| id.to_owned(), |repository| repository.name.clone())
+    };
+    let mut lines = vec![format!(
+        "{} · {} → {}",
+        name_of(&project.input.repository_id),
+        short_ref(&project.input.base_ref),
+        short_ref(&project.input.target_ref)
+    )];
+    if let Some(setup) = &pane.setup {
+        lines.extend(setup.repositories.iter().map(|extra| {
+            format!(
+                "{} · {} → {}",
+                name_of(&extra.repository_id),
+                short_ref(&extra.base_ref),
+                short_ref(&extra.target_ref)
+            )
+        }));
+    }
+    let bots = &store::state(cx).bots;
+    let team: Vec<String> = project
+        .input
+        .members
+        .iter()
+        .map(|member| {
+            let name = bots
+                .iter()
+                .find(|bot| bot.id == member.bot_id)
+                .map_or_else(|| member.bot_id.clone(), |bot| bot.name.clone());
+            let roles: Vec<&str> = member.roles.iter().map(role_word).collect();
+            format!("{name} ({})", roles.join(", "))
+        })
+        .collect();
+    lines.push(format!("Team: {}", team.join(", ")));
+    lines.push(match pane.open_tasks {
+        1 => "1 open task".to_owned(),
+        count => format!("{count} open tasks"),
+    });
+    lines
+}
+
 /// The pane for `bot`, as the side panel draws it.
 pub fn view(bot: &Bot, cx: &mut App) -> AnyElement {
     ensure(&bot.id, cx).into_any_element()

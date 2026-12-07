@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add more…, at the end of a project's agent list in the model picker, makes an agent yourself or describes it to the AI: say what it should do and give your rules, see the project context it will read, and the lead drafts the agent with rules of its own for you to review and save.
 - The model button in a chat now goes step by step: pick a provider, then one of its models, then (in a project) the agent that gets it, with Add more… at the end. Picking another agent opens its chat, and its first answer there reads the conversation you came from; the chat says "Catching up on the conversation…" until it answers. OpenCode is listed as coming soon.
 - Ask the lead, in a project's Project view, starts a message asking the lead to draft an agent. The lead's draft shows as a card in its chat and in the Project view: Review and save opens it in New agent to change and save, and Discard drops it. The lead never makes an agent on its own from a draft.
 - New agent in a project's Project view makes an agent with its name, role, model, account, description and instructions, and adds it to the team. If adding it to the team fails, the agent is kept and Save tries only that again.

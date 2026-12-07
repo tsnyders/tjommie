@@ -1975,16 +1975,10 @@ impl Render for Composer {
                                 format!("composer.{id}.add_more"),
                                 "Add more…",
                                 move |window, cx| {
-                                    let me = me.clone();
-                                    let done: std::rc::Rc<dyn Fn(&mut App)> =
-                                        std::rc::Rc::new(move |cx: &mut App| {
-                                            super::project_panel::reopened(&me, cx);
-                                        });
-                                    super::new_agent::open(
+                                    super::add_more::open(
                                         project.clone(),
                                         allowed.clone(),
-                                        None,
-                                        done,
+                                        me.clone(),
                                         window,
                                         cx,
                                     )

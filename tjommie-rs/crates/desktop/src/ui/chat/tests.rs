@@ -2420,6 +2420,7 @@ mod project_pane {
             .on::<method::ModelsMore>(|_| Ok(vec![]))
             .on::<method::BotsCreate>(move |_| Ok(made.clone()))
             .on::<method::BotsSetDescription>(|_| Ok(protocol::wire::Empty {}))
+            .on::<method::ChatSend>(|_| Ok(message("s1", "you", "sent", 10)))
             .on::<method::ProjectsUpdate>(move |_| {
                 if failures > 0 {
                     failures -= 1;
@@ -3038,6 +3039,127 @@ mod project_pane {
             draw(cx);
         }
         assert!(node("chat.b1.catching_up").is_none());
+    }
+
+    // ---- Add more… (chat picker plan, task 4) ----
+
+    /// The picker at its agent step, then Add more…; `lead` false makes the team leaderless.
+    fn add_more(
+        cx: &mut TestAppContext,
+        lead: bool,
+    ) -> (&mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let (cx, calls) = if lead {
+            picking(cx, true, &[], false, false)
+        } else {
+            let mut leaderless = team_project();
+            leaderless.input.members[0].roles = vec![protocol::projects::ProjectRole::Developer];
+            let model = |id: &str| protocol::model::ModelInfo {
+                id: id.into(),
+                label: id.into(),
+                is_default: false,
+            };
+            let rpc = making(&[], 0)
+                .on::<method::ProjectsList>(move |_| Ok(vec![leaderless.clone()]))
+                .on::<method::ModelsList>(move |_| Ok(vec![model("claude-opus-5-5")]));
+            with_accounts(cx, rpc)
+        };
+        to_agents(cx);
+        click(cx, "composer.b1.add_more");
+        draw(cx);
+        (cx, calls)
+    }
+
+    const ASKED: &str = "Draft an agent for this project.\nWhat it should do: Owns the API\nRules from me:\n- Use TypeScript\n- Write tests\nRead the project first, and add any rules it needs; put all the rules in its instructions.";
+
+    fn describe(cx: &mut gpui::VisualTestContext, rules: &str) {
+        click(cx, "add_more.describe");
+        draw(cx);
+        click(cx, "add_more.what");
+        cx.simulate_input("Owns the API");
+        if !rules.is_empty() {
+            click(cx, "add_more.rules");
+            cx.simulate_input(rules);
+        }
+    }
+
+    #[gpui::test]
+    fn create_opens_new_agent(cx: &mut TestAppContext) {
+        let (cx, _) = add_more(cx, true);
+        click(cx, "add_more.create");
+        draw(cx);
+        assert!(node("new_agent.save").is_some());
+    }
+
+    #[gpui::test]
+    fn describe_sends_the_composed_message_to_the_lead(cx: &mut TestAppContext) {
+        let (cx, calls) = add_more(cx, true);
+        describe(cx, "Use TypeScript\nWrite tests");
+        assert!(
+            node("add_more.context")
+                .unwrap()
+                .text
+                .contains("home-lab-dashboard")
+        );
+        click(cx, "add_more.send");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let sent = calls_to(&calls, "chat.send");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["botId"], "b1");
+        assert_eq!(sent[0]["text"], ASKED);
+        assert!(node("add_more.send").is_none(), "closed");
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn empty_rules_are_left_out(cx: &mut TestAppContext) {
+        let (cx, calls) = add_more(cx, true);
+        describe(cx, "");
+        click(cx, "add_more.send");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "chat.send")[0]["text"],
+            "Draft an agent for this project.\nWhat it should do: Owns the API\nRead the project first, and add any rules it needs; put all the rules in its instructions."
+        );
+    }
+
+    #[gpui::test]
+    fn reading_the_project_can_be_turned_off(cx: &mut TestAppContext) {
+        let (cx, calls) = add_more(cx, true);
+        describe(cx, "");
+        click(cx, "add_more.read_project");
+        click(cx, "add_more.send");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "chat.send")[0]["text"],
+            "Draft an agent for this project.\nWhat it should do: Owns the API\nAdd any rules it needs; put all the rules in its instructions."
+        );
+    }
+
+    #[gpui::test]
+    fn no_lead_offers_only_create(cx: &mut TestAppContext) {
+        let (_cx, _) = add_more(cx, false);
+        assert!(node("add_more.create").is_some());
+        assert!(node("add_more.describe").is_none());
+        assert_eq!(
+            node("add_more.no_lead").unwrap().text,
+            "This team has no lead to ask."
+        );
+    }
+
+    #[gpui::test]
+    fn add_more_fits(cx: &mut TestAppContext) {
+        let (cx, _) = add_more(cx, true);
+        describe(cx, "");
+        crate::ui::testing::dialog_fits(cx, &["dialog.cancel", "add_more.send"]);
     }
 
     /// The gauge is read again when a reply in this chat finishes.
