@@ -7,7 +7,7 @@ export const TEAM_ROOM_ID = "team";
 export const SETUP_SIGN_IN_PREFIX = "Sign in to";
 export const SETUP_CODEX_SANDBOX_REASON = "Set up Codex's sandbox";
 
-export const Provider = z.enum(["claude", "codex"]);
+export const Provider = z.enum(["claude", "codex", "antigravity", "opencode"]);
 export type Provider = z.infer<typeof Provider>;
 
 // ask: every change needs you. folder: free inside its own folders. full: never asks.
@@ -115,6 +115,8 @@ export type CodexSandboxReadiness = z.infer<typeof CodexSandboxReadiness>;
 export const ProviderSetup = z.discriminatedUnion("provider", [
   z.object({ provider: z.literal("claude"), ...ProviderSetupFields }),
   z.object({ provider: z.literal("codex"), ...ProviderSetupFields, sandbox: CodexSandboxReadiness }),
+  z.object({ provider: z.literal("antigravity"), ...ProviderSetupFields }),
+  z.object({ provider: z.literal("opencode"), ...ProviderSetupFields }),
 ]);
 export type ProviderSetup = z.infer<typeof ProviderSetup>;
 

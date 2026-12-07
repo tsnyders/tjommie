@@ -36,6 +36,11 @@ export const projectChatMethods = {
   "chat.context": { params: ById, result: ChatContext },
   // The chosen agent's next answer first reads the recent conversation of the chat the owner came from.
   "chat.handOver": { params: z.strictObject({ botId: Id, fromBotId: Id }), result: z.object({}) },
+  // Paseo's agent profiles on the host computer, read-only, to import as agents.
+  "paseo.profiles": {
+    params: z.object({}),
+    result: z.array(z.strictObject({ id: z.string(), name: z.string(), provider: z.string(), model: z.string(), notes: z.string() })),
+  },
   "bots.descriptions": { params: z.object({}), result: z.array(BotDescription) },
   "bots.setDescription": { params: BotDescription, result: z.object({}) },
   "models.more": { params: z.object({ provider: Provider }), result: z.array(ModelInfo) },

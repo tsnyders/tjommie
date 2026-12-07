@@ -20,6 +20,11 @@ pub const SETUP_CODEX_SANDBOX_REASON: &str = "Set up Codex's sandbox";
 pub enum Provider {
     Claude,
     Codex,
+    /// Google's Antigravity CLI (`agy`), over the Agent Client Protocol.
+    Antigravity,
+    /// OpenCode (`opencode`), over the Agent Client Protocol.
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 /// ask: every change needs you. folder: free inside its own folders. full: never asks.
@@ -285,6 +290,9 @@ pub struct CodexSetup {
 pub enum ProviderSetup {
     Claude(SetupFields),
     Codex(CodexSetup),
+    Antigravity(SetupFields),
+    #[serde(rename = "opencode")]
+    OpenCode(SetupFields),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

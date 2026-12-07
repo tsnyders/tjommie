@@ -7827,6 +7827,46 @@
       }
     },
     {
+      "name": "paseo.profiles",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {}
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "notes": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "provider",
+            "model",
+            "notes"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
       "name": "bots.descriptions",
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7896,7 +7936,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           }
         },
@@ -7986,7 +8028,9 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "antigravity",
+                    "opencode"
                   ]
                 },
                 "model": {
@@ -8564,7 +8608,9 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "antigravity",
+                "opencode"
               ]
             },
             "label": {
@@ -8712,6 +8758,104 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
                       ],
                       "additionalProperties": false
                     }
@@ -9127,7 +9271,9 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "antigravity",
+                  "opencode"
                 ]
               },
               "label": {
@@ -9155,7 +9301,9 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "antigravity",
+                  "opencode"
                 ]
               },
               "label": {
@@ -9207,7 +9355,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "label": {
@@ -9355,6 +9505,104 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
                     ],
                     "additionalProperties": false
                   }
@@ -9817,7 +10065,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "label": {
@@ -9965,6 +10215,104 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
                     ],
                     "additionalProperties": false
                   }
@@ -10420,7 +10768,9 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "antigravity",
+                "opencode"
               ]
             },
             "label": {
@@ -10568,6 +10918,104 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
                       ],
                       "additionalProperties": false
                     }
@@ -11001,7 +11449,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "label": {
@@ -11149,6 +11599,104 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
                     ],
                     "additionalProperties": false
                   }
@@ -11651,7 +12199,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "label": {
@@ -11799,6 +12349,104 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
                     ],
                     "additionalProperties": false
                   }
@@ -12294,7 +12942,9 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "antigravity",
+                      "opencode"
                     ]
                   },
                   "label": {
@@ -12442,6 +13092,104 @@
                               "plan",
                               "error",
                               "sandbox"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "antigravity"
+                              },
+                              "installed": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "signedIn": {
+                                "type": "boolean"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "installed",
+                              "version",
+                              "signedIn",
+                              "account",
+                              "plan",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "opencode"
+                              },
+                              "installed": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "signedIn": {
+                                "type": "boolean"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "installed",
+                              "version",
+                              "signedIn",
+                              "account",
+                              "plan",
+                              "error"
                             ],
                             "additionalProperties": false
                           }
@@ -12939,7 +13687,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -14342,7 +15092,9 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "antigravity",
+                    "opencode"
                   ]
                 },
                 "model": {
@@ -16632,6 +17384,104 @@
                 "sandbox"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "antigravity"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "opencode"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -16647,7 +17497,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           }
         },
@@ -16754,7 +17606,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           }
         },
@@ -16841,7 +17695,9 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "antigravity",
+                "opencode"
               ]
             },
             "model": {
@@ -16989,7 +17845,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -17087,7 +17945,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -17240,7 +18100,9 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "antigravity",
+                  "opencode"
                 ]
               },
               "model": {
@@ -17336,7 +18198,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -17519,7 +18383,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -20237,7 +21103,9 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "antigravity",
+                "opencode"
               ]
             },
             "label": {
@@ -20385,6 +21253,104 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
                       ],
                       "additionalProperties": false
                     }
@@ -21225,7 +22191,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "model": {
@@ -21612,6 +22580,104 @@
                 "sandbox"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "antigravity"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "opencode"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -21627,7 +22693,9 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "antigravity",
+              "opencode"
             ]
           },
           "attempt": {

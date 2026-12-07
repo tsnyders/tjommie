@@ -55,6 +55,19 @@ pub struct AgentDraft {
     pub created_at: String,
 }
 
+/// `paseo.profiles`: one of Paseo's agent profiles on the daemon's computer, as Paseo saves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaseoProfile {
+    pub id: String,
+    pub name: String,
+    /// Paseo's provider id (`claude`, `claude-shelftech`, `codex`, `antigravity`, `opencode`…).
+    pub provider: String,
+    pub model: String,
+    /// The profile's notes: its role and rules, the agent's instructions when imported.
+    pub notes: String,
+}
+
 /// `chat.handOver` params: `bot_id`'s next answer in its own chat first reads the recent conversation of `from_bot_id`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
