@@ -163,7 +163,11 @@ fn checked_model(input: &DraftInput) -> (String, String) {
     if known {
         return (model.to_owned(), description.to_owned());
     }
-    let noted = format!("{description} (model {model} unknown; using the default)");
+    // The note is kept whole; the description gives way to it within 140 characters.
+    let note = format!(" (model {model} unknown; using the default)");
+    let room = 140usize.saturating_sub(note.chars().count());
+    let short: String = description.chars().take(room).collect();
+    let noted = format!("{short}{note}");
     ("sonnet".to_owned(), noted.trim().to_owned())
 }
 

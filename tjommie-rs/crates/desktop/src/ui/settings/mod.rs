@@ -73,15 +73,15 @@ fn of_the_pc(section: Section) -> bool {
 pub fn open_add_account(
     provider: protocol::model::Provider,
     key: bool,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut App,
 ) {
-    let accounts = gpui::AppContext::new(cx, accounts::Accounts::new);
-    if key {
-        account_dialogs::open_add_key(provider, accounts, window, cx);
-    } else {
-        account_dialogs::open_add_subscription(provider, accounts, window, cx);
-    }
+    // Settings, Accounts opens it with its own state, so a sign-in that fails says so on screen.
+    cx.set_global(accounts::PendingAdd(Some((provider, key))));
+    crate::ui::shell::route::Navigate::navigate(
+        cx,
+        crate::ui::shell::route::Route::Settings(crate::ui::shell::route::Section::Accounts),
+    );
 }
 
 pub fn screen(section: Section, window: &mut Window, cx: &mut App) -> AnyElement {

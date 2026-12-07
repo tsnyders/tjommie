@@ -130,19 +130,26 @@ pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, 
         db.execute("DELETE FROM chat_handovers WHERE bot_id = ?1", [bot_id])?;
         return Ok(None);
     }
-    let messages = crate::chat::history(db, &from_bot_id, None, HAND_OVER_MESSAGES)?;
-    let lines: Vec<String> = messages
+    // The last text messages, however many tool steps came between them.
+    let mut texts: Vec<(String, String)> = db
+        .prepare(
+            "SELECT author, body FROM messages WHERE conversation_id = ?1 AND kind = 'text' AND trim(body) != ''
+             ORDER BY seq DESC LIMIT ?2",
+        )?
+        .query_map(params![from_bot_id, HAND_OVER_MESSAGES], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    texts.reverse();
+    let lines: Vec<String> = texts
         .iter()
-        .filter(|message| {
-            message.kind == protocol::model::MessageKind::Text && !message.body.trim().is_empty()
-        })
-        .map(|message| {
-            let speaker = if message.author == "you" {
+        .map(|(author, body)| {
+            let speaker = if author == "you" {
                 "Person"
             } else {
                 from.name.as_str()
             };
-            format!("{speaker}: {}", message.body.trim())
+            format!("{speaker}: {}", body.trim())
         })
         .collect();
     if lines.is_empty() {

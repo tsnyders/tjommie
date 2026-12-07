@@ -1717,9 +1717,14 @@ impl Render for Composer {
                 .map_or_else(|| "No account".to_owned(), |account| account.label)
                 .into();
             let bot_id = bot.id.clone();
+            let missing = label.as_ref() == "No account";
             crate::ui::primitives::button::Pill::new(format!("composer.{id}.account"), label)
                 .small()
-                .variant(crate::ui::primitives::button::PillVariant::Grey)
+                .variant(if missing {
+                    crate::ui::primitives::button::PillVariant::Danger
+                } else {
+                    crate::ui::primitives::button::PillVariant::Grey
+                })
                 .on_press(move |window, cx| super::accounts_dialog::open(&bot_id, window, cx))
                 .into_any_element()
         });
@@ -1849,8 +1854,11 @@ impl Render for Composer {
                         (Provider::Claude, "Claude", "claude"),
                         (Provider::Codex, "Codex (GPT)", "codex"),
                     ] {
+                        // Disabled only when the provider has accounts and the project allows none of them; a provider
+                        // with no account at all offers to add one in its step.
                         let usable = accounts.as_ref().is_none_or(|accounts| {
-                            account_for(provider, &allowed, accounts).is_some()
+                            !accounts.iter().any(|account| account.provider == provider)
+                                || account_for(provider, &allowed, accounts).is_some()
                         });
                         let pick = entity.clone();
                         let mut item = MenuItem::new(
@@ -1886,6 +1894,27 @@ impl Render for Composer {
                 PickerStep::Model(provider) => {
                     menu = menu.item(back(PickerStep::Provider));
                     let own = provider == bot.provider;
+                    let none = accounts.as_ref().is_some_and(|accounts| {
+                        !accounts.iter().any(|account| account.provider == provider)
+                    });
+                    if none {
+                        let word = match provider {
+                            Provider::Claude => "Claude",
+                            Provider::Codex => "Codex",
+                        };
+                        menu = menu.item(
+                            MenuItem::new(
+                                format!("composer.{id}.add_account"),
+                                format!("Add an account for {word} first"),
+                                move |window, cx| {
+                                    crate::ui::settings::open_add_account(
+                                        provider, false, window, cx,
+                                    )
+                                },
+                            )
+                            .icon("plus"),
+                        );
+                    }
                     let (listed, more) = if own {
                         (self.models.clone(), self.more.clone())
                     } else {
@@ -1924,7 +1953,7 @@ impl Render for Composer {
                         }
                         menu = menu.item(item);
                     }
-                    if own && !in_project {
+                    if own {
                         let other = SharedString::from(bot.id.clone());
                         menu = menu.rule().item(MenuItem::new(
                             format!("composer.{id}.model.other"),

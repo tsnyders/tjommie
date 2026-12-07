@@ -41,6 +41,8 @@ pub struct ProjectPanel {
     setup: Option<ProjectSetup>,
     repositories: Vec<ProjectRepository>,
     open_tasks: usize,
+    /// The open tasks' titles, newest first (Describe it to AI shows them).
+    open_titles: Vec<String>,
     descriptions: HashMap<String, String>,
     context: Option<ChatContext>,
     pub(crate) drafts: Vec<AgentDraft>,
@@ -66,6 +68,7 @@ pub fn ensure(bot_id: &str, cx: &mut App) -> Entity<ProjectPanel> {
         setup: None,
         repositories: Vec::new(),
         open_tasks: 0,
+        open_titles: Vec::new(),
         descriptions: HashMap::new(),
         context: None,
         drafts: Vec::new(),
@@ -170,9 +173,18 @@ pub fn context_lines(bot_id: &str, cx: &App) -> Vec<String> {
         })
         .collect();
     lines.push(format!("Team: {}", team.join(", ")));
-    lines.push(match pane.open_tasks {
-        1 => "1 open task".to_owned(),
-        count => format!("{count} open tasks"),
+    lines.push(match pane.open_titles.as_slice() {
+        [] => "No open tasks".to_owned(),
+        titles => {
+            let named: Vec<&str> = titles.iter().take(5).map(String::as_str).collect();
+            let more = titles.len().saturating_sub(5);
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!("Open tasks: {}{more}", named.join("; "))
+        }
     });
     lines
 }
@@ -285,18 +297,23 @@ impl ProjectPanel {
             guarded_async("read the project chat's gauge", async move {
                 let context = context.await.ok();
                 let open = tasks.await.ok().map(|tasks| {
-                    tasks
-                        .iter()
+                    let mut open: Vec<_> = tasks
+                        .into_iter()
                         .filter(|task| {
                             !matches!(task.state, TaskState::Done | TaskState::Cancelled)
                         })
-                        .count()
+                        .collect();
+                    open.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                    open.into_iter()
+                        .map(|task| task.input.title)
+                        .collect::<Vec<_>>()
                 });
                 let drafts = drafts.await.unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
                     this.context = context;
                     if let Some(open) = open {
-                        this.open_tasks = open;
+                        this.open_tasks = open.len();
+                        this.open_titles = open;
                     }
                     this.drafts = drafts;
                     cx.notify();

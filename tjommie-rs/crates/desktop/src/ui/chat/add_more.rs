@@ -177,9 +177,9 @@ pub fn open(
                 Pill::new(
                     "add_more.read_project",
                     if read_project {
-                        "Let it read the project: On"
+                        "Ask it to read the project first: On"
                     } else {
-                        "Let it read the project: Off"
+                        "Ask it to read the project first: Off"
                     },
                 )
                 .small()

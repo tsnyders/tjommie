@@ -282,3 +282,25 @@ async fn a_draft_description_fits_140_characters() {
         description.chars().count()
     );
 }
+
+/// The unknown-model note survives a long description: the description is shortened, not the note.
+#[tokio::test]
+async fn the_model_note_survives_a_long_description() {
+    let f = fixture(TasksOptions::default());
+    let lead = led(&f);
+    let db = f.db.lock().unwrap();
+    let mut input = asked("Backend dev");
+    input.description = "d".repeat(200);
+    input.model = "gpt-9".into();
+    draft_agent(&db, &lead, &input).unwrap();
+    let description = pending(&db, &f.project.id)
+        .unwrap()
+        .remove(0)
+        .fields
+        .description;
+    assert!(description.chars().count() <= 140);
+    assert!(
+        description.ends_with("(model gpt-9 unknown; using the default)"),
+        "{description}"
+    );
+}

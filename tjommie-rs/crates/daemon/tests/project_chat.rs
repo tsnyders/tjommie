@@ -291,3 +291,34 @@ async fn an_earlier_turn_doesnt_use_up_a_newer_hand_over() {
         "still waiting for its turn"
     );
 }
+
+/// Completion review 1: tool steps after the request don't push the conversation out: the last 12 *text* messages.
+#[tokio::test]
+async fn tool_steps_dont_crowd_out_the_conversation() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Please fix the login page");
+    for index in 0..12 {
+        add_message(
+            &db,
+            &NewMessage {
+                conversation_id: from.id.clone(),
+                author: from.id.clone(),
+                kind: MessageKind::Activity,
+                body: format!("Ran step {index}"),
+                data: None,
+                status: MessageStatus::Done,
+            },
+        )
+        .unwrap();
+    }
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let block = hand_over_block(&db, &to.id)
+        .unwrap()
+        .expect("the request is handed over");
+    assert!(
+        block.contains("Person: Please fix the login page"),
+        "{block}"
+    );
+}

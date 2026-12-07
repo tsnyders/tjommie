@@ -2879,6 +2879,66 @@ mod project_pane {
         draw(cx);
     }
 
+    /// A message written now (later than any switch made before it).
+    fn just_now(id: &str, author: &str, body: &str) -> Message {
+        let mut made = message(id, author, body, 0);
+        made.created_at = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(1))
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        made
+    }
+
+    /// Completion review 2: the target's history loading (its old replies) doesn't end the catching up; its first
+    /// reply after the switch does.
+    #[gpui::test]
+    fn catching_up_survives_the_history_loading(cx: &mut TestAppContext) {
+        let (cx, _) = picking(cx, true, &[], false, false);
+        to_agents(cx);
+        click(cx, "composer.b1.agent.b2");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                let mut old = message("o1", "b2", "An old answer.", 1);
+                old.conversation_id = "b2".into();
+                state.conversations.insert(
+                    "b2".into(),
+                    Conversation {
+                        status: ConversationStatus::Ready,
+                        messages: vec![old],
+                        has_more: false,
+                        pending: Vec::new(),
+                    },
+                );
+                true
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(
+            node("chat.b2.catching_up").is_some(),
+            "an old reply isn't the answer"
+        );
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                if let Some(conversation) = state.conversations.get_mut("b2") {
+                    let mut reply = just_now("n1", "b2", "Caught up.");
+                    reply.conversation_id = "b2".into();
+                    conversation.messages.push(reply);
+                }
+                true
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(node("chat.b2.catching_up").is_none());
+    }
+
     #[gpui::test]
     fn picker_goes_provider_model_agent(cx: &mut TestAppContext) {
         let (cx, _) = picking(cx, true, &[], false, false);
@@ -2992,6 +3052,40 @@ mod project_pane {
         );
     }
 
+    /// Completion review 3: in a project, Other model… is still there for the agent's own provider.
+    #[gpui::test]
+    fn other_model_is_offered_in_a_project(cx: &mut TestAppContext) {
+        let (cx, _) = picking(cx, true, &[], false, false);
+        click(cx, "composer.b1.model.open");
+        click(cx, "composer.b1.provider.claude");
+        draw(cx);
+        assert!(node("composer.b1.model.other").is_some());
+    }
+
+    /// Completion review 4: a provider with no account at all can be chosen, and its step offers to add one.
+    #[gpui::test]
+    fn a_provider_without_accounts_offers_to_add_one(cx: &mut TestAppContext) {
+        let (cx, _) = with_accounts(cx, making(&[], 0));
+        click(cx, "composer.b1.model.open");
+        assert!(node("composer.b1.provider.codex").unwrap().enabled);
+        click(cx, "composer.b1.provider.codex");
+        draw(cx);
+        assert!(
+            node("composer.b1.add_account")
+                .unwrap()
+                .text
+                .contains("Add an account for Codex")
+        );
+        click(cx, "composer.b1.add_account");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Settings(crate::ui::shell::route::Section::Accounts)
+        );
+    }
+
     /// Final review 1: a busy agent refuses even when the chosen model is the one it has.
     #[gpui::test]
     fn a_busy_agent_on_the_same_model_still_refuses(cx: &mut TestAppContext) {
@@ -3054,7 +3148,7 @@ mod project_pane {
         cx.update(|_, cx| {
             store::update(cx, |state| {
                 if let Some(conversation) = state.conversations.get_mut("b1") {
-                    conversation.messages.push(message("m9", "b1", "Done.", 9));
+                    conversation.messages.push(just_now("m9", "b1", "Done."));
                 }
                 true
             })
@@ -3118,11 +3212,11 @@ mod project_pane {
     fn describe_sends_the_composed_message_to_the_lead(cx: &mut TestAppContext) {
         let (cx, calls) = add_more(cx, true);
         describe(cx, "Use TypeScript\nWrite tests");
+        let context = node("add_more.context").unwrap().text;
+        assert!(context.contains("home-lab-dashboard"), "{context}");
         assert!(
-            node("add_more.context")
-                .unwrap()
-                .text
-                .contains("home-lab-dashboard")
+            context.contains("Fix the login"),
+            "the open tasks by name: {context}"
         );
         click(cx, "add_more.send");
         for _ in 0..4 {
@@ -3264,7 +3358,14 @@ mod project_pane {
         click(cx, "composer.b1.account");
         draw(cx);
         click(cx, "accounts.add.subscription");
-        draw(cx);
+        for _ in 0..4 {
+            draw(cx);
+        }
+        // The add happens on Settings, Accounts, whose state shows what goes wrong with a sign-in.
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Settings(crate::ui::shell::route::Section::Accounts)
+        );
         assert!(
             text("dialog.title").contains("subscription"),
             "{}",

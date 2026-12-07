@@ -1295,8 +1295,24 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         .into_any_element()
 }
 
+/// An add asked for from outside Settings (the chat's accounts dialog): the section opens it with its own state.
+#[derive(Default)]
+pub(super) struct PendingAdd(pub(super) Option<(protocol::model::Provider, bool)>);
+
+impl gpui::Global for PendingAdd {}
+
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let accounts = window.use_keyed_state("settings.accounts.state", cx, |_, cx| Accounts::new(cx));
+    if let Some((provider, key)) = cx.default_global::<PendingAdd>().0.take() {
+        let accounts = accounts.clone();
+        window.defer(cx, move |window, cx| {
+            if key {
+                super::account_dialogs::open_add_key(provider, accounts, window, cx);
+            } else {
+                super::account_dialogs::open_add_subscription(provider, accounts, window, cx);
+            }
+        });
+    }
     let Some(list) = store::state(cx).accounts.clone() else {
         let loading = line(
             "settings.accounts.loading",
