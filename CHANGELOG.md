@@ -4,6 +4,7 @@
 
 - Projects can watch a Linear team's open tickets (optionally only some Linear projects or labels). Every agent in the project sees them in its brief and can read any of them in full, read only, without its own Linear link.
 - Settings, Accounts has a Linear section: add a Linear account with a personal API key (Tjommie checks it with Linear first and keeps it in this computer's credential store), and remove it.
+- A project's page has a Linear card: connect a Linear account and team, optionally narrow it to some Linear projects or labels, change or disconnect it, and see how many open tickets it watches and when they were last read.
 - Agents take turns: at most 3 work at once (change it in Settings, Agents), and the rest wait in line, so an @everyone in a big team no longer starts every agent together. When many agents have been used, the one idle longest is unloaded first.
 - An agent waiting for its turn says so, with its place in line, on its card and in its chat. An @everyone that would wake more than 10 agents asks before sending.
 - Agents have a description, shown on their card, and a thinking level (Default up to Max) in their settings. Claude Code and Antigravity take Low to Max, Codex Low to Extra high, and OpenCode has none.

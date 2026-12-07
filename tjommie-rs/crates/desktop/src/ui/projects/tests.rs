@@ -1400,3 +1400,204 @@ fn archived_project_has_no_chat_button(cx: &mut TestAppContext) {
     assert_eq!(text("projects.name"), "UI team");
     assert!(node("projects.chat").is_none());
 }
+
+// ---- Linear per project, task 6 ----
+
+fn linked_state(watching: u32, problem: Option<&str>) -> protocol::linear::ProjectLinearState {
+    protocol::linear::ProjectLinearState {
+        linear: Some(protocol::linear::ProjectLinear {
+            project_id: "project".into(),
+            link: protocol::linear::ProjectLinearLink {
+                account_id: "u1".into(),
+                team_id: "t1".into(),
+                project_ids: vec!["lp1".into()],
+                label_ids: vec![],
+            },
+            team_key: "SHE".into(),
+            team_name: "ShelfTech".into(),
+            watching,
+            read_at: Some("2026-12-07T10:00:00.000Z".into()),
+            problem: problem.map(str::to_owned),
+        }),
+    }
+}
+
+/// The projects fake with Linear: `linked` or not, and Linear accounts or none.
+fn linear_rpc(linked: bool, with_accounts: bool) -> FakeRpc {
+    let state = if linked {
+        linked_state(12, None)
+    } else {
+        protocol::linear::ProjectLinearState { linear: None }
+    };
+    let accounts = if with_accounts {
+        vec![protocol::linear::LinearAccount {
+            id: "u1".into(),
+            name: "Sam Example".into(),
+            email: "sam@example.com".into(),
+        }]
+    } else {
+        vec![]
+    };
+    rpc(json!([]), json!([]))
+        .on::<method::ProjectsLinear>(move |_| Ok(state.clone()))
+        .on::<method::LinearAccounts>(move |_| Ok(accounts.clone()))
+        .on::<method::LinearTeams>(|_| {
+            Ok(vec![protocol::linear::LinearTeam {
+                id: "t1".into(),
+                key: "SHE".into(),
+                name: "ShelfTech".into(),
+            }])
+        })
+        .on::<method::LinearTeamFilters>(|_| {
+            Ok(protocol::linear::LinearTeamFilters {
+                projects: vec![protocol::linear::LinearChoice {
+                    id: "lp1".into(),
+                    name: "POS".into(),
+                }],
+                labels: vec![protocol::linear::LinearChoice {
+                    id: "lb1".into(),
+                    name: "Bug".into(),
+                }],
+            })
+        })
+        .on::<method::ProjectsSetLinear>(|params| {
+            Ok(if params["link"].is_null() {
+                protocol::linear::ProjectLinearState { linear: None }
+            } else {
+                linked_state(2, None)
+            })
+        })
+}
+
+fn open_project(cx: &mut gpui::VisualTestContext) {
+    click(cx, "projects.team.project");
+    for _ in 0..4 {
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+fn an_unlinked_project_offers_connect(cx: &mut TestAppContext) {
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(false, true),
+    );
+    open_project(cx);
+    assert_eq!(text("project_linear.state"), "Not connected.");
+    assert!(node("project_linear.connect").is_some());
+}
+
+#[gpui::test]
+fn connecting_picks_account_team_and_filters(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(false, true),
+    );
+    open_project(cx);
+    click(cx, "project_linear.connect");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    // The only account is chosen; then the team, then a Linear project.
+    click(cx, "project_linear.team.t1");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    click(cx, "project_linear.project.lp1");
+    click(cx, "project_linear.save");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        calls_of(&calls.calls(), "projects.setLinear"),
+        [
+            json!({ "projectId": "project", "link": { "accountId": "u1", "teamId": "t1", "projectIds": ["lp1"], "labelIds": [] } })
+        ]
+    );
+    assert!(node("project_linear.save").is_none(), "closed");
+    assert!(text("project_linear.state").starts_with("Watching 2 open tickets in SHE"));
+}
+
+#[gpui::test]
+fn a_linked_project_says_what_it_watches(cx: &mut TestAppContext) {
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(true, true),
+    );
+    open_project(cx);
+    let said = text("project_linear.state");
+    assert!(
+        said.starts_with("Watching 12 open tickets in SHE (ShelfTech)"),
+        "{said}"
+    );
+    assert!(node("project_linear.change").is_some());
+}
+
+#[gpui::test]
+fn a_linked_project_says_why_it_couldnt_read(cx: &mut TestAppContext) {
+    let refused = linear_rpc(true, true).on::<method::ProjectsLinear>(|_| {
+        Ok(linked_state(
+            12,
+            Some("Linear refused this account's key. Add it again in Settings, Accounts."),
+        ))
+    });
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        refused,
+    );
+    open_project(cx);
+    assert!(text("project_linear.state").contains("Linear refused this account's key"));
+}
+
+#[gpui::test]
+fn disconnect_asks_first(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(true, true),
+    );
+    open_project(cx);
+    click(cx, "project_linear.off");
+    assert_eq!(
+        text("dialog.title"),
+        "Stop watching Linear for this project?"
+    );
+    assert!(calls_of(&calls.calls(), "projects.setLinear").is_empty());
+    click(cx, "dialog.confirm");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        calls_of(&calls.calls(), "projects.setLinear"),
+        [json!({ "projectId": "project", "link": null })]
+    );
+}
+
+#[gpui::test]
+fn no_linear_account_points_to_settings(cx: &mut TestAppContext) {
+    let (cx, _) = app(
+        cx,
+        Route::Projects,
+        state(people(), vec![], vec![]),
+        linear_rpc(false, false),
+    );
+    open_project(cx);
+    click(cx, "project_linear.connect");
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        text("project_linear.no_account"),
+        "Add a Linear account in Settings, Accounts first."
+    );
+    assert!(node("project_linear.save").is_none());
+}

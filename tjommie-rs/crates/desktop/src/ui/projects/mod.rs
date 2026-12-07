@@ -6,6 +6,7 @@ mod cowork;
 mod detail;
 mod editors;
 mod github;
+mod linear;
 mod setup;
 mod setup_card;
 
@@ -740,6 +741,7 @@ impl ProjectsScreen {
             .collect();
         let setup = active.then(|| setup_card::card(project, &self.repositories, window, cx));
         let cowork = active.then(|| cowork::card(&project.id, window, cx));
+        let linear = active.then(|| linear::card(&project.id, window, cx));
         let theme = theme(cx);
         let colors = palette(cx);
         let edit = {
@@ -904,6 +906,7 @@ impl ProjectsScreen {
         children.extend(choosing);
         children.extend(setup);
         children.extend(cowork);
+        children.extend(linear);
         children.push(
             div()
                 .semantic("projects.tasks", Role::Group)
