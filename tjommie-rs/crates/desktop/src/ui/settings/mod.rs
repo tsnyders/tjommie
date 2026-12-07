@@ -11,6 +11,8 @@ mod devices;
 mod diagnostics;
 mod files;
 mod general;
+pub mod import_agents;
+pub mod import_paseo;
 mod logins;
 mod notifications;
 mod usage;

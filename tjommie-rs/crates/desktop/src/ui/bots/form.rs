@@ -584,6 +584,8 @@ fn model_controls(
         RadioGroup::new("bot_form.model.provider", "Provider", tab)
             .choice(Provider::Claude, "claude", "Claude")
             .choice(Provider::Codex, "codex", "Codex")
+            .choice(Provider::Antigravity, "antigravity", "Antigravity")
+            .choice(Provider::OpenCode, "opencode", "OpenCode")
             .on_choose(move |next, _, cx| {
                 state.update(cx, |state, cx| {
                     state.tab = next;

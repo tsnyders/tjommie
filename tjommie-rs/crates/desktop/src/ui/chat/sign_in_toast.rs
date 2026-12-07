@@ -130,6 +130,8 @@ fn fields(setup: &ProviderSetup) -> (Provider, &SetupFields) {
     match setup {
         ProviderSetup::Claude(fields) => (Provider::Claude, fields),
         ProviderSetup::Codex(codex) => (Provider::Codex, &codex.setup),
+        ProviderSetup::Antigravity(fields) => (Provider::Antigravity, fields),
+        ProviderSetup::OpenCode(fields) => (Provider::OpenCode, fields),
     }
 }
 

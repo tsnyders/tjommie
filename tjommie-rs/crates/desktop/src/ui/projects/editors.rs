@@ -692,6 +692,12 @@ fn make_agent(form: &Entity<ProjectForm>, provider: Provider, cx: &mut App) {
                                     "Sign in to Claude in Settings, Accounts first."
                                 }
                                 Provider::Codex => "Sign in to Codex in Settings, Accounts first.",
+                                Provider::Antigravity => {
+                                    "Install Antigravity's agy command and sign in with it first."
+                                }
+                                Provider::OpenCode => {
+                                    "Install OpenCode and sign in with `opencode auth login` first."
+                                }
                             }
                             .into(),
                         );

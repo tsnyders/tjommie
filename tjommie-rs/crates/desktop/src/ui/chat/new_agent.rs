@@ -248,21 +248,26 @@ fn body(form: &Entity<NewAgent>, cx: &App) -> AnyElement {
             )
         })
         .collect();
-    let providers = [(Provider::Claude, "Claude"), (Provider::Codex, "Codex")]
-        .into_iter()
-        .map(|(provider, word)| {
-            choice(
-                format!("new_agent.provider.{}", word.to_lowercase()),
-                word.to_owned(),
-                state.provider == provider,
-                Box::new(move |form| {
-                    form.provider = provider;
-                    form.model = None;
-                    form.account = None;
-                }),
-            )
-        })
-        .collect();
+    let providers = [
+        (Provider::Claude, "Claude"),
+        (Provider::Codex, "Codex"),
+        (Provider::Antigravity, "Antigravity"),
+        (Provider::OpenCode, "OpenCode"),
+    ]
+    .into_iter()
+    .map(|(provider, word)| {
+        choice(
+            format!("new_agent.provider.{}", word.to_lowercase()),
+            word.to_owned(),
+            state.provider == provider,
+            Box::new(move |form| {
+                form.provider = provider;
+                form.model = None;
+                form.account = None;
+            }),
+        )
+    })
+    .collect();
     let model = state.chosen_model();
     let models = state
         .models

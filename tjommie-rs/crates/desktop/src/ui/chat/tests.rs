@@ -2945,12 +2945,8 @@ mod project_pane {
         click(cx, "composer.b1.model.open");
         assert!(node("composer.b1.provider.claude").is_some());
         assert!(node("composer.b1.provider.codex").is_some());
-        let opencode = node("composer.b1.provider.opencode").unwrap();
-        assert!(
-            !opencode.enabled && opencode.text.contains("Coming soon"),
-            "{}",
-            opencode.text
-        );
+        assert!(node("composer.b1.provider.opencode").is_some());
+        assert!(node("composer.b1.provider.antigravity").is_some());
         click(cx, "composer.b1.provider.claude");
         draw(cx);
         assert!(node("composer.b1.model.claude-opus-5-5").is_some());
@@ -3083,6 +3079,48 @@ mod project_pane {
         assert_eq!(
             cx.update(|_, cx| route::current(cx)),
             Route::Settings(crate::ui::shell::route::Section::Accounts)
+        );
+    }
+
+    /// Providers and imports plan, task 4: Antigravity is a real choice; picking it moves the agent onto its account.
+    #[gpui::test]
+    fn picker_offers_antigravity_and_opencode(cx: &mut TestAppContext) {
+        let mut gemini = account("g1", "Antigravity");
+        gemini.provider = protocol::model::Provider::Antigravity;
+        let model = |id: &str| protocol::model::ModelInfo {
+            id: id.into(),
+            label: id.into(),
+            is_default: true,
+        };
+        let rpc = making(&[], 0)
+            .on::<method::ProjectsList>(|_| Ok(vec![]))
+            .on::<method::ModelsList>(move |_| Ok(vec![model("gemini-4-neon-high")]))
+            .on::<method::BotsUpdate>(|_| Ok(bot("b1", "Forge", BotState::Idle)));
+        let mut app_state = chat(turns(2), false);
+        app_state.accounts = Some(vec![account("a1", "Personal"), gemini]);
+        let (cx, calls) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        click(cx, "composer.b1.model.open");
+        assert!(
+            node("composer.b1.provider.opencode").unwrap().enabled,
+            "no OpenCode account: it offers to add one"
+        );
+        click(cx, "composer.b1.provider.antigravity");
+        for _ in 0..3 {
+            draw(cx);
+        }
+        click(cx, "composer.b1.model.gemini-4-neon-high");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "bots.update"),
+            [
+                json!({ "id": "b1", "patch": { "provider": "antigravity", "model": "gemini-4-neon-high", "accountId": "g1" } })
+            ]
         );
     }
 

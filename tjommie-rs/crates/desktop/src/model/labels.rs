@@ -75,6 +75,8 @@ pub fn model_label(provider: Provider, model: &str) -> String {
             format!("Claude · {name}")
         }
         Provider::Codex => format!("Codex · {model}"),
+        Provider::Antigravity => format!("Antigravity · {model}"),
+        Provider::OpenCode => format!("OpenCode · {model}"),
     }
 }
 

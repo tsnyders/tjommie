@@ -28,6 +28,8 @@ fn provider_word(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::OpenCode => "OpenCode",
     }
 }
 

@@ -1853,6 +1853,8 @@ impl Render for Composer {
                     for (provider, word, key) in [
                         (Provider::Claude, "Claude", "claude"),
                         (Provider::Codex, "Codex (GPT)", "codex"),
+                        (Provider::Antigravity, "Antigravity (Gemini)", "antigravity"),
+                        (Provider::OpenCode, "OpenCode", "opencode"),
                     ] {
                         // Disabled only when the provider has accounts and the project allows none of them; a provider
                         // with no account at all offers to add one in its step.
@@ -1880,15 +1882,7 @@ impl Render for Composer {
                         }
                         menu = menu.item(item);
                     }
-                    menu.item(
-                        MenuItem::new(
-                            format!("composer.{id}.provider.opencode"),
-                            "OpenCode",
-                            |_, _| {},
-                        )
-                        .disabled(true)
-                        .detail("Coming soon"),
-                    )
+                    menu
                 }
                 // Step 2: the provider's models, then its hidden ones, then (this agent's provider) Other model….
                 PickerStep::Model(provider) => {
@@ -1901,15 +1895,30 @@ impl Render for Composer {
                         let word = match provider {
                             Provider::Claude => "Claude",
                             Provider::Codex => "Codex",
+                            Provider::Antigravity => "Antigravity",
+                            Provider::OpenCode => "OpenCode",
                         };
                         menu = menu.item(
                             MenuItem::new(
                                 format!("composer.{id}.add_account"),
                                 format!("Add an account for {word} first"),
                                 move |window, cx| {
-                                    crate::ui::settings::open_add_account(
-                                        provider, false, window, cx,
-                                    )
+                                    if matches!(
+                                        provider,
+                                        Provider::Antigravity | Provider::OpenCode
+                                    ) {
+                                        // Their account is their command's sign-in: Settings says how.
+                                        crate::ui::shell::route::Navigate::navigate(
+                                            cx,
+                                            crate::ui::shell::route::Route::Settings(
+                                                crate::ui::shell::route::Section::Accounts,
+                                            ),
+                                        );
+                                    } else {
+                                        crate::ui::settings::open_add_account(
+                                            provider, false, window, cx,
+                                        )
+                                    }
                                 },
                             )
                             .icon("plus"),

@@ -59,7 +59,12 @@ use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r
 /// What a paired Mac says before anything that starts a sign-in.
 pub(super) const HOST_SIGN_IN: &str = "Opens sign-in in the host PC's browser";
 const HOST_WAITING: &str = "Finish signing in in the host PC's browser";
-const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+const PROVIDERS: [Provider; 4] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Antigravity,
+    Provider::OpenCode,
+];
 /// A subscription still unchecked this long offers Check again instead of spinning on (`STUCK_MS`).
 const STUCK: Duration = Duration::from_secs(8);
 /// The cards' clock: limits and their resets are told against the time now.
@@ -99,6 +104,8 @@ pub(super) fn short_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::OpenCode => "OpenCode",
     }
 }
 
@@ -106,6 +113,8 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "antigravity",
+        Provider::OpenCode => "opencode",
     }
 }
 
@@ -113,6 +122,8 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Antigravity(_) => Provider::Antigravity,
+        ProviderSetup::OpenCode(_) => Provider::OpenCode,
     }
 }
 
@@ -940,10 +951,11 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
 
     let users = bots_on(&account.id, data.bots);
     let users = (!users.is_empty()).then(|| {
+        let names: Vec<&str> = users.iter().map(|bot| bot.name.as_str()).collect();
         let words = if users.len() == 1 {
-            "1 agent".to_owned()
+            format!("1 agent: {}", names.join(", "))
         } else {
-            format!("{} agents", users.len())
+            format!("{} agents: {}", users.len(), names.join(", "))
         };
         let faces = users.iter().take(5).enumerate().map(|(index, bot)| {
             div()
@@ -1014,6 +1026,28 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
         ))
         .children(fallback)
         .children(users)
+        .child({
+            // Agents come onto an account by copy: from another account, or from Paseo's agents on this computer.
+            let (import, paseo) = (account.id.clone(), account.id.clone());
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(r(theme.space.s8))
+                .child(pill(
+                    format!("settings.accounts.{id}.import"),
+                    "Import agents…",
+                    false,
+                    true,
+                    move |window, cx| super::import_agents::open(&import, window, cx),
+                ))
+                .child(pill(
+                    format!("settings.accounts.{id}.paseo"),
+                    "Import from Paseo…",
+                    false,
+                    true,
+                    move |window, cx| super::import_paseo::open(&paseo, window, cx),
+                ))
+        })
         .into_any_element()
 }
 
@@ -1110,7 +1144,14 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         format!("settings.accounts.{key}.add"),
         format!("Add {short} account"),
     );
-    let add = match data.add.filter(|_| installed) {
+    // Antigravity and OpenCode have one account, their own command's sign-in.
+    let own_sign_in = matches!(provider, Provider::Antigravity | Provider::OpenCode);
+    let label = if own_sign_in {
+        format!("{short} uses its own command's sign-in: one account")
+    } else {
+        label
+    };
+    let add = match data.add.filter(|_| installed && !own_sign_in) {
         Some(focus) => {
             let (subscription, api_key) = (accounts.clone(), accounts.clone());
             let label = SharedString::from(label);
@@ -1161,6 +1202,29 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
                             )
                             .quiet()
                             .on_press(|_, _| super::about::open("https://claude.com/claude-code")),
+                        )
+                        .child(", then check again."),
+                )
+            }
+            Provider::Antigravity => {
+                let said = format!(
+                    "Install Antigravity{on_host} and its agy command, sign in by running agy once, then check again."
+                );
+                (said.clone(), div().child(said))
+            }
+            Provider::OpenCode => {
+                let lead = format!("Install OpenCode{on_host} with ");
+                (
+                    format!("{lead}curl -fsSL https://opencode.ai/install | bash, then check again."),
+                    div()
+                        .child(lead)
+                        .child(
+                            div()
+                                .px(r(theme.space.s4))
+                                .rounded(r(theme.radius.xs))
+                                .bg(hsla(colors.surface.sunk))
+                                .type_style(&theme.typography.desktop.code)
+                                .child("curl -fsSL https://opencode.ai/install | bash"),
                         )
                         .child(", then check again."),
                 )
@@ -1582,7 +1646,7 @@ mod tests {
             ["settings.accounts.a1.limit.l.primary"]
         );
         assert_eq!(text("settings.accounts.a1.limit.l.primary"), "5-hour limit");
-        assert_eq!(text("settings.accounts.a1.users"), "1 agent");
+        assert_eq!(text("settings.accounts.a1.users"), "1 agent: Scout");
         assert_eq!(
             text("settings.accounts.a1.more"),
             "More for Claude (Personal)"
@@ -2152,6 +2216,9 @@ mod tests {
             "Signing in opens the provider's own page in your browser. Tjommie never sees your password."
         );
         click(cx, "account_form.cancel");
+        // Each card has a row of import buttons now: a taller window keeps Codex's Add on screen.
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1600.)));
+        draw(cx);
         click(cx, "settings.accounts.codex.add");
         click(cx, "settings.accounts.codex.add.key");
         assert_eq!(
@@ -2187,5 +2254,239 @@ mod tests {
             super::note(true),
             "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
         );
+    }
+}
+
+/// Providers and imports plan, task 4: Antigravity and OpenCode sections, each account's agents, and copying agents
+/// from another account.
+#[cfg(test)]
+mod per_account {
+    use gpui::TestAppContext;
+    use protocol::accounts::AccountInfo;
+    use protocol::model::BotState;
+    use protocol::wire::method;
+    use serde_json::{Value, json};
+
+    use crate::model::state::AppState;
+    use crate::model::testing::FakeRpc;
+    use crate::ui::shell::route::{Route, Section};
+    use crate::ui::testing::{app, bot, click, draw, node, state, text};
+
+    fn account(id: &str, provider: &str, label: &str) -> AccountInfo {
+        serde_json::from_value(json!({
+            "id": id, "provider": provider, "label": label, "kind": "subscription", "isDefault": true,
+            "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-10-01T00:00:00.000Z", "hasCredential": false,
+            "setup": { "provider": provider, "installed": true, "version": "1.0.0", "signedIn": true, "account": null, "plan": null, "error": null },
+            "limits": [], "signIn": null, "spending": { "knownUsd": 0, "unknownRows": 0, "capUsd": null, "blocked": false }
+        }))
+        .unwrap()
+    }
+
+    fn calls(rpc: &FakeRpc, method: &str) -> Vec<Value> {
+        rpc.calls()
+            .into_iter()
+            .filter(|(name, _)| *name == method)
+            .map(|(_, params)| params)
+            .collect()
+    }
+
+    fn opened(cx: &mut TestAppContext) -> (&mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let mut scout = bot("b1", "Scout", BotState::Idle);
+        scout.account_id = Some(Some("a1".into()));
+        scout.instructions = "Find sources.".into();
+        let mut taken = bot("b2", "Reviewer", BotState::Idle);
+        taken.account_id = Some(Some("a1".into()));
+        let made = bot("b9", "Scout (Work)", BotState::Idle);
+        let rpc = FakeRpc::new()
+            .on::<method::UsageQuery>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Unavailable,
+                    message: "No usage".into(),
+                })
+            })
+            .on::<method::ModelsList>(|_| Ok(vec![]))
+            .on::<method::BotsCreate>(move |_| Ok(made.clone()));
+        app(
+            cx,
+            Route::Settings(Section::Accounts),
+            AppState {
+                accounts: Some(vec![
+                    account("a1", "claude", "Personal"),
+                    account("a2", "claude", "Work"),
+                    account("g1", "antigravity", "Antigravity"),
+                ]),
+                ..state(vec![scout, taken], vec![], vec![])
+            },
+            rpc,
+        )
+    }
+
+    fn profile(id: &str, name: &str, provider: &str) -> Value {
+        json!({ "id": id, "name": name, "provider": provider, "model": "sonnet", "notes": format!("Notes of {name}.") })
+    }
+
+    /// Settings with `profiles` in Paseo, Import from Paseo… opened on account a2 (Claude, "Work").
+    fn paseo(
+        cx: &mut TestAppContext,
+        profiles: Vec<Value>,
+    ) -> (&mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let profiles: Vec<protocol::project_chat::PaseoProfile> = profiles
+            .into_iter()
+            .map(|profile| serde_json::from_value(profile).unwrap())
+            .collect();
+        let made = bot("b9", "Made", BotState::Idle);
+        let rpc = FakeRpc::new()
+            .on::<method::UsageQuery>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::Unavailable,
+                    message: "No usage".into(),
+                })
+            })
+            .on::<method::ModelsList>(|_| Ok(vec![]))
+            .on::<method::PaseoProfiles>(move |_| Ok(profiles.clone()))
+            .on::<method::BotsCreate>(move |_| Ok(made.clone()));
+        let (cx, calls) = app(
+            cx,
+            Route::Settings(Section::Accounts),
+            AppState {
+                accounts: Some(vec![
+                    account("a1", "claude", "Personal"),
+                    account("a2", "claude", "Work"),
+                ]),
+                ..state(vec![], vec![], vec![])
+            },
+            rpc,
+        );
+        click(cx, "settings.accounts.a2.paseo");
+        for _ in 0..4 {
+            draw(cx);
+        }
+        (cx, calls)
+    }
+
+    fn uniform() -> Vec<Value> {
+        vec![
+            profile("k-lead", "Kuumba Lead", "claude"),
+            profile("k-small", "Kuumba - Small Worker", "claude"),
+            profile(
+                "k-review",
+                "Kuumba - Completion Reviewer — Sonnet",
+                "claude",
+            ),
+            profile("s-small", "ShelfTech - Small Worker", "claude-shelftech"),
+            profile("g-small", "General - Small Worker — Gemini", "antigravity"),
+            profile("x-codex", "Lead Developer", "codex"),
+        ]
+    }
+
+    #[gpui::test]
+    fn groups_by_family_and_flow(cx: &mut TestAppContext) {
+        let (cx, _) = paseo(cx, uniform());
+        assert_eq!(text("paseo.group.leads"), "Leads");
+        assert_eq!(text("paseo.group.workers"), "Workers");
+        assert_eq!(text("paseo.group.review"), "Review");
+        assert!(node("paseo.profile.k-small").is_some() && node("paseo.profile.s-small").is_some());
+        click(cx, "paseo.family.shelftech");
+        draw(cx);
+        assert!(node("paseo.profile.k-small").is_none(), "only ShelfTech's");
+        assert!(node("paseo.profile.s-small").is_some());
+    }
+
+    #[gpui::test]
+    fn imports_the_ticked_profiles_onto_this_account(cx: &mut TestAppContext) {
+        let (cx, rpc) = paseo(cx, uniform());
+        click(cx, "paseo.profile.k-small");
+        click(cx, "paseo.profile.k-review");
+        click(cx, "paseo.go");
+        for _ in 0..6 {
+            draw(cx);
+        }
+        let created = calls(&rpc, "bots.create");
+        assert_eq!(created.len(), 2, "{created:?}");
+        assert_eq!(created[0]["name"], "Small Worker");
+        assert_eq!(created[0]["accountId"], "a2");
+        assert_eq!(
+            created[0]["instructions"],
+            "Notes of Kuumba - Small Worker."
+        );
+        assert_eq!(created[1]["name"], "Completion Reviewer");
+        assert!(node("paseo.go").is_none(), "closed");
+    }
+
+    #[gpui::test]
+    fn other_providers_are_listed_apart(cx: &mut TestAppContext) {
+        let (_cx, _) = paseo(cx, uniform());
+        assert!(node("paseo.profile.g-small").is_none() && node("paseo.profile.x-codex").is_none());
+        assert!(
+            text("paseo.other").contains("2 agents for other providers"),
+            "{}",
+            text("paseo.other")
+        );
+    }
+
+    #[gpui::test]
+    fn no_paseo_says_so(cx: &mut TestAppContext) {
+        let (_cx, _) = paseo(cx, vec![]);
+        assert_eq!(
+            text("paseo.none"),
+            "No Paseo agents found on this computer."
+        );
+    }
+
+    #[gpui::test]
+    fn paseo_import_fits(cx: &mut TestAppContext) {
+        let (cx, _) = paseo(cx, uniform());
+        crate::ui::testing::dialog_fits(cx, &["dialog.cancel", "paseo.go"]);
+    }
+
+    #[gpui::test]
+    fn accounts_show_antigravity_and_opencode_sections(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx);
+        assert!(
+            node("settings.accounts.g1").is_some(),
+            "the Antigravity account's card"
+        );
+        assert!(
+            text("settings.accounts.antigravity.add").contains("one account"),
+            "{}",
+            text("settings.accounts.antigravity.add")
+        );
+        assert!(
+            node("settings.accounts.opencode.add").is_some(),
+            "an OpenCode section too"
+        );
+    }
+
+    #[gpui::test]
+    fn an_account_lists_its_agents(cx: &mut TestAppContext) {
+        let (_cx, _) = opened(cx);
+        let users = text("settings.accounts.a1.users");
+        assert!(
+            users.contains("Scout") && users.contains("Reviewer"),
+            "{users}"
+        );
+    }
+
+    #[gpui::test]
+    fn import_copies_the_chosen_agents_onto_this_account(cx: &mut TestAppContext) {
+        let (cx, rpc) = opened(cx);
+        click(cx, "settings.accounts.a2.import");
+        draw(cx);
+        click(cx, "import.from.a1");
+        draw(cx);
+        click(cx, "import.agent.b1");
+        click(cx, "import.go");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        let created = calls(&rpc, "bots.create");
+        assert_eq!(created.len(), 1, "{created:?}");
+        // The name is taken, so it gets this account's name; the rest is the agent's own.
+        assert_eq!(created[0]["name"], "Scout (Work)");
+        assert_eq!(created[0]["accountId"], "a2");
+        assert_eq!(created[0]["provider"], "claude");
+        assert_eq!(created[0]["model"], "sonnet");
+        assert_eq!(created[0]["instructions"], "Find sources.");
+        assert!(node("import.go").is_none(), "closed");
     }
 }

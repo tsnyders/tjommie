@@ -83,6 +83,8 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Antigravity => "antigravity",
+        Provider::OpenCode => "opencode",
     }
 }
 
@@ -290,6 +292,8 @@ fn card(
                         .path(match provider {
                             Provider::Claude => "icons/i/175/sparkles.svg",
                             Provider::Codex => "icons/i/175/terminal.svg",
+                            Provider::Antigravity => "icons/i/175/sparkles.svg",
+                            Provider::OpenCode => "icons/i/175/terminal.svg",
                         })
                         .size(r(18.))
                         .text_color(hsla(colors.icon.base)),

@@ -10,6 +10,8 @@ pub fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::OpenCode => "OpenCode",
     }
 }
 
@@ -18,6 +20,7 @@ pub fn report_of(setup: &ProviderSetup) -> &SetupFields {
     match setup {
         ProviderSetup::Claude(fields) => fields,
         ProviderSetup::Codex(codex) => &codex.setup,
+        ProviderSetup::Antigravity(fields) | ProviderSetup::OpenCode(fields) => fields,
     }
 }
 
@@ -25,6 +28,8 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Antigravity(_) => Provider::Antigravity,
+        ProviderSetup::OpenCode(_) => Provider::OpenCode,
     }
 }
 
@@ -91,7 +96,9 @@ pub fn card_view(setup: Option<&ProviderSetup>, local: LocalState) -> CardView {
     }
     if report.signed_in {
         let sandbox = match setup {
-            ProviderSetup::Claude(_) => None,
+            ProviderSetup::Claude(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::OpenCode(_) => None,
             ProviderSetup::Codex(codex) => Some(sandbox_view(codex.sandbox, local.preparing)),
         };
         return CardView::SignedIn {
@@ -345,6 +352,8 @@ mod tests {
             .map(|entry| match entry {
                 ProviderSetup::Claude(_) => Provider::Claude,
                 ProviderSetup::Codex(_) => Provider::Codex,
+                ProviderSetup::Antigravity(_) => Provider::Antigravity,
+                ProviderSetup::OpenCode(_) => Provider::OpenCode,
             })
             .collect();
         assert_eq!(providers, vec![Provider::Claude, Provider::Codex]);
