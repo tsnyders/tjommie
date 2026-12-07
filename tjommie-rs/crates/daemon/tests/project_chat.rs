@@ -3,10 +3,14 @@
 mod common;
 mod project_support;
 
-use daemon::project_chat::{active_project_of, brief, turn_note};
+use daemon::chat::{NewMessage, add_message};
+use daemon::project_chat::{
+    active_project_of, brief, hand_over, hand_over_block, turn_finished, turn_note,
+};
 use daemon::queue::{WorkItem, WorkSource, WorkStatus};
 use daemon::tasks::TasksOptions;
 use project_support::fixture;
+use protocol::model::{MessageKind, MessageStatus};
 
 fn item(bot_id: &str, source: WorkSource) -> WorkItem {
     WorkItem {
@@ -113,5 +117,135 @@ async fn archived_project_gives_no_brief() {
             None
         ),
         None
+    );
+}
+
+// ---- hand-overs (chat picker plan, task 2) ----
+
+fn say(db: &rusqlite::Connection, chat: &str, author: &str, body: &str) {
+    add_message(
+        db,
+        &NewMessage {
+            conversation_id: chat.into(),
+            author: author.into(),
+            kind: MessageKind::Text,
+            body: body.into(),
+            data: None,
+            status: MessageStatus::Done,
+        },
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn hand_over_block_reads_the_other_chat() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    for index in 0..14 {
+        let author = if index % 2 == 0 {
+            "you"
+        } else {
+            from.id.as_str()
+        };
+        say(&db, &from.id, author, &format!("Line {index:02}"));
+    }
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let block = hand_over_block(&db, &to.id).unwrap().unwrap();
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Conversation so far, with {}:", from.name)
+    );
+    assert_eq!(lines.len(), 13, "{block}");
+    assert_eq!(lines[1], "Person: Line 02");
+    assert_eq!(lines[12], format!("{}: Line 13", from.name));
+}
+
+#[tokio::test]
+async fn hand_over_block_keeps_the_newest_within_3000() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    for index in 0..12 {
+        say(
+            &db,
+            &from.id,
+            "you",
+            &format!("{index:02} {}", "x".repeat(400)),
+        );
+    }
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let block = hand_over_block(&db, &to.id).unwrap().unwrap();
+    assert!(block.chars().count() <= 3000, "{}", block.chars().count());
+    assert!(block.contains("Person: 11 "), "the newest is kept");
+    assert!(!block.contains("Person: 00 "), "the oldest went");
+}
+
+#[tokio::test]
+async fn an_old_hand_over_is_ignored() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Hello");
+    hand_over(&db, &to.id, &from.id).unwrap();
+    db.execute(
+        "UPDATE chat_handovers SET created_at = '2020-01-01T00:00:00.000Z'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(hand_over_block(&db, &to.id).unwrap(), None);
+    let left: i64 = db
+        .query_row("SELECT COUNT(*) FROM chat_handovers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn the_hand_over_goes_before_the_brief() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Fix the login page");
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let note = turn_note(&db, &f.tasks, &to.id, &item(&to.id, WorkSource::You), None).unwrap();
+    let hand = note.find("Conversation so far").unwrap();
+    let project = note.find("Project: Synthetic project").unwrap();
+    assert!(hand < project, "{note}");
+}
+
+#[tokio::test]
+async fn a_bot_outside_projects_still_gets_its_hand_over() {
+    let f = fixture(TasksOptions::default());
+    let db = f.db.lock().unwrap();
+    f.projects
+        .archive(&db, &f.project.id, f.project.revision)
+        .unwrap();
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    say(&db, &from.id, "you", "Fix the login page");
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let note = turn_note(&db, &f.tasks, &to.id, &item(&to.id, WorkSource::You), None).unwrap();
+    assert!(note.starts_with("Conversation so far"), "{note}");
+    assert!(!note.contains("Project:"), "{note}");
+}
+
+#[tokio::test]
+async fn a_failed_turn_keeps_the_hand_over() {
+    let f = fixture(TasksOptions::default());
+    let (from, to) = (&f.bots[0], &f.bots[1]);
+    let db = f.db.lock().unwrap();
+    say(&db, &from.id, "you", "Fix the login page");
+    hand_over(&db, &to.id, &from.id).unwrap();
+    let turn = item(&to.id, WorkSource::You);
+    turn_finished(&db, &turn, false).unwrap();
+    assert!(
+        hand_over_block(&db, &to.id).unwrap().is_some(),
+        "kept after a failed turn"
+    );
+    turn_finished(&db, &turn, true).unwrap();
+    assert_eq!(
+        hand_over_block(&db, &to.id).unwrap(),
+        None,
+        "gone after a good one"
     );
 }

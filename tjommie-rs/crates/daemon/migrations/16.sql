@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS chat_handovers (bot_id TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, from_bot_id TEXT NOT NULL, created_at TEXT NOT NULL);

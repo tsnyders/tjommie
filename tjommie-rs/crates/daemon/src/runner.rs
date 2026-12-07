@@ -3581,6 +3581,17 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             };
             async move { message }
         })
+        .on::<method::ChatHandOver, _>({
+            let runner = runner.clone();
+            move |params, _| {
+                let handed = runner
+                    .with(|core| {
+                        crate::project_chat::hand_over(core.db(), &params.bot_id, &params.from_bot_id)
+                    })
+                    .map(|()| Empty {});
+                async move { handed }
+            }
+        })
         .on::<method::ChatContext, _>({
             let runner = runner.clone();
             move |params, _| {

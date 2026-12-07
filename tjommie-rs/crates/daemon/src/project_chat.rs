@@ -34,8 +34,9 @@ pub fn active_project_of(db: &Connection, bot_id: &str) -> Result<Option<Project
     Ok(project.filter(|project| project.state == ProjectState::Active))
 }
 
-/// The runner's turn note for a project's agent: the brief, for a turn from the owner's chat only (not a task, room,
-/// routine or another agent's turn). A failure to build it is logged and the turn goes without.
+/// The runner's turn note for a turn from the owner's own chat (not a task, room, routine or another agent's turn): a
+/// waiting hand-over's conversation, then the brief of the agent's project, whichever there are. A part that fails to
+/// build is logged and the turn goes without it.
 pub fn turn_note(
     db: &Connection,
     tasks: &Tasks,
@@ -46,20 +47,119 @@ pub fn turn_note(
     if item.source != WorkSource::You || execution.is_some() {
         return None;
     }
-    let project = match active_project_of(db, bot_id) {
-        Ok(project) => project?,
-        Err(error) => {
-            eprintln!("Tjommie: the project brief failed: {}", error.message);
-            return None;
-        }
+    let logged = |part: &str, error: RpcError| {
+        eprintln!("Tjommie: the {part} failed: {}", error.message);
     };
-    match brief(db, tasks, &project, bot_id) {
-        Ok(text) => Some(text),
+    let hand = hand_over_block(db, bot_id).unwrap_or_else(|error| {
+        logged("hand-over", error);
+        None
+    });
+    let brief = match active_project_of(db, bot_id) {
+        Ok(Some(project)) => brief(db, tasks, &project, bot_id)
+            .map_err(|error| logged("project brief", error))
+            .ok(),
+        Ok(None) => None,
         Err(error) => {
-            eprintln!("Tjommie: the project brief failed: {}", error.message);
+            logged("project brief", error);
             None
         }
+    };
+    let parts: Vec<String> = [hand, brief].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// How long a hand-over waits for its agent's next answer.
+const HAND_OVER_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(2);
+/// How many of the other chat's messages a hand-over carries, and in how many characters at most.
+const HAND_OVER_MESSAGES: u32 = 12;
+const HAND_OVER_MOST: usize = 3000;
+
+/// `chat.handOver`: `bot_id`'s next answer in its own chat first reads `from_bot_id`'s recent conversation.
+pub fn hand_over(db: &Connection, bot_id: &str, from_bot_id: &str) -> Result<(), RpcError> {
+    get_stored_bot(db, bot_id)?;
+    get_stored_bot(db, from_bot_id)?;
+    db.execute(
+        "INSERT INTO chat_handovers (bot_id, from_bot_id, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(bot_id) DO UPDATE SET from_bot_id = excluded.from_bot_id, created_at = excluded.created_at",
+        params![bot_id, from_bot_id, crate::ids::now_iso()],
+    )?;
+    Ok(())
+}
+
+/// The waiting hand-over's block: the other chat's last messages, newest kept within the limit. One older than
+/// [`HAND_OVER_FOR`] is deleted and gives nothing.
+pub fn hand_over_block(db: &Connection, bot_id: &str) -> Result<Option<String>, RpcError> {
+    let waiting: Option<(String, String)> = db
+        .query_row(
+            "SELECT from_bot_id, created_at FROM chat_handovers WHERE bot_id = ?1",
+            [bot_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((from_bot_id, created_at)) = waiting else {
+        return Ok(None);
+    };
+    let cutoff = jiff::Timestamp::now()
+        .checked_sub(HAND_OVER_FOR)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        .unwrap_or_default();
+    let Ok(from) = get_stored_bot(db, &from_bot_id) else {
+        db.execute("DELETE FROM chat_handovers WHERE bot_id = ?1", [bot_id])?;
+        return Ok(None);
+    };
+    if created_at < cutoff {
+        db.execute("DELETE FROM chat_handovers WHERE bot_id = ?1", [bot_id])?;
+        return Ok(None);
     }
+    let messages = crate::chat::history(db, &from_bot_id, None, HAND_OVER_MESSAGES)?;
+    let lines: Vec<String> = messages
+        .iter()
+        .filter(|message| {
+            message.kind == protocol::model::MessageKind::Text && !message.body.trim().is_empty()
+        })
+        .map(|message| {
+            let speaker = if message.author == "you" {
+                "Person"
+            } else {
+                from.name.as_str()
+            };
+            format!("{speaker}: {}", message.body.trim())
+        })
+        .collect();
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let header = format!("Conversation so far, with {}:", from.name);
+    // The newest lines that fit, in their order.
+    let mut kept: Vec<&String> = Vec::new();
+    let mut size = header.chars().count();
+    for line in lines.iter().rev() {
+        let next = size + 1 + line.chars().count();
+        if next > HAND_OVER_MOST {
+            break;
+        }
+        size = next;
+        kept.push(line);
+    }
+    kept.reverse();
+    Ok(Some(
+        std::iter::once(header.clone())
+            .chain(kept.into_iter().cloned())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ))
+}
+
+/// The runner's turn-ended hook: a good answer from the owner's chat used up its hand-over; a failed or stopped one
+/// keeps it for the next.
+pub fn turn_finished(db: &Connection, item: &WorkItem, ok: bool) -> Result<(), RpcError> {
+    if ok && item.source == WorkSource::You {
+        db.execute(
+            "DELETE FROM chat_handovers WHERE bot_id = ?1",
+            [&item.bot_id],
+        )?;
+    }
+    Ok(())
 }
 
 /// The brief: the project's repositories, team, open tasks and accounts, and (for the lead) what the owner did with its

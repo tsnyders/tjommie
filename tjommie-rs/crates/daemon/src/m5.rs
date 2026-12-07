@@ -88,6 +88,11 @@ impl LateTasks {
             // and the task's own error is the one reported.
             turn_ended: Some(Arc::new(
                 move |core: &mut Core<'_>, item: &WorkItem, result: &TurnResult| {
+                    // A good answer from the owner's chat used up its hand-over.
+                    let ok = result.outcome == crate::runner::TurnOutcome::Done;
+                    if let Err(error) = crate::project_chat::turn_finished(core.db(), item, ok) {
+                        eprintln!("Tjommie: clearing a hand-over failed: {}", error.message);
+                    }
                     let tasks_result = match ended.get() {
                         Some(tasks) => tasks
                             .turn_ended(core.db(), item, result)
