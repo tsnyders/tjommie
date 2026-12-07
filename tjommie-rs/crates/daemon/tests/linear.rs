@@ -302,7 +302,7 @@ fn the_brief_lists_up_to_20_tickets() {
     let watched = Watched {
         team_key: "SHE".into(),
         tickets,
-        read_at: None,
+        read_at: Some("2026-12-07T10:00:00.000Z".into()),
         problem: None,
     };
     let block = brief_block(&watched);
@@ -323,7 +323,7 @@ fn the_brief_lists_up_to_20_tickets() {
     let none = Watched {
         team_key: "SHE".into(),
         tickets: vec![],
-        read_at: None,
+        read_at: Some("2026-12-07T10:00:00.000Z".into()),
         problem: None,
     };
     assert_eq!(brief_block(&none), "Linear tickets (SHE): none open.");
@@ -480,4 +480,49 @@ async fn a_key_that_cant_be_deleted_changes_nothing() {
     assert_eq!(w.linear.accounts().unwrap().len(), 1);
     assert!(w.linear.state("p1").unwrap().linear.is_some());
     assert!(w.linear.watched("p1").is_some());
+}
+
+// ---- completion review fixes ----
+
+/// Agents aren't told "none open" when Linear simply hasn't been read: before the first read, or when it failed.
+#[tokio::test]
+async fn unread_tickets_are_not_called_none() {
+    let w = world();
+    w.linear.add_account(KEY).await.unwrap();
+    w.fake.0.lock().unwrap().tickets = vec![Err(LinearError::Unreachable("no network".into()))];
+    w.linear.set_link("p1", Some(link())).await.unwrap();
+    let watched = w.linear.watched("p1").unwrap();
+    assert_eq!(
+        brief_block(&watched),
+        "Linear tickets (SHE): not read yet (Linear couldn't be reached: no network)."
+    );
+    assert_eq!(
+        w.linear.tickets_text(Some("p1")),
+        "SHE's tickets couldn't be read yet: Linear couldn't be reached: no network"
+    );
+    // A daemon just started, before its first read.
+    let fresh = Linear::new(
+        w.linear.db_handle(),
+        Arc::new(w.fake.clone()),
+        Arc::new(w.keys.clone()),
+    );
+    assert_eq!(
+        fresh.tickets_text(Some("p1")),
+        "This project's Linear tickets haven't been read yet. Try again in a minute."
+    );
+}
+
+/// "Add it again" replaces a refused key: the same Linear account added again keeps the new key and reads its projects.
+#[tokio::test]
+async fn adding_an_account_again_replaces_its_key() {
+    let w = linked().await;
+    let newer = "lin_api_newer_example_key_9876543210";
+    let account = w.linear.add_account(newer).await.unwrap();
+    assert_eq!(account.id, "u1");
+    assert_eq!(w.keys.read("u1").unwrap().as_deref(), Some(newer));
+    assert_eq!(w.linear.accounts().unwrap().len(), 1);
+    assert!(
+        w.linear.state("p1").unwrap().linear.is_some(),
+        "its projects stay linked"
+    );
 }

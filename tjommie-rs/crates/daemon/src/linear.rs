@@ -85,6 +85,11 @@ impl Linear {
         })
     }
 
+    /// The database the service reads, for another service on the same data (a test's fresh start).
+    pub fn db_handle(&self) -> Db {
+        self.db.clone()
+    }
+
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -133,8 +138,18 @@ impl Linear {
             .viewer(key)
             .await
             .map_err(|error| bad(error.message()))?;
+        // Added again (its key was refused or replaced): keep the new key and read its projects again.
         if self.accounts()?.iter().any(|known| known.id == account.id) {
-            return Err(bad("That Linear account is already added."));
+            self.keys.write(&account.id, key).map_err(unavailable)?;
+            let projects: Vec<String> = linear_store::links(&self.db())?
+                .into_iter()
+                .filter(|link| link.link.account_id == account.id)
+                .map(|link| link.project_id)
+                .collect();
+            for project_id in projects {
+                self.refresh(&project_id).await;
+            }
+            return Ok(account);
         }
         self.keys.write(&account.id, key).map_err(unavailable)?;
         if let Err(error) = linear_store::insert_account(&self.db(), &account) {
@@ -328,9 +343,31 @@ impl Linear {
 
     /// `linear_tickets`: every watched ticket, one per line.
     pub fn tickets_text(&self, project_id: Option<&str>) -> String {
-        let Some(watched) = project_id.and_then(|project_id| self.watched(project_id)) else {
+        let Some(project_id) = project_id else {
             return NO_LINK.to_owned();
         };
+        let Some(watched) = self.watched(project_id) else {
+            // Linked, but not read since this daemon started.
+            let linked = linear_store::link_of(&self.db(), project_id)
+                .ok()
+                .flatten()
+                .is_some();
+            return if linked {
+                NOT_READ_YET.to_owned()
+            } else {
+                NO_LINK.to_owned()
+            };
+        };
+        if watched.read_at.is_none() {
+            return format!(
+                "{}'s tickets couldn't be read yet: {}",
+                watched.team_key,
+                watched
+                    .problem
+                    .as_deref()
+                    .unwrap_or("Tjommie is still reading them.")
+            );
+        }
         if watched.tickets.is_empty() {
             return format!("No open tickets in {}.", watched.team_key);
         }
@@ -424,6 +461,15 @@ const BRIEF_MOST: usize = 1500;
 
 /// The brief's Linear part: up to 20 tickets within 1500 characters, then how many more, then the tool to read one.
 pub fn brief_block(watched: &Watched) -> String {
+    if watched.read_at.is_none() {
+        return match &watched.problem {
+            Some(problem) => format!(
+                "Linear tickets ({}): not read yet ({problem}).",
+                watched.team_key
+            ),
+            None => format!("Linear tickets ({}): not read yet.", watched.team_key),
+        };
+    }
     if watched.tickets.is_empty() {
         return format!("Linear tickets ({}): none open.", watched.team_key);
     }
@@ -515,6 +561,8 @@ pub fn tools(cell: Arc<OnceLock<Arc<Linear>>>) -> Vec<McpTool> {
 }
 
 pub const NO_LINK: &str = "This project has no Linear connection.";
+pub const NOT_READ_YET: &str =
+    "This project's Linear tickets haven't been read yet. Try again in a minute.";
 pub const KEY_IN_TICKET: &str = "That ticket holds this Linear account's key, so Tjommie won't show it. Remove the key from the ticket in Linear.";
 
 /// A watched ticket with the account's key, wherever Linear's text holds it, hidden.
