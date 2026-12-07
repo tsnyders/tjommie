@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 146);
+    assert_eq!(METHODS.len(), 147);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn event_names_equal_the_manifest() {
         sorted(EVENTS.iter().copied()),
         sorted(manifest.events.iter().map(|event| event.name.as_str()))
     );
-    assert_eq!(EVENTS.len(), 28);
+    assert_eq!(EVENTS.len(), 29);
 }
 
 macro_rules! wire_types {
@@ -418,4 +418,30 @@ fn linear_shapes_validate() {
         "projects.setLinear",
         &serde_json::to_value(protocol::linear::ProjectLinearState { linear: None }).unwrap(),
     );
+}
+
+/// Live work: a snapshot passes the manifest's event schema.
+#[test]
+fn live_shapes_validate() {
+    let work = protocol::live::LiveWork {
+        bot_id: "b1".into(),
+        working: true,
+        place: None,
+        started_at: Some("2026-12-07T10:00:00.000Z".into()),
+        doing: "Fix the till".into(),
+        project: Some("POS".into()),
+        repository: Some("shelfit-pos".into()),
+        steps_done: 2,
+        steps_total: 3,
+        step: Some("Run the tests".into()),
+        tools: 4,
+        turn_tokens: 1200,
+        context_used: Some(41_000),
+        context_window: Some(200_000),
+    };
+    assert_valid(
+        "live.changed",
+        &serde_json::to_value(vec![work.clone()]).unwrap(),
+    );
+    assert_valid("live.list", &serde_json::to_value(vec![work]).unwrap());
 }

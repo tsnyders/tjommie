@@ -27,6 +27,7 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use protocol::accounts::{AccountKind, UsageChanged};
+use protocol::live::LiveWork;
 use protocol::model::{
     ActivityData, ActivityItem, ActivityStatus, Approval, ApprovalDecision, ApprovalKind,
     ApprovalStatus, Bot, BotState, ErrorData, Message, MessageData, MessageKind, MessageStatus,
@@ -273,7 +274,20 @@ pub struct RunnerHooks {
     /// A limit or failed resume restarts the item; clear its timer until `turn_started` re-arms it.
     pub turn_requeued: Option<ItemHook>,
     pub retry_routine: Option<RetryRoutineHook>,
+    /// What a turn is about for Live work: a task's title, project and repository. `None` (or `None` back) uses the
+    /// runner's own description.
+    pub describe: Option<DescribeHook>,
 }
+
+/// What a turn works on, for Live work.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct About {
+    pub doing: String,
+    pub project: Option<String>,
+    pub repository: Option<String>,
+}
+
+pub type DescribeHook = Arc<dyn Fn(&Connection, &WorkItem) -> Option<About> + Send + Sync>;
 
 /// The `Runner` constructor's `deps`. `cli.ts`'s `killTree` and `browser.ts`'s `closeBrowser` come in here too.
 #[derive(Clone)]
@@ -578,6 +592,12 @@ struct Live {
     idle_timer: Option<(u64, AbortHandle)>,
     /// When its last turn ended: the longest idle CLI unloads first when too many are loaded.
     idle_since: Option<std::time::Instant>,
+    /// The running turn as Live work shows it: what it is about, since when, its tools, plan and tokens.
+    about: Option<About>,
+    started_at: Option<String>,
+    tools: u32,
+    plan: Vec<crate::providers::PlanStep>,
+    turn_tokens: u64,
     limit_timer: Option<(u64, AbortHandle)>,
 }
 
@@ -615,6 +635,8 @@ struct State {
     turn_limit: Option<u32>,
     /// The line clients last heard, so `turns.changed` goes out only when it changes.
     last_line: Option<TurnLine>,
+    /// Live work as clients last heard it.
+    last_live: Option<Vec<LiveWork>>,
 }
 
 struct Inner {
@@ -665,6 +687,11 @@ impl Runner {
         // Every change to who runs passes through here: start the next in line, unload the longest idle, tell clients.
         core.settle_line();
         result
+    }
+
+    /// `live.list`.
+    pub fn live_list(&self) -> Vec<LiveWork> {
+        self.with(|core| core.live_now())
     }
 
     /// `turns.line`.
@@ -1870,6 +1897,7 @@ impl Core<'_> {
             self.launch_turn(bot, item, live);
             return Ok(());
         }
+        self.end_record(live);
         self.lv(live).busy = false;
         self.pump(bot_id)
     }
@@ -1925,6 +1953,134 @@ impl Core<'_> {
         Ok(())
     }
 
+    /// What `item` is about: the hook's description (a task's), else the runner's own.
+    fn about_of(&self, item: &WorkItem) -> About {
+        if let Some(about) = self
+            .deps()
+            .hooks
+            .describe
+            .as_ref()
+            .and_then(|describe| describe(self.db, item))
+        {
+            return about;
+        }
+        let doing = match item.source {
+            WorkSource::You => "Its chat".to_owned(),
+            WorkSource::Room => crate::rooms::get_room(self.db, &item.conversation_id)
+                .map_or_else(|_| "A room".to_owned(), |room| room.name),
+            WorkSource::Routine => item
+                .routine_run_id
+                .as_deref()
+                .and_then(|run| {
+                    self.db
+                        .query_row(
+                            "SELECT routines.name FROM routine_runs JOIN routines ON routines.id = routine_runs.routine_id \
+                             WHERE routine_runs.id = ?1",
+                            [run],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok()
+                })
+                .unwrap_or_else(|| "A routine".to_owned()),
+            WorkSource::Task => "A task".to_owned(),
+            WorkSource::BotRequest => "Asked by another agent".to_owned(),
+            WorkSource::BotReply => "Answering another agent".to_owned(),
+        };
+        About {
+            doing,
+            ..About::default()
+        }
+    }
+
+    fn begin_record(&mut self, live: LiveId, about: About) {
+        let state = self.lv(live);
+        state.about = Some(about);
+        state.started_at = Some(now_iso());
+        state.tools = 0;
+        state.plan.clear();
+        state.turn_tokens = 0;
+    }
+
+    fn end_record(&mut self, live: LiveId) {
+        let state = self.lv(live);
+        state.about = None;
+        state.started_at = None;
+        state.tools = 0;
+        state.plan.clear();
+        state.turn_tokens = 0;
+    }
+
+    /// Live work: every working agent, then every one in line.
+    pub fn live_now(&mut self) -> Vec<LiveWork> {
+        use crate::providers::StepStatus;
+        let mut work: Vec<LiveWork> = self
+            .st
+            .live
+            .iter()
+            .filter(|(_, id)| self.st.lives[id].busy)
+            .map(|(bot_id, id)| {
+                let live = &self.st.lives[id];
+                let about = live.about.clone().unwrap_or_else(|| About {
+                    doing: "Working".to_owned(),
+                    ..About::default()
+                });
+                let count = |status: StepStatus| {
+                    u32::try_from(
+                        live.plan
+                            .iter()
+                            .filter(|step| step.status == status)
+                            .count(),
+                    )
+                    .unwrap_or(u32::MAX)
+                };
+                let context = self.st.context.get(bot_id).copied();
+                LiveWork {
+                    bot_id: bot_id.clone(),
+                    working: true,
+                    place: None,
+                    started_at: live.started_at.clone(),
+                    doing: about.doing,
+                    project: about.project,
+                    repository: about.repository,
+                    steps_done: count(StepStatus::Done),
+                    steps_total: u32::try_from(live.plan.len()).unwrap_or(u32::MAX),
+                    step: live
+                        .plan
+                        .iter()
+                        .find(|step| step.status == StepStatus::Doing)
+                        .map(|step| step.text.clone()),
+                    tools: live.tools,
+                    turn_tokens: live.turn_tokens,
+                    context_used: context.map(|(used, _)| used),
+                    context_window: context.and_then(|(_, window)| window),
+                }
+            })
+            .collect();
+        work.extend(
+            self.st
+                .line
+                .iter()
+                .enumerate()
+                .map(|(index, bot_id)| LiveWork {
+                    bot_id: bot_id.clone(),
+                    working: false,
+                    place: Some(u32::try_from(index + 1).unwrap_or(u32::MAX)),
+                    started_at: None,
+                    doing: "Waiting for a turn".to_owned(),
+                    project: None,
+                    repository: None,
+                    steps_done: 0,
+                    steps_total: 0,
+                    step: None,
+                    tools: 0,
+                    turn_tokens: 0,
+                    context_used: None,
+                    context_window: None,
+                }),
+        );
+        work
+    }
+
     /// After every runner call: free slots go to the first in line (one that can't start now leaves the line and comes
     /// back when pumped again), more CLIs loaded than twice the limit unload the longest idle, and clients hear a changed
     /// line.
@@ -1949,6 +2105,11 @@ impl Core<'_> {
         if self.st.last_line.as_ref() != Some(&line) {
             self.st.last_line = Some(line.clone());
             self.send(Event::TurnsChanged(line));
+        }
+        let work = self.live_now();
+        if self.st.last_live.as_ref() != Some(&work) {
+            self.st.last_live = Some(work.clone());
+            self.send(Event::LiveChanged(work));
         }
     }
 
@@ -2063,6 +2224,9 @@ impl Core<'_> {
         let state = self.lv(live);
         state.busy = true; // set before any await, so a second pump can't start another turn
         state.idle_since = None;
+        let about = self.about_of(&item);
+        self.begin_record(live, about);
+        let state = self.lv(live);
         state.sent = false;
         state.item = Some(item.clone());
         state.stop_requested = false;
@@ -2908,6 +3072,13 @@ impl Core<'_> {
             if let Err(error) = self.record_usage(bot_id, usage, identity, key) {
                 self.log("Tjommie: recording usage failed", &error.message);
             }
+            // This turn's tokens, for Live work (cached input aside).
+            if let Some(live) = self.live_id(bot_id)
+                && self.live(live).busy
+            {
+                let tokens = usage.tokens.input + usage.tokens.output + usage.tokens.reasoning;
+                self.lv(live).turn_tokens += tokens.max(0.0) as u64;
+            }
             return;
         }
         let Some(live) = self.live_id(bot_id) else {
@@ -2926,6 +3097,13 @@ impl Core<'_> {
         );
         if !self.live(live).busy && turn_event {
             // The CLI started a turn by itself, for example after a background task finished.
+            self.begin_record(
+                live,
+                About {
+                    doing: "Its own follow-up".to_owned(),
+                    ..About::default()
+                },
+            );
             let state = self.lv(live);
             state.busy = true;
             state.idle_since = None;
@@ -2940,21 +3118,26 @@ impl Core<'_> {
             }
             ProviderEvent::Text { delta } => self.append_text(bot_id, live, &delta),
             ProviderEvent::TextEnd => self.flush_text(live, MessageStatus::Done),
-            ProviderEvent::Tool { id, name, summary } => self.add_tool(
-                bot_id,
-                live,
-                ActivityItem {
-                    id,
-                    name,
-                    summary,
-                    status: ActivityStatus::Running,
-                },
-            ),
+            ProviderEvent::Tool { id, name, summary } => {
+                self.lv(live).tools += 1;
+                self.add_tool(
+                    bot_id,
+                    live,
+                    ActivityItem {
+                        id,
+                        name,
+                        summary,
+                        status: ActivityStatus::Running,
+                    },
+                )
+            }
             ProviderEvent::ToolDone { id, ok } => self.tool_done(live, &id, ok),
             ProviderEvent::Approval(approval) => self.on_approval(bot_id, live, approval),
-            ProviderEvent::Usage(_) | ProviderEvent::Context { .. } | ProviderEvent::Plan(_) => {
+            ProviderEvent::Plan(steps) => {
+                self.lv(live).plan = steps;
                 Ok(())
             }
+            ProviderEvent::Usage(_) | ProviderEvent::Context { .. } => Ok(()),
             ProviderEvent::Limit(limit) => self.on_limit(bot_id, live, &limit),
             ProviderEvent::TurnDone(turn) => self.finish_turn(bot_id, turn.ok, turn.error),
             ProviderEvent::Exit {
@@ -3447,6 +3630,7 @@ impl Core<'_> {
             }
             _ => false,
         };
+        self.end_record(live);
         let state = self.lv(live);
         state.busy = false;
         state.idle_since = Some(std::time::Instant::now());
@@ -3565,6 +3749,7 @@ impl Core<'_> {
                 }
             };
             set_status(self.db, &item.id, WorkStatus::Queued)?;
+            self.end_record(live);
             let state = self.lv(live);
             state.busy = false;
             state.idle_since = Some(std::time::Instant::now());
@@ -3757,6 +3942,13 @@ pub fn register(handlers: Handlers, context: &Context, runner: &Runner) -> Handl
             async move { message }
         })
         .on::<method::PaseoProfiles, _>(|_, _| async { Ok(crate::paseo::profiles()) })
+        .on::<method::LiveList, _>({
+            let runner = runner.clone();
+            move |_, _| {
+                let work = runner.live_list();
+                async move { Ok(work) }
+            }
+        })
         .on::<method::TurnsLine, _>({
             let runner = runner.clone();
             move |_, _| {

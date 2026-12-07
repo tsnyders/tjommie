@@ -10,6 +10,7 @@ import { projectChatMethods } from "./projectChat.ts";
 import { TurnLine, turnMethods } from "./turns.ts";
 import { botDetailMethods } from "./botDetails.ts";
 import { linearMethods } from "./linear.ts";
+import { LiveWork, liveMethods } from "./live.ts";
 import { projectSetupMethods } from "./projectSetup.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
@@ -66,6 +67,7 @@ export const methods = {
   ...turnMethods,
   ...botDetailMethods,
   ...linearMethods,
+  ...liveMethods,
   ...remoteMethods,
   ...accountMethods,
   ...browserMethods,
@@ -141,6 +143,7 @@ export const events = {
   "routine.run": RoutineRun,
   "settings.changed": Settings,
   "turns.changed": TurnLine,
+  "live.changed": z.array(LiveWork),
 } as const;
 
 export type MethodName = keyof typeof methods;

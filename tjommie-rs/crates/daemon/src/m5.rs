@@ -91,6 +91,22 @@ impl LateTasks {
                 base.turn_started.clone(),
                 Tasks::turn_started,
             )),
+            // A task's turn in Live work: its title, project and repository.
+            describe: Some({
+                let tasks = self.0.clone();
+                Arc::new(move |db: &rusqlite::Connection, item: &WorkItem| {
+                    let tasks = tasks.get()?;
+                    let attempt = tasks.attempt(db, item.task_attempt_id.as_deref()?).ok()?;
+                    let task = tasks.task(db, &attempt.task_id).ok()?;
+                    let project = tasks.projects.get(db, &task.input.project_id).ok();
+                    let repository = tasks.repository(db, &attempt).ok();
+                    Some(crate::runner::About {
+                        doing: task.input.title,
+                        project: project.map(|project| project.input.name),
+                        repository: repository.map(|repository| repository.name),
+                    })
+                })
+            }),
             turn_requeued: Some(item_hook(
                 self,
                 base.turn_requeued.clone(),

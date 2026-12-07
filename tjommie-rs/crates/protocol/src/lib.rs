@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod github;
 pub mod google;
 pub mod linear;
+pub mod live;
 pub mod mentions;
 pub mod model;
 pub mod native_browser;

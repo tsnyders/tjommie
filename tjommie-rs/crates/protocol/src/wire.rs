@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::model::{Message, Provider};
 use crate::{
     Wire, accounts, attachments, bot_details, browser, contract, cowork, diagnostics, github,
-    google, linear, model, project_chat, project_setup, projects, remote, turns, vault,
+    google, linear, live, model, project_chat, project_setup, projects, remote, turns, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -392,6 +392,7 @@ methods! {
     "chat.handOver" => ChatHandOver(project_chat::HandOver) -> Empty,
     "paseo.profiles" => PaseoProfiles(Empty) -> Vec<project_chat::PaseoProfile>,
     "turns.line" => TurnsLine(Empty) -> turns::TurnLine,
+    "live.list" => LiveList(Empty) -> Vec<live::LiveWork>,
     "linear.accounts" => LinearAccounts(Empty) -> Vec<linear::LinearAccount>,
     "linear.addAccount" => LinearAddAccount(linear::AddLinearAccount) -> linear::LinearAccount,
     "linear.removeAccount" => LinearRemoveAccount(Id) -> Empty,
@@ -523,6 +524,7 @@ events! {
     "routine.run" => RoutineRun(model::RoutineRun),
     "settings.changed" => SettingsChanged(model::Settings),
     "turns.changed" => TurnsChanged(turns::TurnLine),
+    "live.changed" => LiveChanged(Vec<live::LiveWork>),
 }
 
 /// Why a request's method or params were refused.
