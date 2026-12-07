@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 139);
+    assert_eq!(METHODS.len(), 146);
 }
 
 #[test]
@@ -391,5 +391,31 @@ fn new_providers_and_paseo_profiles_round_trip() {
     assert_valid(
         "paseo.profiles",
         &json!([serde_json::to_value(&profile).unwrap()]),
+    );
+}
+
+/// Linear per project, task 1: a linked project's state passes the manifest's schema.
+#[test]
+fn linear_shapes_validate() {
+    let state = protocol::linear::ProjectLinearState {
+        linear: Some(protocol::linear::ProjectLinear {
+            project_id: "p1".into(),
+            link: protocol::linear::ProjectLinearLink {
+                account_id: "u1".into(),
+                team_id: "t1".into(),
+                project_ids: vec!["lp1".into()],
+                label_ids: vec![],
+            },
+            team_key: "SHE".into(),
+            team_name: "ShelfTech".into(),
+            watching: 12,
+            read_at: Some("2026-12-07T10:00:00.000Z".into()),
+            problem: None,
+        }),
+    };
+    assert_valid("projects.linear", &serde_json::to_value(&state).unwrap());
+    assert_valid(
+        "projects.setLinear",
+        &serde_json::to_value(protocol::linear::ProjectLinearState { linear: None }).unwrap(),
     );
 }

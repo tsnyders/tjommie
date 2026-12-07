@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::model::{Message, Provider};
 use crate::{
     Wire, accounts, attachments, bot_details, browser, contract, cowork, diagnostics, github,
-    google, model, project_chat, project_setup, projects, remote, turns, vault,
+    google, linear, model, project_chat, project_setup, projects, remote, turns, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -392,6 +392,13 @@ methods! {
     "chat.handOver" => ChatHandOver(project_chat::HandOver) -> Empty,
     "paseo.profiles" => PaseoProfiles(Empty) -> Vec<project_chat::PaseoProfile>,
     "turns.line" => TurnsLine(Empty) -> turns::TurnLine,
+    "linear.accounts" => LinearAccounts(Empty) -> Vec<linear::LinearAccount>,
+    "linear.addAccount" => LinearAddAccount(linear::AddLinearAccount) -> linear::LinearAccount,
+    "linear.removeAccount" => LinearRemoveAccount(Id) -> Empty,
+    "linear.teams" => LinearTeams(linear::LinearAccountId) -> Vec<linear::LinearTeam>,
+    "linear.teamFilters" => LinearTeamFilters(linear::LinearTeamParams) -> linear::LinearTeamFilters,
+    "projects.linear" => ProjectsLinear(projects::ProjectId) -> linear::ProjectLinearState,
+    "projects.setLinear" => ProjectsSetLinear(linear::SetProjectLinear) -> linear::ProjectLinearState,
     "bots.details" => BotsDetails(Empty) -> Vec<bot_details::BotDetails>,
     "bots.setDetails" => BotsSetDetails(bot_details::BotDetails) -> Empty,
     "turns.setLimit" => TurnsSetLimit(turns::SetTurnLimit) -> turns::TurnLine,

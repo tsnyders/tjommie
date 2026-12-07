@@ -8,7 +8,7 @@ const Id = z.string().min(1).max(256);
 const Money = z.number().nonnegative();
 const Cap = z.number().positive().max(1_000_000);
 const Count = z.number().int().nonnegative();
-const ApiKey = z.string().trim().min(1).max(2560).refine((value) => new TextEncoder().encode(value).length <= 2560 && !/[\x00-\x20\x7f]/.test(value), "Expected one API key of at most 2560 UTF-8 bytes");
+export const ApiKey = z.string().trim().min(1).max(2560).refine((value) => new TextEncoder().encode(value).length <= 2560 && !/[\x00-\x20\x7f]/.test(value), "Expected one API key of at most 2560 UTF-8 bytes");
 const Instant = z.string().datetime({ offset: true });
 const TimeZone = z.string().min(1).max(100).refine((value) => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; }

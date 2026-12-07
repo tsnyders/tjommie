@@ -52,17 +52,19 @@ fn schema(db: &Connection) -> Vec<SchemaObject> {
         .unwrap()
 }
 
-/// The schema with migrations 13 (CoWork), 14 (project setup) and 15 (project chat) 16 (hand-overs), 17 and 18 (agent details), all Rust only, set apart: the rest must still equal
+/// The schema with migrations 13 (CoWork), 14 (project setup) and 15 (project chat) 16 (hand-overs), 17, 18 (agent details) and 19 (Linear), all Rust only, set apart: the rest must still equal
 /// the TypeScript schema, and they add exactly their tables and those tables' primary-key indexes.
-const RUST_ONLY: [&str; 11] = [
+const RUST_ONLY: [&str; 13] = [
     "bot_descriptions",
     "bot_details",
     "chat_handover_reads",
     "chat_handovers",
     "cowork_friends",
     "cowork_settings",
+    "linear_accounts",
     "project_accounts",
     "project_agent_drafts",
+    "project_linear",
     "project_extra_repositories",
     "project_flags",
     "task_repositories",
@@ -85,10 +87,12 @@ fn typescript_part(db: &Connection) -> Vec<SchemaObject> {
             ("index", "sqlite_autoindex_chat_handovers_1"),
             ("index", "sqlite_autoindex_cowork_friends_1"),
             ("index", "sqlite_autoindex_cowork_settings_1"),
+            ("index", "sqlite_autoindex_linear_accounts_1"),
             ("index", "sqlite_autoindex_project_accounts_1"),
             ("index", "sqlite_autoindex_project_agent_drafts_1"),
             ("index", "sqlite_autoindex_project_extra_repositories_1"),
             ("index", "sqlite_autoindex_project_flags_1"),
+            ("index", "sqlite_autoindex_project_linear_1"),
             ("index", "sqlite_autoindex_task_repositories_1"),
             ("table", "bot_descriptions"),
             ("table", "bot_details"),
@@ -96,10 +100,12 @@ fn typescript_part(db: &Connection) -> Vec<SchemaObject> {
             ("table", "chat_handovers"),
             ("table", "cowork_friends"),
             ("table", "cowork_settings"),
+            ("table", "linear_accounts"),
             ("table", "project_accounts"),
             ("table", "project_agent_drafts"),
             ("table", "project_extra_repositories"),
             ("table", "project_flags"),
+            ("table", "project_linear"),
             ("table", "task_repositories"),
         ]
     );
@@ -139,7 +145,7 @@ fn typescript_schema() -> Vec<SchemaObject> {
 }
 
 #[test]
-fn opens_a_v0_4_2_database_at_version_18_with_the_same_rows() {
+fn opens_a_v0_4_2_database_at_version_19_with_the_same_rows() {
     let dir = temp();
     let file = fixture_copy(&dir);
     let before = row_counts(&Connection::open(&file).unwrap());
@@ -149,7 +155,7 @@ fn opens_a_v0_4_2_database_at_version_18_with_the_same_rows() {
     );
 
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     let after: Vec<_> = row_counts(&db)
         .into_iter()
         .filter(|(table, _)| !RUST_ONLY.contains(&table.as_str()))
@@ -162,7 +168,7 @@ fn opens_a_v0_4_2_database_at_version_18_with_the_same_rows() {
 fn a_fresh_database_has_the_typescript_schema() {
     let dir = temp();
     let db = db::open(&dir.path().join("tjommie.db")).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     assert_eq!(typescript_part(&db), typescript_schema());
 }
 
@@ -194,7 +200,7 @@ fn creates_the_pending_routine_approval_index_on_an_existing_version_3_database(
             .any(|detail| detail.contains("USING INDEX approvals_pending_routine_by_bot")),
         "{plan:?}"
     );
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
 }
 
 // T1.3 first-open backup (spec §5, release R1): `data\backup\tjommie-<version>.db`, once per app version.

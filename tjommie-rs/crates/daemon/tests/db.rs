@@ -42,7 +42,7 @@ fn upgrades_a_version_6_database_with_everyone_and_empty_room_memberships() {
         .execute_batch("PRAGMA user_version = 6")
         .unwrap();
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     let team: (Option<String>, Option<String>) = db
         .query_row(
             "SELECT name, created_at FROM conversations WHERE id = 'team'",
@@ -64,7 +64,7 @@ fn adds_a_nullable_push_token_to_the_previous_device_schema_without_changing_dev
         )
         .unwrap();
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     let device: (String, Option<String>) = db
         .query_row(
             "SELECT id, push_token FROM devices WHERE id = 'phone'",
@@ -85,7 +85,7 @@ fn upgrades_a_version_8_device_schema_with_nullable_push_kinds() {
         )
         .unwrap();
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     let device: (Option<String>, Option<String>) = db
         .query_row(
             "SELECT push_token, push_kinds FROM devices WHERE id = 'phone'",
@@ -227,7 +227,7 @@ fn upgrades_version_3_without_replaying_historical_failures() {
         )
         .unwrap();
     let db = db::open(&file).unwrap();
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
     let run: (String, String) = db
         .query_row(
             "SELECT status, note FROM routine_runs WHERE id = 'run'",
@@ -267,7 +267,7 @@ fn creates_the_schema_once_and_keeps_data_when_reopened() {
         })
         .unwrap();
     assert_eq!(label, "Claude");
-    assert_eq!(user_version(&again), 18);
+    assert_eq!(user_version(&again), 19);
 }
 
 #[test]
@@ -335,5 +335,5 @@ fn upgrades_saved_sessions_with_an_unknown_cost_baseline() {
         )
         .unwrap();
     assert_eq!(session, ("saved".into(), None));
-    assert_eq!(user_version(&db), 18);
+    assert_eq!(user_version(&db), 19);
 }

@@ -225,6 +225,15 @@ impl Namespace {
         ))
     }
 
+    /// A Linear account's personal API key (Linear per project).
+    pub fn linear_target(&self, account_id: &str) -> String {
+        format!(
+            "Tjommie/{}/linear/{}",
+            self.short(),
+            sha256_hex(account_id.as_bytes())
+        )
+    }
+
     /// `vault-storage.ts:27-32`. `None` unless the reference is 36 of `[0-9a-f-]`.
     pub fn login_target(&self, reference: &str) -> Option<String> {
         let valid = reference.len() == 36

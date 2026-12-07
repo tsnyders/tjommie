@@ -9,6 +9,7 @@ import { githubMethods } from "./github.ts";
 import { projectChatMethods } from "./projectChat.ts";
 import { TurnLine, turnMethods } from "./turns.ts";
 import { botDetailMethods } from "./botDetails.ts";
+import { linearMethods } from "./linear.ts";
 import { projectSetupMethods } from "./projectSetup.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
@@ -64,6 +65,7 @@ export const methods = {
   ...projectChatMethods,
   ...turnMethods,
   ...botDetailMethods,
+  ...linearMethods,
   ...remoteMethods,
   ...accountMethods,
   ...browserMethods,
