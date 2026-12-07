@@ -1386,6 +1386,8 @@ impl gpui::Global for PendingAdd {}
 
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let accounts = window.use_keyed_state("settings.accounts.state", cx, |_, cx| Accounts::new(cx));
+    // Linear accounts, under the agents' providers (Linear per project).
+    let linear = super::linear::group(window, cx);
     if let Some((provider, key)) = cx.default_global::<PendingAdd>().0.take() {
         let accounts = accounts.clone();
         window.defer(cx, move |window, cx| {
@@ -1526,6 +1528,7 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(problem("settings.accounts.problem", said, cx))
         }))
         .children(groups)
+        .child(linear)
         .into_any_element()
 }
 

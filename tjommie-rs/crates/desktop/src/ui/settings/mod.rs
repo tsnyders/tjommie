@@ -13,6 +13,7 @@ mod files;
 mod general;
 pub mod import_agents;
 pub mod import_paseo;
+pub mod linear;
 mod logins;
 mod notifications;
 mod usage;
