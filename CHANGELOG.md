@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The model button in a chat now goes step by step: pick a provider, then one of its models, then (in a project) the agent that gets it, with Add more… at the end. Picking another agent opens its chat, and its first answer there reads the conversation you came from; the chat says "Catching up on the conversation…" until it answers. OpenCode is listed as coming soon.
 - Ask the lead, in a project's Project view, starts a message asking the lead to draft an agent. The lead's draft shows as a card in its chat and in the Project view: Review and save opens it in New agent to change and save, and Discard drops it. The lead never makes an agent on its own from a draft.
 - New agent in a project's Project view makes an agent with its name, role, model, account, description and instructions, and adds it to the team. If adding it to the team fails, the agent is kept and Save tries only that again.
 - An agent in a project has a Project view in its chat's side panel: the project's repositories, open tasks and accounts, how full the agent's memory is (with a warning when it is nearly full), and the team with each agent's role, model, account and description.

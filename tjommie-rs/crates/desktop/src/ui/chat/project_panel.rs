@@ -109,13 +109,25 @@ pub fn in_project(bot_id: &str, cx: &App) -> bool {
         .is_some_and(|panel| panel.read(cx).project.is_some())
 }
 
+/// The active project `bot_id` is in, with the account ids it allows (empty allows any), once its pane has read it.
+pub fn project_of(bot_id: &str, cx: &App) -> Option<(Project, Vec<String>)> {
+    let pane = cx.try_global::<Panels>()?.0.get(bot_id)?.read(cx);
+    let project = pane.project.clone()?;
+    let allowed = pane
+        .setup
+        .as_ref()
+        .map(|setup| setup.account_ids.clone())
+        .unwrap_or_default();
+    Some((project, allowed))
+}
+
 /// The pane for `bot`, as the side panel draws it.
 pub fn view(bot: &Bot, cx: &mut App) -> AnyElement {
     ensure(&bot.id, cx).into_any_element()
 }
 
 /// The bot's last finished reply: what a new reading follows.
-fn last_reply(bot_id: &str, cx: &App) -> Option<String> {
+pub(crate) fn last_reply(bot_id: &str, cx: &App) -> Option<String> {
     store::state(cx)
         .conversations
         .get(bot_id)?

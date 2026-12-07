@@ -328,6 +328,12 @@ pub struct Composer {
     models: Option<Vec<ModelInfo>>,
     /// The provider's hidden models (`models.more`), under More models; an older PC has none.
     more: Vec<ModelInfo>,
+    /// The picker's step while its menu is open; back to the provider once it closes.
+    step: PickerStep,
+    /// Another provider's models, read when the picker shows them: listed, then hidden.
+    picker_models: std::collections::HashMap<Provider, (Vec<ModelInfo>, Vec<ModelInfo>)>,
+    /// Set by the model pill while its menu is closed.
+    picker_closed: std::rc::Rc<std::cell::Cell<bool>>,
     models_for: Option<(Option<String>, Provider)>,
     /// Whether the connection was Ready when last drawn: a list that never came is asked for again when it's back.
     ready: bool,
@@ -389,6 +395,9 @@ impl Composer {
             mention: None,
             models: None,
             more: Vec::new(),
+            step: PickerStep::Provider,
+            picker_models: std::collections::HashMap::new(),
+            picker_closed: std::rc::Rc::new(std::cell::Cell::new(true)),
             models_for: None,
             ready: false,
             dictation: None,
@@ -1074,31 +1083,6 @@ impl Composer {
         .detach();
     }
 
-    fn change_model(&mut self, model: String, cx: &mut Context<Self>) {
-        let call = store::request::<method::BotsUpdate>(
-            cx,
-            BotsUpdate {
-                id: self.bot_id.to_string(),
-                patch: BotPatch {
-                    model: Some(model),
-                    ..BotPatch::default()
-                },
-            },
-        );
-        cx.spawn(async move |this, cx| {
-            guarded_async("change the model", async move {
-                if let Err(error) = call.await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.problem = Some(error_text(&error).into());
-                        cx.notify();
-                    });
-                }
-            })
-            .await;
-        })
-        .detach();
-    }
-
     /// The mic: starts dictating where the caret is, or finishes; the words land in the draft.
     fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = voice::backend(cx) else {
@@ -1228,6 +1212,164 @@ fn editor_style(cx: &App) -> InputEditorStyle {
         selection: hsla(colors.state.pressed),
         caret: hsla(colors.text.primary),
         ..InputEditorStyle::default()
+    }
+}
+
+/// Where the chat bar's picker is: choosing a provider, then one of its models, then (in a project) the agent.
+#[derive(Debug, Clone, PartialEq)]
+enum PickerStep {
+    Provider,
+    Model(Provider),
+    Agent(Provider, String),
+}
+
+/// The account an agent moving to `provider` uses: the first the project allows of that provider, or (a project that
+/// allows any) that provider's default, else its first. `None` when there is none.
+pub fn account_for(
+    provider: Provider,
+    allowed: &[String],
+    accounts: &[protocol::accounts::AccountInfo],
+) -> Option<String> {
+    let of: Vec<&protocol::accounts::AccountInfo> = accounts
+        .iter()
+        .filter(|account| account.provider == provider)
+        .collect();
+    if allowed.is_empty() {
+        return of
+            .iter()
+            .find(|account| account.is_default)
+            .or_else(|| of.first())
+            .map(|account| account.id.clone());
+    }
+    allowed
+        .iter()
+        .find(|id| of.iter().any(|account| &account.id == *id))
+        .cloned()
+}
+
+impl Composer {
+    /// Step 1 → 2: the provider's models, read if this composer hasn't them.
+    fn choose_provider(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        self.step = PickerStep::Model(provider);
+        let own = store::state(cx)
+            .bots
+            .iter()
+            .find(|bot| *bot.id == *self.bot_id)
+            .map(|bot| bot.provider);
+        if own != Some(provider) && !self.picker_models.contains_key(&provider) {
+            let listed = store::request::<method::ModelsList>(cx, ProviderParams { provider });
+            let more = store::request::<method::ModelsMore>(cx, ProviderParams { provider });
+            cx.spawn(async move |this, cx| {
+                guarded_async("list a provider's models", async move {
+                    let listed = listed.await.unwrap_or_default();
+                    let more = more.await.unwrap_or_default();
+                    let _ = this.update(cx, |this, cx| {
+                        this.picker_models.insert(provider, (listed, more));
+                        cx.notify();
+                    });
+                })
+                .await;
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Step 2 → 3 in a project; outside one the choice is this agent's.
+    fn choose_model(
+        &mut self,
+        provider: Provider,
+        model: String,
+        in_project: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if in_project {
+            self.step = PickerStep::Agent(provider, model);
+            cx.notify();
+        } else {
+            let me = self.bot_id.to_string();
+            self.apply_choice(me, provider, model, cx);
+        }
+    }
+
+    /// Gives `target` the provider and model (a new provider with an account the project allows), then, for another
+    /// agent, hands the conversation over and opens its chat. A refusal stays here, in the problem line.
+    fn apply_choice(
+        &mut self,
+        target: String,
+        provider: Provider,
+        model: String,
+        cx: &mut Context<Self>,
+    ) {
+        let state = store::state(cx);
+        let Some(bot) = state.bots.iter().find(|bot| bot.id == target).cloned() else {
+            return;
+        };
+        let mut patch = BotPatch::default();
+        let mut fresh = false;
+        if bot.provider != provider {
+            let allowed = super::project_panel::project_of(&self.bot_id, cx)
+                .map(|(_, allowed)| allowed)
+                .unwrap_or_default();
+            let accounts = state.accounts.clone().unwrap_or_default();
+            patch.provider = Some(provider);
+            patch.model = Some(model);
+            patch.account_id = account_for(provider, &allowed, &accounts).map(Some);
+            fresh = true;
+        } else if bot.model != model {
+            patch.model = Some(model);
+        }
+        let here = target == *self.bot_id;
+        let update = (patch != BotPatch::default()).then(|| {
+            store::request::<method::BotsUpdate>(
+                cx,
+                BotsUpdate {
+                    id: target.clone(),
+                    patch,
+                },
+            )
+        });
+        let from = self.bot_id.to_string();
+        self.problem = None;
+        cx.spawn(async move |this, cx| {
+            guarded_async("apply the picker's choice", async move {
+                if let Some(update) = update
+                    && let Err(error) = update.await
+                {
+                    let _ = this.update(cx, |this, cx| {
+                        this.problem = Some(error_text(&error).into());
+                        cx.notify();
+                    });
+                    return;
+                }
+                if here {
+                    if fresh {
+                        cx.update(|cx| super::catching_up::start(&target, cx));
+                    }
+                    return;
+                }
+                // An older PC doesn't know hand-overs: the chat still opens.
+                let handed = cx.update(|cx| {
+                    store::request::<method::ChatHandOver>(
+                        cx,
+                        protocol::project_chat::HandOver {
+                            bot_id: target.clone(),
+                            from_bot_id: from.clone(),
+                        },
+                    )
+                });
+                let _ = handed.await;
+                cx.update(|cx| {
+                    super::catching_up::start(&target, cx);
+                    crate::ui::shell::route::Navigate::navigate(
+                        cx,
+                        crate::ui::shell::route::Route::Chat(target.clone()),
+                    );
+                });
+            })
+            .await;
+        })
+        .detach();
     }
 }
 
@@ -1574,11 +1716,16 @@ impl Render for Composer {
                 None => (label, String::new(), None),
             }
         };
+        if self.picker_closed.get() {
+            self.step = PickerStep::Provider;
+        }
         let model_pill = {
+            let closed = self.picker_closed.clone();
             let trigger_id = format!("composer.{id}.model.open");
             let (provider, model) = (SharedString::from(provider), SharedString::from(model));
             let chip = glass.as_ref().map(|(_, chip)| chip.clone());
             let pill = move |open: bool, window: &Window, cx: &App| {
+                closed.set(!open);
                 let theme = crate::ui::style::theme(cx);
                 let colors = palette(cx);
                 let trigger = div()
@@ -1668,41 +1815,187 @@ impl Render for Composer {
             if kiln {
                 menu = menu.shrinks();
             }
-            let listed = self.models.clone();
-            let models = listed.clone().unwrap_or_default();
-            if listed.is_none() {
-                menu = menu.note("The other models show once this PC lists them.");
-            } else if models.is_empty() && bot.provider == Provider::Codex {
-                menu = menu.note("Sign in to Codex to see its models.");
-            }
-            let more = self.more.clone();
-            let more_heading = (!more.is_empty()).then_some(models.len());
-            let all: Vec<ModelInfo> = models.into_iter().chain(more).collect();
-            for (place, model) in all.into_iter().enumerate() {
-                if more_heading == Some(place) {
-                    menu = menu
-                        .rule()
-                        .note_with_id(format!("composer.{id}.model.more"), "More models");
-                }
-                let (pick, value) = (entity.clone(), model.id.clone());
-                menu = menu.item(
-                    MenuItem::new(
-                        format!("composer.{id}.model.{}", model.id),
-                        model.label.clone(),
-                        move |_, cx| {
-                            let _ =
-                                pick.update(cx, |this, cx| this.change_model(value.clone(), cx));
-                        },
+            let project = super::project_panel::project_of(&self.bot_id, cx);
+            let in_project = project.is_some();
+            let state = store::state(cx);
+            let accounts = state.accounts.clone();
+            let bots = state.bots.clone();
+            let back = |step: PickerStep| {
+                let pick = entity.clone();
+                MenuItem::new(format!("composer.{id}.back"), "Back", move |_, cx| {
+                    let _ = pick.update(cx, |this, cx| {
+                        this.step = step.clone();
+                        cx.notify();
+                    });
+                })
+                .icon("chevron-left")
+                .keep_open()
+            };
+            match self.step.clone() {
+                // Step 1: the providers. One with no account this agent may use is shown but can't be chosen.
+                PickerStep::Provider => {
+                    let allowed = project
+                        .as_ref()
+                        .map(|(_, allowed)| allowed.clone())
+                        .unwrap_or_default();
+                    for (provider, word, key) in [
+                        (Provider::Claude, "Claude", "claude"),
+                        (Provider::Codex, "Codex (GPT)", "codex"),
+                    ] {
+                        let usable = accounts.as_ref().is_none_or(|accounts| {
+                            account_for(provider, &allowed, accounts).is_some()
+                        });
+                        let pick = entity.clone();
+                        let mut item = MenuItem::new(
+                            format!("composer.{id}.provider.{key}"),
+                            word,
+                            move |_, cx| {
+                                let _ =
+                                    pick.update(cx, |this, cx| this.choose_provider(provider, cx));
+                            },
+                        )
+                        .keep_open()
+                        .checked(bot.provider == provider);
+                        if !usable {
+                            item = item.disabled(true).detail(if in_project {
+                                "No account allowed in this project"
+                            } else {
+                                "No account"
+                            });
+                        }
+                        menu = menu.item(item);
+                    }
+                    menu.item(
+                        MenuItem::new(
+                            format!("composer.{id}.provider.opencode"),
+                            "OpenCode",
+                            |_, _| {},
+                        )
+                        .disabled(true)
+                        .detail("Coming soon"),
                     )
-                    .checked(model.id == bot.model),
-                );
+                }
+                // Step 2: the provider's models, then its hidden ones, then (this agent's provider) Other model….
+                PickerStep::Model(provider) => {
+                    menu = menu.item(back(PickerStep::Provider));
+                    let own = provider == bot.provider;
+                    let (listed, more) = if own {
+                        (self.models.clone(), self.more.clone())
+                    } else {
+                        match self.picker_models.get(&provider) {
+                            Some((listed, more)) => (Some(listed.clone()), more.clone()),
+                            None => (None, Vec::new()),
+                        }
+                    };
+                    let models = listed.clone().unwrap_or_default();
+                    if listed.is_none() {
+                        menu = menu.note("The models show once this PC lists them.");
+                    } else if models.is_empty() && provider == Provider::Codex {
+                        menu = menu.note("Sign in to Codex to see its models.");
+                    }
+                    let more_heading = (!more.is_empty()).then_some(models.len());
+                    let all: Vec<ModelInfo> = models.into_iter().chain(more).collect();
+                    for (place, model) in all.into_iter().enumerate() {
+                        if more_heading == Some(place) {
+                            menu = menu
+                                .rule()
+                                .note_with_id(format!("composer.{id}.model.more"), "More models");
+                        }
+                        let (pick, value) = (entity.clone(), model.id.clone());
+                        let mut item = MenuItem::new(
+                            format!("composer.{id}.model.{}", model.id),
+                            model.label.clone(),
+                            move |_, cx| {
+                                let _ = pick.update(cx, |this, cx| {
+                                    this.choose_model(provider, value.clone(), in_project, cx)
+                                });
+                            },
+                        )
+                        .checked(own && model.id == bot.model);
+                        if in_project {
+                            item = item.keep_open();
+                        }
+                        menu = menu.item(item);
+                    }
+                    if own && !in_project {
+                        let other = SharedString::from(bot.id.clone());
+                        menu = menu.rule().item(MenuItem::new(
+                            format!("composer.{id}.model.other"),
+                            "Other model…",
+                            move |window, cx| super::other_model::open(other.clone(), window, cx),
+                        ));
+                    }
+                    menu
+                }
+                // Step 3 (a project): which agent gets it, this chat's first; then Add more….
+                PickerStep::Agent(provider, model) => {
+                    menu = menu.item(back(PickerStep::Model(provider)));
+                    if let Some((project, allowed)) = project {
+                        let mut members = project.input.members.clone();
+                        members.sort_by_key(|member| member.bot_id != *self.bot_id);
+                        for member in members {
+                            let name = bots
+                                .iter()
+                                .find(|bot| bot.id == member.bot_id)
+                                .map_or_else(|| member.bot_id.clone(), |bot| bot.name.clone());
+                            let roles: Vec<&str> = member
+                                .roles
+                                .iter()
+                                .map(|role| match role {
+                                    protocol::projects::ProjectRole::Lead => "Lead",
+                                    protocol::projects::ProjectRole::Developer => "Developer",
+                                    protocol::projects::ProjectRole::Reviewer => "Reviewer",
+                                    protocol::projects::ProjectRole::Tester => "Tester",
+                                })
+                                .collect();
+                            let (pick, target, value) =
+                                (entity.clone(), member.bot_id.clone(), model.clone());
+                            let mut item = MenuItem::new(
+                                format!("composer.{id}.agent.{}", member.bot_id),
+                                format!("{name} · {}", roles.join(", ")),
+                                move |_, cx| {
+                                    let _ = pick.update(cx, |this, cx| {
+                                        this.apply_choice(
+                                            target.clone(),
+                                            provider,
+                                            value.clone(),
+                                            cx,
+                                        )
+                                    });
+                                },
+                            );
+                            if member.bot_id == *self.bot_id {
+                                item = item.detail("this chat");
+                            }
+                            menu = menu.item(item);
+                        }
+                        let me = self.bot_id.to_string();
+                        menu = menu.rule().item(
+                            MenuItem::new(
+                                format!("composer.{id}.add_more"),
+                                "Add more…",
+                                move |window, cx| {
+                                    let me = me.clone();
+                                    let done: std::rc::Rc<dyn Fn(&mut App)> =
+                                        std::rc::Rc::new(move |cx: &mut App| {
+                                            super::project_panel::reopened(&me, cx);
+                                        });
+                                    super::new_agent::open(
+                                        project.clone(),
+                                        allowed.clone(),
+                                        None,
+                                        done,
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            )
+                            .icon("plus"),
+                        );
+                    }
+                    menu
+                }
             }
-            let other = SharedString::from(bot.id.clone());
-            menu.rule().item(MenuItem::new(
-                format!("composer.{id}.model.other"),
-                "Other model…",
-                move |window, cx| super::other_model::open(other.clone(), window, cx),
-            ))
         };
 
         // Attach works on every chat: another PC's takes the files as uploads. A PC from before uploads can't, and then
@@ -2822,6 +3115,8 @@ mod tests {
             draw(cx);
             draw(cx);
             click(cx, "composer.b1.model.open");
+            click(cx, "composer.b1.provider.claude");
+            draw(cx);
             assert!(node("composer.b1.model.opus").is_some());
             assert_eq!(text("composer.b1.model.more"), "More models");
             assert!(node("composer.b1.model.x-hidden").is_some());
@@ -2840,6 +3135,8 @@ mod tests {
             draw(cx);
             draw(cx);
             click(cx, "composer.b1.model.open");
+            click(cx, "composer.b1.provider.claude");
+            draw(cx);
             click(cx, "composer.b1.model.other");
             click(cx, "other_model.field");
             cx.simulate_input("claude-opus-4-1");
@@ -2895,6 +3192,8 @@ mod tests {
                 "asked again once Ready"
             );
             click(cx, "composer.b1.model.open");
+            click(cx, "composer.b1.provider.claude");
+            draw(cx);
             assert!(node("composer.b1.model.opus").is_some(), "the menu fills");
             // Another PC's chat, for an agent with the same id.
             cx.update(|_, cx| {
@@ -3985,6 +4284,8 @@ mod tests {
 
                 // The models open above the pill, from its left edge.
                 click(cx, "composer.b1.model.open");
+                click(cx, "composer.b1.provider.claude");
+                draw(cx);
                 draw(cx);
                 let pill_now = rect(cx, "composer.b1.model.open");
                 let opus = rect(cx, "composer.b1.model.opus");
@@ -4578,11 +4879,17 @@ mod tests {
                     Some(true),
                     "Enter opens it"
                 );
-                assert!(node("composer.b1.model.opus").is_some());
+                // The picker opens on its first step, the providers.
+                assert!(node("composer.b1.provider.claude").is_some());
                 cx.simulate_keystrokes("escape");
                 settle(cx);
-                assert!(node("composer.b1.model.opus").is_none(), "Escape closes it");
+                assert!(
+                    node("composer.b1.provider.claude").is_none(),
+                    "Escape closes it"
+                );
                 click(cx, "composer.b1.model.open");
+                settle(cx);
+                click(cx, "composer.b1.provider.claude");
                 settle(cx);
                 let chip = rect(cx, "composer.b1.model.open");
                 let opus = rect(cx, "composer.b1.model.opus");

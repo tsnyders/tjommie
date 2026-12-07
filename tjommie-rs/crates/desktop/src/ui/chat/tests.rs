@@ -2240,6 +2240,7 @@ mod mac_spacing_pins {
 /// Project chat (project-chat plan, task 11): the side panel's Project pane for an agent in an active project.
 mod project_pane {
     use super::*;
+    use crate::ui::testing::text;
     use protocol::project_chat::{BotDescription, ChatContext};
 
     const STAMP: &str = "2026-12-05T08:00:00.000Z";
@@ -2791,6 +2792,252 @@ mod project_pane {
             "A description is at most 140 characters."
         );
         assert!(calls_to(&calls, "bots.create").is_empty());
+    }
+
+    // ---- the stepped picker (chat picker plan, task 3) ----
+
+    fn codex_account(id: &str) -> protocol::accounts::AccountInfo {
+        let mut info = account(id, "GPT work");
+        info.provider = protocol::model::Provider::Codex;
+        info
+    }
+
+    /// Lead dev (b1) and Tester (b2) on Home Lab; `allowed` accounts; `busy` refuses bots.update; `old` lacks
+    /// chat.handOver.
+    fn picking<'a>(
+        cx: &'a mut TestAppContext,
+        in_project: bool,
+        allowed: &'static [&'static str],
+        busy: bool,
+        old: bool,
+    ) -> (&'a mut gpui::VisualTestContext, std::sync::Arc<FakeRpc>) {
+        let mut project = team_project();
+        project
+            .input
+            .members
+            .push(protocol::projects::ProjectMember {
+                bot_id: "b2".into(),
+                roles: vec![protocol::projects::ProjectRole::Tester],
+                instructions: String::new(),
+            });
+        let listed = project.clone();
+        let model = |id: &str| protocol::model::ModelInfo {
+            id: id.into(),
+            label: format!("Claude {id}"),
+            is_default: id == "sonnet",
+        };
+        let mut rpc = making(allowed, 0)
+            .on::<method::ProjectsList>(move |_| {
+                Ok(if in_project {
+                    vec![listed.clone()]
+                } else {
+                    vec![]
+                })
+            })
+            .on::<method::ModelsList>(move |_| Ok(vec![model("sonnet"), model("claude-opus-5-5")]))
+            .on::<method::BotsUpdate>(move |params| {
+                if busy {
+                    return Err(client::RpcError::Daemon {
+                        code: protocol::ErrorCode::Busy,
+                        message: "This agent is working on a task.".into(),
+                    });
+                }
+                let id = params["id"].as_str().unwrap_or("b1").to_owned();
+                Ok(bot(&id, "Agent", BotState::Idle))
+            });
+        if old {
+            rpc = rpc.on::<method::ChatHandOver>(|_| {
+                Err(client::RpcError::Daemon {
+                    code: protocol::ErrorCode::NotFound,
+                    message: "Unknown method".into(),
+                })
+            });
+        } else {
+            rpc = rpc.on::<method::ChatHandOver>(|_| Ok(protocol::wire::Empty {}));
+        }
+        let mut app_state = chat(turns(2), false);
+        app_state.bots.push(bot("b2", "Tester", BotState::Idle));
+        app_state.accounts = Some(vec![
+            account("a1", "Personal"),
+            account("a2", "Work"),
+            codex_account("c1"),
+        ]);
+        let (cx, calls) =
+            crate::ui::testing::app_with_panel(cx, Route::Chat("b1".into()), app_state, rpc);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        (cx, calls)
+    }
+
+    fn to_agents(cx: &mut gpui::VisualTestContext) {
+        click(cx, "composer.b1.model.open");
+        click(cx, "composer.b1.provider.claude");
+        draw(cx);
+        click(cx, "composer.b1.model.claude-opus-5-5");
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn picker_goes_provider_model_agent(cx: &mut TestAppContext) {
+        let (cx, _) = picking(cx, true, &[], false, false);
+        click(cx, "composer.b1.model.open");
+        assert!(node("composer.b1.provider.claude").is_some());
+        assert!(node("composer.b1.provider.codex").is_some());
+        let opencode = node("composer.b1.provider.opencode").unwrap();
+        assert!(
+            !opencode.enabled && opencode.text.contains("Coming soon"),
+            "{}",
+            opencode.text
+        );
+        click(cx, "composer.b1.provider.claude");
+        draw(cx);
+        assert!(node("composer.b1.model.claude-opus-5-5").is_some());
+        click(cx, "composer.b1.model.claude-opus-5-5");
+        draw(cx);
+        assert!(
+            node("composer.b1.agent.b1")
+                .unwrap()
+                .text
+                .contains("this chat")
+        );
+        assert!(node("composer.b1.agent.b2").is_some());
+        assert!(node("composer.b1.add_more").is_some());
+    }
+
+    #[gpui::test]
+    fn choosing_another_agent_applies_and_hands_over(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, true, &[], false, false);
+        to_agents(cx);
+        click(cx, "composer.b1.agent.b2");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "bots.update"),
+            [json!({ "id": "b2", "patch": { "model": "claude-opus-5-5" } })]
+        );
+        assert_eq!(
+            calls_to(&calls, "chat.handOver"),
+            [json!({ "botId": "b2", "fromBotId": "b1" })]
+        );
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b2".into())
+        );
+        assert!(cx.update(|_, cx| crate::ui::chat::catching_up::is("b2", cx)));
+    }
+
+    #[gpui::test]
+    fn choosing_this_agent_stays(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, true, &[], false, false);
+        to_agents(cx);
+        click(cx, "composer.b1.agent.b1");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(calls_to(&calls, "bots.update").len(), 1);
+        assert!(calls_to(&calls, "chat.handOver").is_empty());
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn an_agent_outside_a_project_applies_at_step_two(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, false, &[], false, false);
+        to_agents(cx);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(node("composer.b1.agent.b1").is_none(), "no agent step");
+        assert_eq!(
+            calls_to(&calls, "bots.update"),
+            [json!({ "id": "b1", "patch": { "model": "claude-opus-5-5" } })]
+        );
+    }
+
+    #[gpui::test]
+    fn a_provider_with_no_allowed_account_is_disabled(cx: &mut TestAppContext) {
+        let (cx, _) = picking(cx, true, &["a2"], false, false);
+        click(cx, "composer.b1.model.open");
+        let codex = node("composer.b1.provider.codex").unwrap();
+        assert!(!codex.enabled, "{}", codex.text);
+        assert!(
+            codex.text.contains("No account allowed in this project"),
+            "{}",
+            codex.text
+        );
+        assert!(node("composer.b1.provider.claude").unwrap().enabled);
+    }
+
+    #[gpui::test]
+    fn a_busy_agent_refuses_and_nothing_moves(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, true, &[], true, false);
+        to_agents(cx);
+        click(cx, "composer.b1.agent.b2");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            text("composer.b1.problem"),
+            "This agent is working on a task."
+        );
+        assert!(calls_to(&calls, "chat.handOver").is_empty());
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn an_older_pc_still_opens_the_agent(cx: &mut TestAppContext) {
+        let (cx, _) = picking(cx, true, &[], false, true);
+        to_agents(cx);
+        click(cx, "composer.b1.agent.b2");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            cx.update(|_, cx| route::current(cx)),
+            Route::Chat("b2".into())
+        );
+    }
+
+    /// A provider change on this agent starts a fresh session: the chat says it is catching up until it answers.
+    #[gpui::test]
+    fn catching_up_clears_after_the_reply(cx: &mut TestAppContext) {
+        let (cx, calls) = picking(cx, false, &[], false, false);
+        click(cx, "composer.b1.model.open");
+        click(cx, "composer.b1.provider.codex");
+        draw(cx);
+        click(cx, "composer.b1.model.sonnet");
+        for _ in 0..5 {
+            draw(cx);
+        }
+        assert_eq!(
+            calls_to(&calls, "bots.update"),
+            [
+                json!({ "id": "b1", "patch": { "provider": "codex", "model": "sonnet", "accountId": "c1" } })
+            ]
+        );
+        assert_eq!(
+            text("chat.b1.catching_up"),
+            "Catching up on the conversation…"
+        );
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                if let Some(conversation) = state.conversations.get_mut("b1") {
+                    conversation.messages.push(message("m9", "b1", "Done.", 9));
+                }
+                true
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(node("chat.b1.catching_up").is_none());
     }
 
     /// The gauge is read again when a reply in this chat finishes.

@@ -4,6 +4,7 @@
 
 pub mod approval;
 pub mod bubbles;
+pub mod catching_up;
 pub mod composer;
 pub mod exchange;
 pub mod header;
@@ -145,6 +146,20 @@ impl Render for ChatScreen {
         // The Project pane's data is read as the chat shows, so the panel opens on it.
         project_panel::ensure(&self.bot_id, cx);
         project_panel::follow(&self.bot_id, cx);
+        // After a hand-over or a provider or account change, until the agent's next reply.
+        let catching = catching_up::follow(&self.bot_id, cx).then(|| {
+            let theme = theme(cx);
+            div()
+                .semantic(
+                    SharedString::from(format!("chat.{}.catching_up", self.bot_id)),
+                    Role::Status,
+                )
+                .aria_label(catching_up::TEXT)
+                .py(r(theme.space.s4))
+                .type_style(&theme.typography.desktop.small)
+                .text_color(hsla(palette(cx).text.secondary))
+                .child(catching_up::TEXT)
+        });
         exchange::reconcile(cx);
         let open_exchange = exchange::open_id(cx);
         let panel_open = open_exchange.is_some() || BrowserPanel::open_now(cx);
@@ -232,6 +247,7 @@ impl Render for ChatScreen {
                     .flex()
                     .flex_col()
                     .px(r(theme(cx).space.s16))
+                    .children(catching)
                     .children(project_panel::draft_cards(&self.bot_id, cx)),
             )
             .child(composer)

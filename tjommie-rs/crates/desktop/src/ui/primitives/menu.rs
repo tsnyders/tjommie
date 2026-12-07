@@ -17,7 +17,7 @@ use super::button::pressable;
 use super::focus_handle;
 use super::shield::{BrowserShield, ShieldGuard};
 use crate::guard::guarded;
-use crate::semantic::SemanticExt as _;
+use crate::semantic::{SemanticDisabled as _, SemanticExt as _};
 use crate::ui::fields::arrows;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, theme};
 
@@ -41,6 +41,10 @@ pub struct MenuItem {
     selected: bool,
     checked: Option<bool>,
     on_select: Handler,
+    /// Choosing it leaves the menu open (a step of a picker, whose next step shows in the menu).
+    keep_open: bool,
+    /// Shown but not chosen: dimmed, and its handler never runs.
+    disabled: bool,
 }
 
 impl MenuItem {
@@ -59,6 +63,8 @@ impl MenuItem {
             selected: false,
             checked: None,
             on_select: Rc::new(on_select),
+            keep_open: false,
+            disabled: false,
         }
     }
 
@@ -94,6 +100,18 @@ impl MenuItem {
     }
 
     /// One choice of a set (a radio item): the chosen one is selected and ends with a check.
+    /// Choosing the row leaves the menu open.
+    pub fn keep_open(mut self) -> Self {
+        self.keep_open = true;
+        self
+    }
+
+    /// Shows the row dimmed; choosing it does nothing.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
         self
@@ -283,6 +301,7 @@ fn row(
     let theme = theme(cx);
     let colors = palette(cx);
     let on_select = item.on_select;
+    let (keep_open, disabled) = (item.keep_open, item.disabled);
     let on = item.selected || item.checked == Some(true);
     let two_lines = item.detail.is_some();
     let role = if item.checked.is_some() {
@@ -290,14 +309,18 @@ fn row(
     } else {
         Role::MenuItem
     };
-    let label: SharedString = match &item.detail {
-        Some(detail) => format!("{}, {detail}", item.label).into(),
-        None => item.label.clone(),
+    let label: SharedString = match (&item.detail, disabled) {
+        (Some(detail), false) => format!("{}, {detail}", item.label).into(),
+        (Some(detail), true) => format!("{}, {detail}, unavailable", item.label).into(),
+        (None, false) => item.label.clone(),
+        (None, true) => format!("{}, unavailable", item.label).into(),
     };
     let ring = focus_visible(&focus, window);
     let chosen = div()
         .semantic(item.id, role)
         .aria_label(label)
+        .semantic_disabled(disabled)
+        .when(disabled, |row| row.opacity(0.5))
         .track_focus(&focus)
         .relative()
         .when_some(item.checked, |row, checked| {
@@ -378,8 +401,13 @@ fn row(
     pressable(
         chosen,
         Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            if disabled {
+                return;
+            }
             on_select(window, cx);
-            popover.update(cx, |state, cx| state.dismiss(window, cx));
+            if !keep_open {
+                popover.update(cx, |state, cx| state.dismiss(window, cx));
+            }
         })),
     )
     .into_any_element()
@@ -439,6 +467,48 @@ mod tests {
             crate::ui::testing::node("test.two").is_none(),
             "and the menu closed"
         );
+    }
+
+    /// Chat picker: a step's row keeps the menu open (the next step shows in it); a disabled row does nothing.
+    #[gpui::test]
+    fn keep_open_rows_leave_the_menu_open(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        let chosen = Rc::new(Cell::new(0));
+        let (stay, off) = (chosen.clone(), chosen.clone());
+        let trigger = cx.update(|cx| cx.focus_handle());
+        let held = trigger.clone();
+        let cx = crate::ui::primitives::keyboard_window(cx, move |_, _| {
+            let (stay, off, held) = (stay.clone(), off.clone(), held.clone());
+            Menu::new("test.menu", move |_, _, _| {
+                div()
+                    .id("test.trigger")
+                    .track_focus(&held)
+                    .size(px(20.))
+                    .into_any_element()
+            })
+            .item(
+                MenuItem::new("test.stay", "Stay", move |_, _| stay.set(stay.get() + 1))
+                    .keep_open(),
+            )
+            .item(
+                MenuItem::new("test.off", "Off", move |_, _| off.set(off.get() + 10))
+                    .disabled(true),
+            )
+            .into_any_element()
+        });
+        cx.update(|window, cx| trigger.focus(window, cx));
+        crate::ui::testing::draw(cx);
+        cx.simulate_keystrokes("enter");
+        crate::ui::testing::draw(cx);
+        crate::ui::testing::click(cx, "test.stay");
+        assert_eq!(chosen.get(), 1);
+        assert!(
+            crate::ui::testing::node("test.stay").is_some(),
+            "still open"
+        );
+        crate::ui::testing::click(cx, "test.off");
+        assert_eq!(chosen.get(), 1, "a disabled row does nothing");
+        assert!(!crate::ui::testing::node("test.off").unwrap().enabled);
     }
 
     /// Screens' request: a row can show a picture (an agent's avatar) where the icon goes.
