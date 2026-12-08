@@ -16,9 +16,9 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, svg,
+    AnyElement, App, AppContext as _, Entity, FocusHandle, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, svg,
 };
 use protocol::model::{
     ApprovalData, ApprovalDecision, ApprovalStatus, Autonomy, Bot, Message, MessageData,

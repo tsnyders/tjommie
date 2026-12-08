@@ -4,9 +4,9 @@
 //! here runs there, because [`init`] is called only on a Mac.
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, FocusHandle, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, Styled as _, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, Styled as _,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, px, size,
 };
 
 use crate::guard::guarded;
