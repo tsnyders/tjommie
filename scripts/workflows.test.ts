@@ -58,9 +58,9 @@ describe("the GitHub workflows", () => {
   // fail; it also runs the bundler on a stand-in app. rust-dev.yml's dev-macos builds the ad-hoc signed app with
   // installer/macos/bundle-app.sh and uploads only its disk image, the Mac installer.
   describe("the Mac app", () => {
-    type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; "continue-on-error"?: unknown };
+    type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown };
     type Job = Record<string, unknown> & { "runs-on": string; env?: Record<string, string>; steps: Step[] };
-    type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; jobs: Record<string, Job> };
+    type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; env?: Record<string, string>; jobs: Record<string, Job> };
     const workflow = (name: string): Workflow => parse(join(folder, name)).json as Workflow;
     const pinned = (job: Job): void => {
       for (const step of job.steps) {
@@ -175,8 +175,9 @@ describe("the GitHub workflows", () => {
 
     // K0.7: the .dmg the owner tests must be built where the released one is. release.yml's macos job and ci.yml's gate both
     // run on macos-15, and dev-macos joins them, so owner-tested builds link the shipping SDK (plan K0.7).
-    // mac-dev.yml stays on macos-latest on purpose: its job is the newer-macOS test signal, which relies on its tests
-    // pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
+    // mac-dev.yml's client-crates and bundle-smoke stay on macos-latest on purpose: they are the newer-macOS test signal,
+    // which relies on their tests pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
+    // Its daemon job is the exception, below: the daemon ships beside the app, so it is built on macos-15.
     it("builds the owner-tested Mac app where the release is built, and keeps mac-dev on the newer macOS", () => {
       const release = workflow("release.yml").jobs["macos"];
       expect(release["runs-on"]).toBe("macos-15");
@@ -185,6 +186,43 @@ describe("the GitHub workflows", () => {
       expect(dev["runs-on"]).toBe(release["runs-on"]);
       const mac = workflow("mac-dev.yml");
       for (const id of ["client-crates", "bundle-smoke"]) expect(mac.jobs[id]["runs-on"], id).toBe("macos-latest");
+    });
+
+    // Mac M3a plan §5.1 (CI-2). M3a puts the daemon's Windows-only code behind cfg, and this job is the feedback loop for
+    // that work on a Mac. It is expected to be red until A6 lands, so it is not a gate — but, as with the client crates
+    // above (K0.6), nothing may let it report green without having run: no continue-on-error, and every conditional step
+    // is one of the two guards this test names.
+    it("lints, builds and tests the daemon on macOS 15 for every mac/** push", () => {
+      const workflowFile = workflow("mac-dev.yml");
+      expect(workflowFile.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
+      const job = workflowFile.jobs["daemon"];
+      // The daemon ships beside the app, so it is built where the app is.
+      expect(job["runs-on"]).toBe("macos-15");
+      expect(job).not.toHaveProperty("continue-on-error");
+      const reportsFailure = "${{ !cancelled() && steps.toolchain.outcome == 'success' }}";
+      for (const step of job.steps) {
+        const label = step.name ?? step.run ?? step.uses ?? "";
+        expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
+        if (step.if !== undefined) expect([reportsFailure, "always()"], `${label}: if`).toContain(step.if);
+      }
+      for (const run of [
+        "cargo clippy --locked -p daemon --all-targets -- -D warnings",
+        "cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings",
+        "cargo build --locked -p daemon --bin tjommie-daemon",
+        "cargo test --locked --no-fail-fast -p daemon",
+        "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures",
+      ]) {
+        expect(job.steps.filter((step) => step.run === run), run).toHaveLength(1);
+      }
+      // The daemon shares credman's Keychain store, so its tests get the same keychain of their own as the client crates.
+      const keychain = job.steps.find((step) => step.name === "An ephemeral keychain for the Keychain tests")?.run ?? "";
+      expect(keychain).toContain("security create-keychain");
+      expect(keychain).toContain('security default-keychain -d user -s "$kc"');
+      expect(job.steps.filter((step) => step.name === "Restore the login keychain"), "restore").toHaveLength(1);
+      for (const run of ["cargo test --locked --no-fail-fast -p daemon", "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures"]) {
+        expect(job.steps.find((step) => step.run === run)?.env?.TJOMMIE_CI_HOSTED, run).toBe("1");
+      }
+      pinned(job);
     });
 
     // The bundler's guards, read from its text, since only a Mac runs it: a pull request that weakens one fails here on any OS.
