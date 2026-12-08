@@ -322,7 +322,7 @@ fn stuck_cards(
 
 /// The link's wish (`Route::Account` with an action). It's forgotten once the route moves on, so the same link works again.
 fn wish(accounts: &Entity<Accounts>, cx: &mut App) -> Option<(String, AccountAction)> {
-    let wish = match route::current(cx) {
+    let wish = match route::settings_current(cx) {
         Route::Account {
             account,
             action: Some(action),

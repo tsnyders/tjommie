@@ -66,6 +66,9 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
         shell::set_rem(Zoom::default(), cx);
         cx.bind_keys(crate::keymap::field_tab(cx));
         cx.bind_keys(crate::keymap::bindings());
+        // A Mac's Settings is a window of its own (plan M3a B3); Windows keeps it in the main window.
+        #[cfg(target_os = "macos")]
+        crate::ui::settings::window::init(cx);
         // A motion check (T7.2, test-driver builds) shows invented data in place of the daemon.
         #[cfg(feature = "test-driver")]
         let scenario = crate::scenario::options();
