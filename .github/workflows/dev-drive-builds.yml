@@ -20,7 +20,8 @@ on:
 permissions:
   contents: read
 
-# One run at a time, queued rather than cancelled, so two pushes never race for the same tag.
+# One run at a time, queued rather than cancelled, so two pushes never race for the same tag. GitHub holds one running run and one
+# pending one: a third push cancels the pending one, and that commit then gets no tag and no build. Push what you want to test.
 concurrency:
   group: dev-drive-builds
   cancel-in-progress: false
@@ -47,14 +48,21 @@ jobs:
             exit 1
           fi
           git fetch --tags --force origin
-          tag="$version"
-          n=1
-          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
-            n=$((n + 1))
-            tag="$version-dev.$n"
-          done
-          git tag "$tag" "$GITHUB_SHA"
-          git push origin "refs/tags/$tag"
+          # A re-run of this commit reuses the tag it already has, so it makes no second tag and no second Drive folder.
+          reuse=$(git tag --points-at "$GITHUB_SHA" | grep -E "^${version//./\\.}(-dev\.[0-9]+)?$" | sort -V | tail -1)
+          if [ -n "$reuse" ]; then
+            echo "Reusing $reuse: this commit already carries it (a re-run)." >> "$GITHUB_STEP_SUMMARY"
+            tag="$reuse"
+          else
+            tag="$version"
+            n=1
+            while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
+              n=$((n + 1))
+              tag="$version-dev.$n"
+            done
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Tagged $GITHUB_SHA as $tag" >> "$GITHUB_STEP_SUMMARY"
 
@@ -120,9 +128,22 @@ jobs:
           foreach ($needle in 'tjommie-ui-', 'tjommie-test-path-answer', 'tsnyders/tjommie/releases/latest/download') {
             if ($text.Contains($needle)) { throw "The build contains $needle." }
           }
-      - name: Zip the app and its service together
-        # One file to download and unzip: the app starts tjommie-daemon.exe from its own folder, so the two must arrive side by side.
-        run: Compress-Archive -Path target\release\tjommie-desktop.exe, target\release\tjommie-daemon.exe -DestinationPath "$env:RUNNER_TEMP\Tjommie-windows-x64.zip" -Force
+      # A dev-identity app starts no daemon that merely sits beside it: it runs TJOMMIE_DAEMON_EXE, else a debug build three folders up
+      # (crates/desktop-host/src/daemon_process.rs), so the download needs a launcher that names the exe beside it. It reads pdfium from
+      # `resources\pdfium.dll` beside itself (crates/desktop/src/ui/files/pdf.rs), which is where this puts it. Local dictation needs
+      # `resources\speech` (packages/desktop/scripts/build-speech-runtime.ps1, minutes of build time), which this leaves out: dictation
+      # is unavailable in the download while PDF preview works.
+      - name: Assemble the download
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'tjommie-windows'
+          $resources = Join-Path $out 'resources'
+          New-Item -ItemType Directory -Force -Path $resources | Out-Null
+          Copy-Item target\release\tjommie-desktop.exe, target\release\tjommie-daemon.exe $out
+          ./tools/fetch-pdfium.ps1 -Destination (Join-Path $resources 'pdfium.dll') | Out-Null
+          $launcher = '@echo off', 'set "TJOMMIE_DAEMON_EXE=%~dp0tjommie-daemon.exe"', 'start "" "%~dp0tjommie-desktop.exe"'
+          Set-Content -Path (Join-Path $out 'Start Tjommie (dev).cmd') -Value $launcher -Encoding ascii
+      - name: Zip the download
+        run: Compress-Archive -Path "$env:RUNNER_TEMP\tjommie-windows\*" -DestinationPath "$env:RUNNER_TEMP\Tjommie-windows-x64.zip" -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: drive-Windows
@@ -178,6 +199,30 @@ jobs:
         run: |
           npm run package:android -- --release
           if ($LASTEXITCODE -ne 0) { throw 'Android release packaging failed.' }
+      # A wrong keystore secret would otherwise upload an APK that installs nowhere over the released app, on a green run
+      # (release.yml checks its APK the same way).
+      - name: The APK is signed with the release key
+        shell: pwsh
+        env:
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $apk = "dist-mobile/Tjommie-Android-$version.apk"
+          if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) { throw "The APK is missing: $apk" }
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner.bat'
+          $result = & $apksigner verify --print-certs $apk 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'apksigner verification failed.' }
+          $digests = @($result | ForEach-Object {
+            if ($_ -match '^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)$') { $Matches[1] }
+          })
+          if ($digests.Count -ne 1) { throw 'apksigner must report exactly one SHA-256 signer digest.' }
+          $actual = $digests[0]
+          Write-Output "::add-mask::$actual"
+          $actual = $actual -replace ':', ''
+          Write-Output "::add-mask::$actual"
+          $expected = $env:ANDROID_CERT_SHA256 -replace ':', ''
+          if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'ANDROID_CERT_SHA256 variable is missing or invalid.' }
+          if ($actual.ToLowerInvariant() -ne $expected.ToLowerInvariant()) { throw 'The APK is not signed with the release key, so it will not install over the released app.' }
       - name: Remove decoded signing and Firebase files
         if: always()
         shell: pwsh
