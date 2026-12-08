@@ -39,6 +39,9 @@ pub const TIMED: [&str; 6] = [
     "motion-arrival",
 ];
 
+#[path = "showcase.rs"]
+mod showcase;
+
 /// A run failed a check, or couldn't run: the exit code says so.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
@@ -239,6 +242,11 @@ fn recents(state: &AppState) -> Vec<Recent> {
 
 /// Puts the invented data in place of the daemon, before the window opens.
 pub fn install(options: &Options, cx: &mut App) {
+    // A showcase scene opens one of the recent screens on its own invented data.
+    if showcase::is_scene(&options.name) {
+        showcase::install(&options.name, cx);
+        return;
+    }
     let state = fixture(&options.name);
     cx.set_global(ShellData {
         connection: data::Connection::Ready,
@@ -708,6 +716,7 @@ async fn run(
         "motion-idle" => idle(options, window, cx).await,
         "scroll-10k" => scroll(options, window, cx).await,
         "motion-keyboard" | "motion-reduced" => snaps(options, window, cx).await,
+        name if showcase::is_scene(name) => showcase::act(name, window, options.seconds, cx).await,
         name if TIMED.contains(&name) => loops(options, window, cx).await,
         other => Err(format!("unknown scenario {other}")),
     }
