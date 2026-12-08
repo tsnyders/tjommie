@@ -357,7 +357,7 @@ mod tests {
     /// Without a window of its own (Windows, or an app that didn't ask) the sidebar keeps its five and has no gear.
     #[gpui::test]
     fn without_a_settings_window_the_sidebar_is_unchanged(cx: &mut TestAppContext) {
-        let (cx, _) = app(
+        app(
             cx,
             Route::Agents,
             state(vec![], vec![], vec![]),
