@@ -1,0 +1,236 @@
+name: Dev builds to Drive
+
+# Every push to dev tags the commit with package.json's version, builds the Mac app, the Windows app and the Android APK in parallel,
+# and copies them to Google Drive at gdrive:tjommie/<tag>/{Mac,Windows,Mobile}. Nothing here publishes a release.
+#
+# The tag is a plain SemVer tag (0.7.3, then 0.7.3-dev.2, 0.7.3-dev.3 ...). release.yml only reacts to `v*` tags, and a tag pushed with
+# GITHUB_TOKEN starts no workflow anyway, so this never starts a release.
+#
+# A manual run tags whatever commit and branch it runs on, so dispatching it from a branch other than dev copies that branch's builds to
+# Drive under the tag it makes there. Push to dev when the build should look like dev.
+#
+# The Mac and Windows builds are the dev identity (as rust-dev.yml builds them): no update feed, no login item, their own data folder,
+# so they never touch an installed Tjommie. The APK is built and signed as release.yml's android job does, on the same runner and with the
+# same steps, because that is the only path the repository has proven: an unsigned or dev-keyed APK will not install over the released one.
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, queued rather than cancelled, so two pushes never race for the same tag.
+concurrency:
+  group: dev-drive-builds
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job pushes the tag.
+          persist-credentials: true
+      - name: Pick the tag and push it
+        id: tag
+        run: |
+          version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' package.json)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::package.json's version '$version' is not MAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          git fetch --tags --force origin
+          tag="$version"
+          n=1
+          while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
+            n=$((n + 1))
+            tag="$version-dev.$n"
+          done
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Tagged $GITHUB_SHA as $tag" >> "$GITHUB_STEP_SUMMARY"
+
+  mac:
+    needs: tag
+    # The runner and SDK the released Mac app is built on (see rust-dev.yml's dev-macos).
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --release --locked -p desktop
+      - name: The build has no test driver or update feed
+        run: |
+          for needle in tjommie-ui- tjommie-test-path-answer tsnyders/tjommie/releases/latest/download; do
+            if grep -qaF "$needle" target/release/tjommie-desktop; then
+              echo "::error::The build contains $needle."
+              exit 1
+            fi
+          done
+      - name: Fetch the pinned libpdfium.dylib and its licences
+        run: ./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib" "$RUNNER_TEMP/pdfium/licenses"
+      - name: Assemble and sign Tjommie RS.app
+        run: |
+          version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' ../package.json)
+          ../installer/macos/bundle-app.sh --identity dev --version "$version" \
+            --binary target/release/tjommie-desktop \
+            --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
+            --icon ../packages/desktop/assets/icon-256.png --out "$RUNNER_TEMP/app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drive-Mac
+          path: ${{ runner.temp }}/app/Tjommie-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --release --locked -p desktop -p daemon
+      - name: The build has no test driver or update feed
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target\release\tjommie-desktop.exe'))
+          foreach ($needle in 'tjommie-ui-', 'tjommie-test-path-answer', 'tsnyders/tjommie/releases/latest/download') {
+            if ($text.Contains($needle)) { throw "The build contains $needle." }
+          }
+      - name: Zip the app and its service together
+        # One file to download and unzip: the app starts tjommie-daemon.exe from its own folder, so the two must arrive side by side.
+        run: Compress-Archive -Path target\release\tjommie-desktop.exe, target\release\tjommie-daemon.exe -DestinationPath "$env:RUNNER_TEMP\Tjommie-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drive-Windows
+          path: ${{ runner.temp }}/Tjommie-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  mobile:
+    needs: tag
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          if (-not (Test-Path -LiteralPath $sdkmanager -PathType Leaf)) { throw 'Preinstalled Android sdkmanager is missing.' }
+          1..100 | ForEach-Object { 'y' } | & $sdkmanager --licenses
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK license acceptance failed.' }
+          & $sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK package installation failed.' }
+      - run: npm ci
+      - name: Decode Android signing and Firebase files
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_BASE64)) { throw 'Missing ANDROID_KEYSTORE_BASE64 secret.' }
+          if ([string]::IsNullOrWhiteSpace($env:GOOGLE_SERVICES_JSON_BASE64)) { throw 'Missing GOOGLE_SERVICES_JSON_BASE64 secret.' }
+          [IO.File]::WriteAllBytes((Join-Path $env:RUNNER_TEMP 'tjommie-release.keystore'), [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+          [IO.File]::WriteAllBytes((Join-Path $env:RUNNER_TEMP 'tjommie-google-services.json'), [Convert]::FromBase64String($env:GOOGLE_SERVICES_JSON_BASE64))
+      - name: Build signed release APK
+        shell: pwsh
+        env:
+          TJOMMIE_ANDROID_KEYSTORE: ${{ runner.temp }}\tjommie-release.keystore
+          TJOMMIE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          TJOMMIE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TJOMMIE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          TJOMMIE_GOOGLE_SERVICES_JSON: ${{ runner.temp }}\tjommie-google-services.json
+        run: |
+          npm run package:android -- --release
+          if ($LASTEXITCODE -ne 0) { throw 'Android release packaging failed.' }
+      - name: Remove decoded signing and Firebase files
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($path in @(
+            (Join-Path $env:RUNNER_TEMP 'tjommie-release.keystore'),
+            (Join-Path $env:RUNNER_TEMP 'tjommie-google-services.json'),
+            'packages/mobile/android/app/google-services.json'
+          )) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: drive-Mobile
+          path: dist-mobile/Tjommie-Android-*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the rclone config. Each platform is copied if its build succeeded; the job fails at the end if any is missing.
+  drive:
+    needs: [tag, mac, windows, mobile]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: drive-*
+          path: builds
+      - name: Install rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+      - name: Copy the builds to Google Drive
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "::error::The RCLONE_CONF secret is missing."
+            exit 1
+          fi
+          conf="$RUNNER_TEMP/rclone.conf"
+          (umask 077; printf '%s\n' "$RCLONE_CONF" > "$conf")
+          trap 'rm -f "$conf"' EXIT
+          missing=0
+          for platform in Mac Windows Mobile; do
+            if [ -d "builds/drive-$platform" ]; then
+              rclone --config "$conf" copy "builds/drive-$platform" "gdrive:tjommie/$TAG/$platform" --verbose
+            else
+              echo "::error::The $platform build did not succeed, so nothing was uploaded for it."
+              missing=1
+            fi
+          done
+          exit "$missing"
