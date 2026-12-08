@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use desktop::test_driver::{Client, Predicate};
@@ -170,7 +171,7 @@ pub fn eventually(what: &str, timeout: Duration, mut condition: impl FnMut() -> 
 }
 
 /// The id of the control that has the keyboard focus.
-fn focused(app: &mut Client) -> Option<String> {
+pub fn focused(app: &mut Client) -> Option<String> {
     app.snapshot()
         .unwrap()
         .nodes
@@ -203,6 +204,90 @@ pub fn tab_to(app: &mut Client, id: &str) {
         passed.extend(now);
     }
     panic!("no Tab reaches {id}; it passed {passed:?}");
+}
+
+/// The ids under `prefix` with `suffix`, as the window has them now.
+pub fn ids_like(app: &mut Client, prefix: &str, suffix: &str) -> Vec<String> {
+    app.snapshot()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .map(|node| node.id)
+        .filter(|id| id.starts_with(prefix) && id.ends_with(suffix))
+        .collect()
+}
+
+/// Tab to `id`, then Enter (Space for a switch): by keys, because a click below the fold lands outside the window.
+pub fn activate(app: &mut Client, id: &str) {
+    tab_to(app, id);
+    app.key("enter").unwrap();
+}
+
+/// Polls `done` for up to a minute; a failure says `what`.
+pub fn until(app: &mut Client, what: &str, mut done: impl FnMut(&mut Client) -> bool) {
+    let started = Instant::now();
+    while !done(app) {
+        assert!(started.elapsed() < Duration::from_secs(60), "{what}");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+/// The id of the agent whose chat is open: the one whose composer is on screen.
+pub fn chat_bot(app: &mut Client) -> String {
+    let mut found = None;
+    until(app, "no chat's composer is on screen", |app| {
+        found = ids_like(app, "composer.", ".field").pop();
+        found.is_some()
+    });
+    found
+        .unwrap()
+        .trim_start_matches("composer.")
+        .trim_end_matches(".field")
+        .to_owned()
+}
+
+/// Clicks `id` on the screen `from` until `shown` is on screen: a click that lands while the app is busy can go unheard, so
+/// it is made again, as long as the click's own screen is still up (a slow answer is waited for, not clicked twice).
+pub fn click_until(app: &mut Client, id: &str, from: &str, shown: &str) {
+    for _ in 0..3 {
+        if app.snapshot().unwrap().node(from).is_none() {
+            break;
+        }
+        app.click(id).unwrap();
+        if app.wait(shown, Predicate::Exists, 8_000).is_ok() {
+            return;
+        }
+    }
+    app.wait(shown, Predicate::Exists, 30_000).unwrap();
+}
+
+/// Opens an agent's chat from the sidebar's Recents, and waits until it is that agent's: from another chat the Chat screen
+/// is already up, so only the header's name says the click took. A click that lands while the app is busy can go unheard,
+/// so it is made again.
+pub fn open_chat(app: &mut Client, name: &str) {
+    let recent = recent(app, name);
+    let id = recent.trim_start_matches("sidebar.recent.");
+    for _ in 0..3 {
+        app.click(&recent).unwrap();
+        if app
+            .wait(&format!("chat.{id}.name"), Predicate::Exists, 5_000)
+            .is_ok()
+        {
+            return;
+        }
+    }
+    panic!("the chat of {name} never showed");
+}
+
+/// Opens a screen from the sidebar.
+pub fn open(app: &mut Client, nav: &str, screen: &str) {
+    for _ in 0..3 {
+        app.click(nav).unwrap();
+        if app.wait(screen, Predicate::Exists, 5_000).is_ok() {
+            return;
+        }
+    }
+    panic!("{screen} never showed after clicking {nav}");
 }
 
 /// Makes an agent through the New agent screen, with its browser on or off, and lands on its chat.

@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::daemon_exe;
+use common::{
+    activate, chat_bot, click_until, daemon_exe, focused, ids_like, open, open_chat, until,
+};
 use desktop::test_driver::{Client, Predicate};
 use desktop_host::{identity, owner_safety};
 use serde_json::{Value, json};
@@ -65,59 +67,10 @@ const PICTURES: [&str; 19] = [
 // ---------------------------------------------------------------------------------------------------------------------
 // The driver's small helpers
 
-fn focused(app: &mut Client) -> Option<String> {
-    app.snapshot()
-        .unwrap()
-        .nodes
-        .into_iter()
-        .find(|node| node.focused)
-        .map(|node| node.id)
-}
-
-/// The ids under `prefix` with `suffix`, as the window has them now.
-fn ids_like(app: &mut Client, prefix: &str, suffix: &str) -> Vec<String> {
-    app.snapshot()
-        .unwrap()
-        .nodes
-        .into_iter()
-        .map(|node| node.id)
-        .filter(|id| id.starts_with(prefix) && id.ends_with(suffix))
-        .collect()
-}
-
-/// Tab to `id`, then Enter (Space for a switch): by keys, because a click below the fold lands outside the window.
-fn activate(app: &mut Client, id: &str) {
-    common::tab_to(app, id);
-    app.key("enter").unwrap();
-}
-
-/// Polls `done` for up to a minute; a failure says `what`.
-fn until(app: &mut Client, what: &str, mut done: impl FnMut(&mut Client) -> bool) {
-    let started = Instant::now();
-    while !done(app) {
-        assert!(started.elapsed() < Duration::from_secs(60), "{what}");
-        sleep(Duration::from_millis(100));
-    }
-}
-
 fn wait_gone(app: &mut Client, id: &str) {
     until(app, &format!("{id} is still on screen"), |app| {
         app.snapshot().unwrap().node(id).is_none()
     });
-}
-
-/// The id of the agent whose chat is open: the one whose composer is on screen.
-fn chat_bot(app: &mut Client) -> String {
-    let mut found = None;
-    until(app, "no chat's composer is on screen", |app| {
-        found = ids_like(app, "composer.", ".field").pop();
-        found.is_some()
-    });
-    found
-        .unwrap()
-        .trim_start_matches("composer.")
-        .trim_end_matches(".field")
-        .to_owned()
 }
 
 /// Types `text` in the open chat's composer and sends it with Enter.
@@ -129,39 +82,6 @@ fn say(app: &mut Client, text: &str) {
     }
     app.text(text).unwrap();
     app.key("enter").unwrap();
-}
-
-/// Clicks `id` on the screen `from` until `shown` is on screen: a click that lands while the app is busy can go unheard, so
-/// it is made again, as long as the click's own screen is still up (a slow answer is waited for, not clicked twice).
-fn click_until(app: &mut Client, id: &str, from: &str, shown: &str) {
-    for _ in 0..3 {
-        if app.snapshot().unwrap().node(from).is_none() {
-            break;
-        }
-        app.click(id).unwrap();
-        if app.wait(shown, Predicate::Exists, 8_000).is_ok() {
-            return;
-        }
-    }
-    app.wait(shown, Predicate::Exists, 30_000).unwrap();
-}
-
-/// Opens an agent's chat from the sidebar's Recents, and waits until it is that agent's: from another chat the Chat screen
-/// is already up, so only the header's name says the click took. A click that lands while the app is busy can go unheard,
-/// so it is made again.
-fn open_chat(app: &mut Client, name: &str) {
-    let recent = common::recent(app, name);
-    let id = recent.trim_start_matches("sidebar.recent.");
-    for _ in 0..3 {
-        app.click(&recent).unwrap();
-        if app
-            .wait(&format!("chat.{id}.name"), Predicate::Exists, 5_000)
-            .is_ok()
-        {
-            return;
-        }
-    }
-    panic!("the chat of {name} never showed");
 }
 
 /// Opens a Settings section from its nav link, with the same second chance as a click that went unheard.
@@ -177,17 +97,6 @@ fn settings_section(app: &mut Client, key: &str) {
         }
     }
     panic!("Settings, {key} never showed");
-}
-
-/// Opens a screen from the sidebar.
-fn open(app: &mut Client, nav: &str, screen: &str) {
-    for _ in 0..3 {
-        app.click(nav).unwrap();
-        if app.wait(screen, Predicate::Exists, 5_000).is_ok() {
-            return;
-        }
-    }
-    panic!("{screen} never showed after clicking {nav}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
