@@ -1,73 +1,87 @@
 name: Dev builds to Drive
 
-# Every push to dev tags the commit with package.json's version, builds the Mac app, the Windows app and the Android APK in parallel,
-# and copies them to Google Drive at gdrive:tjommie/<tag>/{Mac,Windows,Mobile}. Nothing here publishes a release.
+# A dev build is asked for, never automatic: pushing to dev builds nothing. Push a tag `dev-<something>` at the commit you want to
+# test (by convention `dev-<version>`, then `dev-<version>-2`), or start this workflow by hand. Either way the Mac app, the Windows app
+# and the signed Android APK are built in parallel and copied to Google Drive at gdrive:tjommie/<label>/{Mac,Windows,Mobile}.
 #
-# The tag is a plain SemVer tag (0.7.3, then 0.7.3-dev.2, 0.7.3-dev.3 ...). release.yml only reacts to `v*` tags, and a tag pushed with
-# GITHUB_TOKEN starts no workflow anyway, so this never starts a release.
+# The loop: push features to dev, tag a commit `dev-<version>` when it is worth testing, install from Drive, and when the build is
+# approved merge dev into main and push `v<version>` on main. release.yml builds and publishes that; nothing here publishes anything.
 #
-# A manual run tags whatever commit and branch it runs on, so dispatching it from a branch other than dev copies that branch's builds to
-# Drive under the tag it makes there. Push to dev when the build should look like dev.
+# A hand-started run picks its own plain SemVer label instead (0.7.3, then 0.7.3-dev.2, 0.7.3-dev.3 ...). release.yml only reacts to `v*`
+# tags, and a tag pushed with GITHUB_TOKEN starts no workflow anyway, so a label never starts a release.
 #
 # The Mac and Windows builds are the dev identity (as rust-dev.yml builds them): no update feed, no login item, their own data folder,
 # so they never touch an installed Tjommie. The APK is built and signed as release.yml's android job does, on the same runner and with the
 # same steps, because that is the only path the repository has proven: an unsigned or dev-keyed APK will not install over the released one.
+# The Windows binaries are not code-signed, which needs a certificate this repository does not have: Windows shows "unknown publisher"
+# once per downloaded app.
 on:
   push:
-    branches: [dev]
+    tags: ['dev-*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run at a time, queued rather than cancelled, so two pushes never race for the same tag. GitHub holds one running run and one
-# pending one: a third push cancels the pending one, and that commit then gets no tag and no build. Push what you want to test.
+# One build at a time, queued rather than cancelled. GitHub holds one running run and one pending one: a third request cancels the
+# pending one, so ask again once a build has started.
 concurrency:
   group: dev-drive-builds
   cancel-in-progress: false
 
 jobs:
-  tag:
+  # The label the builds and their Drive folder are named with: the dev-* tag that started the run, or a new tag for a hand-started run.
+  label:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      label: ${{ steps.label.outputs.label }}
+      version: ${{ steps.label.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # This job pushes the tag.
+          # A hand-started run pushes the label it picks.
           persist-credentials: true
-      - name: Pick the tag and push it
-        id: tag
+      - name: Pick the label
+        id: label
         run: |
           version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' package.json)
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::package.json's version '$version' is not MAJOR.MINOR.PATCH."
             exit 1
           fi
-          git fetch --tags --force origin
-          # A re-run of this commit reuses the tag it already has, so it makes no second tag and no second Drive folder.
-          reuse=$(git tag --points-at "$GITHUB_SHA" | grep -E "^${version//./\\.}(-dev\.[0-9]+)?$" | sort -V | tail -1)
-          if [ -n "$reuse" ]; then
-            echo "Reusing $reuse: this commit already carries it (a re-run)." >> "$GITHUB_STEP_SUMMARY"
-            tag="$reuse"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The dev-* tag that started this run is the label: it already sits on this commit, so this makes no second tag.
+            label="$GITHUB_REF_NAME"
+            if [[ "$label" != *"$version"* ]]; then
+              echo "::warning::$label does not carry package.json's version $version, and the builds will say $version."
+            fi
           else
-            tag="$version"
-            n=1
-            while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
-              n=$((n + 1))
-              tag="$version-dev.$n"
-            done
-            git tag "$tag" "$GITHUB_SHA"
-            git push origin "refs/tags/$tag"
+            git fetch --tags --force origin
+            # A re-run of this commit reuses the tag it already has, so it makes no second tag and no second Drive folder.
+            reuse=$(git tag --points-at "$GITHUB_SHA" | grep -E "^${version//./\\.}(-dev\.[0-9]+)?$" | sort -V | tail -1)
+            if [ -n "$reuse" ]; then
+              echo "Reusing $reuse: this commit already carries it (a re-run)." >> "$GITHUB_STEP_SUMMARY"
+              label="$reuse"
+            else
+              label="$version"
+              n=1
+              while git rev-parse -q --verify "refs/tags/$label" >/dev/null; do
+                n=$((n + 1))
+                label="$version-dev.$n"
+              done
+              git tag "$label" "$GITHUB_SHA"
+              git push origin "refs/tags/$label"
+            fi
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "Tagged $GITHUB_SHA as $tag" >> "$GITHUB_STEP_SUMMARY"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building $GITHUB_SHA as $label (version $version)." >> "$GITHUB_STEP_SUMMARY"
 
   mac:
-    needs: tag
+    needs: label
     # The runner and SDK the released Mac app is built on (see rust-dev.yml's dev-macos).
     runs-on: macos-15
     timeout-minutes: 90
@@ -109,7 +123,7 @@ jobs:
           retention-days: 7
 
   windows:
-    needs: tag
+    needs: label
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -152,7 +166,7 @@ jobs:
           retention-days: 7
 
   mobile:
-    needs: tag
+    needs: label
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -243,12 +257,13 @@ jobs:
 
   # The only job that sees the rclone config. Each platform is copied if its build succeeded; the job fails at the end if any is missing.
   drive:
-    needs: [tag, mac, windows, mobile]
-    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    needs: [label, mac, windows, mobile]
+    if: ${{ !cancelled() && needs.label.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TAG: ${{ needs.tag.outputs.tag }}
+      LABEL: ${{ needs.label.outputs.label }}
+      VERSION: ${{ needs.label.outputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -269,10 +284,15 @@ jobs:
           conf="$RUNNER_TEMP/rclone.conf"
           (umask 077; printf '%s\n' "$RCLONE_CONF" > "$conf")
           trap 'rm -f "$conf"' EXIT
+          # What this folder is, so a build on a phone or laptop can be traced back to a commit.
+          printf '{\n  "label": "%s",\n  "version": "%s",\n  "commit": "%s",\n  "run": "%s/%s/actions/runs/%s",\n  "built": "%s"\n}\n' \
+            "$LABEL" "$VERSION" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > "$RUNNER_TEMP/build.json"
+          rclone --config "$conf" copyto "$RUNNER_TEMP/build.json" "gdrive:tjommie/$LABEL/build.json" --verbose
           missing=0
           for platform in Mac Windows Mobile; do
             if [ -d "builds/drive-$platform" ]; then
-              rclone --config "$conf" copy "builds/drive-$platform" "gdrive:tjommie/$TAG/$platform" --verbose
+              rclone --config "$conf" copy "builds/drive-$platform" "gdrive:tjommie/$LABEL/$platform" --verbose
             else
               echo "::error::The $platform build did not succeed, so nothing was uploaded for it."
               missing=1

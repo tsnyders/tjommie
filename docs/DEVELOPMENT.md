@@ -65,6 +65,27 @@ A cold debug build compiles GPUI and takes a while. The dev profile keeps debug 
 
 Only the production build has the update feed, and its address is not even in a dev or e2e binary. A release build is `TJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop`, and GitHub Actions does it.
 
+## Test builds on your devices, then a release
+
+`dev` is the branch to test from. Pushing to it builds nothing: a build is asked for.
+
+1. **Ask for a test build.** Push a tag at the commit you want to try — `dev-<version>`, then `dev-<version>-2`, `dev-<version>-3` when the same version needs another one:
+
+   ```powershell
+   git tag dev-0.7.1; git push origin dev-0.7.1
+   ```
+
+   Or start *Dev builds to Drive* by hand (`gh workflow run dev-drive-builds.yml --ref dev`); a hand-started run picks its own label (`0.7.1`, then `0.7.1-dev.2`) and pushes that tag.
+2. **Install from Google Drive.** The run builds the Mac disk image, the Windows zip and the signed Android APK in parallel and copies them to `gdrive:tjommie/<label>/{Mac,Windows,Mobile}`, with `build.json` beside them naming the commit and the run. The Mac app and the Windows binaries are dev-identity: their own data folder and ports, no update feed, so they never touch an installed Tjommie and keep their own sign-in. Run `Start Tjommie (dev).cmd` on Windows, not the exe: it names the daemon in the same folder. A dev build has PDF preview but no local dictation.
+3. **Approve it, then release.** Bump the version as the release rules say (crates, `package.json`, the Android versionCode in `packages/mobile/scripts/apply-native.mjs`, `CHANGELOG.md`), merge `dev` into `main`, and push `v<version>` on `main`:
+
+   ```powershell
+   git push origin main
+   git tag v0.7.2; git push origin v0.7.2
+   ```
+
+   `release.yml` builds the production installer and the APK and publishes the release. It refuses a tag that does not match `package.json` or that does not sit on `main`, and a dry run (`release-dryrun-<anything>`) builds and checks everything without publishing.
+
 ## Run from source
 
 Build the daemon first, then start the app:
