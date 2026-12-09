@@ -411,6 +411,8 @@ impl Shell {
         self.zoom = zoom;
         set_rem(zoom, cx);
         cx.notify();
+        // The Settings window (a Mac's) follows the zoom too.
+        cx.refresh_windows();
     }
 }
 

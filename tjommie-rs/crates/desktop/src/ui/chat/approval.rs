@@ -253,6 +253,7 @@ pub fn card(
 ) -> AnyElement {
     let fields = Card::of(data);
     if fields.status != ApprovalStatus::Pending {
+        cx.default_global::<CardAnswers>().0.remove(&message.id);
         let decision = cx
             .try_global::<Decided>()
             .and_then(|decided| decided.0.get(fields.approval_id).copied());
@@ -272,6 +273,18 @@ pub fn card(
         );
     }
     pending(message, &fields, bot, window, cx)
+}
+
+/// The answer state of `id`'s card: the one the card draws and the Agent menu's answer goes through, made on first need.
+fn card_answer(id: &str, cx: &mut App) -> Entity<Answer> {
+    let known = cx.default_global::<CardAnswers>().0.get(id).cloned();
+    known.unwrap_or_else(|| {
+        let answer = cx.new(|_| Answer::default());
+        cx.default_global::<CardAnswers>()
+            .0
+            .insert(id.to_owned(), answer.clone());
+        answer
+    })
 }
 
 /// The card's focus, kept under its message while the card shows, and while its record keeps it.
@@ -379,15 +392,8 @@ fn pending(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.id.clone();
-    let answer: Entity<Answer> = window.use_keyed_state(
-        SharedString::from(format!("approval.{id}.answer")),
-        cx,
-        |_, _| Answer::default(),
-    );
+    let answer = card_answer(&id, cx);
     let focus = card_focus(&id, window, cx);
-    cx.default_global::<CardAnswers>()
-        .0
-        .insert(id.clone(), answer.clone());
 
     // The motion's frame.
     let now = clock::now(cx);
@@ -653,18 +659,7 @@ pub fn answer_open_chat(decision: ApprovalDecision, window: &mut Window, cx: &mu
     let Some((message_id, approval_id)) = waiting else {
         return false;
     };
-    let drawn = cx
-        .default_global::<CardAnswers>()
-        .0
-        .get(&message_id)
-        .cloned();
-    let answer = drawn.unwrap_or_else(|| {
-        let answer = cx.new(|_| Answer::default());
-        cx.default_global::<CardAnswers>()
-            .0
-            .insert(message_id, answer.clone());
-        answer
-    });
+    let answer = card_answer(&message_id, cx);
     // One answer at a time: a second press while it goes is the first one's.
     if !answer.read(cx).busy {
         respond(&answer, &approval_id, decision, Trigger::of(window), cx);
@@ -1005,6 +1000,70 @@ mod tests {
             assert_eq!(answers.len(), 1, "one answer: {answers:?}");
             assert_eq!(answers[0]["approvalId"], json!("a1"), "the oldest");
             assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Once));
+        }
+
+        /// The daemon takes the answer; its record hasn't come back yet, so the card stays and stays locked.
+        fn taking_rpc() -> FakeRpc {
+            FakeRpc::new().on::<protocol::wire::method::ApprovalsRespond>(|_| {
+                Ok(serde_json::from_value(json!({
+                    "id": "a1", "botId": "b1", "kind": "tool", "tool": "Bash", "summary": "Forge wants to run a command",
+                    "detail": "{\"command\":\"git push\"}", "rule": null, "payload": null, "status": "allowed",
+                    "messageId": "m1", "createdAt": "2026-11-15T08:01:00.000Z"
+                }))
+                .unwrap())
+            })
+        }
+
+        /// While the first answer goes, a second press sends nothing, and the card drawn meanwhile is locked.
+        #[gpui::test]
+        fn a_menu_answer_locks_the_card_and_is_sent_once(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                taking_rpc(),
+            );
+            assert!(node("approval.m1.approve").unwrap().enabled);
+            cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            draw(cx);
+            draw(cx);
+            assert_eq!(calls_to(&calls, "approvals.respond").len(), 1, "one answer");
+            // The card, if it is still there, is locked; it is not a fresh one.
+            if let Some(approve) = node("approval.m1.approve") {
+                assert!(!approve.enabled, "the card shows the answer going");
+            }
+        }
+
+        /// A room's chat answers too; a screen that is no chat does nothing.
+        #[gpui::test]
+        fn answer_open_chat_answers_in_a_room_and_not_elsewhere(cx: &mut TestAppContext) {
+            use crate::model::state::{Conversation, ConversationStatus};
+            use crate::ui::shell::route::Navigate as _;
+            let mut waiting = chat(vec![], false);
+            for id in ["b1", "r1"] {
+                waiting.conversations.insert(
+                    id.into(),
+                    Conversation {
+                        status: ConversationStatus::Ready,
+                        messages: vec![pending_card()],
+                        has_more: false,
+                        pending: Vec::new(),
+                    },
+                );
+            }
+            let (cx, calls) = app(cx, Route::Agents, waiting, FakeRpc::new());
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            assert!(!handled, "Agents is no chat");
+            assert!(calls_to(&calls, "approvals.respond").is_empty());
+            cx.update(|_, cx| cx.navigate(Route::Room("r1".into())));
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Deny, window, cx));
+            assert!(handled, "a room's");
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
         }
 
         /// With nothing waiting in the chat, the menu's answer does nothing and says so.

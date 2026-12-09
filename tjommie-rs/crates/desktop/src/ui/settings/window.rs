@@ -76,25 +76,31 @@ fn section_of(route: &Route) -> Section {
 }
 
 /// Opens the Settings window on `route` (`Route::Settings` or `Route::Account`), or, with one open, shows `route` in it
-/// and brings it forward: there is never a second one.
+/// and brings it forward: there is never a second one. Whether one is open is the release observer's word alone: a
+/// window can't be updated from inside its own handler (a click on one of its sections lands here), so a failed update
+/// says nothing about it. The forward is deferred, to after the handler that asked.
 pub fn open_or_focus(route: Route, cx: &mut App) {
     let state = cx.default_global::<State>();
-    let moved = state.route.as_ref() != Some(&route);
     state.route = Some(route);
-    if let Some(handle) = state.window {
-        if handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-        {
-            if moved {
-                cx.refresh_windows();
-            }
-            return;
-        }
-        // Its window went without a word.
-        cx.global_mut::<State>().window = None;
+    let Some(handle) = state.window else {
+        open(cx);
+        return;
+    };
+    cx.refresh_windows();
+    cx.defer(move |cx| {
+        guarded("bring Settings forward", || {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        });
+    });
+}
+
+/// The Settings window's account link has been followed: the route keeps the account but drops the action, so the same
+/// link, pressed again, is a new wish (on Windows it is forgotten when the route moves back to the chat).
+pub(crate) fn wish_met(cx: &mut App) {
+    let state = cx.default_global::<State>();
+    if let Some(Route::Account { action, .. }) = &mut state.route {
+        *action = None;
     }
-    open(cx);
 }
 
 fn options(cx: &App) -> WindowOptions {
@@ -212,9 +218,27 @@ impl Render for SettingsView {
     }
 }
 
+/// Runs `f` in the open Settings window, as an event of its own would.
+#[cfg(test)]
+pub(crate) fn in_window<R>(
+    cx: &mut gpui::VisualTestContext,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
+    let handle = cx
+        .update(|_, cx| cx.try_global::<State>().and_then(|state| state.window))
+        .expect("the Settings window");
+    cx.update(|_, cx| handle.update(cx, |_, window, cx| f(window, cx)).unwrap())
+}
+
+/// Draws the open Settings window's next frame.
+#[cfg(test)]
+pub(crate) fn draw_window(cx: &mut gpui::VisualTestContext) {
+    in_window(cx, |window, cx| window.draw(cx).clear(cx));
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Action as _, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::model::testing::FakeRpc;
@@ -245,15 +269,7 @@ mod tests {
         cx.update(|_, cx| cx.try_global::<State>().and_then(|state| state.window))
     }
 
-    /// Draws the Settings window's next frame.
-    fn draw_settings(cx: &mut VisualTestContext) {
-        let handle = open_window_handle(cx).expect("the Settings window");
-        cx.update(|_, cx| {
-            handle
-                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
-                .unwrap();
-        });
-    }
+    use super::draw_window as draw_settings;
 
     #[gpui::test]
     fn a_second_open_brings_the_same_window_forward(cx: &mut TestAppContext) {
@@ -331,6 +347,54 @@ mod tests {
         );
         cx.update(|_, cx| open_or_focus(Route::Settings(Section::General), cx));
         assert_eq!(windows(cx), 2, "a new one opens");
+    }
+
+    /// A click on one of its own sections navigates from inside the Settings window's event: that is still the one
+    /// window (a failed update of a window being updated once read as "closed", and a second one opened).
+    #[gpui::test]
+    fn a_section_picked_inside_the_window_stays_in_the_one_window(cx: &mut TestAppContext) {
+        let cx = on_a_mac(cx);
+        cx.update(|_, cx| open_or_focus(Route::Settings(Section::General), cx));
+        let first = open_window_handle(cx).expect("open");
+        super::in_window(cx, |_, cx| cx.navigate(Route::Settings(Section::Devices)));
+        cx.run_until_parked();
+        assert_eq!(windows(cx), 2, "no second Settings window");
+        assert_eq!(open_window_handle(cx), Some(first));
+        assert_eq!(
+            cx.update(|_, cx| route(cx)),
+            Route::Settings(Section::Devices)
+        );
+        draw_settings(cx);
+        assert!(node("settings.nav.devices").is_some_and(|link| link.selected));
+    }
+
+    /// ⌘, (or the menu's Settings) while the Settings window is the one in front.
+    #[gpui::test]
+    fn open_settings_inside_the_window_stays_in_the_one_window(cx: &mut TestAppContext) {
+        let cx = on_a_mac(cx);
+        cx.update(|_, cx| open_or_focus(Route::Settings(Section::Voice), cx));
+        let first = open_window_handle(cx).expect("open");
+        super::in_window(cx, |window, cx| {
+            window.dispatch_action(OpenSettings.boxed_clone(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(windows(cx), 2, "no second Settings window");
+        assert_eq!(open_window_handle(cx), Some(first));
+        assert_eq!(
+            cx.update(|_, cx| route(cx)),
+            Route::Settings(Section::Voice),
+            "it keeps what it showed"
+        );
+    }
+
+    /// The narrow rail has the gear too.
+    #[gpui::test]
+    fn the_narrow_rail_has_the_gear(cx: &mut TestAppContext) {
+        let cx = on_a_mac(cx);
+        cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(900.)));
+        draw(cx);
+        assert!(node("sidebar.settings").is_some(), "the gear");
+        assert!(node("sidebar.nav.settings").is_none());
     }
 
     /// Windows keeps Settings in the main window: the route moves, and no window opens.

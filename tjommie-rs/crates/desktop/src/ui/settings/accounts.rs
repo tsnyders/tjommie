@@ -1360,6 +1360,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             accounts.update(cx, |accounts, _| {
                 accounts.focused = Some((wanted.clone(), *action))
             });
+            // In the Settings window nothing moves the route back, so the wish is dropped from it here.
+            if super::window::on(cx) {
+                super::window::wish_met(cx);
+            }
             let control = target(&account.id, focus, &actions);
             // After this draw, once the control has drawn its focus handle.
             window.defer(cx, move |window, cx| {
@@ -1706,6 +1710,40 @@ mod tests {
         );
         draw(cx);
         assert!(node("settings.accounts.k1.cap").unwrap().focused);
+    }
+
+    /// Plan M3a B3: on a Mac a link goes to the Settings window, and its action lands on the card there: the control is
+    /// focused, and the same link pressed again after the keyboard has moved on focuses it again.
+    #[gpui::test]
+    fn a_link_followed_into_the_settings_window_focuses_its_control_each_time(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::shell::route::Navigate as _;
+        let (cx, _) = open(cx, Route::Agents, vec![key(json!({}))], rpc());
+        cx.update(|_, cx| {
+            cx.set_global(Chrome::Mac);
+            crate::ui::settings::window::init(cx);
+            cx.navigate(link("k1", AccountAction::Cap));
+        });
+        crate::ui::settings::window::draw_window(cx);
+        crate::ui::settings::window::draw_window(cx);
+        assert!(
+            node("settings.accounts.k1.cap").unwrap().focused,
+            "the link's action reached the card in the Settings window"
+        );
+        // The keyboard moves on, and the same link is followed again.
+        crate::ui::settings::window::in_window(cx, |window, cx| {
+            assert!(focus_by_id("settings.nav.general", window, cx));
+        });
+        crate::ui::settings::window::draw_window(cx);
+        assert!(!node("settings.accounts.k1.cap").unwrap().focused);
+        cx.update(|_, cx| cx.navigate(link("k1", AccountAction::Cap)));
+        crate::ui::settings::window::draw_window(cx);
+        crate::ui::settings::window::draw_window(cx);
+        assert!(
+            node("settings.accounts.k1.cap").unwrap().focused,
+            "a second press focuses it again"
+        );
     }
 
     /// M5 review M9: a link followed with the mouse (the chat's Raise cap) scrolls its control into view, with no ring, as
