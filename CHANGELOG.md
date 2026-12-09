@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On a Mac, Settings opens in its own window, from ⌘, or the gear beside the PC switcher in the sidebar. Opening it again brings the same window forward.
+- On a Mac, Tjommie has a full menu bar, including an Agent menu with New Agent, New Room, Approve (⌘↩), Deny (⌘⌫) and Show Browser (⇧⌘B). Approve and Deny answer the waiting request in the chat on screen, and pressing ⌘↩ or ⌘⌫ while you type never approves or denies anything.
+- On a Mac, the Dock icon shows how many approvals are waiting for you, even while the window is hidden or minimised.
+
 ## 0.7.2 — 2026-12-04
 
 - On a Mac, Settings now opens while your PC is off. Logins, Agents, Accounts, Usage and Devices belong to the PC, so each says why it can't be reached and offers Try again, or says it is connecting while it tries.
