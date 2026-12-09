@@ -423,6 +423,8 @@ impl Render for Shell {
         #[cfg(test)]
         reset_glass_paint();
         crate::motion::clock::begin_frame(cx);
+        // The Dock badge follows the state; it changes only on a Mac, and only when the number moved.
+        crate::services::sync_dock_badge(cx);
         let route = route::current(cx);
         // An avatar flying into a chat header, over everything (motion.html "shared elements").
         let flight = crate::motion::flight::frame(&route, window, cx);

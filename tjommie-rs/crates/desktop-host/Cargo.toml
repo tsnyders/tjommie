@@ -90,12 +90,15 @@ objc2 = "0.6.5"
 # M1.3: Reduce Motion (`NSWorkspace`, `NSAccessibility`) and the Logins window's sharing type (`NSView`, `NSWindow`).
 # 0.7.C1: the menu bar icon and its menu (`NSStatusBar`, `NSStatusItem`, `NSStatusBarButton`, `NSMenu`, `NSMenuItem`,
 # `NSImage`; `NSButton`, `NSControl` and `NSCell` for the status item's button).
+# M3a B4: the Dock badge (`NSApplication`, `NSDockTile`).
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSAccessibility",
+  "NSApplication",
   "NSButton",
   "NSCell",
   "NSControl",
+  "NSDockTile",
   "NSImage",
   "NSMenu",
   "NSMenuItem",
