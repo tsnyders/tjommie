@@ -1,14 +1,12 @@
 name: Dev builds to Drive
 
-# A dev build is asked for, never automatic: pushing to dev builds nothing. Push a tag `dev-<something>` at the commit you want to
-# test (by convention `dev-<version>`, then `dev-<version>-2`), or start this workflow by hand. Either way the Mac app, the Windows app
-# and the signed Android APK are built in parallel and copied to Google Drive at gdrive:tjommie/<label>/{Mac,Windows,Mobile}.
+# Every push to dev builds the Mac app, the Windows app and the signed Android APK in parallel, and copies them to Google Drive at
+# gdrive:tjommie/<label>/{Mac,Windows,Mobile}. The label is a plain SemVer tag on the commit built: package.json's version (0.7.3), or
+# 0.7.3-dev.2, 0.7.3-dev.3 ... when that tag already sits on another commit. A manual run (workflow_dispatch) does the same for its commit.
 #
-# The loop: push features to dev, tag a commit `dev-<version>` when it is worth testing, install from Drive, and when the build is
-# approved merge dev into main and push `v<version>` on main. release.yml builds and publishes that; nothing here publishes anything.
-#
-# A hand-started run picks its own plain SemVer label instead (0.7.3, then 0.7.3-dev.2, 0.7.3-dev.3 ...). release.yml only reacts to `v*`
-# tags, and a tag pushed with GITHUB_TOKEN starts no workflow anyway, so a label never starts a release.
+# The loop: push to dev, install the build from Drive, and when it is approved merge dev into main and push `v<version>` on main.
+# release.yml builds and publishes that; nothing here publishes anything. The tags this workflow pushes use GITHUB_TOKEN, which starts no
+# other workflow, and release.yml only reacts to `v*` tags, so a label never starts a release.
 #
 # The Mac and Windows builds are the dev identity (as rust-dev.yml builds them): no update feed, no login item, their own data folder,
 # so they never touch an installed Tjommie. The APK is built and signed as release.yml's android job does, on the same runner and with the
@@ -17,20 +15,20 @@ name: Dev builds to Drive
 # once per downloaded app.
 on:
   push:
-    tags: ['dev-*']
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One build at a time, queued rather than cancelled. GitHub holds one running run and one pending one: a third request cancels the
-# pending one, so ask again once a build has started.
+# One build at a time, queued rather than cancelled. GitHub holds one running run and one pending one, so a push that arrives while two
+# are already queued cancels the older pending one: that commit gets no build and no tag, and the next push builds the newest commit.
 concurrency:
   group: dev-drive-builds
   cancel-in-progress: false
 
 jobs:
-  # The label the builds and their Drive folder are named with: the dev-* tag that started the run, or a new tag for a hand-started run.
+  # The label the builds and their Drive folder are named with: a SemVer tag on the commit built, created here.
   label:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # A hand-started run pushes the label it picks.
+          # The label tag is pushed from here.
           persist-credentials: true
       - name: Pick the label
         id: label
@@ -52,29 +50,21 @@ jobs:
             echo "::error::package.json's version '$version' is not MAJOR.MINOR.PATCH."
             exit 1
           fi
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            # The dev-* tag that started this run is the label: it already sits on this commit, so this makes no second tag.
-            label="$GITHUB_REF_NAME"
-            if [[ "$label" != *"$version"* ]]; then
-              echo "::warning::$label does not carry package.json's version $version, and the builds will say $version."
-            fi
+          git fetch --tags --force origin
+          # A re-run of this commit reuses the tag it already has, so it makes no second tag and no second Drive folder.
+          reuse=$(git tag --points-at "$GITHUB_SHA" | grep -E "^${version//./\\.}(-dev\.[0-9]+)?$" | sort -V | tail -1)
+          if [ -n "$reuse" ]; then
+            echo "Reusing $reuse: this commit already carries it (a re-run)." >> "$GITHUB_STEP_SUMMARY"
+            label="$reuse"
           else
-            git fetch --tags --force origin
-            # A re-run of this commit reuses the tag it already has, so it makes no second tag and no second Drive folder.
-            reuse=$(git tag --points-at "$GITHUB_SHA" | grep -E "^${version//./\\.}(-dev\.[0-9]+)?$" | sort -V | tail -1)
-            if [ -n "$reuse" ]; then
-              echo "Reusing $reuse: this commit already carries it (a re-run)." >> "$GITHUB_STEP_SUMMARY"
-              label="$reuse"
-            else
-              label="$version"
-              n=1
-              while git rev-parse -q --verify "refs/tags/$label" >/dev/null; do
-                n=$((n + 1))
-                label="$version-dev.$n"
-              done
-              git tag "$label" "$GITHUB_SHA"
-              git push origin "refs/tags/$label"
-            fi
+            label="$version"
+            n=1
+            while git rev-parse -q --verify "refs/tags/$label" >/dev/null; do
+              n=$((n + 1))
+              label="$version-dev.$n"
+            done
+            git tag "$label" "$GITHUB_SHA"
+            git push origin "refs/tags/$label"
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
