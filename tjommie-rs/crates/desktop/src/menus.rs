@@ -11,7 +11,7 @@ use gpui::{AnyWindowHandle, App, KeyBinding, Menu, MenuItem, OsAction, SystemMen
 use gpui_kit::component::input as edit;
 
 use crate::guard::guarded;
-use crate::keymap::{Approve, Deny, QuitApp, TogglePanel, ZoomIn, ZoomOut, ZoomReset};
+use crate::keymap::{Approve, Deny, QuitApp, ZoomIn, ZoomOut, ZoomReset};
 use crate::motion::keyboard::Trigger;
 use crate::ui::chat::approval::answer_open_chat;
 use crate::ui::settings::window::OpenSettings;
@@ -138,7 +138,9 @@ pub fn init(main: AnyWindowHandle, cx: &mut App) {
             });
         });
     });
-    cx.on_action(|_: &HideApp, cx: &mut App| guarded("hide the app", || cx.hide()));
+    cx.on_action(|_: &HideApp, cx: &mut App| {
+        guarded("hide the app", || cx.hide());
+    });
     cx.on_action(|_: &HideOthers, cx: &mut App| {
         guarded("hide the other apps", || cx.hide_other_apps());
     });
@@ -326,13 +328,13 @@ mod tests {
             div()
                 .size_full()
                 .on_action(move |_: &Deny, _, _| {
-                    guarded("test deny", || on_deny.set(on_deny.get() + 1))
+                    guarded("test deny", || on_deny.set(on_deny.get() + 1));
                 })
                 .on_action(move |_: &Approve, _, _| {
-                    guarded("test approve", || on_approve.set(on_approve.get() + 1))
+                    guarded("test approve", || on_approve.set(on_approve.get() + 1));
                 })
                 .on_action(move |_: &OpenSettings, _, _| {
-                    guarded("test settings", || on_settings.set(on_settings.get() + 1))
+                    guarded("test settings", || on_settings.set(on_settings.get() + 1));
                 })
                 .child(field)
                 .into_any_element()
