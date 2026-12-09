@@ -74,6 +74,15 @@ pub fn data_paths(root: &Path) -> io::Result<Paths> {
         logs: root.join("logs"),
         shared_files: root.join("shared-files"),
     };
+    // A new root is born owner-only, so there is no moment when others can enter it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&paths.root)?;
+    }
     for dir in [
         &paths.root,
         &paths.bots,
@@ -84,7 +93,8 @@ pub fn data_paths(root: &Path) -> io::Result<Paths> {
     ] {
         fs::create_dir_all(dir)?;
     }
-    // Only the owner may enter the root, so the token and the data inside stay private.
+    // Only the owner may enter the root, so the token and the data inside stay private; this also tightens a root
+    // that already existed.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -158,6 +168,12 @@ pub fn read_or_create_token(file: &Path) -> io::Result<String> {
     if let Ok(existing) = fs::read_to_string(file) {
         let existing = existing.trim();
         if existing.len() >= 43 {
+            // A token an older start left readable by others is closed to them now.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
+            }
             return Ok(existing.to_owned());
         }
     }

@@ -172,6 +172,11 @@ fn identity_of(metadata: &std::fs::Metadata) -> Identity {
 /// The nearest existing ancestor of `path` by identity, with its own ancestors after links are resolved (`canonicalize`),
 /// and the missing rest. Like the Windows walk, a name under a regular file counts as missing; unlike it, a link whose
 /// target is missing is refused, because no place can be compared through it.
+///
+/// The identity of the anchor and the chain of its ancestors come from two separate path lookups (`metadata`, then
+/// `canonicalize`), not one handle, so a folder swapped between them could pair an identity with another place's
+/// ancestors. That is acceptable: the answer is only a comparison of places at one moment, nothing holds the result
+/// as authority, and a caller that needs a file held steady uses `is_open_file`, which compares the open file itself.
 #[cfg(unix)]
 fn locate(path: &Path) -> io::Result<Location> {
     let absolute = std::path::absolute(path)?;

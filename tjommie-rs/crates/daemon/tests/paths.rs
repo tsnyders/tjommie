@@ -199,6 +199,11 @@ fn the_root_is_private_to_the_owner_and_the_token_is_created_owner_only() {
     assert_eq!(mode(&paths.root), 0o700);
     read_or_create_token(&paths.token).unwrap();
     assert_eq!(mode(&paths.token), 0o600);
+    // A complete token an older start left readable by others is closed to them when it is accepted.
+    fs::set_permissions(&paths.token, fs::Permissions::from_mode(0o644)).unwrap();
+    let kept = read_or_create_token(&paths.token).unwrap();
+    assert_eq!(fs::read_to_string(&paths.token).unwrap().trim(), kept);
+    assert_eq!(mode(&paths.token), 0o600);
     // A replaced short token is owner-only too, and no temp file is left behind.
     fs::write(&paths.token, "short").unwrap();
     let token = read_or_create_token(&paths.token).unwrap();

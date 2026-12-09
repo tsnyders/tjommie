@@ -918,7 +918,9 @@ fn hold(path: &Path) -> Held {
 #[cfg(unix)]
 impl Drop for Held {
     fn drop(&mut self) {
+        // A plain file is back where the upload was, so the next sweep is what deletes it.
         fs::remove_dir_all(&self.0).unwrap();
+        fs::write(&self.0, b"synthetic").unwrap();
     }
 }
 

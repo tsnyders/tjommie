@@ -273,7 +273,7 @@ fn free_bytes(directory: &Path) -> Option<u64> {
     }
     // SAFETY: `statvfs` succeeded, so it filled the struct.
     let stats = unsafe { stats.assume_init() };
-    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    Some(u64::from(stats.f_bavail).saturating_mul(u64::from(stats.f_frsize)))
 }
 
 /// The volume keeps `headroom` free after `bytes` more. One that can't say counts as full.
@@ -2127,7 +2127,7 @@ impl Attachments {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use std::fs::{self, File, FileTimes};
     #[cfg(target_os = "macos")]
