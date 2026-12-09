@@ -231,7 +231,7 @@ mod tests {
     fn runs(menu: &Menu, label: &str, expected: impl Action) -> bool {
         menu.items.iter().any(|item| {
             matches!(item, MenuItem::Action { name, action, .. }
-                if name.to_string() == label && action.partial_eq(&expected))
+                if name.as_ref() == label && action.partial_eq(&expected))
         })
     }
 

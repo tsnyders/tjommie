@@ -1052,6 +1052,10 @@ mod tests {
                     },
                 );
             }
+            // The room must exist, or its screen sends the route back to the rooms list.
+            waiting
+                .rooms
+                .push(crate::ui::testing::room("r1", "Team", &[]));
             let (cx, calls) = app(cx, Route::Agents, waiting, FakeRpc::new());
             let handled =
                 cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
