@@ -154,3 +154,66 @@ fn refuses_sidecars_without_the_legacy_database() {
     );
     assert_eq!(read(root.0.join("tjommie.db-wal")), "wal");
 }
+
+/// Spec §4 and the Mac plan: a Mac keeps its data in `~/Library/Application Support`, a debug build in `Tjommie-rs`.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_data_root_on_a_mac_is_under_application_support() {
+    use daemon::paths::data_root_from;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    let folder = if cfg!(debug_assertions) {
+        "Tjommie-rs"
+    } else {
+        "Tjommie"
+    };
+    let home = |key: &str| (key == "HOME").then(|| OsString::from("/synthetic-home"));
+    assert_eq!(
+        data_root_from(home),
+        PathBuf::from("/synthetic-home/Library/Application Support").join(folder)
+    );
+    let elsewhere = |key: &str| match key {
+        "TJOMMIE_HOME" => Some(OsString::from("/synthetic-elsewhere")),
+        "HOME" => Some(OsString::from("/synthetic-home")),
+        _ => None,
+    };
+    assert_eq!(
+        data_root_from(elsewhere),
+        PathBuf::from("/synthetic-elsewhere")
+    );
+}
+
+/// Only the owner may enter the root or read the token.
+#[cfg(unix)]
+#[test]
+fn the_root_is_private_to_the_owner_and_the_token_is_created_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let paths = data_paths(&root).unwrap();
+    assert_eq!(mode(&paths.root), 0o700);
+    read_or_create_token(&paths.token).unwrap();
+    assert_eq!(mode(&paths.token), 0o600);
+    // A replaced short token is owner-only too, and no temp file is left behind.
+    fs::write(&paths.token, "short").unwrap();
+    let token = read_or_create_token(&paths.token).unwrap();
+    assert!(is_token(&token), "{token}");
+    assert_eq!(mode(&paths.token), 0o600);
+    assert_eq!(
+        fs::read_dir(&paths.root)
+            .unwrap()
+            .filter(|entry| entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+            .count(),
+        0
+    );
+}

@@ -17,6 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::future::ready;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(windows)]
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,7 +231,20 @@ impl Default for UploadLimits {
     }
 }
 
+/// Reads at `offset` without needing the file's cursor.
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    #[cfg(windows)]
+    {
+        file.seek_read(buffer, offset)
+    }
+    #[cfg(unix)]
+    {
+        file.read_at(buffer, offset)
+    }
+}
+
 /// The bytes free to this user on the volume holding `directory`.
+#[cfg(windows)]
 fn free_bytes(directory: &Path) -> Option<u64> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::core::PCWSTR;
@@ -243,6 +259,21 @@ fn free_bytes(directory: &Path) -> Option<u64> {
     unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }
         .ok()
         .map(|()| free)
+}
+
+/// The bytes free to this user on the volume holding `directory`: the blocks an unprivileged user may still take.
+#[cfg(unix)]
+fn free_bytes(directory: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: a NUL-terminated path and one output struct, both alive for the call.
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: `statvfs` succeeded, so it filled the struct.
+    let stats = unsafe { stats.assume_init() };
+    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
 }
 
 /// The volume keeps `headroom` free after `bytes` more. One that can't say counts as full.
@@ -1217,9 +1248,7 @@ impl Attachments {
                     return Err(closed_transfer());
                 }
                 let want = buffer.len().min((lease.info.size - at) as usize);
-                let count = file
-                    .seek_read(&mut buffer[..want], at)
-                    .map_err(unreadable)?;
+                let count = read_at(file, &mut buffer[..want], at).map_err(unreadable)?;
                 if count == 0 {
                     return Err(incomplete());
                 }
@@ -1246,8 +1275,7 @@ impl Attachments {
             if lease.is_closed() {
                 return Err(closed_transfer());
             }
-            let read = file
-                .seek_read(&mut bytes[count..], input.offset + count as u64)
+            let read = read_at(file, &mut bytes[count..], input.offset + count as u64)
                 .map_err(unreadable)?;
             if read == 0 {
                 return Err(incomplete());
@@ -2102,6 +2130,9 @@ impl Attachments {
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File, FileTimes};
+    #[cfg(target_os = "macos")]
+    use std::os::macos::fs::FileTimesExt;
+    #[cfg(windows)]
     use std::os::windows::fs::FileTimesExt;
 
     use super::{same_file, unchanged};
