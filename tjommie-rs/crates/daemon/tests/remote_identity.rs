@@ -91,7 +91,7 @@ fn does_not_write_database_identity_when_the_vault_write_fails() {
     })
     .unwrap_err();
     assert_eq!(error, IdentityError);
-    assert!(error.to_string().contains("Windows Credential Manager"));
+    assert!(error.to_string().contains(daemon::win::cred::STORE));
     assert!(!format!("{error:?}").contains("secret-must-not-escape"));
     let rows: i64 = db
         .query_row("SELECT count(*) FROM remote_host", [], |row| row.get(0))

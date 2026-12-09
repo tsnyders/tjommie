@@ -69,9 +69,9 @@ pub fn copy_data(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         fsid::is_within(to, from),
         "Tjommie can't import into the source data root or a folder inside it.",
     )?;
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    if let Some(production) = cred::production_root() {
         refuse(
-            fsid::is_within(to, &PathBuf::from(local).join("Tjommie")),
+            fsid::is_within(to, &production),
             "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
         )?;
     }

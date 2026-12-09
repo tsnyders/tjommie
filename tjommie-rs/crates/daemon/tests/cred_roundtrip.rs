@@ -3,19 +3,32 @@
 //! `fixtures/compat/credential-entries.json` (captured from the TypeScript modules), so no Node runs here. Tests that
 //! touch Credential Manager use one random test namespace, refuse the production namespace, and list and clean up only
 //! that namespace, so that no entry of the owner's is ever read.
-#![cfg(windows)]
+//!
+//! On a Mac the same targets live in the login Keychain. The Keychain tests there run only against a keychain of
+//! their own (CI's, see `mac-dev.yml`) and skip on the user's login keychain.
+#![cfg(any(windows, unix))]
 
+#[cfg(windows)]
 use daemon::spawn;
 use daemon::win::cred::{self, CredentialError, Namespace, validate_api_key};
+#[cfg(windows)]
 use serde_json::Value;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::PathBuf;
+use std::path::Path;
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
+#[cfg(windows)]
 use windows::Win32::Security::Credentials::{
     CRED_TYPE_GENERIC, CREDENTIALW, CredEnumerateW, CredFree, CredReadW,
 };
+#[cfg(windows)]
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+#[cfg(windows)]
 use windows::core::{HSTRING, PWSTR};
 
 // ---- Pure checks (no Credential Manager access; these run in CI too) ----
@@ -31,6 +44,7 @@ fn references_are_opaque_and_isolated_by_installation_and_account() {
 }
 
 /// The targets the TypeScript 0.4.2 modules asked for on `fixtures/compat/credential-entries.json`'s root.
+#[cfg(windows)]
 #[test]
 fn targets_match_the_captured_typescript_entries() {
     let captured = captured();
@@ -57,6 +71,7 @@ fn targets_match_the_captured_typescript_entries() {
 }
 
 /// The same targets, spelled out, for two spellings of the root (values printed by the TypeScript 0.4.2 modules).
+#[cfg(windows)]
 #[test]
 fn targets_match_typescript_golden_values() {
     for root in [
@@ -87,6 +102,7 @@ fn targets_match_typescript_golden_values() {
 }
 
 /// Node's `path.resolve` keeps the separator after a bare share, as after a bare drive.
+#[cfg(windows)]
 #[test]
 fn unc_share_roots_match_typescript() {
     for root in [r"\\server\share", r"\\SERVER\Share\"] {
@@ -97,6 +113,7 @@ fn unc_share_roots_match_typescript() {
 
 /// Windows drops a trailing dot or space from the last name when resolving and Node keeps it, so such a root would
 /// get a different namespace than 0.4.2 gives it. Refusing it makes start-up fail loudly instead.
+#[cfg(windows)]
 #[test]
 fn roots_whose_last_name_ends_in_a_dot_or_space_are_refused() {
     for root in [r"D:\Tjommie ", r"D:\Tjommie.", r"D:\Tjommie \", "Tjommie."] {
@@ -113,6 +130,7 @@ fn roots_whose_last_name_ends_in_a_dot_or_space_are_refused() {
 
 /// The harness guard judges what a root is on disk, not how it is spelled: `\\?\`, case, slashes, junctions and
 /// 8.3 names all reach production. It only looks the production root up; it never opens anything inside it.
+#[cfg(windows)]
 #[test]
 fn production_roots_are_recognised_by_what_they_resolve_to() {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
@@ -168,6 +186,7 @@ fn production_roots_are_recognised_by_what_they_resolve_to() {
     }
 }
 
+#[cfg(windows)]
 fn short_name(path: &Path) -> Option<PathBuf> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut buffer = vec![0u16; 1024];
@@ -235,6 +254,7 @@ fn api_keys_follow_the_typescript_rules() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn errors_carry_only_the_fixed_typescript_messages() {
     assert_eq!(
@@ -247,10 +267,74 @@ fn errors_carry_only_the_fixed_typescript_messages() {
     );
 }
 
+/// The desktop's device keys pin these same two digests (`device_keys.rs`), so the app and the daemon, which both
+/// resolve through `credman::posix_root`, name the same Keychain entries.
+#[cfg(unix)]
+#[test]
+fn posix_namespaces_match_the_desktops_pinned_digests() {
+    for (root, short) in [
+        ("/isolated/tjommie-test", "9b2f6bd7913c7be1739b31a3"),
+        ("/isolated/./other/../Tjommie-Test/", "9b2f6bd7913c7be1739b31a3"),
+        ("/", "8a5edab282632443219e051e"),
+    ] {
+        assert_eq!(Namespace::new(Path::new(root)).unwrap().short(), short, "{root}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dev_root_is_not_the_production_root() {
+    let dev = tempfile::tempdir().unwrap();
+    assert!(!cred::is_production_root(dev.path()));
+    let production = cred::production_root().expect("HOME is set under cargo test");
+    assert!(cred::is_production_root(&production));
+    assert!(cred::is_production_root(&production.join("accounts")));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn errors_name_the_keychain() {
+    assert_eq!(
+        CredentialError::Unavailable.to_string(),
+        "Tjommie could not access the macOS Keychain. The API key was not exposed or saved to a file."
+    );
+}
+
+/// The daemon's Keychain write, read and delete, on one target in a namespace of this test's own. It runs only when
+/// the default keychain is not the user's login keychain (CI makes an ephemeral one the default, see `mac-dev.yml`),
+/// so a developer's own secrets are never touched.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_secret_is_written_read_and_deleted_in_an_ephemeral_keychain() {
+    let default = std::process::Command::new("security")
+        .args(["default-keychain", "-d", "user"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .unwrap_or_default();
+    if default.is_empty() || default.contains("login.keychain") {
+        eprintln!("skipped: the default keychain is the login keychain");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("tjommie-rs-cred-test-{}", uuid::Uuid::new_v4()));
+    let target = Namespace::new(&root)
+        .unwrap()
+        .login_target(&uuid::Uuid::new_v4().to_string())
+        .unwrap();
+
+    cred::write(&target, "synthetic").unwrap();
+    let read = cred::read(&target);
+    cred::delete(&target).unwrap();
+    assert_eq!(read.unwrap().as_deref(), Some("synthetic"));
+    assert_eq!(cred::read(&target).unwrap(), None);
+    cred::delete(&target).unwrap();
+}
+
 // ---- Credential Manager (this PC; skipped on hosted CI like account-credentials.test.ts) ----
 
 /// The daemon's write, read and delete, each under the shared lock (one nested in another would hang here), on one
 /// target in a namespace of this test's own. Nothing is listed.
+#[cfg(windows)]
 #[test]
 fn a_secret_is_written_read_and_deleted_under_the_lock() {
     if std::env::var("TJOMMIE_CI_HOSTED").as_deref() == Ok("1") {
@@ -273,6 +357,7 @@ fn a_secret_is_written_read_and_deleted_under_the_lock() {
     cred::delete(&target).unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn credential_manager_entries_have_the_shape_typescript_0_4_2_wrote() {
     if std::env::var("TJOMMIE_CI_HOSTED").as_deref() == Ok("1") {
@@ -310,11 +395,13 @@ fn credential_manager_entries_have_the_shape_typescript_0_4_2_wrote() {
     assert_eq!(cleanup(&ns), 0, "test targets were left behind");
 }
 
+#[cfg(windows)]
 /// `fixtures/compat/credential-entries.json`, as a value.
 fn captured() -> Value {
     serde_json::from_str(include_str!("fixtures/compat/credential-entries.json")).unwrap()
 }
 
+#[cfg(windows)]
 /// The CREDENTIALW shape 0.4.2 gave every entry it wrote, as `entry` reads one back.
 fn captured_metadata(captured: &Value) -> Metadata {
     let entry = &captured["entry"];
@@ -331,6 +418,7 @@ fn captured_metadata(captured: &Value) -> Metadata {
     )
 }
 
+#[cfg(windows)]
 fn cases(ns: &Namespace) {
     let captured = captured();
     let metadata = captured_metadata(&captured);
@@ -395,6 +483,7 @@ fn cases(ns: &Namespace) {
     assert_eq!(cred::read(&target).unwrap(), None);
 }
 
+#[cfg(windows)]
 /// The targets under one namespace of this test's own (`Namespace::short` or `long`). The filter is that namespace's
 /// prefix, so Windows returns no other entry: the owner's credentials are never listed.
 fn enumerate(namespace: &str) -> Vec<String> {
@@ -422,6 +511,7 @@ fn enumerate(namespace: &str) -> Vec<String> {
     })
 }
 
+#[cfg(windows)]
 /// Deletes whatever is left in the test namespace (only it) and says how many it removed.
 fn cleanup(ns: &Namespace) -> usize {
     let mut removed = 0;
@@ -434,12 +524,15 @@ fn cleanup(ns: &Namespace) -> usize {
     removed
 }
 
+#[cfg(windows)]
 type Metadata = (u32, u32, u32, String, Option<String>, Option<String>, u32);
+#[cfg(windows)]
 struct Entry {
     metadata: Metadata, // flags, type, persist, user name, comment, target alias, attribute count
     blob: Vec<u8>,
 }
 
+#[cfg(windows)]
 fn entry(target: &str) -> Option<Entry> {
     let mut pointer: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: CredReadW fills `pointer` on success; it is freed with CredFree after copying.
