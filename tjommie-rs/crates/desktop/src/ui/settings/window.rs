@@ -132,11 +132,13 @@ fn open(cx: &mut App) {
             cx.global_mut::<State>().window = Some(handle);
             // Closing the window, by its button or otherwise, forgets it: the next open starts a new one on General.
             cx.observe_release(&view, move |_, cx| {
-                let state = cx.global_mut::<State>();
-                if state.window.map(|open| open.window_id()) == Some(handle.window_id()) {
-                    state.window = None;
-                    state.route = None;
-                }
+                guarded("forget the closed Settings window", || {
+                    let state = cx.global_mut::<State>();
+                    if state.window.map(|open| open.window_id()) == Some(handle.window_id()) {
+                        state.window = None;
+                        state.route = None;
+                    }
+                });
             })
             .detach();
         }
