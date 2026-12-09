@@ -27,6 +27,9 @@ const THROTTLE: Duration = Duration::from_secs(60);
 /// The pass off Windows: there are no ACLs and no Codex sandbox group, so what the Windows pass denies a worker, this
 /// one keeps to the owner with the file mode: folders `0o700` and files `0o600` (the same targets, found the same safe
 /// way, so a link or a path outside the data root is refused here too). Blocking; call it off the runtime.
+///
+/// The data root itself is not touched here: this pass relies on it having been created `0o700` (`paths`, A2), and on
+/// the daemon token having been created `0o600`, so nothing under it is reachable by another user.
 #[cfg(unix)]
 pub fn protect_codex_data(
     paths: &ProtectedPaths,

@@ -637,7 +637,9 @@ fn real_providers(root: &Path, exe_dir: &Path) -> Result<Providers, StartupError
 }
 
 /// The real providers off Windows: every agent runs directly under the user's account. No worker boundary is built, so
-/// reviews and checks refuse with `review_isolation_unavailable` and the Login Vault stays fail-closed.
+/// reviews refuse with `review_isolation_unavailable` and the Login Vault stays fail-closed. Host checks are different:
+/// a Full-auto tester's checks run unisolated here (`m5` installs `HostCheckRuntime`), as they do on Windows without
+/// isolation, which is no weaker than the agents themselves running as the user.
 #[cfg(not(windows))]
 fn real_providers(_root: &Path, _exe_dir: &Path) -> Result<Providers, StartupError> {
     let cli: Arc<dyn CliHost> = Arc::new(SystemCli::new());

@@ -29,6 +29,8 @@ const USAGE: &str =
 #[cfg(not(windows))]
 const NO_WORKER_ISOLATION: &str = "Worker isolation isn't available on macOS yet. Agents run under your macOS user account; Login Vault and Project Review stay off.";
 
+// On macOS accept-worker answers with the isolation message before it looks at the variable.
+#[cfg(windows)]
 #[tokio::test]
 async fn accept_worker_refuses_to_run_while_the_fixtures_variable_is_set() {
     for value in ["C:\\fixtures-folder-9c1d", "relative-folder-9c1d", " ", ""] {
