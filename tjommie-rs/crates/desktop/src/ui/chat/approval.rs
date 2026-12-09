@@ -1115,9 +1115,9 @@ mod tests {
         /// state of a chat.
         #[gpui::test]
         fn a_menu_pick_answers_while_the_composer_has_the_keyboard(cx: &mut TestAppContext) {
-            for (action, decision) in [
-                (crate::keymap::Approve.boxed_clone(), ApprovalDecision::Once),
-                (crate::keymap::Deny.boxed_clone(), ApprovalDecision::Deny),
+            for (approve, decision) in [
+                (true, ApprovalDecision::Once),
+                (false, ApprovalDecision::Deny),
             ] {
                 let (cx, calls) = app(
                     cx,
@@ -1129,7 +1129,11 @@ mod tests {
                 cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
                 draw(cx);
                 assert!(node("composer.b1.field").is_some_and(|field| field.focused));
-                menu_press(cx, action);
+                if approve {
+                    menu_press(cx, crate::keymap::Approve);
+                } else {
+                    menu_press(cx, crate::keymap::Deny);
+                }
                 let answers = calls_to(&calls, "approvals.respond");
                 assert_eq!(answers.len(), 1, "{answers:?}");
                 assert_eq!(answers[0]["decision"], json!(decision));
