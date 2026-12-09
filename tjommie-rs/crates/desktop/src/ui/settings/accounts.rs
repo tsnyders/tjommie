@@ -1733,7 +1733,11 @@ mod tests {
         );
         // The keyboard moves on, and the same link is followed again.
         crate::ui::settings::window::in_window(cx, |window, cx| {
-            assert!(focus_by_id("settings.nav.general", window, cx));
+            assert!(crate::ui::primitives::focus_by_id(
+                "settings.nav.general",
+                window,
+                cx
+            ));
         });
         crate::ui::settings::window::draw_window(cx);
         assert!(!node("settings.accounts.k1.cap").unwrap().focused);
