@@ -15,6 +15,7 @@ use daemon::bots::{StoredBot, create_bot};
 use daemon::context::Db;
 use daemon::devices_store::{add_device, revoke_device};
 use daemon::server::{Handlers, Principal, RequestContext, RpcError, Server, ServerOptions};
+#[cfg(windows)]
 use daemon::spawn;
 use protocol::ErrorCode;
 use protocol::attachments::{
@@ -163,6 +164,7 @@ fn bytes(chunk: &protocol::attachments::AttachmentChunk) -> Vec<u8> {
 }
 
 /// The 8.3 spelling of an existing path, if the volume makes them.
+#[cfg(windows)]
 fn short_name(path: &Path) -> Option<PathBuf> {
     use windows::Win32::Storage::FileSystem::GetShortPathNameW;
     use windows::core::HSTRING;
@@ -177,6 +179,13 @@ fn short_name(path: &Path) -> Option<PathBuf> {
     (short != path).then_some(short)
 }
 
+/// A folder link: a junction on Windows, a symlink on Unix.
+#[cfg(unix)]
+fn junction(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
     let made = spawn::command("cmd")
         .args(["/C", "mklink", "/J"])
@@ -191,6 +200,7 @@ fn junction(link: &Path, target: &Path) {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn accepts_a_windows_short_path_alias_without_relaxing_linked_path_rejection() {
     let f = fixture();
