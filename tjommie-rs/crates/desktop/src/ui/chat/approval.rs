@@ -902,7 +902,7 @@ mod tests {
     }
 
     mod views {
-        use gpui::TestAppContext;
+        use gpui::{Action as _, TestAppContext};
         use serde_json::json;
 
         use crate::keymap::Deny;
@@ -1029,10 +1029,9 @@ mod tests {
             draw(cx);
             draw(cx);
             assert_eq!(calls_to(&calls, "approvals.respond").len(), 1, "one answer");
-            // The card, if it is still there, is locked; it is not a fresh one.
-            if let Some(approve) = node("approval.m1.approve") {
-                assert!(!approve.enabled, "the card shows the answer going");
-            }
+            // The card is still there, locked; it is not a fresh one.
+            let approve = node("approval.m1.approve").expect("the card is still drawn");
+            assert!(!approve.enabled, "the card shows the answer going");
         }
 
         /// A room's chat answers too; a screen that is no chat does nothing.
@@ -1069,6 +1068,91 @@ mod tests {
             let answers = calls_to(&calls, "approvals.respond");
             assert_eq!(answers.len(), 1);
             assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
+        }
+
+        /// The Agent menu's Approve and Deny, as the platform sends them: an action dispatched in the window in front,
+        /// whose handler runs inside that window's own update.
+        fn menu_press(cx: &mut gpui::VisualTestContext, action: impl gpui::Action) {
+            cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+            draw(cx);
+        }
+
+        fn with_menus(cx: &mut gpui::VisualTestContext) {
+            cx.update(|window, cx| crate::menus::init(window.window_handle(), cx));
+        }
+
+        #[gpui::test]
+        fn the_menus_approve_answers_with_the_main_window_in_front(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            menu_press(cx, crate::keymap::Approve);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Once));
+        }
+
+        #[gpui::test]
+        fn the_menus_deny_answers_with_the_main_window_in_front(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            menu_press(cx, crate::keymap::Deny);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
+        }
+
+        /// A one-line field leaves ⌘↩ unhandled, and AppKit then gives it to the menu's Approve: the handler refuses.
+        #[gpui::test]
+        fn a_menu_answer_stands_aside_while_the_keyboard_is_in_a_text_field(
+            cx: &mut TestAppContext,
+        ) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
+            draw(cx);
+            assert!(node("composer.b1.field").is_some_and(|field| field.focused));
+            menu_press(cx, crate::keymap::Approve);
+            menu_press(cx, crate::keymap::Deny);
+            assert!(calls_to(&calls, "approvals.respond").is_empty());
+        }
+
+        /// With the Settings window in front, the menu still answers the main window's chat, and brings it forward.
+        #[gpui::test]
+        fn a_menu_answer_from_the_settings_window_answers_the_main_chat(cx: &mut TestAppContext) {
+            use crate::ui::settings::window;
+            use crate::ui::shell::route::{Navigate as _, Section};
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            cx.update(|_, cx| {
+                cx.set_global(crate::ui::shell::Chrome::Mac);
+                window::init(cx);
+            });
+            with_menus(cx);
+            cx.update(|_, cx| cx.navigate(Route::Settings(Section::General)));
+            window::in_window(cx, |window, cx| {
+                window.dispatch_action(crate::keymap::Approve.boxed_clone(), cx)
+            });
+            draw(cx);
+            assert_eq!(calls_to(&calls, "approvals.respond").len(), 1);
         }
 
         /// With nothing waiting in the chat, the menu's answer does nothing and says so.

@@ -7,7 +7,9 @@
 //! oldest waiting approval (`approval::answer_open_chat`). Until the Mac spike (SP4) shows how GPUI ranks a menu's key
 //! against a text field's, nothing else binds them.
 
-use gpui::{AnyWindowHandle, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui::{
+    AnyWindowHandle, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
+};
 use gpui_kit::component::input as edit;
 
 use crate::guard::guarded;
@@ -37,7 +39,7 @@ actions!(
         NewAgent,
         /// Agent menu: the New room dialog (⇧⌘N).
         NewRoom,
-        /// View menu: opens or closes the browser panel (⇧⌘B; ⌘B stays, unlisted).
+        /// Agent menu: opens or closes the browser panel (⇧⌘B; ⌘B stays, unlisted).
         ShowBrowser,
         /// Window menu: minimizes the window in front (⌘M).
         Minimize,
@@ -79,8 +81,6 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Actual Size", ZoomReset),
-            MenuItem::separator(),
-            MenuItem::action("Show Browser", ShowBrowser),
         ]),
         Menu::new("Agent").items([
             MenuItem::action("New Agent\u{2026}", NewAgent),
@@ -88,6 +88,8 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Approve", Approve),
             MenuItem::action("Deny", Deny),
+            MenuItem::separator(),
+            MenuItem::action("Show Browser", ShowBrowser),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -100,13 +102,15 @@ pub fn menus() -> Vec<Menu> {
 
 /// The menus' own keys, for a Mac. The zoom keys, ⌘B and ⌘Q are `keymap::app_wide`'s already.
 pub fn bindings() -> Vec<KeyBinding> {
+    // Outside text fields and overlays only: inside a field ⌘⌫ deletes to the start of the line and ⌘↩ is the field's;
+    // under an open dialog a key answers the dialog, not the approval behind it.
+    let outside = format!("!Input && {}", crate::keymap::OUTSIDE_OVERLAYS);
     vec![
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewAgent, None),
         KeyBinding::new("cmd-shift-n", NewRoom, None),
-        // Outside text fields only: inside one, ⌘⌫ deletes to the start of the line and ⌘↩ is the field's.
-        KeyBinding::new("cmd-enter", Approve, Some("!Input")),
-        KeyBinding::new("cmd-backspace", Deny, Some("!Input")),
+        KeyBinding::new("cmd-enter", Approve, Some(outside.as_str())),
+        KeyBinding::new("cmd-backspace", Deny, Some(outside.as_str())),
         KeyBinding::new("cmd-shift-b", ShowBrowser, Some("!Logins")),
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
@@ -114,8 +118,27 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// Runs `work` in `window` once the action that asked for it has returned. An action handler runs inside the update of
+/// the window in front, and GPUI takes that window out of its slot meanwhile: updating it from the handler fails with
+/// "window not found". After the handler the window is back. A window that is gone is logged, never dropped silently.
+fn later(
+    window: AnyWindowHandle,
+    what: &'static str,
+    cx: &mut App,
+    work: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    cx.defer(move |cx| {
+        guarded(what, || {
+            if let Err(error) = window.update(cx, |_, window, cx| work(window, cx)) {
+                log::error!("Could not {what}: the window is gone ({error})");
+            }
+        });
+    });
+}
+
 /// Installs the menu bar and the handlers of its items. `main` is the app's main window: the dialogs and the chat's
-/// approvals are its. Handlers of Approve and Deny here run when no approval card has the keyboard.
+/// approvals are its, so those items bring it forward. Handlers of Approve and Deny here run when no approval card has
+/// the keyboard.
 pub fn init(main: AnyWindowHandle, cx: &mut App) {
     cx.on_action(|_: &About, cx: &mut App| {
         guarded("open About", || {
@@ -133,8 +156,9 @@ pub fn init(main: AnyWindowHandle, cx: &mut App) {
     });
     cx.on_action(move |_: &PairWithPc, cx: &mut App| {
         guarded("pair with a PC", || {
-            let _ = main.update(cx, |_, window, cx| {
-                ShellData::command(Command::ConnectAnother, window, cx)
+            later(main, "open the pairing dialog", cx, |window, cx| {
+                window.activate_window();
+                ShellData::command(Command::ConnectAnother, window, cx);
             });
         });
     });
@@ -147,13 +171,19 @@ pub fn init(main: AnyWindowHandle, cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx: &mut App| {
         guarded("show the other apps", || cx.unhide_other_apps());
     });
-    cx.on_action(|_: &NewAgent, cx: &mut App| {
-        guarded("open New agent", || cx.navigate(Route::NewBot));
+    cx.on_action(move |_: &NewAgent, cx: &mut App| {
+        guarded("open New agent", || {
+            later(main, "open New agent", cx, |window, cx| {
+                window.activate_window();
+                cx.navigate(Route::NewBot);
+            });
+        });
     });
     cx.on_action(move |_: &NewRoom, cx: &mut App| {
         guarded("open New room", || {
-            let _ = main.update(cx, |_, window, cx| {
-                crate::ui::rooms::open_room_form(None, window, cx)
+            later(main, "open New room", cx, |window, cx| {
+                window.activate_window();
+                crate::ui::rooms::open_room_form(None, window, cx);
             });
         });
     });
@@ -171,28 +201,51 @@ pub fn init(main: AnyWindowHandle, cx: &mut App) {
     cx.on_action(|_: &Minimize, cx: &mut App| {
         guarded("minimize the window", || {
             if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, _| window.minimize_window());
+                later(window, "minimize the window", cx, |window, _| {
+                    window.minimize_window()
+                });
             }
         });
     });
     cx.on_action(|_: &ZoomWindow, cx: &mut App| {
         guarded("zoom the window", || {
             if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, _| window.zoom_window());
+                later(window, "zoom the window", cx, |window, _| {
+                    window.zoom_window()
+                });
             }
         });
     });
     cx.on_action(|_: &BringAllToFront, cx: &mut App| {
         guarded("bring the windows forward", || {
             for window in cx.windows() {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
+                later(window, "bring the window forward", cx, |window, _| {
+                    window.activate_window()
+                });
             }
         });
     });
     cx.set_menus(menus());
 }
 
-/// The open chat's oldest waiting approval, answered: approved once, or denied.
+/// The key contexts that keep ⌘↩ and ⌘⌫ for themselves: a text field, an open dialog, sheet or menu, a Logins window.
+const KEEPS_THE_KEYS: [&str; 5] = ["Input", "Sheet", "Dialog", "PopoverContent", "Logins"];
+
+/// Whether the keyboard in `window` sits in a text field or an overlay. A menu pick carries no key context, and a key
+/// the field leaves unhandled (⌘↩ in a one-line field) falls through to the menu's own copy of it, so the handler asks.
+fn keys_are_kept(window: AnyWindowHandle, cx: &mut App) -> bool {
+    window
+        .update(cx, |_, window, _| {
+            window
+                .context_stack()
+                .iter()
+                .any(|context| KEEPS_THE_KEYS.iter().any(|key| context.contains(key)))
+        })
+        .unwrap_or(false)
+}
+
+/// The open chat's oldest waiting approval, answered: approved once, or denied. It happens in the main window, which
+/// comes forward so that the answer is seen, and not at all while the keyboard is in a field or an overlay.
 fn answer(main: AnyWindowHandle, approve: bool, cx: &mut App) {
     use protocol::model::ApprovalDecision;
     let decision = if approve {
@@ -200,7 +253,18 @@ fn answer(main: AnyWindowHandle, approve: bool, cx: &mut App) {
     } else {
         ApprovalDecision::Deny
     };
-    let _ = main.update(cx, |_, window, cx| answer_open_chat(decision, window, cx));
+    let front = cx.active_window();
+    cx.defer(move |cx| {
+        guarded("answer from the menu", || {
+            if front.is_some_and(|front| keys_are_kept(front, cx)) {
+                return;
+            }
+            later(main, "answer from the menu", cx, move |window, cx| {
+                window.activate_window();
+                answer_open_chat(decision, window, cx);
+            });
+        });
+    });
 }
 
 #[cfg(test)]
@@ -214,6 +278,8 @@ mod tests {
 
     use super::*;
     use crate::ui::primitives::test_window;
+
+    actions!(menus_test, [Probe]);
 
     fn names(menu: &Menu) -> Vec<String> {
         menu.items
@@ -262,10 +328,7 @@ mod tests {
             names(&bar[1]),
             ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]
         );
-        assert_eq!(
-            names(&bar[2]),
-            ["Zoom In", "Zoom Out", "Actual Size", "-", "Show Browser"]
-        );
+        assert_eq!(names(&bar[2]), ["Zoom In", "Zoom Out", "Actual Size"]);
         assert_eq!(
             names(&bar[3]),
             [
@@ -273,7 +336,9 @@ mod tests {
                 "New Room\u{2026}",
                 "-",
                 "Approve",
-                "Deny"
+                "Deny",
+                "-",
+                "Show Browser"
             ]
         );
         assert_eq!(
@@ -293,11 +358,11 @@ mod tests {
         assert!(runs(&bar[1], "Undo", edit::Undo));
         assert!(runs(&bar[1], "Paste", edit::Paste));
         assert!(runs(&bar[2], "Zoom In", ZoomIn));
-        assert!(runs(&bar[2], "Show Browser", ShowBrowser));
         assert!(runs(&bar[3], "New Agent\u{2026}", NewAgent));
         assert!(runs(&bar[3], "New Room\u{2026}", NewRoom));
         assert!(runs(&bar[3], "Approve", Approve));
         assert!(runs(&bar[3], "Deny", Deny));
+        assert!(runs(&bar[3], "Show Browser", ShowBrowser));
         assert!(runs(&bar[4], "Minimize", Minimize));
         assert!(runs(&bar[4], "Bring All to Front", BringAllToFront));
     }
@@ -367,6 +432,87 @@ mod tests {
             press(cx, Some("Input"), "cmd-,"),
             (0, 0, 1),
             "from a field too"
+        );
+    }
+
+    /// A window in front takes an action's handler into its own update; `later` still reaches it (Minimize and Zoom).
+    #[gpui::test]
+    fn later_reaches_the_window_in_front_after_the_handler(cx: &mut gpui::TestAppContext) {
+        let ran = Rc::new(Cell::new(false));
+        let seen = ran.clone();
+        let cx = test_window(cx, |_, _| div().size_full().into_any_element());
+        cx.update(|window, cx| {
+            let handle = window.window_handle();
+            cx.on_action(move |_: &Probe, cx: &mut App| {
+                let seen = seen.clone();
+                guarded("test probe", || {
+                    later(handle, "probe", cx, move |_, _| seen.set(true));
+                });
+            });
+            window.dispatch_action(Probe.boxed_clone(), cx);
+        });
+        assert!(ran.get());
+    }
+
+    /// The main window with the menus installed, and what the dialogs' commands were.
+    fn with_menus(
+        cx: &mut gpui::TestAppContext,
+    ) -> (&mut gpui::VisualTestContext, Rc<Cell<usize>>) {
+        use crate::model::testing::FakeRpc;
+        use crate::ui::testing::{app, bot, state};
+        let (cx, _) = app(
+            cx,
+            Route::Agents,
+            state(
+                vec![bot("b1", "Forge", protocol::model::BotState::Idle)],
+                vec![],
+                vec![],
+            ),
+            FakeRpc::new(),
+        );
+        let pairs = Rc::new(Cell::new(0));
+        let counted = pairs.clone();
+        cx.update(|window, cx| {
+            cx.default_global::<ShellData>().on_command = Some(Rc::new(
+                move |command: Command, _: &mut Window, _: &mut App| {
+                    if command == Command::ConnectAnother {
+                        counted.set(counted.get() + 1);
+                    }
+                },
+            ));
+            init(window.window_handle(), cx);
+        });
+        (cx, pairs)
+    }
+
+    fn pick(cx: &mut gpui::VisualTestContext, action: impl Action) {
+        cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+        crate::ui::testing::draw(cx);
+    }
+
+    #[gpui::test]
+    fn new_room_opens_its_form_with_the_main_window_in_front(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = with_menus(cx);
+        pick(cx, NewRoom);
+        assert!(crate::ui::testing::node("room_form.name").is_some());
+    }
+
+    #[gpui::test]
+    fn pair_with_a_pc_asks_for_the_pairing_dialog_with_the_main_window_in_front(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (cx, pairs) = with_menus(cx);
+        pick(cx, PairWithPc);
+        assert_eq!(pairs.get(), 1);
+    }
+
+    #[gpui::test]
+    fn new_agent_opens_the_new_agent_screen(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = with_menus(cx);
+        pick(cx, NewAgent);
+        assert_eq!(
+            cx.update(|_, cx| crate::ui::shell::route::current(cx)),
+            Route::NewBot
         );
     }
 
