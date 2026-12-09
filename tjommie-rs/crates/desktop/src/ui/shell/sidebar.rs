@@ -108,20 +108,34 @@ impl RecentsMotion {
     }
 }
 
-/// The five sections, in the order they show: id key, icon, name, where they go.
-fn sections() -> [(&'static str, &'static str, &'static str, Route); 5] {
-    [
+/// The sections, in the order they show: id key, icon, name, where they go. Five; four where Settings is a window of its
+/// own (a Mac), whose gear sits beside the PC switcher instead (`settings_gear`).
+fn sections(cx: &App) -> Vec<(&'static str, &'static str, &'static str, Route)> {
+    let mut sections = vec![
         ("agents", "bot", "Agents", Route::Agents),
         ("rooms", "messages-square", "Rooms", Route::Rooms),
         ("projects", "folder-git-2", "Projects", Route::Projects),
         ("routines", "calendar-clock", "Routines", Route::Routines),
-        (
+    ];
+    if !crate::ui::settings::window::on(cx) {
+        sections.push((
             "settings",
             "settings",
             "Settings",
             Route::Settings(Section::General),
-        ),
-    ]
+        ));
+    }
+    sections
+}
+
+/// The gear that opens the Settings window, beside the PC switcher: only where Settings is a window of its own.
+fn settings_gear(cx: &App) -> Option<AnyElement> {
+    crate::ui::settings::window::on(cx).then(|| {
+        crate::ui::primitives::button::IconButton::new("sidebar.settings", "settings", "Settings")
+            .ghost()
+            .on_press(|_, cx| cx.navigate(Route::Settings(Section::General)))
+            .into_any_element()
+    })
 }
 
 /// The compact navigation of a narrow window (below 640 px, as `rail.tsx` hid itself under `sm`): a 56 px column of the
@@ -139,7 +153,7 @@ pub(super) fn compact(
         paint.selection = Rgba::default();
         paint.need_glow = None;
     });
-    let links: Vec<AnyElement> = sections()
+    let links: Vec<AnyElement> = sections(cx)
         .into_iter()
         .map(|(key, icon, label, to)| {
             let selected = section_selected(&to, route);
@@ -180,6 +194,7 @@ pub(super) fn compact(
         true,
         pair_pc::remote_only(cx),
     );
+    let gear = settings_gear(cx);
     let chrome = super::Chrome::of(cx);
     let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
@@ -210,6 +225,7 @@ pub(super) fn compact(
                 .items_center()
                 .gap(r(theme.space.s8))
                 .child(host)
+                .children(gear)
                 .child(new),
         )
         .into_any_element()
@@ -226,7 +242,7 @@ pub(super) fn sidebar(
         paint.selection = Rgba::default();
         paint.need_glow = None;
     });
-    let sections = sections();
+    let sections = sections(cx);
     let nav: Vec<AnyElement> = sections
         .into_iter()
         .map(|(key, icon, label, to)| {
@@ -281,6 +297,7 @@ pub(super) fn sidebar(
         .read(cx)
         .clone();
     let recents_scroll = scroll_handle("sidebar.recents", window, cx);
+    let gear = settings_gear(cx);
     let chrome = super::Chrome::of(cx);
     let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
@@ -367,6 +384,7 @@ pub(super) fn sidebar(
                 // The host button gives way to New agent (`.host-btn`'s min-width: 0): a PC name too long for the space ends
                 // with "…" at the button's edge, 8 px clear of New agent (`host_line`).
                 .child(div().flex_1().min_w_0().child(host))
+                .children(gear.map(|gear| div().flex_none().child(gear)))
                 .child(div().flex_none().child(new_agent(chrome))),
         )
         .into_any_element()
