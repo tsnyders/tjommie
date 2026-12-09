@@ -253,10 +253,11 @@ fn answer(main: AnyWindowHandle, approve: bool, cx: &mut App) {
     } else {
         ApprovalDecision::Deny
     };
-    let front = cx.active_window();
+    // The window in front has the keyboard; with none reported, the main window does.
+    let front = cx.active_window().unwrap_or(main);
     cx.defer(move |cx| {
         guarded("answer from the menu", || {
-            if front.is_some_and(|front| keys_are_kept(front, cx)) {
+            if keys_are_kept(front, cx) {
                 return;
             }
             later(main, "answer from the menu", cx, move |window, cx| {
