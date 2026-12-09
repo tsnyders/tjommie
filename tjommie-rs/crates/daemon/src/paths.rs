@@ -20,7 +20,8 @@ pub const DEFAULT_PORT: u16 = if cfg!(debug_assertions) { 47200 } else { 47100 }
 /// The development token's file name in the data root.
 pub const TOKEN_FILE: &str = "daemon-token";
 
-/// `TJOMMIE_HOME`, else `%LOCALAPPDATA%\Tjommie` (`Tjommie-rs` in a debug build).
+/// `TJOMMIE_HOME`, else `%LOCALAPPDATA%\Tjommie` (`Tjommie-rs` in a debug build); on a Mac
+/// `$HOME/Library/Application Support/Tjommie`, as `desktop-host`'s `identity::app_data` does.
 pub fn data_root() -> PathBuf {
     data_root_from(|key| std::env::var_os(key))
 }
@@ -30,6 +31,15 @@ pub fn data_root_from(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     if let Some(home) = env("TJOMMIE_HOME") {
         return home.into();
     }
+    #[cfg(target_os = "macos")]
+    let base = env("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+        .unwrap_or_default()
+        .join("Library")
+        .join("Application Support");
+    #[cfg(not(target_os = "macos"))]
     let base = env("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| {
         std::env::home_dir()
             .unwrap_or_default()
@@ -64,6 +74,15 @@ pub fn data_paths(root: &Path) -> io::Result<Paths> {
         logs: root.join("logs"),
         shared_files: root.join("shared-files"),
     };
+    // A new root is born owner-only, so there is no moment when others can enter it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&paths.root)?;
+    }
     for dir in [
         &paths.root,
         &paths.bots,
@@ -73,6 +92,13 @@ pub fn data_paths(root: &Path) -> io::Result<Paths> {
         &paths.shared_files,
     ] {
         fs::create_dir_all(dir)?;
+    }
+    // Only the owner may enter the root, so the token and the data inside stay private; this also tightens a root
+    // that already existed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&paths.root, fs::Permissions::from_mode(0o700))?;
     }
     Ok(paths)
 }
@@ -137,11 +163,17 @@ pub fn new_token() -> String {
 
 /// `readOrCreateToken`: keeps a token of at least 43 characters, else installs a fresh one through a temp file and a
 /// rename, so a reader never sees half a token.
-/// ponytail: Windows ignores file modes; the per-user ACL of %LOCALAPPDATA% protects the token.
+/// ponytail: Windows ignores file modes (the per-user ACL of %LOCALAPPDATA% protects the token); Unix creates it 0o600.
 pub fn read_or_create_token(file: &Path) -> io::Result<String> {
     if let Ok(existing) = fs::read_to_string(file) {
         let existing = existing.trim();
         if existing.len() >= 43 {
+            // A token an older start left readable by others is closed to them now.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
+            }
             return Ok(existing.to_owned());
         }
     }
@@ -151,9 +183,11 @@ pub fn read_or_create_token(file: &Path) -> io::Result<String> {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let temporary = file.with_file_name(format!("{TOKEN_FILE}.{suffix}.tmp"));
-    let installed = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let installed = options
         .open(&temporary)
         .and_then(|mut written| written.write_all(token.as_bytes()))
         .and_then(|()| fs::rename(&temporary, file));
