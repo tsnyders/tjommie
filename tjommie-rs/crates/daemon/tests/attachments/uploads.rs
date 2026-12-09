@@ -891,11 +891,43 @@ fn a_message_that_finds_an_upload_broken_drops_it() {
     f.begin("whole-quota.bin", 10, &f.context).unwrap();
 }
 
+/// Something that stops a sweep deleting `path` until it is dropped. Windows won't delete a file another handle holds
+/// without sharing delete; Unix will, so there the file is swapped for a folder with a file in it, which `remove_file`
+/// refuses.
+#[cfg(windows)]
+fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(unix)]
+struct Held(PathBuf);
+
+#[cfg(unix)]
+fn hold(path: &Path) -> Held {
+    fs::remove_file(path).unwrap();
+    fs::create_dir(path).unwrap();
+    fs::write(path.join("held"), b"synthetic").unwrap();
+    Held(path.to_path_buf())
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        // A plain file is back where the upload was, so the next sweep is what deletes it.
+        fs::remove_dir_all(&self.0).unwrap();
+        fs::write(&self.0, b"synthetic").unwrap();
+    }
+}
+
 /// I6: a sweep that can't delete one upload (its file held open, or its record refused) still deletes the rest, and
 /// keeps trying that one on the next sweep.
 #[tokio::test(start_paused = true)]
 async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
-    use std::os::windows::fs::OpenOptionsExt;
     let f = fixture();
     f.service.set_upload_limits(no_limits());
     let locked = f.upload("locked.txt", b"locked", &f.context);
@@ -904,12 +936,7 @@ async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
         .map(|n| f.upload(&format!("{n}.txt"), b"other", &f.context))
         .collect();
     tokio::time::advance(Duration::from_secs(30 * 60 + 1)).await;
-    // Windows won't delete a file another handle holds without sharing delete.
-    let holder = fs::File::options()
-        .read(true)
-        .share_mode(0)
-        .open(f.stored(&locked))
-        .unwrap();
+    let holder = hold(&f.stored(&locked));
     f.db.lock()
         .unwrap()
         .execute_batch(&format!(
@@ -943,7 +970,9 @@ async fn keeps_retrying_an_unsent_upload_it_could_not_delete() {
 }
 
 /// Review finding I7 said a long name would break the copy or drop the mark past Windows' 260-character path limit.
-/// Rust's `std::fs` gives long absolute paths the `\\?\` prefix itself, so both work.
+/// Rust's `std::fs` gives long absolute paths the `\\?\` prefix itself, so both work. The mark is an NTFS stream, so a
+/// Mac has nothing to test here.
+#[cfg(windows)]
 #[test]
 fn copies_and_marks_a_long_named_upload_past_the_260_character_path_limit() {
     let f = fixture();
