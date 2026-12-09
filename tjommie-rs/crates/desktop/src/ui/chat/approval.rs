@@ -1064,6 +1064,7 @@ mod tests {
             cx.update(|_, cx| cx.navigate(Route::Room("r1".into())));
             let handled =
                 cx.update(|window, cx| answer_open_chat(ApprovalDecision::Deny, window, cx));
+            draw(cx);
             assert!(handled, "a room's");
             let answers = calls_to(&calls, "approvals.respond");
             assert_eq!(answers.len(), 1);
