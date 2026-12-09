@@ -18,7 +18,9 @@ use tokio::task::JoinHandle;
 use crate::account_handlers::{Accounts, AccountsOptions};
 use crate::account_quota::{HttpsFetch, UsageFetch};
 use crate::bots::StoredBot;
-use crate::cli::{CliHost, InstalledWorkers, SystemCli, WorkerInstall, WorkerPurpose};
+use crate::cli::{CliHost, InstalledWorkers, SystemCli};
+#[cfg(windows)]
+use crate::cli::{WorkerInstall, WorkerPurpose};
 use crate::context::{self, Context, Db, Late, LateBotView};
 use crate::m4::{M4, M4Deps};
 use crate::m5::{self, LateTasks, M5, M5Deps, ReviewOptionsHook};
@@ -37,8 +39,11 @@ use crate::server::{
 use crate::setup::Setup;
 use crate::turn_notices::turn_notice;
 use crate::win::acl::{ProtectedAccount, ProtectedPaths, Protection};
-use crate::win::boundary::{BoundaryOptions, WindowsNative, WorkerBoundary, WorkerNative};
+use crate::win::boundary::WorkerBoundary;
+#[cfg(windows)]
+use crate::win::boundary::{BoundaryOptions, WindowsNative, WorkerNative};
 use crate::win::cred::Namespace;
+#[cfg(windows)]
 use crate::win::worker::Purpose;
 use crate::{accounts_store, bots, db, diagnostics, paths, settings};
 
@@ -545,6 +550,7 @@ struct Parts {
 ///
 /// `native` is the Windows layer: the daemon passes the real one, and the worker acceptance check builds the same pair
 /// through here so it exercises exactly what the daemon will install.
+#[cfg(windows)]
 pub(crate) fn install_workers(
     root: &Path,
     exe_dir: &Path,
@@ -609,6 +615,7 @@ struct Providers {
 }
 
 /// The real providers: launched inside the Windows worker when it is set up, else directly.
+#[cfg(windows)]
 fn real_providers(root: &Path, exe_dir: &Path) -> Result<Providers, StartupError> {
     let install = Arc::new(WorkerInstall::default());
     let native: Arc<dyn WorkerNative> = Arc::new(WindowsNative);
@@ -625,6 +632,24 @@ fn real_providers(root: &Path, exe_dir: &Path) -> Result<Providers, StartupError
         host_boundary: Some(host_boundary),
         review_worker: Some(review_worker),
         workers,
+        review_options: None,
+    })
+}
+
+/// The real providers off Windows: every agent runs directly under the user's account. No worker boundary is built, so
+/// reviews refuse with `review_isolation_unavailable` and the Login Vault stays fail-closed. Host checks are different:
+/// a Full-auto tester's checks run unisolated here (`m5` installs `HostCheckRuntime`), as they do on Windows without
+/// isolation, which is no weaker than the agents themselves running as the user.
+#[cfg(not(windows))]
+fn real_providers(_root: &Path, _exe_dir: &Path) -> Result<Providers, StartupError> {
+    let cli: Arc<dyn CliHost> = Arc::new(SystemCli::new());
+    Ok(Providers {
+        sessions: cli_session_factory(cli.clone()),
+        cli,
+        fetch: Arc::new(HttpsFetch::new().map_err(plain)?),
+        host_boundary: None,
+        review_worker: None,
+        workers: None,
         review_options: None,
     })
 }

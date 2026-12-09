@@ -253,3 +253,30 @@ async fn a_failed_pass_reports_its_error_and_the_queue_keeps_working() {
         )
     );
 }
+
+/// Off Windows the real pass keeps the same targets to the owner with the file mode, in place of an ACL: folders `0o700`,
+/// files `0o600`.
+#[cfg(unix)]
+#[test]
+fn the_unix_pass_keeps_the_protected_folders_and_files_to_their_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = TempRoot::new();
+    let paths = ProtectedPaths::new(&common::canonical(&root.0));
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for folder in [&paths.data, &paths.logs, &paths.shared_files] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(&paths.token, "token").unwrap();
+    std::fs::set_permissions(&paths.token, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let status = daemon::protect::protect_codex_data(&paths, &[], Some(&[]));
+
+    assert_eq!(status, Protection::Ready);
+    for folder in [&paths.data, &paths.logs, &paths.shared_files] {
+        assert_eq!(mode(folder), 0o700, "{}", folder.display());
+    }
+    assert_eq!(mode(&paths.token), 0o600);
+}
