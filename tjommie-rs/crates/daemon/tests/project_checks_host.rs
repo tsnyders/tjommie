@@ -1,4 +1,4 @@
-//! The two real-process tests of `project-checks.test.ts`: they run PowerShell through Core's real `SystemCli`.
+//! The two real-process tests of `project-checks.test.ts`: they run PowerShell (a Unix shell off Windows) through Core's real `SystemCli`.
 
 use std::sync::Arc;
 
@@ -20,6 +20,7 @@ fn synthetic_check(command: &str, args: &[&str]) -> ProjectCheck {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn runs_an_explicit_argument_array_with_a_scrubbed_environment_and_bounded_output() {
     let root = tempfile::tempdir().unwrap();
@@ -50,6 +51,33 @@ async fn runs_an_explicit_argument_array_with_a_scrubbed_environment_and_bounded
     assert_eq!(result.exit_code, Some(0));
     assert!(result.truncated);
     assert!(result.output.len() <= 262_144);
+    assert_eq!(result.output, "x".repeat(262_000));
+}
+
+/// The same check on a Unix shell: `sh` prints 300,000 "x" and exits 3 if the secret leaked.
+#[cfg(unix)]
+#[tokio::test]
+async fn runs_an_explicit_argument_array_with_a_scrubbed_environment_and_bounded_output_on_unix() {
+    let root = tempfile::tempdir().unwrap();
+    // SAFETY: edition 2024; this test file has one test that touches the environment, and nothing else reads it.
+    unsafe {
+        std::env::set_var(
+            "ANTHROPIC_API_KEY",
+            "synthetic-secret-must-not-reach-a-check",
+        )
+    };
+    let script = r#"[ -n "$ANTHROPIC_API_KEY" ] && exit 3; head -c 300000 /dev/zero | tr '\0' x"#;
+    let check = synthetic_check("sh", &["-c", script]);
+    let runtime = HostCheckRuntime::new(Arc::new(SystemCli::new()));
+    let cancel = CancellationToken::new();
+
+    let result = runtime
+        .run(&check, &root.path().to_string_lossy(), &cancel)
+        .await
+        .unwrap();
+
+    assert_eq!(result.exit_code, Some(0));
+    assert!(result.truncated);
     assert_eq!(result.output, "x".repeat(262_000));
 }
 

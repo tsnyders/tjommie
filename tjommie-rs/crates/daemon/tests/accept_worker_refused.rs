@@ -11,17 +11,23 @@
 
 mod common;
 
+#[cfg(windows)]
 use std::ffi::OsString;
 
 use common::{TempRoot, launch};
+#[cfg(windows)]
 use daemon::win::acceptance::accept_worker_in;
 
 const VARIABLE: &str = "TJOMMIE_PROVIDER_FIXTURES";
 
 const REFUSAL: &str = "TJOMMIE_PROVIDER_FIXTURES is set, and accept-worker starts the real Claude and Codex. Unset it first.";
 
+#[cfg(windows)]
 const USAGE: &str =
     "Usage: tjommie-daemon accept-worker (as the Tjommie owner, not elevated, with Tjommie closed)";
+
+#[cfg(not(windows))]
+const NO_WORKER_ISOLATION: &str = "Worker isolation isn't available on macOS yet. Agents run under your macOS user account; Login Vault and Project Review stay off.";
 
 #[tokio::test]
 async fn accept_worker_refuses_to_run_while_the_fixtures_variable_is_set() {
@@ -47,16 +53,21 @@ async fn accept_worker_refuses_to_run_while_the_fixtures_variable_is_set() {
 
 #[tokio::test]
 async fn without_the_variable_accept_worker_gets_as_far_as_its_own_checks() {
-    // The control: an unset variable changes nothing, so the same run gets the daemon's own answer.
+    // The control: an unset variable changes nothing, so the same run gets the daemon's own answer: its usage text
+    // on Windows, and on macOS the message that there is no worker isolation to check.
     let root = TempRoot::new();
     let mut daemon = launch(&["accept-worker", "--probe"], root, &[]);
     let status = daemon.exited().await;
     assert_eq!(status.code(), Some(1));
+    #[cfg(windows)]
     assert_eq!(daemon.stderr().trim(), USAGE);
+    #[cfg(not(windows))]
+    assert_eq!(daemon.stderr().trim(), NO_WORKER_ISOLATION);
 }
 
 /// An environment lookup that holds only the fixtures variable, if `value` is given. The process environment is never
 /// touched.
+#[cfg(windows)]
 fn lookup(value: Option<&'static str>) -> impl Fn(&str) -> Option<OsString> {
     move |name| {
         assert_eq!(name, VARIABLE, "only the fixtures variable is read");
@@ -64,6 +75,7 @@ fn lookup(value: Option<&'static str>) -> impl Fn(&str) -> Option<OsString> {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn the_library_entry_refuses_too_so_any_caller_is_covered() {
     for value in ["C:\\fixtures-folder-9c1d", "relative-folder-9c1d", " ", ""] {
@@ -75,6 +87,7 @@ async fn the_library_entry_refuses_too_so_any_caller_is_covered() {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn the_library_entry_without_the_variable_gets_as_far_as_its_own_first_check() {
     let root = TempRoot::new();

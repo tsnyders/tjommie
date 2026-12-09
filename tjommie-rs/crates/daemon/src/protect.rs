@@ -15,10 +15,53 @@ use crate::bots::list_stored_bots;
 use crate::context::Db;
 use crate::remote_sign_in::pending_folders;
 use crate::server::RpcError;
-use crate::win::acl::{BotHome, ProtectedAccount, ProtectedPaths, Protection, protect_codex_data};
+#[cfg(windows)]
+use crate::win::acl::protect_codex_data;
+use crate::win::acl::{BotHome, ProtectedAccount, ProtectedPaths, Protection};
+#[cfg(unix)]
+use crate::win::acl::{Mode, PassResult, finish, plan_targets};
 
 /// How long an unforced `refresh` waits before running another pass (`Date.now() - lastProtectionAt < 60_000`).
 const THROTTLE: Duration = Duration::from_secs(60);
+
+/// The pass off Windows: there are no ACLs and no Codex sandbox group, so what the Windows pass denies a worker, this
+/// one keeps to the owner with the file mode: folders `0o700` and files `0o600` (the same targets, found the same safe
+/// way, so a link or a path outside the data root is refused here too). Blocking; call it off the runtime.
+#[cfg(unix)]
+pub fn protect_codex_data(
+    paths: &ProtectedPaths,
+    bot_homes: &[BotHome],
+    accounts: Option<&[ProtectedAccount]>,
+) -> Protection {
+    use std::os::unix::fs::PermissionsExt;
+    let mut plan = plan_targets(paths, bot_homes, accounts);
+    // Codex's sandbox setup is a Windows step: its absence is not a reason to hold Codex back here.
+    plan.setup_missing = false;
+    let (mut failures, mut applied) = (vec![], 0);
+    for target in plan
+        .targets
+        .iter()
+        .filter(|target| target.mode == Mode::Deny)
+    {
+        let mode = if target.folder { 0o700 } else { 0o600 };
+        match std::fs::set_permissions(&target.path, std::fs::Permissions::from_mode(mode)) {
+            Ok(()) => applied += 1,
+            Err(error) => failures.push(format!("{}: {error}", target.path.display())),
+        }
+    }
+    let report = finish(
+        &plan,
+        Ok(PassResult {
+            sid: None,
+            group_missing: false,
+            failures,
+            applied,
+        }),
+    );
+    report.info.iter().for_each(|line| println!("{line}"));
+    report.errors.iter().for_each(|line| eprintln!("{line}"));
+    report.protection
+}
 
 /// One pass over the protected folders. [`FolderProtection::new`] uses the real, native one; tests substitute their own.
 pub type Pass = Arc<

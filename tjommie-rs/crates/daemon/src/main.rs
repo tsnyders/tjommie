@@ -120,10 +120,25 @@ fn import(args: &[String]) -> Result<(), StartupError> {
     Ok(())
 }
 
+/// What `provision` and `accept-worker` say off Windows: there are no worker accounts to set up or check.
+#[cfg(not(windows))]
+const NO_WORKER_ISOLATION: &str = "Worker isolation isn't available on macOS yet. Agents run under your macOS user account; Login Vault and Project Review stay off.";
+
+#[cfg(not(windows))]
+fn provision(_args: &[String]) -> Result<(), StartupError> {
+    Err(StartupError::Plain(NO_WORKER_ISOLATION.into()))
+}
+
+#[cfg(not(windows))]
+fn accept_worker(_args: &[String]) -> Result<(), StartupError> {
+    Err(StartupError::Plain(NO_WORKER_ISOLATION.into()))
+}
+
 /// `provision`: `provision-worker.ps1`, run once by the owner from an elevated window. Creates the isolated provider and
 /// review Windows accounts for this build's data root, saves their passwords in Credential Manager, locks down their
 /// folders and writes `worker.json` and `review-worker.json` there. It refuses a root that already has them, and undoes
 /// what it did if anything fails. Restart Windows afterwards, before the daemon accepts the boundary.
+#[cfg(windows)]
 fn provision(args: &[String]) -> Result<(), StartupError> {
     if !args.is_empty() {
         return Err(StartupError::Plain(
@@ -146,6 +161,7 @@ fn provision(args: &[String]) -> Result<(), StartupError> {
 /// after `provision`, a restart and installing the runtime. It proves on this PC that the worker accounts are locked
 /// down and that both provider CLIs start under them, and only then writes the two acceptance receipts that let
 /// Tjommie enable isolated mode. Any failed check writes none and removes an earlier run's.
+#[cfg(windows)]
 fn accept_worker(args: &[String]) -> Result<(), StartupError> {
     if !args.is_empty() {
         return Err(StartupError::Plain(
