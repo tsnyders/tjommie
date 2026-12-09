@@ -7,6 +7,7 @@ pub mod guard;
 pub mod hosts;
 pub mod keymap;
 pub mod live;
+pub mod menus;
 pub mod model;
 pub mod motion;
 pub mod notices;

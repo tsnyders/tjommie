@@ -66,6 +66,8 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
         shell::set_rem(Zoom::default(), cx);
         cx.bind_keys(crate::keymap::field_tab(cx));
         cx.bind_keys(crate::keymap::bindings());
+        #[cfg(target_os = "macos")]
+        cx.bind_keys(crate::menus::bindings());
         // A Mac's Settings is a window of its own (plan M3a B3); Windows keeps it in the main window.
         #[cfg(target_os = "macos")]
         crate::ui::settings::window::init(cx);
@@ -116,6 +118,9 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
             Ok((window, _)) => {
                 #[cfg(target_os = "macos")]
                 main_window.set(Some(window));
+                // The menu bar and its handlers (plan M3a B2); Windows has none.
+                #[cfg(target_os = "macos")]
+                crate::menus::init(window, cx);
                 if let Some(instance) = instance {
                     show_on_second_launch(instance, window, cx);
                 }
