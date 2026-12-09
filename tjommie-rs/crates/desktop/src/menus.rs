@@ -445,8 +445,8 @@ mod tests {
         cx.update(|window, cx| {
             let handle = window.window_handle();
             cx.on_action(move |_: &Probe, cx: &mut App| {
-                let seen = seen.clone();
                 guarded("test probe", || {
+                    let seen = seen.clone();
                     later(handle, "probe", cx, move |_, _| seen.set(true));
                 });
             });
