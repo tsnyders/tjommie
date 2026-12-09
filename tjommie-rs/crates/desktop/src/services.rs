@@ -252,33 +252,41 @@ fn waiting_for_you(state: &crate::model::state::AppState, quitting: bool) -> usi
         .count()
 }
 
-/// Writes the Dock badge: AppKit's on a Mac (nothing elsewhere), or a test's own, and what it last showed.
+/// Writes the Dock badge: AppKit's on a Mac (nothing elsewhere, and nothing in a view test), or a test's own, and what
+/// it last showed.
 struct DockBadge {
     set: fn(usize),
-    shown: Option<usize>,
+    shown: usize,
 }
 
 impl Default for DockBadge {
     fn default() -> Self {
+        fn nothing(_: usize) {}
+        let set: fn(usize) = if cfg!(test) {
+            nothing
+        } else {
+            desktop_host::shell::dock::set_badge
+        };
         Self {
-            set: desktop_host::shell::dock::set_badge,
+            set,
             // The Dock starts with no badge: nothing is written until a count first shows.
-            shown: Some(0),
+            shown: 0,
         }
     }
 }
 
 impl Global for DockBadge {}
 
-/// Keeps the Dock badge at the number of agents waiting for you. The main window calls it each frame it draws, which is
-/// after every change of the state; it writes the badge only when the number moved. A quit clears it.
+/// Keeps the Dock badge at the number of agents waiting for you. The store calls it where a change of the state lands
+/// (a hidden or minimized window draws nothing, so the badge can't wait for a frame), and a quit calls it too. It writes
+/// the badge only when the number moved.
 pub fn sync_dock_badge(cx: &mut App) {
     let count = waiting_for_you(crate::ui::store::state(cx), cx.has_global::<Quit>());
     let badge = cx.default_global::<DockBadge>();
-    if badge.shown == Some(count) {
+    if badge.shown == count {
         return;
     }
-    badge.shown = Some(count);
+    badge.shown = count;
     (badge.set)(count);
 }
 
@@ -3169,7 +3177,7 @@ mod dock_badge_tests {
             crate::ui::store::fake(cx, state, FakeRpc::new());
             cx.set_global(DockBadge {
                 set: record,
-                shown: Some(0),
+                shown: 0,
             });
         });
     }
@@ -3189,12 +3197,23 @@ mod dock_badge_tests {
         state.connection = Connection::Ready;
         assert_eq!(waiting_for_you(&state, false), 2);
         assert_eq!(waiting_for_you(&state, true), 0, "none while quitting");
-        state.connection = Connection::Reconnecting;
-        assert_eq!(
-            waiting_for_you(&state, false),
-            0,
-            "none without a connection"
-        );
+        for connection in [
+            Connection::Connecting,
+            Connection::Reconnecting,
+            Connection::Removed,
+            Connection::Update,
+            Connection::Outside,
+            Connection::Failed {
+                reason: "no".into(),
+            },
+        ] {
+            state.connection = connection.clone();
+            assert_eq!(
+                waiting_for_you(&state, false),
+                0,
+                "none while {connection:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -3211,7 +3230,6 @@ mod dock_badge_tests {
                 state.bots[1].state = BotState::Waiting;
                 true
             });
-            sync_dock_badge(cx);
         });
         assert_eq!(written(), [1, 2]);
         // The connection drops: the badge clears.
@@ -3220,9 +3238,28 @@ mod dock_badge_tests {
                 state.connection = Connection::Reconnecting;
                 true
             });
-            sync_dock_badge(cx);
         });
         assert_eq!(written(), [1, 2, 0]);
+    }
+
+    /// No window is drawn in these tests, as with the main window hidden or minimized: the state alone moves the badge.
+    #[gpui::test]
+    fn the_badge_follows_a_change_of_the_state_with_no_frame_drawn(cx: &mut TestAppContext) {
+        app_with(cx, vec![("a", BotState::Idle)]);
+        cx.update(|cx| {
+            crate::ui::store::update(cx, |state| {
+                state.bots[0].state = BotState::Waiting;
+                true
+            });
+        });
+        assert_eq!(written(), [1], "a change through update");
+        // The live connection's copy landing (`mirror`).
+        cx.update(|cx| {
+            let mut next = crate::ui::store::snapshot(cx).as_ref().clone();
+            next.bots[0].state = BotState::Idle;
+            crate::ui::store::mirror(cx, 7, std::sync::Arc::new(next));
+        });
+        assert_eq!(written(), [1, 0], "a change through mirror");
     }
 
     #[gpui::test]

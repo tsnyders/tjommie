@@ -1111,11 +1111,35 @@ mod tests {
             assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
         }
 
-        /// A one-line field leaves ⌘↩ unhandled, and AppKit then gives it to the menu's Approve: the handler refuses.
+        /// Agent ▸ Approve and Deny, picked with the mouse, answer while the composer has the keyboard, which is the usual
+        /// state of a chat.
         #[gpui::test]
-        fn a_menu_answer_stands_aside_while_the_keyboard_is_in_a_text_field(
-            cx: &mut TestAppContext,
-        ) {
+        fn a_menu_pick_answers_while_the_composer_has_the_keyboard(cx: &mut TestAppContext) {
+            for (action, decision) in [
+                (crate::keymap::Approve.boxed_clone(), ApprovalDecision::Once),
+                (crate::keymap::Deny.boxed_clone(), ApprovalDecision::Deny),
+            ] {
+                let (cx, calls) = app(
+                    cx,
+                    Route::Chat("b1".into()),
+                    chat(vec![pending_card()], false),
+                    FakeRpc::new(),
+                );
+                with_menus(cx);
+                cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
+                draw(cx);
+                assert!(node("composer.b1.field").is_some_and(|field| field.focused));
+                menu_press(cx, action);
+                let answers = calls_to(&calls, "approvals.respond");
+                assert_eq!(answers.len(), 1, "{answers:?}");
+                assert_eq!(answers[0]["decision"], json!(decision));
+            }
+        }
+
+        /// A field that leaves ⌘↩ unhandled would let AppKit offer it to the menu's Approve: the window takes the key, and
+        /// answers nothing.
+        #[gpui::test]
+        fn cmd_enter_typed_in_the_composer_is_taken_and_approves_nothing(cx: &mut TestAppContext) {
             let (cx, calls) = app(
                 cx,
                 Route::Chat("b1".into()),
@@ -1125,9 +1149,19 @@ mod tests {
             with_menus(cx);
             cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
             draw(cx);
-            assert!(node("composer.b1.field").is_some_and(|field| field.focused));
-            menu_press(cx, crate::keymap::Approve);
-            menu_press(cx, crate::keymap::Deny);
+            // gpui-kit binds ⌘↩ on a Mac and Ctrl+↩ elsewhere, to its own `Enter` action.
+            let chord = cx.update(|_, cx| {
+                if cx.platform_info().is_mac() {
+                    "cmd-enter"
+                } else {
+                    "ctrl-enter"
+                }
+            });
+            let taken = cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(chord).unwrap(), cx)
+            });
+            draw(cx);
+            assert!(taken, "the window reports the key handled");
             assert!(calls_to(&calls, "approvals.respond").is_empty());
         }
 

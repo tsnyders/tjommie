@@ -2,10 +2,12 @@
 //! they are tested on every OS; `init` installs them and is called on a Mac only, so Windows has no menus and no new
 //! bindings.
 //!
-//! Approve (⌘↩) and Deny (⌘⌫) are bound outside text fields (`!Input`), so ⌘⌫ still deletes to the start of the line
+//! Approve (⌘↩) and Deny (⌘⌫) are bound outside text fields and overlays, so ⌘⌫ still deletes to the start of the line
 //! while typing. A focused approval card answers itself; anywhere else the app-wide handler answers the open chat's
-//! oldest waiting approval (`approval::answer_open_chat`). Until the Mac spike (SP4) shows how GPUI ranks a menu's key
-//! against a text field's, nothing else binds them.
+//! oldest waiting approval (`approval::answer_open_chat`). Picking either item with the mouse always works, so the
+//! handler never refuses; instead a key the window leaves unhandled never reaches the menu. AppKit offers a key to the
+//! menu bar's equivalent when the window reports it unhandled, so a field's unhandled ⌘↩ (a one-line field, the
+//! composer) is taken here (`init`), and an overlay holds both keys (`KeepKey`). The Mac spike (SP4) confirms it.
 
 use gpui::{
     AnyWindowHandle, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
@@ -47,6 +49,9 @@ actions!(
         ZoomWindow,
         /// Window menu: brings every window of the app forward.
         BringAllToFront,
+        /// ⌘↩ and ⌘⌫ inside an overlay: nothing to do. It is bound so that the window reports the key handled, and the
+        /// menu's Approve and Deny don't answer for it.
+        KeepKey,
     ]
 );
 
@@ -100,12 +105,18 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 
+/// The overlays: gpui-kit's dialog, sheet and menu, and a Logins window.
+const OVERLAYS: &str = "Sheet || Dialog || PopoverContent || Logins";
+
 /// The menus' own keys, for a Mac. The zoom keys, ⌘B and ⌘Q are `keymap::app_wide`'s already.
 pub fn bindings() -> Vec<KeyBinding> {
     // Outside text fields and overlays only: inside a field ⌘⌫ deletes to the start of the line and ⌘↩ is the field's;
     // under an open dialog a key answers the dialog, not the approval behind it.
     let outside = format!("!Input && {}", crate::keymap::OUTSIDE_OVERLAYS);
     vec![
+        // In an overlay (a field in it keeps its own, deeper binding of these keys), the key is held, not passed on.
+        KeyBinding::new("cmd-enter", KeepKey, Some(OVERLAYS)),
+        KeyBinding::new("cmd-backspace", KeepKey, Some(OVERLAYS)),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewAgent, None),
         KeyBinding::new("cmd-shift-n", NewRoom, None),
@@ -225,27 +236,24 @@ pub fn init(main: AnyWindowHandle, cx: &mut App) {
             }
         });
     });
+    cx.on_action(|_: &KeepKey, _: &mut App| {
+        guarded("hold a key in an overlay", || {});
+    });
+    // ⌘↩ in a text field that leaves it unhandled (a one-line field, the composer) is the field's, not the menu's
+    // Approve: taking it here makes the window report it handled, so AppKit never offers it to the menu bar. Plain
+    // Enter and Shift+Enter pass on as before.
+    cx.on_action(|action: &edit::Enter, cx: &mut App| {
+        guarded("hold ⌘↩ in a field", || {
+            if !action.secondary {
+                cx.propagate();
+            }
+        });
+    });
     cx.set_menus(menus());
 }
 
-/// The key contexts that keep ⌘↩ and ⌘⌫ for themselves: a text field, an open dialog, sheet or menu, a Logins window.
-const KEEPS_THE_KEYS: [&str; 5] = ["Input", "Sheet", "Dialog", "PopoverContent", "Logins"];
-
-/// Whether the keyboard in `window` sits in a text field or an overlay. A menu pick carries no key context, and a key
-/// the field leaves unhandled (⌘↩ in a one-line field) falls through to the menu's own copy of it, so the handler asks.
-fn keys_are_kept(window: AnyWindowHandle, cx: &mut App) -> bool {
-    window
-        .update(cx, |_, window, _| {
-            window
-                .context_stack()
-                .iter()
-                .any(|context| KEEPS_THE_KEYS.iter().any(|key| context.contains(key)))
-        })
-        .unwrap_or(false)
-}
-
 /// The open chat's oldest waiting approval, answered: approved once, or denied. It happens in the main window, which
-/// comes forward so that the answer is seen, and not at all while the keyboard is in a field or an overlay.
+/// comes forward so that the answer is seen. A mouse pick of the item always answers.
 fn answer(main: AnyWindowHandle, approve: bool, cx: &mut App) {
     use protocol::model::ApprovalDecision;
     let decision = if approve {
@@ -253,18 +261,9 @@ fn answer(main: AnyWindowHandle, approve: bool, cx: &mut App) {
     } else {
         ApprovalDecision::Deny
     };
-    // The window in front has the keyboard; with none reported, the main window does.
-    let front = cx.active_window().unwrap_or(main);
-    cx.defer(move |cx| {
-        guarded("answer from the menu", || {
-            if keys_are_kept(front, cx) {
-                return;
-            }
-            later(main, "answer from the menu", cx, move |window, cx| {
-                window.activate_window();
-                answer_open_chat(decision, window, cx);
-            });
-        });
+    later(main, "answer from the menu", cx, move |window, cx| {
+        window.activate_window();
+        answer_open_chat(decision, window, cx);
     });
 }
 
@@ -373,19 +372,28 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         context: Option<&'static str>,
         chord: &str,
-    ) -> (usize, usize, usize) {
-        let (denied, approved, settings) = (
+    ) -> (usize, usize, usize, usize) {
+        let (denied, approved, settings, kept) = (
+            Rc::new(Cell::new(0)),
             Rc::new(Cell::new(0)),
             Rc::new(Cell::new(0)),
             Rc::new(Cell::new(0)),
         );
-        let (on_deny, on_approve, on_settings) =
-            (denied.clone(), approved.clone(), settings.clone());
+        let (on_deny, on_approve, on_settings, on_kept) = (
+            denied.clone(),
+            approved.clone(),
+            settings.clone(),
+            kept.clone(),
+        );
         let focus = cx.update(|cx| cx.focus_handle());
         let held = focus.clone();
         let cx = test_window(cx, move |_, _| {
-            let (on_deny, on_approve, on_settings) =
-                (on_deny.clone(), on_approve.clone(), on_settings.clone());
+            let (on_deny, on_approve, on_settings, on_kept) = (
+                on_deny.clone(),
+                on_approve.clone(),
+                on_settings.clone(),
+                on_kept.clone(),
+            );
             let field = div().track_focus(&held).size_full();
             let field = match context {
                 Some(context) => field.key_context(context),
@@ -402,6 +410,9 @@ mod tests {
                 .on_action(move |_: &OpenSettings, _, _| {
                     guarded("test settings", || on_settings.set(on_settings.get() + 1));
                 })
+                .on_action(move |_: &KeepKey, _, _| {
+                    guarded("test kept", || on_kept.set(on_kept.get() + 1));
+                })
                 .child(field)
                 .into_any_element()
         });
@@ -410,28 +421,46 @@ mod tests {
             focus.focus(window, cx);
         });
         cx.simulate_keystrokes(chord);
-        (denied.get(), approved.get(), settings.get())
+        (denied.get(), approved.get(), settings.get(), kept.get())
     }
 
     #[gpui::test]
     fn cmd_backspace_and_cmd_enter_answer_outside_a_text_field(cx: &mut gpui::TestAppContext) {
-        assert_eq!(press(cx, None, "cmd-backspace"), (1, 0, 0), "Deny");
-        assert_eq!(press(cx, None, "cmd-enter"), (0, 1, 0), "Approve");
+        assert_eq!(press(cx, None, "cmd-backspace"), (1, 0, 0, 0), "Deny");
+        assert_eq!(press(cx, None, "cmd-enter"), (0, 1, 0, 0), "Approve");
     }
 
     /// Inside a text field ⌘⌫ deletes to the line's start and denies nothing; ⌘↩ approves nothing.
     #[gpui::test]
     fn cmd_backspace_inside_a_text_field_is_not_deny(cx: &mut gpui::TestAppContext) {
-        assert_eq!(press(cx, Some("Input"), "cmd-backspace"), (0, 0, 0));
-        assert_eq!(press(cx, Some("Input"), "cmd-enter"), (0, 0, 0));
+        assert_eq!(press(cx, Some("Input"), "cmd-backspace"), (0, 0, 0, 0));
+        assert_eq!(press(cx, Some("Input"), "cmd-enter"), (0, 0, 0, 0));
+    }
+
+    /// Under an open dialog, sheet or menu, or in a Logins window, the keys answer nothing, and are held so the menu's
+    /// copy of them isn't offered the key either.
+    #[gpui::test]
+    fn the_answer_keys_are_held_in_an_overlay(cx: &mut gpui::TestAppContext) {
+        for overlay in ["Dialog", "Sheet", "PopoverContent", "Logins"] {
+            assert_eq!(
+                press(cx, Some(overlay), "cmd-enter"),
+                (0, 0, 0, 1),
+                "{overlay}"
+            );
+            assert_eq!(
+                press(cx, Some(overlay), "cmd-backspace"),
+                (0, 0, 0, 1),
+                "{overlay}"
+            );
+        }
     }
 
     #[gpui::test]
     fn cmd_comma_opens_settings(cx: &mut gpui::TestAppContext) {
-        assert_eq!(press(cx, None, "cmd-,"), (0, 0, 1));
+        assert_eq!(press(cx, None, "cmd-,"), (0, 0, 1, 0));
         assert_eq!(
             press(cx, Some("Input"), "cmd-,"),
-            (0, 0, 1),
+            (0, 0, 1, 0),
             "from a field too"
         );
     }

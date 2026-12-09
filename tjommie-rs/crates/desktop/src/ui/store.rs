@@ -89,8 +89,15 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut AppState) -> bool) {
         }
     };
     if changed {
-        cx.refresh_windows();
+        landed(cx);
     }
+}
+
+/// A change of the state has landed: the Dock badge follows it (a hidden or minimized window draws nothing, so the badge
+/// can't wait for a frame), and the windows redraw.
+fn landed(cx: &mut App) {
+    crate::services::sync_dock_badge(cx);
+    cx.refresh_windows();
 }
 
 /// connection.ts's `request`: one daemon call, or `NotConnected` while there is no connection. The future is the
@@ -528,7 +535,7 @@ pub(crate) fn connect(cx: &mut App, live: Arc<Live>) {
         version,
         source: Source::Live(live),
     });
-    cx.refresh_windows();
+    landed(cx);
 }
 
 /// The live connection's state after a change, with its version: nothing is copied or compared unless the version moved
@@ -538,7 +545,7 @@ pub(crate) fn mirror(cx: &mut App, version: u64, state: Arc<AppState>) {
     if store.version != version {
         store.state = state;
         store.version = version;
-        cx.refresh_windows();
+        landed(cx);
     }
 }
 
