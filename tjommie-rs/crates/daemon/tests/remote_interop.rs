@@ -31,8 +31,25 @@ fn large_reads(handlers: Handlers) -> Handlers {
     })
 }
 
+/// The probe imports the workspace packages, which only `npm ci` installs. The macOS daemon job in CI does not run
+/// it, so off Windows these tests skip without them. On Windows a missing install still fails.
+fn packages_missing() -> bool {
+    let package = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../node_modules/@tjommie/protocol"
+    );
+    let missing = cfg!(not(windows)) && !std::path::Path::new(package).exists();
+    if missing {
+        eprintln!("skipped: run `npm ci` at the repository root first");
+    }
+    missing
+}
+
 #[tokio::test]
 async fn a_typescript_device_pairs_resumes_and_is_refused_over_lan() {
+    if packages_missing() {
+        return;
+    }
     let h = Harness::start(Setup {
         extra: large_reads,
         ..Setup::default()
@@ -129,6 +146,9 @@ async fn a_typescript_device_pairs_resumes_and_is_refused_over_lan() {
 
 #[tokio::test]
 async fn a_typescript_device_with_the_wrong_secret_or_an_unknown_key_gets_nothing() {
+    if packages_missing() {
+        return;
+    }
     let h = Harness::start(Setup::default()).await;
     let invite = h.call("pairing.create", json!({})).await.unwrap();
     let mut probe = Probe::start();

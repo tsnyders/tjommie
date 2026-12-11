@@ -298,9 +298,22 @@ fn keeps_the_bot_when_its_home_folder_cannot_be_removed() {
     )
     .unwrap();
     // A program still holding a file in the folder, as a CLI or the browser can.
-    let open = fs::File::open(home.join("chrome-profile").join("keep.txt")).unwrap();
-    let error = delete_bot(&f.db, &bot.id).unwrap_err();
-    drop(open);
+    #[cfg(windows)]
+    let result = {
+        let _open = fs::File::open(home.join("chrome-profile").join("keep.txt")).unwrap();
+        delete_bot(&f.db, &bot.id)
+    };
+    // An open file does not stop a rename on Unix; a parent folder without write permission does.
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits| fs::set_permissions(&f.bots_dir, fs::Permissions::from_mode(bits));
+        mode(0o500).unwrap();
+        let result = delete_bot(&f.db, &bot.id);
+        mode(0o700).unwrap();
+        result
+    };
+    let error = result.unwrap_err();
     assert_eq!(
         (error.code, error.message.as_str()),
         (ErrorCode::Busy, "The agent folder is busy")

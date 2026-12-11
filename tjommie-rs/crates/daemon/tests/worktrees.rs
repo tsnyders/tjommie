@@ -502,15 +502,19 @@ fn never_follows_a_symlink_in_place_of_a_tracked_file_a_tracked_folder_or_the_wo
             .dirty(&h.repository, &work, None, false)
             .unwrap()
     );
-    // A file link to an outside file with the very same bytes still counts as a change.
+    // A file link to an outside file with the very same bytes is refused, not read as that file.
     let outside = h.root.join("outside.txt");
     fs::write(&outside, "A0\n").unwrap();
     fs::remove_file(path.join("src/a.txt")).unwrap();
     symlink(&outside, path.join("src/a.txt")).unwrap();
+    let error = h
+        .worktrees
+        .dirty(&h.repository, &work, None, false)
+        .unwrap_err();
     assert!(
-        h.worktrees
-            .dirty(&h.repository, &work, None, false)
-            .unwrap()
+        error.message.contains("unsupported_tree_path"),
+        "{}",
+        error.message
     );
     fs::remove_file(path.join("src/a.txt")).unwrap();
     fs::write(path.join("src/a.txt"), "A0\n").unwrap();
@@ -519,8 +523,8 @@ fn never_follows_a_symlink_in_place_of_a_tracked_file_a_tracked_folder_or_the_wo
             .dirty(&h.repository, &work, None, false)
             .unwrap()
     );
-    // A folder link on the way to a tracked file is refused, not walked through.
-    let elsewhere = h.root.join("elsewhere");
+    // A folder link on the way to a tracked file is refused, not walked through, even when it stays inside.
+    let elsewhere = path.join("elsewhere");
     fs::rename(path.join("src"), &elsewhere).unwrap();
     symlink(&elsewhere, path.join("src")).unwrap();
     let error = h

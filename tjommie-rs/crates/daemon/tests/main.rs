@@ -18,11 +18,13 @@ fn token_file(root: &Path) -> std::path::PathBuf {
     root.join("daemon-token")
 }
 
-async fn exits_plainly(mut daemon: Daemon, message: &str) {
+/// Hands the daemon back, because dropping it deletes its data root.
+async fn exits_plainly(mut daemon: Daemon, message: &str) -> Daemon {
     assert_eq!(daemon.exited().await.code(), Some(1));
     assert_eq!(daemon.stderr().trim(), message);
     assert_eq!(daemon.stdout(), "");
     assert!(!token_file(&daemon.root.0).exists());
+    daemon
 }
 
 async fn piped_production_token(stale: bool) {
@@ -217,12 +219,12 @@ async fn provision_and_accept_worker_say_isolation_is_not_on_macos_yet() {
     for command in ["provision", "accept-worker"] {
         for extra in [&[][..], &["--root", "elsewhere"][..]] {
             let root = TempRoot::new();
-            let folder = root.0.clone();
             let args: Vec<&str> = std::iter::once(command)
                 .chain(extra.iter().copied())
                 .collect();
-            exits_plainly(launch(&args, root, &[]), NO_WORKER_ISOLATION).await;
-            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{command}");
+            let daemon = exits_plainly(launch(&args, root, &[]), NO_WORKER_ISOLATION).await;
+            let left = std::fs::read_dir(&daemon.root.0).unwrap().count();
+            assert_eq!(left, 0, "{command}");
         }
     }
 }

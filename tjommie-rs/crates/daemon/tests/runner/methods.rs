@@ -135,12 +135,16 @@ async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
         b"an earlier file"
     );
     // Windows treats the copy as downloaded from the internet, as a browser's download would be.
-    let mut zone = inbox.join(&name).into_os_string();
-    zone.push(":Zone.Identifier");
-    assert_eq!(
-        fs::read_to_string(zone).unwrap(),
-        "[ZoneTransfer]\r\nZoneId=3\r\n"
-    );
+    // Windows only: `Zone.Identifier` is an NTFS alternate data stream.
+    #[cfg(windows)]
+    {
+        let mut zone = inbox.join(&name).into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(
+            fs::read_to_string(zone).unwrap(),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+    }
     wait_for(|| h.sent(0) > 0).await;
     assert_eq!(
         h.session(0).sent()[0],

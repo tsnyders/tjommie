@@ -42,6 +42,9 @@ struct Fixture {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
+    // macOS reaches the temp folder through a link (/var -> /private/var), which the store refuses.
+    #[cfg(unix)]
+    let root = fs::canonicalize(&root).unwrap();
     fs::create_dir_all(root.join("data")).unwrap();
     fs::create_dir_all(root.join("shared-files").join("share-fixture")).unwrap();
     let connection = daemon::db::open(&root.join("data").join("tjommie.db")).unwrap();
