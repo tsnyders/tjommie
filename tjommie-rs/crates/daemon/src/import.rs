@@ -237,10 +237,11 @@ fn plain(path: &Path) -> String {
         Some(share) => format!(r"\\{share}"),
         None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
     };
-    text.trim_end_matches('\\').to_owned()
+    text.trim_end_matches(std::path::MAIN_SEPARATOR).to_owned()
 }
 
 /// What follows `root` in `path` (empty, or starting with `\`), if `path` is `root` or inside it. Windows ignores case.
+#[cfg(windows)]
 fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     let mut chars = path.char_indices();
     for expected in root.chars() {
@@ -251,6 +252,14 @@ fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     }
     let rest = &path[chars.offset()..];
     (rest.is_empty() || rest.starts_with('\\')).then_some(rest)
+}
+
+/// What follows `root` in `path` (empty, or starting with `/`), if `path` is `root` or inside it, compared by path
+/// components. Both come from `identity`, so they are spelled alike and have no trailing separator.
+#[cfg(unix)]
+fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    Path::new(path).strip_prefix(root).ok()?;
+    path.get(root.len()..)
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {

@@ -841,6 +841,34 @@ fn rebases_a_bot_folder_that_is_a_junction_inside_the_source() {
     assert!(!moved.exists());
 }
 
+/// A stored folder that reaches the source through a link elsewhere moves to the target too.
+#[cfg(unix)]
+#[test]
+fn rebases_a_bot_folder_that_links_into_the_source_from_outside() {
+    let source = source();
+    let elsewhere = temp("tjommie link-");
+    let link = elsewhere.path().join("writer");
+    std::os::unix::fs::symlink(source.path().join("bots").join("legacy-bot"), &link).unwrap();
+    Connection::open(source.path().join("data").join("tjommie.db"))
+        .unwrap()
+        .execute(
+            "UPDATE bots SET home_folder = ?1 WHERE id = 'legacy-bot'",
+            [text(&link)],
+        )
+        .unwrap();
+    let target = temp("tjommie target ñ-");
+    import::copy_data(source.path(), target.path(), false).unwrap();
+    let home: String = Connection::open(target.path().join("data").join("tjommie.db"))
+        .unwrap()
+        .query_row(
+            "SELECT home_folder FROM bots WHERE id = 'legacy-bot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(home, text(&target.path().join("bots").join("legacy-bot")));
+}
+
 #[test]
 fn never_imports_into_the_source_root() {
     let source = source();
