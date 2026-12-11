@@ -44,6 +44,16 @@ pub struct Secrets {
     pub logins: usize,
 }
 
+/// Whether `to` is inside the production data root. Unix can't rule that out when the root is unknown, so that is an
+/// error; Windows without `%LOCALAPPDATA%` has no production root.
+fn in_production(to: &Path, production: Option<PathBuf>) -> io::Result<bool> {
+    match production {
+        Some(production) => fsid::is_within(to, &production),
+        None if cfg!(windows) => Ok(false),
+        None => Err(io::Error::other("there is no home folder to find it in")),
+    }
+}
+
 /// `copy_data`, then `copy_secrets`.
 pub fn run(from: &Path, to: &Path, replace: bool) -> io::Result<Secrets> {
     copy_data(from, to, replace)?;
@@ -69,12 +79,10 @@ pub fn copy_data(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         fsid::is_within(to, from),
         "Tjommie can't import into the source data root or a folder inside it.",
     )?;
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        refuse(
-            fsid::is_within(to, &PathBuf::from(local).join("Tjommie")),
-            "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
-        )?;
-    }
+    refuse(
+        in_production(to, cred::production_root()),
+        "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
+    )?;
     let source = identity(from)?;
     // The copy is written, and its folders named, the way this install spells its own root.
     let target = plain(&std::path::absolute(to)?);
@@ -402,4 +410,14 @@ fn column(db: &Path, sql: &str) -> io::Result<Vec<String>> {
         .map_err(io::Error::other)?
         .collect::<Result<_, _>>()
         .map_err(io::Error::other)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_production_root_refuses_the_import() {
+        assert!(in_production(Path::new("/isolated/tjommie-test"), None).is_err());
+    }
 }
