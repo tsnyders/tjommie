@@ -345,6 +345,13 @@ struct Roots<'a> {
 /// the moved path finds nothing instead of sharing it), or if what it names is in the source (a link elsewhere into
 /// it, placed by its canonical path). A doubt fails the import loudly; `None` leaves the folder as it is.
 fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
+    // A Windows path means nothing here: it parses as one relative name.
+    #[cfg(unix)]
+    if is_windows_path(path) {
+        return Err(io::Error::other(format!(
+            "This database was made on Windows (it stores the folder {path}), so it can't be imported on this computer."
+        )));
+    }
     let stored = Path::new(path);
     for ancestor in stored.ancestors() {
         if located(fsid::same_location(ancestor, roots.from))? {
@@ -363,6 +370,13 @@ fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
             "Tjommie can't tell where {path} is in the source data root, so it won't import it."
         ))),
     }
+}
+
+/// `C:\...`, `C:/...` or `\\server\...`.
+#[cfg(unix)]
+fn is_windows_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+        || path.starts_with(r"\\")
 }
 
 /// A path on which nothing exists (its drive is gone) names no place in the source.

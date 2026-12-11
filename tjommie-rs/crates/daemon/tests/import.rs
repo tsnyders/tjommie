@@ -869,6 +869,20 @@ fn rebases_a_bot_folder_that_links_into_the_source_from_outside() {
     assert_eq!(home, text(&target.path().join("bots").join("legacy-bot")));
 }
 
+/// The fixture as a Windows PC left it stores `C:\...` folders, which can't be placed here.
+#[cfg(unix)]
+#[test]
+fn refuses_a_database_made_on_windows() {
+    let source = temp("tjommie source ñ-");
+    let data = source.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::copy(FIXTURE, data.join("tjommie.db")).unwrap();
+    let target = temp("tjommie target ñ-");
+    let error = import::copy_data(source.path(), target.path(), false).unwrap_err();
+    assert!(error.to_string().contains("made on Windows"), "{error}");
+    assert!(!target.path().join("data").join("tjommie.db").exists());
+}
+
 #[test]
 fn never_imports_into_the_source_root() {
     let source = source();
