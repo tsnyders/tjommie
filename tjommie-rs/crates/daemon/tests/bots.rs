@@ -553,6 +553,12 @@ fn deleting_leftovers(bots_dir: &Path, id: &str) -> Vec<PathBuf> {
 
 #[test]
 fn does_not_restore_a_partially_removed_folder_after_successful_database_deletion() {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores the read-only folder this test relies on");
+        return;
+    }
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
     fs::write(
