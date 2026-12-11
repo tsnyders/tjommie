@@ -45,9 +45,9 @@ pub enum CredentialError {
 impl fmt::Display for CredentialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidKey => {
-                f.write_str("Enter a single API key of at most 2560 UTF-8 bytes, without whitespace.")
-            }
+            Self::InvalidKey => f.write_str(
+                "Enter a single API key of at most 2560 UTF-8 bytes, without whitespace.",
+            ),
             Self::Unavailable => write!(
                 f,
                 "Tjommie could not access {STORE}. The API key was not exposed or saved to a file."
@@ -365,7 +365,11 @@ pub(crate) fn production_root() -> Option<PathBuf> {
 /// `Tjommie-rs`), so the release name is put on its base.
 #[cfg(not(windows))]
 pub(crate) fn production_root() -> Option<PathBuf> {
-    let env = |key: &str| (key != "TJOMMIE_HOME").then(|| std::env::var_os(key)).flatten();
+    let env = |key: &str| {
+        (key != "TJOMMIE_HOME")
+            .then(|| std::env::var_os(key))
+            .flatten()
+    };
     env("HOME").filter(|home| !home.is_empty())?;
     crate::paths::data_root_from(env)
         .parent()

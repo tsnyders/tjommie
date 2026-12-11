@@ -254,7 +254,10 @@ mod tests {
         let root = |path: &str| posix_root(Path::new(path)).expect("resolved");
         assert_eq!(root("/isolated/tjommie-test"), "/isolated/tjommie-test");
         assert_eq!(root("/isolated/tjommie-test/"), "/isolated/tjommie-test");
-        assert_eq!(root("/isolated/./other/../tjommie-test"), "/isolated/tjommie-test");
+        assert_eq!(
+            root("/isolated/./other/../tjommie-test"),
+            "/isolated/tjommie-test"
+        );
         assert_eq!(root("/../.."), "/");
         assert_eq!(root("/"), "/");
         let relative = root("synthetic/root");

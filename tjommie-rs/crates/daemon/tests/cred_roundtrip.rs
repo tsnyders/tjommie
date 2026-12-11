@@ -17,9 +17,9 @@ use serde_json::Value;
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
-use std::path::Path;
 #[cfg(windows)]
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 #[cfg(windows)]
@@ -274,10 +274,17 @@ fn errors_carry_only_the_fixed_typescript_messages() {
 fn posix_namespaces_match_the_desktops_pinned_digests() {
     for (root, short) in [
         ("/isolated/tjommie-test", "9b2f6bd7913c7be1739b31a3"),
-        ("/isolated/./other/../Tjommie-Test/", "9b2f6bd7913c7be1739b31a3"),
+        (
+            "/isolated/./other/../Tjommie-Test/",
+            "9b2f6bd7913c7be1739b31a3",
+        ),
         ("/", "8a5edab282632443219e051e"),
     ] {
-        assert_eq!(Namespace::new(Path::new(root)).unwrap().short(), short, "{root}");
+        assert_eq!(
+            Namespace::new(Path::new(root)).unwrap().short(),
+            short,
+            "{root}"
+        );
     }
 }
 

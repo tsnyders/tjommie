@@ -207,7 +207,11 @@ pub fn host_name() -> String {
 #[cfg(unix)]
 fn clean_host_name(name: &str) -> String {
     let name = name.trim().trim_end_matches(".local").trim();
-    if name.is_empty() { "This Mac".into() } else { name.into() }
+    if name.is_empty() {
+        "This Mac".into()
+    } else {
+        name.into()
+    }
 }
 
 #[cfg(all(test, unix))]
