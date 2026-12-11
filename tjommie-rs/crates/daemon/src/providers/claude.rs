@@ -776,3 +776,21 @@ fn restrict_session_folder(folder: &Path) -> Result<(), ProviderError> {
         )),
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn makes_a_session_folder_private_to_the_owner() {
+        let folder = tempfile::tempdir().unwrap();
+        // `tempdir` already makes it 0700, so open it up first.
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::restrict_session_folder(folder.path()).unwrap();
+        let mode = std::fs::metadata(folder.path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}

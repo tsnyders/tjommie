@@ -206,7 +206,7 @@ fn keeps_the_wrapper_for_unsupported_native_resolution() {
             codex_package: None,
         };
         assert_eq!(
-            SystemCli::new().resolve_cli(
+            SystemCli::new().with_system_dirs(vec![]).resolve_cli(
                 Provider::Codex,
                 &env(&[("PATH", &text(&install.bin))]),
                 runtime
@@ -326,8 +326,7 @@ fn returns_none_when_the_cli_isnt_installed() {
     );
 }
 
-// macOS installs. `/opt/homebrew/bin` and `/usr/local/bin` are searched too, so these assume neither holds a Claude or
-// Codex command.
+// macOS installs.
 
 #[cfg(unix)]
 fn mac(arch: &'static str) -> Runtime {
@@ -415,8 +414,10 @@ fn finds_a_macos_install_under_the_home_folder_after_path() {
         let installed = home.path().join(folder).join("claude");
         write_file(&installed);
         let other = dir();
+        // No fixed folders: the host may have its own Claude in one.
+        let cli = SystemCli::new().with_system_dirs(vec![]);
         let find = |path: &Path| {
-            SystemCli::new().resolve_cli(
+            cli.resolve_cli(
                 Provider::Claude,
                 &env(&[("PATH", &text(path)), ("HOME", &text(home.path()))]),
                 mac("arm64"),

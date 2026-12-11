@@ -180,28 +180,6 @@ fn passes_awkward_instructions_through_process_arguments_unchanged_argument_roun
 
 // describe("ClaudeSession folder permissions")
 
-#[cfg(unix)]
-#[tokio::test]
-async fn makes_every_new_session_folder_private_to_the_owner() {
-    use std::os::unix::fs::PermissionsExt;
-    let host = Arc::new(FakeHost::default());
-    let root = temp_root();
-    let (child, fake) = fake_child(1);
-    host.push_child(child);
-    let claude = session(&host, base(root.path()));
-    claude.start().await.unwrap();
-    for (_, args, _) in host.launches.lock().unwrap().iter() {
-        let file = PathBuf::from(arg_after(args, "--append-system-prompt-file"));
-        let mode = std::fs::metadata(file.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-    claude.close();
-    fake.exit_with(Some(0), None);
-}
-
 /// What `icacls /inheritance:r /grant:r *<sid>:(OI)(CI)F` leaves on a session folder, read as SDDL so principals are SIDs and
 /// not display names: the DACL is protected, nothing is inherited, the user has full control of the folder and below, and
 /// nobody else is trusted except SYSTEM and Administrators. The owner's non-elevated account ends up with its own entry

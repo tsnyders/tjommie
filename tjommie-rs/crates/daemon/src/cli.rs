@@ -597,6 +597,8 @@ pub struct SystemCli {
     install: Option<Arc<WorkerInstall>>,
     /// Owner account folders already mapped into the worker, by lower-cased resolved path.
     account_folders: Mutex<HashMap<String, String>>,
+    /// Fixed folders searched after PATH, outside Windows.
+    system_dirs: Vec<PathBuf>,
 }
 
 impl Default for SystemCli {
@@ -618,15 +620,23 @@ impl SystemCli {
             worker: None,
             install: None,
             account_folders: Mutex::default(),
+            system_dirs: ["/opt/homebrew/bin", "/usr/local/bin"]
+                .map(PathBuf::from)
+                .to_vec(),
         }
     }
 
     pub fn with_worker(worker: Arc<dyn WorkerBoundary>) -> Self {
         SystemCli {
             worker: Some(worker),
-            install: None,
-            account_folders: Mutex::default(),
+            ..Self::new()
         }
+    }
+
+    /// Replaces the fixed folders searched after PATH, so a test never finds the host's own installs.
+    pub fn with_system_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.system_dirs = dirs;
+        self
     }
 
     /// Reports launches outside a required worker to the daemon's worker install, which then stops being exclusive.
@@ -729,7 +739,7 @@ impl SystemCli {
             .collect();
         let windows = runtime.platform == "win32";
         if !windows {
-            dirs.extend(mac_install_dirs(env));
+            dirs.extend(unix_install_dirs(&self.system_dirs, env));
         }
         let exe = if windows {
             format!("{cli}.exe")
@@ -833,15 +843,12 @@ impl SystemCli {
 
 /// Where Homebrew, the CLIs' own installers and npm put commands that a Dock-launched app's PATH lacks. The home
 /// folder comes from the environment at run time.
-fn mac_install_dirs(env: &Env) -> Vec<PathBuf> {
+fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
     let home = env
         .get("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
-    let mut dirs: Vec<PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin"]
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
+    let mut dirs = system_dirs.to_vec();
     if let Some(home) = home {
         dirs.extend([home.join(".local/bin"), home.join(".npm-global/bin")]);
     }
@@ -951,8 +958,12 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
         None => Box::new(tokio::io::empty()),
     };
     let exit = ChildExit::new();
+    #[cfg(unix)]
+    let retired = Arc::new(AtomicBool::new(false));
     tokio::spawn({
         let exit = exit.clone();
+        #[cfg(unix)]
+        let retired = Arc::clone(&retired);
         async move {
             exit.fire(match child.wait().await {
                 Ok(status) => CliExit::Exited {
@@ -961,10 +972,20 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
                 },
                 Err(error) => CliExit::Failed(error.to_string()),
             });
+            #[cfg(unix)]
+            group_retired(pid, &exit, &retired);
         }
     });
+    #[cfg(unix)]
+    let seen = exit.clone();
     let kill_tree: KillTree = Arc::new(move || {
+        #[cfg(unix)]
+        let skip = group_retired(pid, &seen, &retired);
         Box::pin(async move {
+            #[cfg(unix)]
+            if skip {
+                return Ok(());
+            }
             kill_tree_and_wait(pid)
                 .await
                 .map_err(|error| error.to_string())
@@ -1048,6 +1069,16 @@ pub fn kill_tree(pid: Option<u32>) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// Whether the child has been reaped and nothing is left in its group. From then on the system may give its PID to an
+/// unrelated process, so the answer sticks in `retired` and that PID is never signalled again.
+#[cfg(unix)]
+fn group_retired(pid: Option<u32>, exit: &ChildExit, retired: &AtomicBool) -> bool {
+    if exit.status().is_some() && pid.is_some_and(group_gone) {
+        retired.store(true, Ordering::Relaxed);
+    }
+    retired.load(Ordering::Relaxed)
 }
 
 /// `killpg(SIGKILL)` to the process group `spawn::command` gave the child. `ESRCH` (already gone) is success. A PID
@@ -1377,5 +1408,30 @@ pub async fn wait_for_cli_exit(
             exit.wait().await;
             Ok(())
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reaped_empty_group_is_never_signalled_again() {
+        let mut child = crate::spawn::command("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = Some(child.id());
+        child.wait().unwrap();
+        let exit = ChildExit::new();
+        let retired = AtomicBool::new(false);
+        assert!(!group_retired(pid, &exit, &retired));
+        exit.fire(CliExit::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        assert!(group_retired(pid, &exit, &retired));
+        // The answer holds once the number is in use again.
+        assert!(group_retired(Some(std::process::id()), &exit, &retired));
     }
 }

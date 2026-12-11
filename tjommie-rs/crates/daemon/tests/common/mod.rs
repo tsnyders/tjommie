@@ -510,6 +510,9 @@ pub fn junction(target: &std::path::Path, link: &std::path::Path) {
 pub struct DenyDelete {
     home: PathBuf,
     relative: PathBuf,
+    /// The folder's mode before the denial.
+    #[cfg(unix)]
+    mode: std::fs::Permissions,
 }
 
 impl DenyDelete {
@@ -545,10 +548,12 @@ impl DenyDelete {
     pub fn new(home: &std::path::Path, relative: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let folder = home.join(relative).parent().unwrap().to_path_buf();
+        let mode = std::fs::metadata(&folder).unwrap().permissions();
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
         Self {
             home: home.to_path_buf(),
             relative: PathBuf::from(relative),
+            mode,
         }
     }
 
@@ -583,10 +588,9 @@ impl DenyDelete {
 #[cfg(unix)]
 impl Drop for DenyDelete {
     fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
         for home in self.homes() {
             if let Some(folder) = home.join(&self.relative).parent() {
-                let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+                let _ = std::fs::set_permissions(folder, self.mode.clone());
             }
         }
     }
