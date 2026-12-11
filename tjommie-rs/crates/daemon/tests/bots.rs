@@ -286,6 +286,12 @@ fn pauses_and_deletes_the_bot_with_its_chat_and_home_folder() {
 
 #[test]
 fn keeps_the_bot_when_its_home_folder_cannot_be_removed() {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores the read-only folder this test relies on");
+        return;
+    }
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
     let home = Path::new(&bot.home_folder);
@@ -298,9 +304,22 @@ fn keeps_the_bot_when_its_home_folder_cannot_be_removed() {
     )
     .unwrap();
     // A program still holding a file in the folder, as a CLI or the browser can.
-    let open = fs::File::open(home.join("chrome-profile").join("keep.txt")).unwrap();
-    let error = delete_bot(&f.db, &bot.id).unwrap_err();
-    drop(open);
+    #[cfg(windows)]
+    let result = {
+        let _open = fs::File::open(home.join("chrome-profile").join("keep.txt")).unwrap();
+        delete_bot(&f.db, &bot.id)
+    };
+    // An open file does not stop a rename on Unix; a parent folder without write permission does.
+    #[cfg(unix)]
+    let result = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits| fs::set_permissions(&f.bots_dir, fs::Permissions::from_mode(bits));
+        mode(0o500).unwrap();
+        let result = delete_bot(&f.db, &bot.id);
+        mode(0o700).unwrap();
+        result
+    };
+    let error = result.unwrap_err();
     assert_eq!(
         (error.code, error.message.as_str()),
         (ErrorCode::Busy, "The agent folder is busy")
@@ -551,6 +570,8 @@ fn does_not_restore_a_partially_removed_folder_after_successful_database_deletio
     assert_eq!(fs::read_dir(&f.bots_dir).unwrap().count(), 0);
 }
 
+// Windows only: a file opened without delete sharing can't be removed, which no Unix file system does.
+#[cfg(windows)]
 #[test]
 fn logs_leftover_cleanup_failures_and_retries_them_on_the_next_sweep() {
     let f = fixture();

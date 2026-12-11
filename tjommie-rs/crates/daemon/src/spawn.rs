@@ -3,6 +3,9 @@
 
 use std::ffi::OsStr;
 use std::ops::{Deref, DerefMut};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -20,6 +23,10 @@ pub fn command(program: impl AsRef<OsStr>) -> NoWindowCommand {
     let command = Command::new(program);
     let mut command = NoWindowCommand { command, flags: 0 };
     command.creation_flags(0);
+    // Every child leads its own process group, so a stop can `killpg` the whole tree. Ctrl-C in a terminal no
+    // longer reaches children; the daemon kills its trees on stop.
+    #[cfg(unix)]
+    command.command.process_group(0);
     command
 }
 
@@ -32,8 +39,11 @@ impl NoWindowCommand {
     /// `CommandExt::creation_flags` (which would replace it), is the way to add flags; `clippy.toml` bans std's.
     pub fn creation_flags(&mut self, flags: u32) -> &mut Self {
         self.flags = CREATE_NO_WINDOW | flags;
-        #[allow(clippy::disallowed_methods)] // The one place creation flags reach std.
-        self.command.creation_flags(self.flags);
+        #[cfg(windows)]
+        {
+            #[allow(clippy::disallowed_methods)] // The one place creation flags reach std.
+            self.command.creation_flags(self.flags);
+        }
         self
     }
 }
@@ -67,6 +77,18 @@ mod tests {
         let command = command("x");
         assert_eq!(command.flags(), 0x0800_0000);
         assert_eq!(command.get_program(), "x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_child_leads_its_own_process_group() {
+        let mut child = Command::from(command("sleep")).arg("5").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: `getpgid` only reads the process table.
+        let group = unsafe { libc::getpgid(pid) };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(group, pid);
     }
 
     #[test]

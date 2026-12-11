@@ -18,6 +18,7 @@ const OUTPUT_LIMIT: usize = 262_144;
 /// The output text is cut to this many UTF-16 code units (project-checks.ts:50).
 const OUTPUT_TEXT_LIMIT: usize = 262_000;
 /// The only variables a check's environment gets (project-checks.ts:13).
+#[cfg(windows)]
 const SCRUBBED_ENVIRONMENT: [&str; 8] = [
     "PATH",
     "SystemRoot",
@@ -28,6 +29,9 @@ const SCRUBBED_ENVIRONMENT: [&str; 8] = [
     "TMP",
     "COMSPEC",
 ];
+/// The same list for a Unix user's shell: what a build tool needs to find itself, its home and a temporary folder.
+#[cfg(not(windows))]
+const SCRUBBED_ENVIRONMENT: [&str; 6] = ["PATH", "HOME", "SHELL", "USER", "TMPDIR", "LANG"];
 const CANCELLED_BEFORE_START: &str = "Check cancelled.";
 const LAUNCH_TERMINATED: &str =
     "Could not confirm that the owned check launch stopped. Its worktree remains reserved.";

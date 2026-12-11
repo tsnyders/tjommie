@@ -3,6 +3,10 @@
 //! reply, the review reply, and the `mutate`, `incomplete`, `tools` and `wait` modes. The account and its resolver are
 //! fakes. The Windows worker cases run the real `WorkerBoundary` over a fake native layer (`#[cfg(windows)]`).
 
+// The acceptance fixture is a Windows one (PowerShell, `git.exe`, reparse points), so off Windows the review fails
+// closed and the cases below that run it are Windows-only; their helpers are then unused.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -456,6 +460,32 @@ fn token() -> CancellationToken {
     CancellationToken::new()
 }
 
+/// Off Windows no reviewer runs: the acceptance fixture can't be built, so a review is unavailable before any paid turn,
+/// leaves no receipt, and releases its account.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn fails_closed_off_windows_before_any_cli_turn() {
+    let h = Harness::new("good");
+    let result = h
+        .runtime()
+        .review(&snapshot(), &token(), &context())
+        .await
+        .unwrap();
+    assert_eq!(result.state, EvaluationState::Unavailable);
+    assert!(
+        result
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("review_isolation_unavailable")),
+        "{:?}",
+        result.reason
+    );
+    assert!(h.log().is_empty());
+    assert!(h.receipts().is_empty());
+    assert_eq!(h.account.released(), 1);
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn copies_the_server_criteria_into_the_frozen_prompt_before_resolving_an_account() {
     let h = Harness::new("good");
@@ -506,6 +536,7 @@ async fn copies_the_server_criteria_into_the_frozen_prompt_before_resolving_an_a
     assert_eq!(turns[1]["instructionsSha256"], json!(digest));
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn derives_its_own_acceptance_charges_both_turns_refreshes_the_budget_and_retains_exact_coverage()
  {
@@ -569,6 +600,7 @@ async fn derives_its_own_acceptance_charges_both_turns_refreshes_the_budget_and_
     assert_eq!(h.account.usages().len(), 5);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn never_mints_a_passing_acceptance_receipt_when_the_fixture_mutates_or_is_incomplete() {
     for mode in ["mutate", "incomplete"] {
@@ -586,6 +618,7 @@ async fn never_mints_a_passing_acceptance_receipt_when_the_fixture_mutates_or_is
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn stops_exposed_tools_and_a_cancelled_owned_process_before_releasing_its_lease_and_profile()
 {
@@ -629,6 +662,7 @@ async fn stops_exposed_tools_and_a_cancelled_owned_process_before_releasing_its_
     assert_eq!(waiting.review_folders(), 0);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn denies_unsupported_subscription_and_codex_accounts_before_any_cli_turn_and_stops_when_acceptance_consumes_the_allowance()
  {
@@ -669,6 +703,7 @@ async fn denies_unsupported_subscription_and_codex_accounts_before_any_cli_turn_
     assert_eq!(h.account.released(), 1);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn invalidates_an_acceptance_if_machine_policy_changes_during_the_paid_turn() {
     let policy = Arc::new(Mutex::new("a".repeat(64)));

@@ -993,6 +993,7 @@ impl RemoteHost {
 
 /// This PC's IPv4 addresses on adapters that are up, without loopback: what `os.networkInterfaces()` lists as
 /// non-internal IPv4.
+#[cfg(windows)]
 pub fn lan_addresses() -> Vec<String> {
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{
@@ -1046,4 +1047,79 @@ pub fn lan_addresses() -> Vec<String> {
         return found;
     }
     Vec::new()
+}
+
+/// The same on a Mac, through `getifaddrs`: one entry per interface address, kept when the interface is up, isn't
+/// loopback and the address is IPv4.
+#[cfg(unix)]
+pub fn lan_addresses() -> Vec<String> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: on success `list` is a linked list that is read below and freed once with freeifaddrs.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut entry = list.cast_const();
+    while !entry.is_null() {
+        // SAFETY: the list's records stay valid until freeifaddrs.
+        let current = unsafe { &*entry };
+        let socket = current.ifa_addr;
+        // SAFETY: a non-null ifa_addr points at a sockaddr.
+        if !socket.is_null() && i32::from(unsafe { (*socket).sa_family }) == libc::AF_INET {
+            // SAFETY: an AF_INET socket address is a sockaddr_in, valid as long as the list.
+            let ipv4 = unsafe { &*socket.cast::<libc::sockaddr_in>() };
+            // s_addr is in network order, so its bytes in memory are the address bytes.
+            let ip = Ipv4Addr::from(ipv4.sin_addr.s_addr.to_ne_bytes());
+            found.extend(lan_address(current.ifa_flags, ip));
+        }
+        entry = current.ifa_next.cast_const();
+    }
+    // SAFETY: `list` came from the successful getifaddrs above and is freed once.
+    unsafe { libc::freeifaddrs(list) };
+    found
+}
+
+/// The address text of one interface address, if its interface is up and neither it nor the address is loopback.
+#[cfg(unix)]
+fn lan_address(flags: libc::c_uint, ip: Ipv4Addr) -> Option<String> {
+    let usable = flags & libc::IFF_UP as libc::c_uint != 0
+        && flags & libc::IFF_LOOPBACK as libc::c_uint == 0
+        && !ip.is_loopback();
+    usable.then(|| ip.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod lan_tests {
+    use super::*;
+
+    /// (flags, address, kept): a pinned fixture for the filter.
+    #[test]
+    fn only_up_non_loopback_interfaces_are_kept() {
+        let up = libc::IFF_UP as libc::c_uint;
+        let loopback = libc::IFF_LOOPBACK as libc::c_uint;
+        let ip = |text: &str| text.parse::<Ipv4Addr>().unwrap();
+        for (flags, address, kept) in [
+            (up, "192.0.2.10", true),
+            (up | libc::IFF_RUNNING as libc::c_uint, "198.51.100.7", true),
+            (up | loopback, "127.0.0.1", false),
+            (up | loopback, "192.0.2.11", false),
+            (up, "127.0.0.2", false),
+            (0, "192.0.2.12", false),
+            (loopback, "127.0.0.1", false),
+        ] {
+            assert_eq!(
+                lan_address(flags, ip(address)).is_some(),
+                kept,
+                "{flags:#x} {address}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_address_is_a_non_loopback_ipv4() {
+        for address in lan_addresses() {
+            let ip: Ipv4Addr = address.parse().expect("an IPv4 address");
+            assert!(!ip.is_loopback(), "{address}");
+        }
+    }
 }
