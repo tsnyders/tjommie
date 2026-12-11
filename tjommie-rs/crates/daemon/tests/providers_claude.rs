@@ -180,11 +180,34 @@ fn passes_awkward_instructions_through_process_arguments_unchanged_argument_roun
 
 // describe("ClaudeSession folder permissions")
 
+#[cfg(unix)]
+#[tokio::test]
+async fn makes_every_new_session_folder_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, fake) = fake_child(1);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    claude.start().await.unwrap();
+    for (_, args, _) in host.launches.lock().unwrap().iter() {
+        let file = PathBuf::from(arg_after(args, "--append-system-prompt-file"));
+        let mode = std::fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    claude.close();
+    fake.exit_with(Some(0), None);
+}
+
 /// What `icacls /inheritance:r /grant:r *<sid>:(OI)(CI)F` leaves on a session folder, read as SDDL so principals are SIDs and
 /// not display names: the DACL is protected, nothing is inherited, the user has full control of the folder and below, and
 /// nobody else is trusted except SYSTEM and Administrators. The owner's non-elevated account ends up with its own entry
 /// only, but the hosted runner's elevated administrator also keeps explicit SYSTEM and Administrators entries. Those two can
 /// take ownership of any folder anyway, so they don't weaken it; an entry for Everyone, Users or Authenticated Users would.
+#[cfg(windows)]
 fn assert_private_folder(folder: &Path, user: &str) {
     let sddl = daemon::win::logon::sddl(folder).unwrap();
     let (head, aces) = sddl.split_at(sddl.find('(').expect("the DACL has entries"));
@@ -221,6 +244,7 @@ fn assert_private_folder(folder: &Path, user: &str) {
 
 /// TypeScript counts the whoami and icacls calls (its `spawnSync` is a mock that never reads an ACL back). This checks their
 /// effect on each session folder.
+#[cfg(windows)]
 #[tokio::test]
 async fn applies_a_private_acl_to_every_new_session_folder() {
     let host = Arc::new(FakeHost::default());
@@ -249,6 +273,7 @@ async fn applies_a_private_acl_to_every_new_session_folder() {
 
 /// A folder locked down the way the session folders are, plus the extra grants a test wants. Not an elevated administrator,
 /// so SYSTEM and Administrators entries have to be added by hand to stand in for the hosted runner's.
+#[cfg(windows)]
 fn locked_down_folder(grants: &[&str]) -> (tempfile::TempDir, PathBuf, String) {
     let root = temp_root();
     let folder = root.path().join("session");
@@ -277,6 +302,7 @@ fn locked_down_folder(grants: &[&str]) -> (tempfile::TempDir, PathBuf, String) {
     (root, folder, user)
 }
 
+#[cfg(windows)]
 #[test]
 fn the_private_folder_check_tolerates_system_and_administrators_next_to_the_user() {
     let grants = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
@@ -284,6 +310,7 @@ fn the_private_folder_check_tolerates_system_and_administrators_next_to_the_user
     assert_private_folder(&folder, &user);
 }
 
+#[cfg(windows)]
 #[test]
 #[should_panic(expected = "can reach the folder")]
 fn the_private_folder_check_refuses_a_broad_group() {

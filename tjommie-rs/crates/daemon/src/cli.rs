@@ -659,8 +659,12 @@ impl SystemCli {
         };
         let root = text(&worker.worker_root());
         let (root_key, folder_key) = (resolved_lower(&root), resolved_lower(folder));
+        let separator = std::path::MAIN_SEPARATOR;
         let inside = folder_key == root_key
-            || folder_key.starts_with(&format!("{}\\", root_key.trim_end_matches('\\')));
+            || folder_key.starts_with(&format!(
+                "{}{separator}",
+                root_key.trim_end_matches(separator)
+            ));
         if inside {
             return folder.to_string();
         }

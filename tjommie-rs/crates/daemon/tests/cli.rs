@@ -9,7 +9,6 @@ use std::time::Duration;
 use daemon::cli::{
     CliCommand, CliHost, CodexPackage, Env, KillTreeError, LaunchOptions, Runtime, SystemCli,
     TaskkillReport, cli_env, confirm_tree_stopped, kill_tree_and_wait, node_env, open_url,
-    system32,
 };
 use daemon::providers::ApiKey;
 use protocol::model::Provider;
@@ -33,13 +32,26 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// What separates PATH entries on the host.
+const SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
 /// The Node that runs the JS-entry tests, from the test process's PATH.
 fn node() -> String {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join("node.exe"))
+        .map(|dir| dir.join(name))
         .find(|file| file.is_file())
         .map(|file| text(&file))
-        .expect("node.exe on PATH")
+        .expect("node on PATH")
+}
+
+/// `pairs`, plus the `SystemRoot` that Node needs to start on Windows.
+fn with_system_root(pairs: &[(&str, &str)]) -> Env {
+    let mut vars = env(pairs);
+    if let Ok(root) = std::env::var("SystemRoot") {
+        vars.insert("SystemRoot".into(), root);
+    }
+    vars
 }
 
 fn command(file: &str) -> CliCommand {
@@ -104,6 +116,7 @@ fn codex_install(arch: &str, layout: &str) -> CodexInstall {
     }
     // The JS entry runs on the Node next to it on PATH (TypeScript runs it on its own Node).
     std::fs::write(bin.join("node.exe"), "").unwrap();
+    std::fs::write(bin.join("node"), "").unwrap();
     CodexInstall {
         bin,
         root,
@@ -176,19 +189,19 @@ fn supports_the_legacy_vendor_executable_and_its_bundled_helper_directory() {
 
 #[test]
 fn keeps_the_wrapper_for_unsupported_native_resolution() {
-    for runtime in [
-        Runtime {
-            platform: "win32",
-            arch: "ia32",
-        },
-        Runtime {
-            platform: "linux",
-            arch: "x64",
-        },
+    for (runtime, node) in [
+        (win("ia32"), "node.exe"),
+        (
+            Runtime {
+                platform: "linux",
+                arch: "x64",
+            },
+            "node",
+        ),
     ] {
         let install = codex_install("x64", "nested");
         let wrapper = CliCommand {
-            file: text(&install.bin.join("node.exe")),
+            file: text(&install.bin.join(node)),
             args: vec![text(&install.entry)],
             codex_package: None,
         };
@@ -266,7 +279,7 @@ fn ignores_relative_path_entries_so_the_lookup_never_depends_on_the_working_dire
     assert_eq!(
         SystemCli::new().resolve_cli(
             Provider::Codex,
-            &env(&[("PATH", &format!(".;{}", text(&relative)))]),
+            &env(&[("PATH", &format!(".{SEPARATOR}{}", text(&relative)))]),
             win("x64")
         ),
         None
@@ -311,6 +324,109 @@ fn returns_none_when_the_cli_isnt_installed() {
         ),
         None
     );
+}
+
+// macOS installs. `/opt/homebrew/bin` and `/usr/local/bin` are searched too, so these assume neither holds a Claude or
+// Codex command.
+
+#[cfg(unix)]
+fn mac(arch: &'static str) -> Runtime {
+    Runtime {
+        platform: "darwin",
+        arch,
+    }
+}
+
+#[cfg(unix)]
+fn write_file(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "").unwrap();
+}
+
+/// `npm install -g`: the JS entry under `lib/node_modules`, linked as `bin/<cli>`, next to `bin/node`.
+#[cfg(unix)]
+fn npm_global(prefix: &Path, cli: &str, entry: &str) -> PathBuf {
+    let entry = prefix.join("lib/node_modules").join(entry);
+    write_file(&entry);
+    write_file(&prefix.join("bin/node"));
+    std::os::unix::fs::symlink(&entry, prefix.join("bin").join(cli)).unwrap();
+    entry
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_the_native_binary_of_a_macos_npm_codex_install() {
+    for (arch, triple) in [
+        ("arm64", "aarch64-apple-darwin"),
+        ("x64", "x86_64-apple-darwin"),
+    ] {
+        let temp = dir();
+        let prefix = common::canonical(temp.path());
+        npm_global(&prefix, "codex", "@openai/codex/bin/codex.js");
+        let root = prefix.join("lib/node_modules/@openai/codex");
+        let package = root.join(format!("node_modules/@openai/codex-darwin-{arch}"));
+        let native = package.join("vendor").join(triple).join("bin/codex");
+        write_file(&native);
+        write_file(&package.join("package.json"));
+        assert_eq!(
+            SystemCli::new().resolve_cli(
+                Provider::Codex,
+                &env(&[("PATH", &text(&prefix.join("bin")))]),
+                mac(arch)
+            ),
+            Some(CliCommand {
+                file: text(&native),
+                args: vec![],
+                codex_package: Some(CodexPackage {
+                    root: text(&root),
+                    path_dir: None
+                }),
+            }),
+            "{arch}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_a_macos_npm_claude_install_with_node_not_through_its_link() {
+    let temp = dir();
+    let prefix = common::canonical(temp.path());
+    let entry = npm_global(&prefix, "claude", "@anthropic-ai/claude-code/cli.js");
+    assert_eq!(
+        SystemCli::new().resolve_cli(
+            Provider::Claude,
+            &env(&[("PATH", &text(&prefix.join("bin")))]),
+            mac("arm64")
+        ),
+        Some(CliCommand {
+            file: text(&prefix.join("bin/node")),
+            args: vec![text(&entry)],
+            codex_package: None
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn finds_a_macos_install_under_the_home_folder_after_path() {
+    for folder in [".local/bin", ".npm-global/bin"] {
+        let home = dir();
+        let installed = home.path().join(folder).join("claude");
+        write_file(&installed);
+        let other = dir();
+        let find = |path: &Path| {
+            SystemCli::new().resolve_cli(
+                Provider::Claude,
+                &env(&[("PATH", &text(path)), ("HOME", &text(home.path()))]),
+                mac("arm64"),
+            )
+        };
+        assert_eq!(find(other.path()), Some(command(&text(&installed))));
+        let on_path = other.path().join("claude");
+        write_file(&on_path);
+        assert_eq!(find(other.path()), Some(command(&text(&on_path))));
+    }
 }
 
 // describe("cliEnv")
@@ -423,7 +539,10 @@ fn preserves_the_native_npm_environment_without_inherited_managed_markers_or_dup
     assert_eq!(
         node_env(&cmd, &given),
         env(&[
-            ("PATH", "C:\\npm\\vendor\\path;C:\\tools"),
+            (
+                "PATH",
+                &format!("C:\\npm\\vendor\\path{SEPARATOR}C:\\tools")
+            ),
             ("CODEX_HOME", "C:\\owned-account"),
             ("CODEX_MANAGED_PACKAGE_ROOT", "C:\\npm\\codex"),
             ("CODEX_MANAGED_BY_NPM", "1"),
@@ -457,10 +576,7 @@ async fn gives_a_session_cli_its_own_stdin_pipe() {
             vec!["-e".into(), script.into()],
             LaunchOptions {
                 cwd: text(&std::env::current_dir().unwrap()),
-                env: env(&[
-                    ("TJOMMIE_DAEMON_TOKEN", &token),
-                    ("SystemRoot", &std::env::var("SystemRoot").unwrap()),
-                ]),
+                env: with_system_root(&[("TJOMMIE_DAEMON_TOKEN", &token)]),
                 claude_api_key: None,
             },
         )
@@ -789,6 +905,35 @@ async fn terminates_an_owned_parent_and_descendant() {
     assert!(daemon::cli::process_gone(descendant));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stops_a_shell_and_its_sleeping_grandchild() {
+    let work = dir();
+    let mut parent = SystemCli::new()
+        .launch(
+            &command("/bin/sh"),
+            vec!["-c".into(), "sleep 30 & echo $!; wait".into()],
+            LaunchOptions {
+                cwd: text(work.path()),
+                env: SystemCli::new().cli_env(&Env::new()),
+                claude_api_key: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut first = [0u8; 64];
+    let read = parent.stdout.read(&mut first).await.unwrap();
+    let grandchild: u32 = String::from_utf8_lossy(&first[..read])
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!daemon::cli::process_gone(grandchild));
+    kill_tree_and_wait(parent.pid).await.unwrap();
+    parent.exit.wait().await;
+    assert!(daemon::cli::process_gone(parent.pid.unwrap()));
+    assert!(daemon::cli::process_gone(grandchild));
+}
+
 #[tokio::test]
 async fn injects_only_an_explicitly_selected_claude_api_key_and_requests_child_tool_environment_scrubbing()
  {
@@ -796,10 +941,7 @@ async fn injects_only_an_explicitly_selected_claude_api_key_and_requests_child_t
     let work = dir();
     let base = SystemCli::new().cli_env_from(
         &Env::new(),
-        &env(&[
-            ("ANTHROPIC_API_KEY", "ambient-secret"),
-            ("SystemRoot", &std::env::var("SystemRoot").unwrap()),
-        ]),
+        &with_system_root(&[("ANTHROPIC_API_KEY", "ambient-secret")]),
     );
     let mut child = SystemCli::new()
         .launch(
@@ -836,10 +978,11 @@ fn recognizes_a_worker_termination_by_type_never_by_its_message() {
 
 // Git for Windows puts its own Unix `whoami` (which rejects `/user`) ahead of System32's on PATH, and any folder on PATH
 // could hold a look-alike. The system tools the daemon runs are found in System32 by absolute path.
+#[cfg(windows)]
 #[test]
 fn finds_system_tools_in_system32_by_absolute_path() {
     for tool in ["whoami.exe", "icacls.exe", "taskkill.exe"] {
-        let path = system32(tool);
+        let path = daemon::cli::system32(tool);
         assert!(path.is_absolute(), "{path:?}");
         assert!(path.ends_with(Path::new("System32").join(tool)), "{path:?}");
         assert!(path.exists(), "{path:?}");
