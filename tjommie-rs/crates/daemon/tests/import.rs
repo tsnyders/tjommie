@@ -14,7 +14,10 @@ use tempfile::TempDir;
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fixture.db");
 const LOGIN: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 /// An account folder outside the source, on a drive that is usually missing: the import must neither move it nor fail.
+#[cfg(windows)]
 const ELSEWHERE: &str = r"Q:\Elsewhere\codex";
+#[cfg(not(windows))]
+const ELSEWHERE: &str = "/Volumes/tjommie-missing/codex";
 
 /// One row in every project-team table, a queued task turn and a waiting task exchange, plus a finished task turn.
 const PROJECT_TEAM: &str = r"
@@ -676,15 +679,20 @@ fn a_failed_replace_keeps_the_previous_import() {
     assert_eq!(left, Vec::<String>::new());
 }
 
-/// `--replace` would delete a database, so the production root (`%LOCALAPPDATA%\Tjommie`, faked here) is never a target.
+/// `--replace` would delete a database, so the production root (`%LOCALAPPDATA%\Tjommie`, or
+/// `~/Library/Application Support/Tjommie` on macOS, faked here) is never a target.
 #[test]
 fn refuses_the_production_root() {
     let source = source();
     let local = temp("tjommie local ñ-");
-    let production = local.path().join("Tjommie");
+    #[cfg(target_os = "macos")]
+    let (variable, folder) = ("HOME", "Library/Application Support/Tjommie");
+    #[cfg(not(target_os = "macos"))]
+    let (variable, folder) = ("LOCALAPPDATA", "Tjommie");
+    let production = local.path().join(folder);
     let refused = spawn::command(env!("CARGO_BIN_EXE_tjommie-daemon"))
         .args(["import", "--from", text(source.path()), "--replace"])
-        .env("LOCALAPPDATA", local.path())
+        .env(variable, local.path())
         .env("TJOMMIE_HOME", &production)
         .output()
         .unwrap();

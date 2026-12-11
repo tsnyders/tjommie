@@ -344,7 +344,7 @@ fn errors_name_the_keychain() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_secret_is_written_read_and_deleted_in_an_ephemeral_keychain() {
-    let default = std::process::Command::new("security")
+    let default = daemon::spawn::command("security")
         .args(["default-keychain", "-d", "user"])
         .output()
         .ok()

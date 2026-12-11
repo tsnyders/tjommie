@@ -1696,9 +1696,9 @@ async fn retries_the_selected_pinned_subscription_or_an_already_opted_in_fallbac
     assert!(!h.ready());
 }
 
-// The Windows store over T2.1's namespace. Only paths that fail before Credential Manager is touched.
+// The OS store over T2.1's namespace. Only paths that fail before the store is touched.
 #[tokio::test]
-async fn windows_credentials_use_the_namespace_targets_and_validate_before_the_store() {
+async fn os_credentials_use_the_namespace_targets_and_validate_before_the_store() {
     let root = tempfile::tempdir().unwrap();
     let namespace = daemon::win::cred::Namespace::new(root.path()).unwrap();
     let store: &dyn CredentialStore = &namespace;
@@ -1717,7 +1717,7 @@ async fn windows_credentials_use_the_namespace_targets_and_validate_before_the_s
             .reference("")
             .unwrap_err()
             .message
-            .contains("Windows Credential Manager")
+            .contains(daemon::win::cred::STORE)
     );
 }
 

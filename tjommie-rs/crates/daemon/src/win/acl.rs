@@ -337,34 +337,42 @@ pub fn plan_targets(
 
 /// `finish` and `failedPass` (`windows-acl.ts:270-284`).
 pub fn finish(plan: &Plan, result: Result<PassResult, String>) -> Report {
+    // Off Windows the pass sets file modes (`protect`), so its log lines don't speak of ACLs.
+    const LOG: &str = if cfg!(windows) {
+        "Codex data ACLs"
+    } else {
+        "Codex data protection"
+    };
     let result = match result {
         Ok(result) => result,
         Err(error) => {
             return Report {
                 protection: Protection::CheckFailed,
                 info: vec![],
-                errors: vec![format!("Codex data ACLs: {error}")],
+                errors: vec![format!("{LOG}: {error}")],
             };
         }
     };
     let mut info = vec![];
     if result.group_missing {
-        info.push(format!("Codex data ACLs: CodexSandboxUsers group does not exist yet. {SETUP_CODEX_SANDBOX_REASON}."));
+        info.push(format!(
+            "{LOG}: CodexSandboxUsers group does not exist yet. {SETUP_CODEX_SANDBOX_REASON}."
+        ));
     }
     info.extend(
         plan.expected
             .iter()
             .chain(&plan.skipped)
-            .map(|line| format!("Codex data ACLs: {line}")),
+            .map(|line| format!("{LOG}: {line}")),
     );
     if plan.setup_missing {
-        info.push("Codex data ACLs: Codex setup marker is not present yet.".into());
+        info.push(format!("{LOG}: Codex setup marker is not present yet."));
     }
     let errors: Vec<String> = plan
         .failures
         .iter()
         .chain(&result.failures)
-        .map(|line| format!("Codex data ACLs: {line}"))
+        .map(|line| format!("{LOG}: {line}"))
         .collect();
     let protection = if !errors.is_empty() || !plan.expected.is_empty() {
         Protection::CheckFailed

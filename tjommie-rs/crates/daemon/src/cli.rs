@@ -960,6 +960,10 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
     let exit = ChildExit::new();
     #[cfg(unix)]
     let retired = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        children().insert(pid, (exit.clone(), Arc::clone(&retired)));
+    }
     tokio::spawn({
         let exit = exit.clone();
         #[cfg(unix)]
@@ -1059,7 +1063,9 @@ pub fn system32(program: &str) -> PathBuf {
 pub fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     #[cfg(unix)]
-    let _ = kill_group(pid);
+    if child_running(pid) {
+        let _ = kill_group(pid);
+    }
     #[cfg(windows)]
     let _ = crate::spawn::command(system32("taskkill.exe"))
         .args(["/pid", &pid.to_string(), "/T", "/F"])
@@ -1072,13 +1078,46 @@ pub fn kill_tree(pid: Option<u32>) {
 }
 
 /// Whether the child has been reaped and nothing is left in its group. From then on the system may give its PID to an
-/// unrelated process, so the answer sticks in `retired` and that PID is never signalled again.
+/// unrelated process, so the answer sticks in `retired`, the child leaves `CHILDREN` and that PID is never signalled
+/// again.
 #[cfg(unix)]
 fn group_retired(pid: Option<u32>, exit: &ChildExit, retired: &AtomicBool) -> bool {
     if exit.status().is_some() && pid.is_some_and(group_gone) {
         retired.store(true, Ordering::Relaxed);
     }
-    retired.load(Ordering::Relaxed)
+    let gone = retired.load(Ordering::Relaxed);
+    if let Some(pid) = pid.filter(|_| gone) {
+        let mut children = children();
+        // A newer child may already have this PID: only this child's own entry goes.
+        if children
+            .get(&pid)
+            .is_some_and(|(_, other)| std::ptr::eq(Arc::as_ptr(other), retired))
+        {
+            children.remove(&pid);
+        }
+    }
+    gone
+}
+
+#[cfg(unix)]
+type Launched = (ChildExit, Arc<AtomicBool>);
+
+/// Each launched child's exit and `retired` flag by PID, until its group is retired, so the PID-only `kill_tree` has
+/// the same reuse guard as the child's own stop.
+#[cfg(unix)]
+static CHILDREN: LazyLock<Mutex<HashMap<u32, Launched>>> = LazyLock::new(Default::default);
+
+#[cfg(unix)]
+fn children() -> std::sync::MutexGuard<'static, HashMap<u32, Launched>> {
+    CHILDREN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether `pid` is a launched child whose group is not retired (`group_retired`): the only PIDs `kill_tree` signals.
+#[cfg(unix)]
+fn child_running(pid: u32) -> bool {
+    // Its own statement, so the lock is released before `group_retired` takes it again.
+    let child = children().get(&pid).cloned();
+    child.is_some_and(|(exit, retired)| !group_retired(Some(pid), &exit, &retired))
 }
 
 /// `killpg(SIGKILL)` to the process group `spawn::command` gave the child. `ESRCH` (already gone) is success. A PID
@@ -1433,5 +1472,26 @@ mod tests {
         assert!(group_retired(pid, &exit, &retired));
         // The answer holds once the number is in use again.
         assert!(group_retired(Some(std::process::id()), &exit, &retired));
+    }
+
+    #[tokio::test]
+    async fn the_pid_only_stop_knows_a_launched_child_has_gone() {
+        let command = |script: &str| {
+            let mut command = tokio::process::Command::from(std::process::Command::from({
+                let mut command = crate::spawn::command("/bin/sh");
+                command.args(["-c", script]);
+                command
+            }));
+            command.kill_on_drop(true);
+            command
+        };
+        let done = wrap(command("exit 0").spawn().unwrap());
+        let running = wrap(command("sleep 30").spawn().unwrap());
+        done.exit.wait().await;
+        assert!(!child_running(done.pid.unwrap()));
+        assert!(!children().contains_key(&done.pid.unwrap()));
+        assert!(child_running(running.pid.unwrap()));
+        kill_tree(running.pid);
+        running.exit.wait().await;
     }
 }

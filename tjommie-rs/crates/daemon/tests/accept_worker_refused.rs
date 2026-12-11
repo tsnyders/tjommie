@@ -18,8 +18,11 @@ use common::{TempRoot, launch};
 #[cfg(windows)]
 use daemon::win::acceptance::accept_worker_in;
 
+// Only the Windows runs reach the fixtures check: elsewhere there is no worker isolation to accept.
+#[cfg(windows)]
 const VARIABLE: &str = "TJOMMIE_PROVIDER_FIXTURES";
 
+#[cfg(windows)]
 const REFUSAL: &str = "TJOMMIE_PROVIDER_FIXTURES is set, and accept-worker starts the real Claude and Codex. Unset it first.";
 
 #[cfg(windows)]
