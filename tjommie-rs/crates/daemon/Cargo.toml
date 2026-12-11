@@ -42,6 +42,9 @@ tungstenite = { version = "0.29", default-features = false }
 unicode-normalization = "0.1.26"
 url = "2.5.8"
 uuid = { version = "1.26.0", features = ["v4"] }
+zeroize = { version = "1.8", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
@@ -62,7 +65,9 @@ windows = { version = "0.62.2", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }
-zeroize = { version = "1.8", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
@@ -73,6 +78,8 @@ serde_json = "1.0.154"
 rusqlite = { version = "0.41.1", features = ["functions"] }
 tokio ={ version = "1.54.1", features = ["process", "io-util", "macros", "test-util"] }
 tokio-tungstenite = "0.29"
+
+[target.'cfg(windows)'.dev-dependencies]
 # Tests spell roots with 8.3 short names.
 windows = { version = "0.62.2", features = ["Win32_Storage_FileSystem"] }
 

@@ -44,6 +44,16 @@ pub struct Secrets {
     pub logins: usize,
 }
 
+/// Whether `to` is inside the production data root. Unix can't rule that out when the root is unknown, so that is an
+/// error; Windows without `%LOCALAPPDATA%` has no production root.
+fn in_production(to: &Path, production: Option<PathBuf>) -> io::Result<bool> {
+    match production {
+        Some(production) => fsid::is_within(to, &production),
+        None if cfg!(windows) => Ok(false),
+        None => Err(io::Error::other("there is no home folder to find it in")),
+    }
+}
+
 /// `copy_data`, then `copy_secrets`.
 pub fn run(from: &Path, to: &Path, replace: bool) -> io::Result<Secrets> {
     copy_data(from, to, replace)?;
@@ -69,12 +79,10 @@ pub fn copy_data(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         fsid::is_within(to, from),
         "Tjommie can't import into the source data root or a folder inside it.",
     )?;
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        refuse(
-            fsid::is_within(to, &PathBuf::from(local).join("Tjommie")),
-            "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
-        )?;
-    }
+    refuse(
+        in_production(to, cred::production_root()),
+        "Tjommie won't import into the production data root. Set TJOMMIE_HOME to a dev root.",
+    )?;
     let source = identity(from)?;
     // The copy is written, and its folders named, the way this install spells its own root.
     let target = plain(&std::path::absolute(to)?);
@@ -229,10 +237,11 @@ fn plain(path: &Path) -> String {
         Some(share) => format!(r"\\{share}"),
         None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
     };
-    text.trim_end_matches('\\').to_owned()
+    text.trim_end_matches(std::path::MAIN_SEPARATOR).to_owned()
 }
 
 /// What follows `root` in `path` (empty, or starting with `\`), if `path` is `root` or inside it. Windows ignores case.
+#[cfg(windows)]
 fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     let mut chars = path.char_indices();
     for expected in root.chars() {
@@ -243,6 +252,14 @@ fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
     }
     let rest = &path[chars.offset()..];
     (rest.is_empty() || rest.starts_with('\\')).then_some(rest)
+}
+
+/// What follows `root` in `path` (empty, or starting with `/`), if `path` is `root` or inside it, compared by path
+/// components. Both come from `identity`, so they are spelled alike and have no trailing separator.
+#[cfg(unix)]
+fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    Path::new(path).strip_prefix(root).ok()?;
+    path.get(root.len()..)
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
@@ -328,7 +345,27 @@ struct Roots<'a> {
 /// the moved path finds nothing instead of sharing it), or if what it names is in the source (a link elsewhere into
 /// it, placed by its canonical path). A doubt fails the import loudly; `None` leaves the folder as it is.
 fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
+    // A Windows path means nothing here: it parses as one relative name.
+    #[cfg(unix)]
+    if is_windows_path(path) {
+        return Err(io::Error::other(format!(
+            "This database was made on Windows (it stores the folder {path}), so it can't be imported on this computer."
+        )));
+    }
     let stored = Path::new(path);
+    let lost = || {
+        io::Error::other(format!(
+            "Tjommie can't tell where {path} is in the source data root, so it won't import it."
+        ))
+    };
+    // Unix keeps `..` in an absolute path, so a missing part followed by it could lead anywhere. Windows resolves it.
+    #[cfg(unix)]
+    if stored
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(lost());
+    }
     for ancestor in stored.ancestors() {
         if located(fsid::same_location(ancestor, roots.from))? {
             let rest = stored
@@ -342,10 +379,15 @@ fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
     }
     match inside(&identity(stored)?, roots.source) {
         Some(rest) => Ok(Some(format!("{}{rest}", roots.target))),
-        None => Err(io::Error::other(format!(
-            "Tjommie can't tell where {path} is in the source data root, so it won't import it."
-        ))),
+        None => Err(lost()),
     }
+}
+
+/// `C:\...`, `C:/...` or `\\server\...`.
+#[cfg(unix)]
+fn is_windows_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+        || path.starts_with(r"\\")
 }
 
 /// A path on which nothing exists (its drive is gone) names no place in the source.
@@ -402,4 +444,14 @@ fn column(db: &Path, sql: &str) -> io::Result<Vec<String>> {
         .map_err(io::Error::other)?
         .collect::<Result<_, _>>()
         .map_err(io::Error::other)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_production_root_refuses_the_import() {
+        assert!(in_production(Path::new("/isolated/tjommie-test"), None).is_err());
+    }
 }

@@ -15,6 +15,7 @@ mod logins;
 mod notifications;
 mod usage;
 mod voice;
+pub mod window;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{

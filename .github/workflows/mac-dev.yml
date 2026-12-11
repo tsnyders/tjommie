@@ -4,10 +4,11 @@ name: Mac dev
 # GitHub's macOS runners only: nothing here packages or publishes. M1.8 added the client-crate gate to ci.yml as a
 # mandatory pull-request check; this workflow still builds every mac/** push.
 #
-# Both jobs stay on macos-latest on purpose (plan 0.7.K0.7): this workflow is the newer-macOS test signal, so a broken
-# assumption on the newest macOS shows up here before users meet it. Every test that depends on a macOS version or
-# capability pins it rather than reading the runner's live OS version (plan §2 rule 8), so a newer runner changes what
-# is tested, not whether the tests pass. The .dmg the owner tests is built on macos-15 instead, where releases are built.
+# The client crates and the bundler stay on macos-latest on purpose (plan 0.7.K0.7): this workflow's older jobs are the
+# newer-macOS test signal, so a broken assumption on the newest macOS shows up here before users meet it. Every test that
+# depends on a macOS version or capability pins it rather than reading the runner's live OS version (plan §2 rule 8), so a
+# newer runner changes what is tested, not whether the tests pass. The .dmg the owner tests is built on macos-15 instead,
+# where releases are built, and so is the daemon that ships beside it (M3a plan §5.1).
 on:
   push:
     branches: ['mac/**']
@@ -93,6 +94,81 @@ jobs:
         if: always()
         run: |
           security default-keychain -d user -s login.keychain-db
+          security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
+
+  # The daemon on a Mac (Mac M3a plan §5.1, CI-2). M3a puts the daemon's Windows-only code behind cfg(unix)/cfg(windows),
+  # and this job is the feedback loop that says whether it compiles, lints and passes its tests on macOS. It is expected to
+  # be red until task A6 lands: it gives feedback, it is not a gate.
+  #
+  # macos-15, not macos-latest like the two jobs here: this is the daemon that ships beside the app, so it is built where
+  # the app the owner tests is built (plan 0.7.K0.7). MACOSX_DEPLOYMENT_TARGET comes from the workflow env above.
+  daemon:
+    name: M3a daemon on macOS
+    runs-on: macos-15
+    # A cold run compiles the daemon and every one of its test binaries, twice (plain, then with provider-fixtures).
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in ci.yml's rust job: the interop tests drive the TypeScript client through tools/remote-probe.ts, which
+      # imports the workspace packages that only `npm ci` installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        working-directory: .
+      - id: toolchain
+        run: rustup toolchain install
+      # Each step runs even when one before it failed, so one push shows every red step.
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo clippy --locked -p daemon --all-targets -- -D warnings
+      # The feature-off build is the shipped one; this second pass compiles the fixtures code the first never sees, as the
+      # Windows rust job lints the workspace before it builds the fixtures daemon.
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo build --locked -p daemon --bin tjommie-daemon
+      # The Keychain tests (credman::keychain, which the daemon shares) get an unlocked keychain of their own, first in the
+      # search list and the default, so they never touch the runner's login keychain and nothing can ask for a password
+      # (M1.0 spike S3). Same step as client-crates.
+      - name: An ephemeral keychain for the Keychain tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          kc="$RUNNER_TEMP/tjommie-ci.keychain-db"
+          pw="$(uuidgen)"
+          security create-keychain -p "$pw" "$kc"
+          # No -t and no -l: it never locks by itself.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          others=()
+          while IFS= read -r line; do
+            others+=("$(sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' <<<"$line")")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$kc" "${others[@]}"
+          security default-keychain -d user -s "$kc"
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p daemon
+        env:
+          # As on Windows: hosted runners can't rely on a real user's Credential Manager, and the tests that need one
+          # report rather than hang.
+          TJOMMIE_CI_HOSTED: '1'
+      # The provider-fixtures switch's own tests, including its compile-fail guards, which build the daemon from its own
+      # folder. Separate from the run above, which is feature-off.
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p daemon --features provider-fixtures
+        env:
+          TJOMMIE_CI_HOSTED: '1'
+      - name: Restore the login keychain
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db || true
           security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
 
   # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8):

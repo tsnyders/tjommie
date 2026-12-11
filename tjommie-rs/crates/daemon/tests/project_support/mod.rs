@@ -2,8 +2,8 @@
 //! bots, a project over them and a fake runner. Include with `mod common; mod project_support;`.
 //!
 //! Differences from the TypeScript fixture:
-//! - The synthetic check is `cmd /c echo passed>check-output.txt` (the TypeScript runs `node check.mjs`), so it needs
-//!   no Node. The file is git-ignored, as before.
+//! - The synthetic check is `cmd /c echo passed>check-output.txt`, or the same through `/bin/sh -c` off Windows (the
+//!   TypeScript runs `node check.mjs`), so it needs no Node. The file is git-ignored, as before.
 //! - Turn endings settle on the Tokio runtime, so `complete` waits for the attempt to leave its running state
 //!   (the TypeScript waits one `setImmediate`).
 //! - Tests are plain `#[tokio::test]` (a single-threaded runtime): the services use `spawn_blocking` and the runtime
@@ -293,7 +293,12 @@ impl Fixture {
             let db = self.db.lock().unwrap();
             self.projects.register(&db, repo.to_str().unwrap()).unwrap()
         };
-        let comspec = std::env::var("ComSpec").expect("ComSpec");
+        #[cfg(windows)]
+        let (shell, flags): (String, &[&str]) =
+            (std::env::var("ComSpec").expect("ComSpec"), &["/d", "/c"]);
+        #[cfg(not(windows))]
+        let (shell, flags): (String, &[&str]) = ("/bin/sh".to_owned(), &["-c"]);
+        let args = [flags, &["echo passed>check-output.txt"]].concat();
         let input: ProjectInput = serde_json::from_value(json!({
             "name": "Synthetic project", "repositoryId": registered.id,
             "baseRef": "refs/heads/main", "targetRef": "refs/heads/main", "roomId": null,
@@ -303,8 +308,8 @@ impl Fixture {
                 "instructions": "",
             })).collect::<Vec<_>>(),
             "checks": [{
-                "id": "check", "label": "Synthetic accepted check", "command": comspec,
-                "args": ["/d", "/c", "echo passed>check-output.txt"], "timeoutMs": 20000,
+                "id": "check", "label": "Synthetic accepted check", "command": shell,
+                "args": args, "timeoutMs": 20000,
             }],
         }))
         .unwrap();

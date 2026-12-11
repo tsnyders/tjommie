@@ -1,6 +1,6 @@
 //! Ported from `packages/daemon/src/team.paths.test.ts`: `fileInside` and the `share_file` tool on files that exist outside
-//! the bot's folders. The TypeScript `skip`s become an early return with a note on stderr. The drive-letter and junction
-//! cases need Windows, so they are `#[cfg(windows)]`.
+//! the bot's folders. The TypeScript `skip`s become an early return with a note on stderr. The drive-letter case needs
+//! Windows, so it is `#[cfg(windows)]`; the junction case is a symlink on Unix.
 
 mod team_support;
 
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use daemon::bots::StoredBot;
 use daemon::team::file_inside;
 use serde_json::json;
+#[cfg(windows)]
 use tempfile::TempDir;
 
 const REJECTION: &str = "You can only share files from your own folders.";
@@ -47,6 +48,12 @@ fn expect_outside_file(fx: &Fixture, bot: &StoredBot, path: &Path) {
         .run_tool("share_file", &bot.id, json!({ "path": path_arg(path) }))
         .unwrap_err();
     assert_eq!(message, REJECTION);
+}
+
+/// `makeJunction` for `symlinkSync(target, link, "junction")`. False when the OS refuses.
+#[cfg(unix)]
+fn make_junction(link: &Path, target: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
 }
 
 /// `makeJunction` for `symlinkSync(target, link, "junction")`. False when the OS refuses.
@@ -151,6 +158,7 @@ mod shared_file_containment_with_existing_outside_files {
         expect_outside_file(&fx, &bot, &path);
     }
 
+    // Windows only: drive letters.
     #[cfg(windows)]
     #[test]
     fn rejects_an_existing_file_on_another_drive() {
@@ -167,7 +175,6 @@ mod shared_file_containment_with_existing_outside_files {
         expect_outside_file(&fx, &bot, &file);
     }
 
-    #[cfg(windows)]
     #[test]
     fn rejects_an_existing_file_reached_through_an_inside_junction_or_symlink_to_an_outside_folder()
     {

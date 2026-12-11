@@ -90,7 +90,7 @@ fn frame_fill(palette: &Palette, needs_you: bool, active: bool) -> Rgba {
 /// plan 0.7.K0.2: a panel's top/inner lit border. Aegis's `glass.edge` is fully transparent, so where its alpha is 0
 /// the main pane keeps exactly today's `overlay.highlight` border colour; Kiln's lit edge is drawn only when it has
 /// alpha. That alpha test is the least invasive way to keep Aegis byte-identical (plan 0.7.K0.2's chosen approach).
-fn edge_color(palette: &Palette) -> Rgba {
+pub(crate) fn edge_color(palette: &Palette) -> Rgba {
     if palette.glass.edge.a > 0. {
         palette.glass.edge
     } else {
@@ -411,6 +411,8 @@ impl Shell {
         self.zoom = zoom;
         set_rem(zoom, cx);
         cx.notify();
+        // The Settings window (a Mac's) follows the zoom too.
+        cx.refresh_windows();
     }
 }
 

@@ -2,20 +2,38 @@
 //! TypeScript daemon (`account-credentials.ts:28-51`): generic type, local-machine persistence, user name `Tjommie`,
 //! UTF-8 blobs of 1 to 2560 bytes. Target names and namespaces follow spec §3.7. The daemon never enumerates
 //! Credential Manager; every target is derived from the data root.
+//!
+//! On a Mac the same targets are generic passwords in the login Keychain (`credman::keychain`, which takes the shared
+//! lock itself), so the daemon and the desktop share one namespace. Another Unix has no store: every call fails.
 
 use sha2::{Digest, Sha256};
-use std::path::{Component, Path};
-use std::{fmt, io, ptr, slice};
+#[cfg(windows)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
+use std::{fmt, io};
+#[cfg(windows)]
+use std::{ptr, slice};
+#[cfg(windows)]
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
+#[cfg(windows)]
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, PWSTR};
 
 /// Credential Manager's limit for a generic blob, which the TypeScript transport also enforces.
 pub const MAX_BLOB: usize = 2560;
 const USER_NAME: &str = "Tjommie";
+
+/// What this OS calls its secret store, for messages.
+#[cfg(windows)]
+pub const STORE: &str = "Windows Credential Manager";
+#[cfg(target_os = "macos")]
+pub const STORE: &str = "the macOS Keychain";
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const STORE: &str = "the system credential store";
 
 /// Errors with the TypeScript daemon's fixed messages. They never carry key material or Windows detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,23 +44,28 @@ pub enum CredentialError {
 
 impl fmt::Display for CredentialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InvalidKey => "Enter a single API key of at most 2560 UTF-8 bytes, without whitespace.",
-            Self::Unavailable => {
-                "Tjommie could not access Windows Credential Manager. The API key was not exposed or saved to a file."
-            }
-        })
+        match self {
+            Self::InvalidKey => f.write_str(
+                "Enter a single API key of at most 2560 UTF-8 bytes, without whitespace.",
+            ),
+            Self::Unavailable => write!(
+                f,
+                "Tjommie could not access {STORE}. The API key was not exposed or saved to a file."
+            ),
+        }
     }
 }
 
 impl std::error::Error for CredentialError {}
 
 /// Reads a generic credential's blob as UTF-8. A missing target is `None`.
+#[cfg(windows)]
 pub fn read(target: &str) -> io::Result<Option<String>> {
     credman::locked(|| read_unlocked(target))
 }
 
 /// `read`, for a caller that already holds [`credman::locked`].
+#[cfg(windows)]
 fn read_unlocked(target: &str) -> io::Result<Option<String>> {
     let mut pointer: *mut CREDENTIALW = ptr::null_mut();
     // SAFETY: on success CredReadW hands us one allocation, which is copied from and then freed once with CredFree.
@@ -82,6 +105,7 @@ pub fn write(target: &str, value: &str) -> io::Result<()> {
 }
 
 /// `write` with another user name: worker passwords use `Tjommie isolated worker` (`worker-credential.ps1`).
+#[cfg(windows)]
 pub fn write_as(target: &str, value: &str, user_name: &str) -> io::Result<()> {
     if value.is_empty() || value.len() > MAX_BLOB {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -103,6 +127,7 @@ pub fn write_as(target: &str, value: &str, user_name: &str) -> io::Result<()> {
 }
 
 /// Deletes a generic credential. A missing target is not an error. One Windows keeps all the same is.
+#[cfg(windows)]
 pub fn delete(target: &str) -> io::Result<()> {
     credman::locked(|| {
         credman::delete_gone(
@@ -112,12 +137,71 @@ pub fn delete(target: &str) -> io::Result<()> {
     })
 }
 
+#[cfg(windows)]
 fn delete_unlocked(target: &str) -> io::Result<()> {
     // SAFETY: plain call with a null-terminated target.
     match unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) } {
         Err(error) if error.code() != ERROR_NOT_FOUND.to_hresult() => Err(error.into()),
         _ => Ok(()),
     }
+}
+
+/// Runs one Keychain call so that a dialog it waits on holds up no async work. On a worker of a multi-threaded Tokio
+/// runtime the worker first hands its other tasks to another thread (`block_in_place`); anywhere else, including a
+/// single-threaded runtime where `block_in_place` isn't allowed, the call just runs (R3; `device_keys::off_the_workers`).
+#[cfg(target_os = "macos")]
+fn off_the_workers<T>(call: impl FnOnce() -> T) -> T {
+    let multi_thread = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    });
+    if multi_thread {
+        tokio::task::block_in_place(call)
+    } else {
+        call()
+    }
+}
+
+/// Reads the Keychain item's bytes as UTF-8. A missing target is `None`. `credman::keychain` holds the shared lock for
+/// each call, so none is taken here (it isn't reentrant).
+#[cfg(target_os = "macos")]
+pub fn read(target: &str) -> io::Result<Option<String>> {
+    let Some(blob) = off_the_workers(|| credman::keychain::read_blob(target))? else {
+        return Ok(None);
+    };
+    if blob.len() > MAX_BLOB {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(String::from_utf8_lossy(&blob).into_owned()))
+}
+
+/// The Keychain keeps no user name apart from the target, so `_user_name` is only for Windows.
+#[cfg(target_os = "macos")]
+pub fn write_as(target: &str, value: &str, _user_name: &str) -> io::Result<()> {
+    if value.is_empty() || value.len() > MAX_BLOB {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    off_the_workers(|| credman::keychain::write_blob(target, value.as_bytes()))
+}
+
+/// Deletes the Keychain item. A missing target is not an error.
+#[cfg(target_os = "macos")]
+pub fn delete(target: &str) -> io::Result<()> {
+    off_the_workers(|| credman::keychain::delete_blob(target))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn read(_target: &str) -> io::Result<Option<String>> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn write_as(_target: &str, _value: &str, _user_name: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn delete(_target: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// `validateApiKey` from `account-credentials.ts`.
@@ -239,6 +323,7 @@ impl Namespace {
 /// after a bare drive or share. GetFullPathNameW drops a trailing dot or space from the last name and Node keeps
 /// it, so such a root is refused: it would silently get a different namespace than the TypeScript daemon gives it.
 /// `pub(crate)`: `account_quota` compares account folders with it.
+#[cfg(windows)]
 pub(crate) fn resolve(root: &Path) -> io::Result<String> {
     if let Some(Component::Normal(name)) = root.components().next_back()
         && name.to_str().is_some_and(|name| name.ends_with(['.', ' ']))
@@ -263,16 +348,41 @@ pub(crate) fn resolve(root: &Path) -> io::Result<String> {
     })
 }
 
-/// Whether `root` is, contains or lies inside the production data root `%LOCALAPPDATA%\Tjommie`, or shares its
+/// Node's `path.posix.resolve()`, shared with the desktop's device keys so both hash the same root.
+#[cfg(not(windows))]
+pub(crate) fn resolve(root: &Path) -> io::Result<String> {
+    credman::posix_root(root)
+}
+
+/// The production data root: `%LOCALAPPDATA%\Tjommie` on Windows, `~/Library/Application Support/Tjommie` on a Mac.
+/// `None` when the base can't be told.
+#[cfg(windows)]
+pub(crate) fn production_root() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Tjommie"))
+}
+
+/// The data root without `TJOMMIE_HOME` names the production folder only in a release build (a debug build's is
+/// `Tjommie-rs`), so the release name is put on its base. With no home folder at all, `data_root_from` gives a
+/// relative path.
+#[cfg(not(windows))]
+pub(crate) fn production_root() -> Option<PathBuf> {
+    let root = crate::paths::data_root_from(|key| {
+        (key != "TJOMMIE_HOME")
+            .then(|| std::env::var_os(key))
+            .flatten()
+    });
+    root.is_absolute().then(|| root.with_file_name("Tjommie"))
+}
+
+/// Whether `root` is, contains or lies inside the production data root (`production_root`), or shares its
 /// Credential Manager namespace. Folders are compared by file identity (`fsid`), so no spelling, `\?\`, UNC
 /// loopback share, junction, `subst` drive or 8.3 name gets past it. Fails closed: anything it can't determine
 /// counts as production. Test and admin harnesses refuse such roots. It only opens the production root's folder
 /// for its identity, never anything inside it.
 pub fn is_production_root(root: &Path) -> bool {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+    let Some(production) = production_root() else {
         return true;
     };
-    let production = Path::new(&local).join("Tjommie");
     let same_namespace = match (Namespace::new(root), Namespace::new(&production)) {
         (Ok(a), Ok(b)) => a.digest == b.digest,
         _ => true,

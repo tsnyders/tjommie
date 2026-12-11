@@ -2,8 +2,6 @@
 //! here with the same files, commits and Git environment: an owner repository on `main`, a managed root, and an empty
 //! global config. The database, bots and projects that the TypeScript fixture also builds are not used by these
 //! tests, so they are not rebuilt. Only temp folders are used.
-#![cfg(windows)]
-
 use daemon::fsid::is_within;
 use daemon::ids::{new_id, now_iso};
 use daemon::project_review::review_snapshot;
@@ -32,7 +30,8 @@ fn git_environment(config: &Path) -> Vec<(&'static str, OsString)> {
             OsString::from("fixture@example.invalid"),
         ),
     ];
-    for key in [
+    #[cfg(windows)]
+    let keys = [
         "PATH",
         "SystemRoot",
         "SystemDrive",
@@ -41,7 +40,10 @@ fn git_environment(config: &Path) -> Vec<(&'static str, OsString)> {
         "TEMP",
         "TMP",
         "COMSPEC",
-    ] {
+    ];
+    #[cfg(unix)]
+    let keys = ["PATH", "HOME", "TMPDIR", "LANG"];
+    for key in keys {
         if let Some(value) = env::var_os(key) {
             environment.push((key, value));
         }
@@ -113,6 +115,12 @@ impl Fixture {
 /// script, one `Synthetic base` commit, and a `Worktrees` over `managed`.
 fn fixture() -> Fixture {
     let dir = TempDir::new().expect("a temp folder");
+    // A Mac's temp folder sits behind a link (`/var` is `/private/var`), and the daemon compares paths by their
+    // resolved spelling, so the fixture starts from the resolved one. Windows keeps the plain path: `canonicalize`
+    // would give it a `\\?\` prefix.
+    #[cfg(unix)]
+    let root = fs::canonicalize(dir.path()).expect("the temp folder resolves");
+    #[cfg(windows)]
     let root = dir.path().to_path_buf();
     let config = root.join("empty-gitconfig");
     fs::write(&config, "").expect("the empty global config is written");
@@ -478,4 +486,86 @@ fn preserves_ignored_target_files_when_a_later_accepted_commit_starts_tracking_t
     );
     assert_eq!(fs::read_to_string(&retained).unwrap(), "owner bytes\n");
     assert_eq!(h.git(&h.repo_path, &["rev-parse", "delivery"]), h.base);
+}
+
+/// A link where a tracked file or folder should be is never followed, even when it points at identical bytes.
+#[cfg(unix)]
+#[test]
+fn never_follows_a_symlink_in_place_of_a_tracked_file_a_tracked_folder_or_the_worktree() {
+    use std::os::unix::fs::symlink;
+    let h = fixture();
+    let work = h.worktrees.describe("linked", &h.base, None).unwrap();
+    h.worktrees.create(&h.repository, &work, false).unwrap();
+    let path = PathBuf::from(&work.path);
+    assert!(
+        !h.worktrees
+            .dirty(&h.repository, &work, None, false)
+            .unwrap()
+    );
+    // A file link to an outside file with the very same bytes is refused, not read as that file.
+    let outside = h.root.join("outside.txt");
+    fs::write(&outside, "A0\n").unwrap();
+    fs::remove_file(path.join("src/a.txt")).unwrap();
+    symlink(&outside, path.join("src/a.txt")).unwrap();
+    let error = h
+        .worktrees
+        .dirty(&h.repository, &work, None, false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("unsupported_tree_path"),
+        "{}",
+        error.message
+    );
+    fs::remove_file(path.join("src/a.txt")).unwrap();
+    fs::write(path.join("src/a.txt"), "A0\n").unwrap();
+    assert!(
+        !h.worktrees
+            .dirty(&h.repository, &work, None, false)
+            .unwrap()
+    );
+    // A folder link that leads out of the worktree is refused.
+    let outside = h.root.join("outside");
+    fs::rename(path.join("src"), &outside).unwrap();
+    symlink(&outside, path.join("src")).unwrap();
+    let error = h
+        .worktrees
+        .dirty(&h.repository, &work, None, true)
+        .unwrap_err();
+    assert!(
+        error.message.contains("unsupported_tree_path"),
+        "{}",
+        error.message
+    );
+    fs::remove_file(path.join("src")).unwrap();
+    fs::rename(&outside, path.join("src")).unwrap();
+    // A folder link on the way to a tracked file is refused, not walked through, even when it stays inside.
+    let elsewhere = path.join("elsewhere");
+    fs::rename(path.join("src"), &elsewhere).unwrap();
+    symlink(&elsewhere, path.join("src")).unwrap();
+    let error = h
+        .worktrees
+        .dirty(&h.repository, &work, None, true)
+        .unwrap_err();
+    assert!(
+        error.message.contains("worktree_link_changed"),
+        "{}",
+        error.message
+    );
+    fs::remove_file(path.join("src")).unwrap();
+    fs::rename(&elsewhere, path.join("src")).unwrap();
+    assert!(
+        !h.worktrees
+            .dirty(&h.repository, &work, None, false)
+            .unwrap()
+    );
+    // The worktree folder itself swapped for a link to a copy is no longer the one the daemon made.
+    let moved = h.root.join("moved");
+    fs::rename(&path, &moved).unwrap();
+    symlink(&moved, &path).unwrap();
+    let error = h.worktrees.assert_owned(&h.repository, &work).unwrap_err();
+    assert!(
+        error.message.contains("worktree_ownership_changed"),
+        "{}",
+        error.message
+    );
 }
