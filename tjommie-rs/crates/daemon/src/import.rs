@@ -353,6 +353,19 @@ fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
         )));
     }
     let stored = Path::new(path);
+    let lost = || {
+        io::Error::other(format!(
+            "Tjommie can't tell where {path} is in the source data root, so it won't import it."
+        ))
+    };
+    // Unix keeps `..` in an absolute path, so a missing part followed by it could lead anywhere. Windows resolves it.
+    #[cfg(unix)]
+    if stored
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(lost());
+    }
     for ancestor in stored.ancestors() {
         if located(fsid::same_location(ancestor, roots.from))? {
             let rest = stored
@@ -366,9 +379,7 @@ fn rebased(path: &str, roots: &Roots) -> io::Result<Option<String>> {
     }
     match inside(&identity(stored)?, roots.source) {
         Some(rest) => Ok(Some(format!("{}{rest}", roots.target))),
-        None => Err(io::Error::other(format!(
-            "Tjommie can't tell where {path} is in the source data root, so it won't import it."
-        ))),
+        None => Err(lost()),
     }
 }
 

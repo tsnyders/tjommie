@@ -431,7 +431,7 @@ pub fn mark_from_internet(path: &Path) -> io::Result<()> {
             value.as_ptr().cast(),
             value.len(),
             0,
-            0,
+            libc::XATTR_NOFOLLOW,
         )
     };
     if result != 0 {

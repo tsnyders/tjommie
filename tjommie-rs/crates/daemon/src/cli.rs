@@ -761,6 +761,11 @@ impl SystemCli {
                     .extension()
                     .is_some_and(|extension| extension == "js")
             });
+        let own_node = found
+            .as_deref()
+            .filter(|_| linked_entry.is_some())
+            .and_then(Path::parent)
+            .and_then(|bin| version_manager_node(bin, env));
         let entry = match (linked_entry, found) {
             (Some(entry), _) => entry,
             (None, Some(file)) => return Some(command(&file, vec![])),
@@ -774,12 +779,14 @@ impl SystemCli {
         {
             return Some(native);
         }
-        // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH.
+        // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH, unless a
+        // version manager installed the entry beside its own.
         let node_name = if windows { "node.exe" } else { "node" };
-        let node = dirs
-            .iter()
-            .map(|dir| dir.join(node_name))
-            .find(|file| file.exists())?;
+        let node = own_node.or_else(|| {
+            dirs.iter()
+                .map(|dir| dir.join(node_name))
+                .find(|file| file.exists())
+        })?;
         Some(command(&node, vec![text(&entry)]))
     }
 
@@ -855,6 +862,7 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
                 ".local/bin",
                 ".npm-global/bin",
                 ".volta/bin",
+                // Best effort: asdf's shims need `asdf` on the child's PATH. To be checked on a real Mac (M3a A8).
                 ".asdf/shims",
                 // fnm's per-shell folders come and go; its default alias stays.
                 ".local/share/fnm/aliases/default/bin",
@@ -865,6 +873,13 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
         dirs.extend(newest_nvm_bin(&home));
     }
     dirs
+}
+
+/// The `node` in `bin`, if that is a Node version's own folder under nvm or fnm.
+fn version_manager_node(bin: &Path, env: &Env) -> Option<PathBuf> {
+    let nvm = Path::new(env.get("HOME")?).join(".nvm/versions/node");
+    let managed = bin.starts_with(nvm) || bin.ends_with("fnm/aliases/default/bin");
+    Some(bin.join("node")).filter(|node| managed && node.exists())
 }
 
 /// nvm has a folder per Node version and no fixed one for its default, so the newest stands in.

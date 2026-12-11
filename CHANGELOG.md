@@ -5,6 +5,9 @@
 - On a Mac, Settings opens in its own window, from ⌘, or the gear beside the PC switcher in the sidebar. Opening it again brings the same window forward.
 - On a Mac, Tjommie has a full menu bar, including an Agent menu with New Agent, New Room, Approve (⌘↩), Deny (⌘⌫) and Show Browser (⇧⌘B). Approve and Deny answer the waiting request in the chat on screen, and pressing ⌘↩ or ⌘⌫ while you type never approves or denies anything.
 - On a Mac, the Dock icon shows how many approvals are waiting for you, even while the window is hidden or minimised.
+- On a Mac, files you send to an agent are marked as downloaded, so macOS warns before they are opened.
+- On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
+- Importing a database copied from a Windows PC now says why it can't be used on a Mac.
 
 ## 0.7.2 — 2026-12-04
 
