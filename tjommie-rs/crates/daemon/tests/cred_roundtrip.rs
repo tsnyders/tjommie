@@ -286,7 +286,14 @@ fn posix_namespaces_match_the_desktops_pinned_digests() {
 fn a_dev_root_is_not_the_production_root() {
     let dev = tempfile::tempdir().unwrap();
     assert!(!cred::is_production_root(dev.path()));
-    let production = cred::production_root().expect("HOME is set under cargo test");
+}
+
+/// It only names the production folder; nothing inside it is opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn application_support_tjommie_is_the_production_root() {
+    let home = std::env::var_os("HOME").expect("HOME is set under cargo test");
+    let production = Path::new(&home).join("Library/Application Support/Tjommie");
     assert!(cred::is_production_root(&production));
     assert!(cred::is_production_root(&production.join("accounts")));
 }
