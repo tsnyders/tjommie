@@ -116,6 +116,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # As in ci.yml's rust job: the interop tests drive the TypeScript client through tools/remote-probe.ts, which
+      # imports the workspace packages that only `npm ci` installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        working-directory: .
       - id: toolchain
         run: rustup toolchain install
       # Each step runs even when one before it failed, so one push shows every red step.

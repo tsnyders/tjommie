@@ -31,14 +31,16 @@ fn large_reads(handlers: Handlers) -> Handlers {
     })
 }
 
-/// The probe imports the workspace packages, which only `npm ci` installs. The macOS daemon job in CI does not run
-/// it, so off Windows these tests skip without them. On Windows a missing install still fails.
+/// The probe imports the workspace packages, which only `npm ci` installs. A local run off Windows skips without them;
+/// on Windows, and in CI (which runs `npm ci` on every OS), a missing install fails.
 fn packages_missing() -> bool {
     let package = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../node_modules/@tjommie/protocol"
     );
-    let missing = cfg!(not(windows)) && !std::path::Path::new(package).exists();
+    let missing = cfg!(not(windows))
+        && std::env::var_os("CI").is_none()
+        && !std::path::Path::new(package).exists();
     if missing {
         eprintln!("skipped: run `npm ci` at the repository root first");
     }
