@@ -273,7 +273,10 @@ fn free_bytes(directory: &Path) -> Option<u64> {
     }
     // SAFETY: `statvfs` succeeded, so it filled the struct.
     let stats = unsafe { stats.assume_init() };
-    Some(u64::from(stats.f_bavail).saturating_mul(u64::from(stats.f_frsize)))
+    // `f_bavail` is 32 bits on macOS and 64 on Linux, so the conversion is a no-op on one of them.
+    #[allow(clippy::useless_conversion)]
+    let (blocks, size) = (u64::from(stats.f_bavail), u64::from(stats.f_frsize));
+    Some(blocks.saturating_mul(size))
 }
 
 /// The volume keeps `headroom` free after `bytes` more. One that can't say counts as full.

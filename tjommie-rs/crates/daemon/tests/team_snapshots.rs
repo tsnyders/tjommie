@@ -116,6 +116,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// `SELECT * FROM exchanges`: every column of every row, in order.
+#[cfg(windows)]
 fn exchange_rows(fx: &Fixture) -> Vec<Vec<rusqlite::types::Value>> {
     fx.db(|db| {
         let mut statement = db.prepare("SELECT * FROM exchanges").unwrap();
@@ -522,6 +523,7 @@ const FILE_SHARE_READ: u32 = 0x0000_0001;
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
+// Windows only: the failing rename needs a share mode that denies delete.
 #[cfg(windows)]
 #[test]
 fn restores_moved_snapshots_and_database_state_when_a_later_cleanup_rename_fails() {
@@ -578,7 +580,11 @@ fn set_folder_time(folder: &Path, when: std::time::SystemTime) {
     handle.set_modified(when).unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
+fn set_folder_time(folder: &Path, when: std::time::SystemTime) {
+    fs::File::open(folder).unwrap().set_modified(when).unwrap();
+}
+
 #[test]
 fn sweeps_only_orphan_snapshot_folders_older_than_24_hours_at_startup() {
     use std::time::{Duration, SystemTime};

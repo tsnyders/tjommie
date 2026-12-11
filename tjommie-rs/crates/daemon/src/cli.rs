@@ -960,6 +960,13 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
     let exit = ChildExit::new();
     #[cfg(unix)]
     let retired = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        CHILDREN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(pid, (exit.clone(), Arc::clone(&retired)));
+    }
     tokio::spawn({
         let exit = exit.clone();
         #[cfg(unix)]
@@ -1059,7 +1066,9 @@ pub fn system32(program: &str) -> PathBuf {
 pub fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     #[cfg(unix)]
-    let _ = kill_group(pid);
+    if !child_retired(pid) {
+        let _ = kill_group(pid);
+    }
     #[cfg(windows)]
     let _ = crate::spawn::command(system32("taskkill.exe"))
         .args(["/pid", &pid.to_string(), "/T", "/F"])
@@ -1079,6 +1088,25 @@ fn group_retired(pid: Option<u32>, exit: &ChildExit, retired: &AtomicBool) -> bo
         retired.store(true, Ordering::Relaxed);
     }
     retired.load(Ordering::Relaxed)
+}
+
+#[cfg(unix)]
+type Launched = (ChildExit, Arc<AtomicBool>);
+
+/// Each launched child's exit and `retired` flag by PID, so the PID-only `kill_tree` has the same reuse guard as the
+/// child's own stop. A new child with an old PID replaces its entry.
+// ponytail: entries are never removed; the PID space bounds the map.
+#[cfg(unix)]
+static CHILDREN: LazyLock<Mutex<HashMap<u32, Launched>>> = LazyLock::new(Default::default);
+
+/// Whether `pid` was a launched child whose group is retired (`group_retired`). A PID never launched here is not.
+#[cfg(unix)]
+fn child_retired(pid: u32) -> bool {
+    CHILDREN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&pid)
+        .is_some_and(|(exit, retired)| group_retired(Some(pid), exit, retired))
 }
 
 /// `killpg(SIGKILL)` to the process group `spawn::command` gave the child. `ESRCH` (already gone) is success. A PID
@@ -1433,5 +1461,25 @@ mod tests {
         assert!(group_retired(pid, &exit, &retired));
         // The answer holds once the number is in use again.
         assert!(group_retired(Some(std::process::id()), &exit, &retired));
+    }
+
+    #[tokio::test]
+    async fn the_pid_only_stop_knows_a_launched_child_has_gone() {
+        let command = |script: &str| {
+            let mut command = tokio::process::Command::from(std::process::Command::from({
+                let mut command = crate::spawn::command("/bin/sh");
+                command.args(["-c", script]);
+                command
+            }));
+            command.kill_on_drop(true);
+            command
+        };
+        let done = wrap(command("exit 0").spawn().unwrap());
+        let running = wrap(command("sleep 30").spawn().unwrap());
+        done.exit.wait().await;
+        assert!(child_retired(done.pid.unwrap()));
+        assert!(!child_retired(running.pid.unwrap()));
+        kill_tree(running.pid);
+        running.exit.wait().await;
     }
 }

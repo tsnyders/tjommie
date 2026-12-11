@@ -15,10 +15,13 @@
 mod team_support;
 use team_support::*;
 
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use daemon::bots::{StoredBot, delete_bot, get_stored_bot};
+#[cfg(windows)]
+use daemon::bots::get_stored_bot;
+use daemon::bots::{StoredBot, delete_bot};
 use daemon::queue::{
     NewWork, WorkItem, WorkSource, WorkStatus, enqueue, get_work_item, new_chain, set_status,
 };

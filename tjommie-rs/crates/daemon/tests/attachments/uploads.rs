@@ -904,19 +904,20 @@ fn hold(path: &Path) -> fs::File {
         .unwrap()
 }
 
+/// Not `Held`: that name is the parent module's paused-statement guard.
 #[cfg(unix)]
-struct Held(PathBuf);
+struct Swapped(PathBuf);
 
 #[cfg(unix)]
-fn hold(path: &Path) -> Held {
+fn hold(path: &Path) -> Swapped {
     fs::remove_file(path).unwrap();
     fs::create_dir(path).unwrap();
     fs::write(path.join("held"), b"synthetic").unwrap();
-    Held(path.to_path_buf())
+    Swapped(path.to_path_buf())
 }
 
 #[cfg(unix)]
-impl Drop for Held {
+impl Drop for Swapped {
     fn drop(&mut self) {
         // A plain file is back where the upload was, so the next sweep is what deletes it.
         fs::remove_dir_all(&self.0).unwrap();
