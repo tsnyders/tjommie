@@ -1,5 +1,10 @@
 //! Arguments, environment and stdin handling from `main.ts`.
 
+#[cfg(not(windows))]
+mod common;
+#[cfg(not(windows))]
+mod host_support;
+
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -200,7 +205,7 @@ fn stops_cleanly_when_production_stdin_errors() {
 // T3.1 review follow-up.
 
 /// Spec §4: a debug build must never default to the production install's data root and ports.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, windows))]
 #[test]
 fn debug_builds_default_to_the_dev_identity() {
     use daemon::paths::data_root_from;
@@ -224,6 +229,8 @@ fn debug_builds_default_to_the_dev_identity() {
     assert_eq!((set.port, set.lan_port), (47100, 47101));
 }
 
+// Windows only: an indexer or antivirus holding a file open without delete sharing.
+#[cfg(windows)]
 #[test]
 fn removes_a_stale_development_token_that_is_briefly_locked() {
     // rmSync(..., { maxRetries: 3 }): an indexer or antivirus can hold the file for a moment.
@@ -244,4 +251,57 @@ fn removes_a_stale_development_token_that_is_briefly_locked() {
     assert!(!file.exists());
     assert!(!daemon::startup::remove_leftover_token(&file).unwrap());
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The ports half of the dev identity, on every platform (the data-root half is a Windows path).
+#[cfg(debug_assertions)]
+#[test]
+fn debug_builds_default_to_the_dev_ports() {
+    let launch = parse(&["--dev"], &[]).unwrap();
+    assert_eq!((launch.port, launch.lan_port), (47200, 47201));
+    let set = parse(
+        &["--dev"],
+        &[("TJOMMIE_PORT", "47100"), ("TJOMMIE_LAN_PORT", "47101")],
+    )
+    .unwrap();
+    assert_eq!((set.port, set.lan_port), (47100, 47101));
+}
+
+/// Off Windows no worker boundary is built: a daemon that has the desktop's host token still doesn't mount
+/// `/worker-host`, so the desktop's Logins vault reads unavailable, and nothing launches inside a worker.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn off_windows_the_daemon_builds_no_worker_boundary() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use daemon::startup::{Auth, start_in};
+
+    let root = common::TempRoot::new();
+    let launch = Launch {
+        mode: Mode::Production,
+        port: 0,
+        lan_port: 0,
+        lan_bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        skip_account_check: true,
+        skip_folder_protection: true,
+        accounts_dir: None,
+    };
+    let host = "h".repeat(43);
+    let auth = Auth::Production {
+        token: "t".repeat(43),
+        desktop_host_token: Some(host.clone()),
+    };
+    let daemon = start_in(&launch, &auth, root.0.clone())
+        .await
+        .expect("the daemon starts without a worker boundary");
+    let bearer = format!("Bearer {host}");
+    let status = host_support::post(
+        daemon.port(),
+        "/worker-host",
+        &[("Authorization", bearer.as_str())],
+        br#"{"kind":"status"}"#,
+    )
+    .await;
+    assert_eq!(status.status, 404, "{:?}", status.body);
+    daemon.close().await;
 }

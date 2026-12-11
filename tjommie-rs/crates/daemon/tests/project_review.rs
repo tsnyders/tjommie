@@ -68,6 +68,11 @@ fn git_environment(empty_config: &Path) -> Vec<(String, String)> {
             "fixture@example.invalid".to_string(),
         ),
     ];
+    // git on a Unix machine also wants a home and a temporary folder.
+    #[cfg(unix)]
+    const UNIX_EXTRA: [&str; 2] = ["HOME", "TMPDIR"];
+    #[cfg(not(unix))]
+    const UNIX_EXTRA: [&str; 0] = [];
     for key in [
         "PATH",
         "SystemRoot",
@@ -77,7 +82,10 @@ fn git_environment(empty_config: &Path) -> Vec<(String, String)> {
         "TEMP",
         "TMP",
         "COMSPEC",
-    ] {
+    ]
+    .into_iter()
+    .chain(UNIX_EXTRA)
+    {
         if let Some(value) = std::env::var_os(key) {
             env.push((key.to_string(), value.to_string_lossy().into_owned()));
         }

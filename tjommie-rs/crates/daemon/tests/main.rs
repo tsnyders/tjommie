@@ -9,6 +9,8 @@ use common::{Daemon, LISTENING, TempRoot, connect, launch, refused, token, try_c
 use serde_json::json;
 
 const MISSING_MODE: &str = "Start Tjommie from the desktop app, or run cargo run -p daemon --bin tjommie-daemon -- --dev in tjommie-rs for development.";
+#[cfg(not(windows))]
+const NO_WORKER_ISOLATION: &str = "Worker isolation isn't available on macOS yet. Agents run under your macOS user account; Login Vault and Project Review stay off.";
 const ACCOUNTS_NOTICE: &str = "Using account folders from TJOMMIE_ACCOUNTS_DIR.";
 const STALE_NOTICE: &str = "Removed a leftover development daemon-token file.";
 
@@ -207,7 +209,26 @@ async fn names_the_database_file_when_it_cannot_be_opened() {
     assert_eq!(daemon.stdout(), "");
 }
 
+/// Off Windows there are no worker accounts: both subcommands exit 1 with the macOS message, before they read their
+/// arguments, touch the data root or print anything.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn provision_and_accept_worker_say_isolation_is_not_on_macos_yet() {
+    for command in ["provision", "accept-worker"] {
+        for extra in [&[][..], &["--root", "elsewhere"][..]] {
+            let root = TempRoot::new();
+            let folder = root.0.clone();
+            let args: Vec<&str> = std::iter::once(command)
+                .chain(extra.iter().copied())
+                .collect();
+            exits_plainly(launch(&args, root, &[]), NO_WORKER_ISOLATION).await;
+            assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{command}");
+        }
+    }
+}
+
 /// Only the argument check: `provision` itself creates Windows accounts, so no test runs it.
+#[cfg(windows)]
 #[tokio::test]
 async fn refuses_arguments_to_provision_before_touching_anything() {
     let root = TempRoot::new();
@@ -220,6 +241,7 @@ async fn refuses_arguments_to_provision_before_touching_anything() {
 }
 
 /// Only the argument check: `accept-worker` itself creates and removes worker fixtures, so no test runs it here.
+#[cfg(windows)]
 #[tokio::test]
 async fn refuses_arguments_to_accept_worker_before_touching_anything() {
     let root = TempRoot::new();
@@ -233,6 +255,7 @@ async fn refuses_arguments_to_accept_worker_before_touching_anything() {
 
 /// With no worker configuration there is nothing to check: it says so and what to do first, creating nothing. The data
 /// root is a throwaway folder, never the owner's.
+#[cfg(windows)]
 #[tokio::test]
 async fn accept_worker_without_a_provisioned_root_says_to_provision_first() {
     let root = TempRoot::new();
