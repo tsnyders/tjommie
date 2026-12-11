@@ -4,8 +4,6 @@
 //! database are in memory, and so are this side's credentials and host lists: nothing here touches Credential Manager,
 //! a data root or a network interface other than loopback.
 
-// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
-#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

@@ -29,8 +29,8 @@ jobs:
   client-crates:
     name: M1 client crates
     runs-on: macos-latest
-    # A cold run takes about 8 minutes.
-    timeout-minutes: 60
+    # About 20 minutes cold, with the daemon.
+    timeout-minutes: 90
     # This job was allowed to fail while M1 was in progress; M1.8 moved the crate gate into ci.yml, so a failure here now
     # fails the whole workflow loudly (plan 0.7.K0.6).
     defaults:
@@ -39,11 +39,19 @@ jobs:
         # Inside tjommie-rs so rustup applies rust-toolchain.toml.
         working-directory: tjommie-rs
     env:
-      CRATES: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      # The daemon too since Mac M3a (CI-3), for the newer-macOS signal; the daemon job below is its macos-15 run.
+      CRATES: -p protocol -p transport -p client -p credman -p desktop-host -p desktop -p daemon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The daemon's interop tests drive the TypeScript client through tools/remote-probe.ts, which needs `npm ci`.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        working-directory: .
       - id: toolchain
         run: rustup toolchain install
       # Each step runs even when one before it failed, so one push shows every red step.

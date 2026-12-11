@@ -42,6 +42,8 @@ zeroize = { version = "1.8", features = ["serde"] }
 
 [dev-dependencies]
 client = { path = "../client" }
+# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback).
+daemon = { path = "../daemon" }
 protocol = { path = "../protocol" }
 # The TLS fixture servers' certificate, generated per test run.
 rcgen.workspace = true
@@ -143,9 +145,6 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback). The daemon builds
-# only on Windows until the macOS plan's M3.1, which makes this unconditional again.
-daemon = { path = "../daemon" }
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
 windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading"] }

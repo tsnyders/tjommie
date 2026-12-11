@@ -135,7 +135,8 @@ jobs:
   # same floor.
   rust-macos-client:
     runs-on: macos-15
-    timeout-minutes: 90
+    # The daemon and its provider-fixtures tests on top of the client crates.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -143,20 +144,28 @@ jobs:
         working-directory: tjommie-rs
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
-      # The whole M1 Mac client: every client crate, and the desktop app's no-feed check (M1.8's staging, flipped at the
-      # final M1 integration; scripts/workflows.test.ts holds the job to exactly this set).
-      CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
-      TEST: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      # The desktop app's no-feed check (M1.8). The job lints and tests the whole workspace, the daemon included, since
+      # Mac M3a (CI-1, after A7).
       DESKTOP: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # As in the rust job: the daemon's interop tests drive the TypeScript client through tools/remote-probe.ts, which
+      # imports the workspace packages that only `npm ci` installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        working-directory: .
       - run: rustup toolchain install
       # No Metal toolchain step: the pinned gpui-kit builds GPUI's shaders at run time, so the build never runs
       # `xcrun metal` (M1.0 spike S1).
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked $CLIPPY --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The daemon's provider-fixtures switch is off in the step above; this one lints it, as the rust job does.
+      - run: cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings
       # The Keychain tests (credman::keychain) get an unlocked keychain of their own, first in the search list and the
       # default, so they never touch the runner's login keychain and nothing can ask for a password (M1.0 spike S3).
       - name: An ephemeral keychain for the Keychain tests
@@ -178,9 +187,14 @@ jobs:
         run: |
           lib=$(./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib")
           echo "TJOMMIE_PDFIUM_DLL=$lib" >> "$GITHUB_ENV"
-      - run: cargo test --locked --no-fail-fast $TEST
+      - run: cargo build --locked -p daemon --bin tjommie-daemon
+      - run: cargo test --locked --no-fail-fast --workspace
         env:
           # As in the rust job: the PDF tests fail without the pinned library rather than skip.
+          TJOMMIE_CI_HOSTED: '1'
+      # The provider-fixtures switch's own tests, separate from the feature-off run above, as in the rust job.
+      - run: cargo test --locked --no-fail-fast -p daemon --features provider-fixtures
+        env:
           TJOMMIE_CI_HOSTED: '1'
       # The Mac app's bundler (installer/macos/bundle-app.sh) with a stand-in binary: about a minute, no Rust build, so a
       # pull request that changes the bundler proves it here. rust-dev.yml's dev-macos bundles the real app the same way.

@@ -85,14 +85,6 @@ describe("the GitHub workflows", () => {
       return words.filter((_, index) => index % 2 === 1);
     };
 
-    // The gate was staged until Wave 3 (M1.6, M1.7) merged; the final M1 integration flipped it in one commit: ci.yml's CLIPPY and TEST
-    // name all six client crates, DESKTOP is 'true', and STAGED here is false. If any of those drift apart, this test fails.
-    const STAGED = false;
-    const ALL = ["protocol", "transport", "client", "credman", "desktop-host", "desktop"];
-    const stage = STAGED
-      ? { clippy: ["protocol", "transport", "client", "credman", "desktop-host"], test: ["protocol", "transport", "client", "credman"], desktop: "false" }
-      : { clippy: ALL, test: ALL, desktop: "true" };
-
     it("checks the client crates on macOS 15 for every pull request, and nothing can switch it off", () => {
       const ci = workflow("ci.yml");
       expect(ci.on).toHaveProperty("pull_request", null);
@@ -104,8 +96,13 @@ describe("the GitHub workflows", () => {
       alwaysRuns(job, { "The dev desktop build has no update feed": "env.DESKTOP == 'true'", "Restore the login keychain": "always()" });
       for (const run of [
         "cargo fmt --all --check",
-        "cargo clippy --locked $CLIPPY --all-targets -- -D warnings",
-        "cargo test --locked --no-fail-fast $TEST",
+        // The whole workspace, the daemon included, since Mac M3a (CI-1, after A7), and the daemon's provider-fixtures pass.
+        "npm ci",
+        "cargo clippy --locked --workspace --all-targets -- -D warnings",
+        "cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings",
+        "cargo build --locked -p daemon --bin tjommie-daemon",
+        "cargo test --locked --no-fail-fast --workspace",
+        "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures",
         'installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"',
       ]) {
         expect(job.steps.filter((step) => step.run === run), run).toHaveLength(1);
@@ -121,11 +118,22 @@ describe("the GitHub workflows", () => {
       pinned(job);
     });
 
-    it(`is ${STAGED ? "staged until Wave 3 merges" : "the whole M1 client"}, exactly`, () => {
-      const env = workflow("ci.yml").jobs["rust-macos-client"].env;
-      expect(crates(env?.CLIPPY)).toEqual(stage.clippy);
-      expect(crates(env?.TEST)).toEqual(stage.test);
-      expect(env?.DESKTOP).toBe(stage.desktop);
+    it("lints and tests the whole workspace, with the daemon's tests on the hosted settings", () => {
+      const job = workflow("ci.yml").jobs["rust-macos-client"];
+      expect(job.env?.DESKTOP).toBe("true");
+      expect(job.env).not.toHaveProperty("CLIPPY");
+      expect(job.env).not.toHaveProperty("TEST");
+      for (const run of ["cargo test --locked --no-fail-fast --workspace", "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures"]) {
+        expect(job.steps.find((step) => step.run === run)?.env?.TJOMMIE_CI_HOSTED, run).toBe("1");
+      }
+      // The daemon is built before the tests that look for it.
+      const runs = job.steps.map((step) => step.run);
+      expect(runs.indexOf("cargo build --locked -p daemon --bin tjommie-daemon")).toBeLessThan(runs.indexOf("cargo test --locked --no-fail-fast --workspace"));
+    });
+
+    it("tests the daemon with the client crates on the newer macOS too", () => {
+      const env = workflow("mac-dev.yml").jobs["client-crates"].env;
+      expect(crates(env?.CRATES)).toEqual(["protocol", "transport", "client", "credman", "desktop-host", "desktop", "daemon"]);
     });
 
     it("builds the dev app on a Mac, signed ad hoc, and uploads its disk image", () => {
