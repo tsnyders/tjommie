@@ -1,11 +1,26 @@
-//! A real test and `#[ignore]` by default, so CI never runs it: the whole daemon in process on a temporary data root and a
+//! A real test and `#[ignore]` by default, so CI never runs it: the whole daemon in process on a data root you keep and a
 //! temporary project folder, with the real `claude` CLI (no provider fixtures), answering over the real WebSocket. It
 //! proves two things a fixture cannot: a first turn gets a real reply, and Stop leaves nothing running.
 //!
-//! Run it by hand where `claude` is installed and signed in (Mac, Linux or Windows). It sends two short prompts, so it
-//! uses a little of that account's quota:
+//! The daemon gives its Claude account its own config folder (`<data root>/accounts/claude-main`) and never uses the
+//! machine's own `claude` login, so this test needs a data root of its own that is signed in once. On a Mac the login is
+//! kept in the Keychain under that folder's path, so the same path must be used every time: that is why the root is a
+//! folder you name, not a temporary one. The test deletes nothing in it. Each run adds one bot there, and leaves it.
+//!
+//! One time (the path is only an example; any absolute folder works):
+//!
+//!     export TJOMMIE_A8_HOME="$HOME/.tjommie-a8-test"
+//!     cargo test -p daemon --test real_claude_turn -- --ignored --nocapture
+//!
+//! The first run stops at once and prints the sign-in command for that root's account folder: the exact environment the
+//! daemon gives `claude`, then `claude auth login --claudeai`, the command Tjommie's own sign-in runs. Run it, sign in
+//! in the browser, and the test then finds the account signed in.
+//!
+//! Every run after that, with `TJOMMIE_A8_HOME` still set to the same folder:
 //!
 //!     cargo test -p daemon --test real_claude_turn -- --ignored --nocapture
+//!
+//! A run sends two short prompts, so it uses a little of that account's quota:
 //!
 //! 1. One tiny prompt gets a non-empty reply, and the turn ends.
 //! 2. A second turn runs `sleep 60` through Bash (the bot is on `full` autonomy, so nothing waits for an approval).
@@ -17,6 +32,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::{Client, TempRoot, connect};
@@ -26,6 +42,8 @@ use serde_json::{Value, json};
 
 /// A real turn can be slow: the CLI starts, thinks and answers.
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
+/// The folder that holds the kept data root; see the header.
+const HOME_VAR: &str = "TJOMMIE_A8_HOME";
 /// How long the processes of a stopped turn get to go.
 #[cfg(unix)]
 const GONE_WITHIN: Duration = Duration::from_secs(10);
@@ -47,6 +65,23 @@ async fn request(client: &mut Client, id: i64, method: &str, params: Value) -> V
         }
     }
     panic!("{method} got no response in 60 s");
+}
+
+/// `text` as one shell word, so a path with a space or a quote can be pasted.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The one-time sign-in for the account folder, with the environment `Setup::account_env` gives `claude` (the config
+/// folder, and the Anthropic profile folder inside it) and the command `remote_sign_in.rs` runs.
+fn sign_in_command(account_folder: &Path) -> String {
+    let folder = account_folder.to_string_lossy();
+    let profile = account_folder.join("anthropic-profile");
+    format!(
+        "CLAUDE_CONFIG_DIR={} ANTHROPIC_CONFIG_DIR={} claude auth login --claudeai",
+        shell_word(&folder),
+        shell_word(&profile.to_string_lossy())
+    )
 }
 
 /// The next frame within a second, with events kept in `client.events`. Panics if the socket closed.
@@ -165,7 +200,24 @@ fn descendants(all: &BTreeMap<u32, Proc>) -> BTreeMap<u32, String> {
 #[tokio::test]
 #[ignore = "real test: runs the real claude CLI; cargo test -p daemon --test real_claude_turn -- --ignored --nocapture"]
 async fn a_real_claude_turn_replies_and_stop_leaves_no_process() {
-    let root = TempRoot::new();
+    // The kept data root. Before the daemon starts, so nothing is made on a run that can't work.
+    let home = std::env::var_os(HOME_VAR).map(PathBuf::from).unwrap_or_else(|| {
+        panic!(
+            "{HOME_VAR} is not set. Name a folder for this test's own data root, for example \
+             export {HOME_VAR}=\"$HOME/.tjommie-a8-test\" and run the test again. See the header of this file."
+        )
+    });
+    assert!(
+        home.is_absolute(),
+        "{HOME_VAR} must be an absolute path: {home:?}"
+    );
+    std::fs::create_dir_all(&home).expect("the data root can be made");
+    // The daemon's Claude account folder, and with it the Keychain item on a Mac, is named by this path: resolve links
+    // (macOS reaches /var and /tmp through them) so every run, and the sign-in command, use the same one.
+    #[cfg(unix)]
+    let root = std::fs::canonicalize(&home).expect("the data root resolves");
+    #[cfg(not(unix))]
+    let root = home;
     let project = TempRoot::new();
     let launch = Launch {
         mode: Mode::Development,
@@ -177,10 +229,10 @@ async fn a_real_claude_turn_replies_and_stop_leaves_no_process() {
         skip_folder_protection: true,
         accounts_dir: None,
     };
-    let daemon = start_in(&launch, &Auth::Development, root.0.clone())
+    let daemon = start_in(&launch, &Auth::Development, root.clone())
         .await
         .expect("the daemon starts on a temporary data root");
-    let token = std::fs::read_to_string(data_paths(&root.0).unwrap().token).unwrap();
+    let token = std::fs::read_to_string(data_paths(&root).unwrap().token).unwrap();
     let mut client = connect(daemon.port()).await;
     client.hello(token.trim()).await;
     let mut next_id = 0;
@@ -204,13 +256,16 @@ async fn a_real_claude_turn_replies_and_stop_leaves_no_process() {
         "`claude` was not found on PATH or in its usual install folders. Install Claude Code and try again: {claude}"
     );
     assert_eq!(
-        claude["signedIn"], true,
-        "`claude` is installed but not signed in. Run `claude` once and sign in: {claude}"
+        claude["signedIn"],
+        true,
+        "The test's Claude account is not signed in. The daemon uses its own account folder, not your `claude` login, so \
+         sign in once with this command (it opens your browser), then run the test again:\n\n    {}\n\nstatus: {claude}",
+        sign_in_command(&data_paths(&root).unwrap().accounts.join("claude-main"))
     );
 
     let (id, method, params) = call(
         "bots.create",
-        json!({ "name": "Real", "color": "blue", "shape": "circle", "provider": "claude", "model": "sonnet",
+        json!({ "name": "Real claude test", "color": "blue", "shape": "circle", "provider": "claude", "model": "sonnet",
             "instructions": "You are a test bot. Be brief and do exactly what you are asked.",
             "autonomy": "full", "browser": false, "projectFolder": project.0 }),
     );
