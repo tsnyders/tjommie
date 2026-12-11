@@ -1148,8 +1148,8 @@ fn group_gone(pid: u32) -> bool {
     process_gone(pid)
         && libc::pid_t::try_from(pid).is_ok_and(|group| {
             // SAFETY: signal 0 only checks that the group has a member.
-            unsafe { libc::killpg(group, 0) != 0 }
-            &&io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            let found = unsafe { libc::killpg(group, 0) } == 0;
+            !found && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         })
 }
 
