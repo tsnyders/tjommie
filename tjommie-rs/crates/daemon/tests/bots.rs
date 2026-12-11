@@ -286,6 +286,12 @@ fn pauses_and_deletes_the_bot_with_its_chat_and_home_folder() {
 
 #[test]
 fn keeps_the_bot_when_its_home_folder_cannot_be_removed() {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores the read-only folder this test relies on");
+        return;
+    }
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
     let home = Path::new(&bot.home_folder);

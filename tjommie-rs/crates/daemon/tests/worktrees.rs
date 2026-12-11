@@ -523,6 +523,21 @@ fn never_follows_a_symlink_in_place_of_a_tracked_file_a_tracked_folder_or_the_wo
             .dirty(&h.repository, &work, None, false)
             .unwrap()
     );
+    // A folder link that leads out of the worktree is refused.
+    let outside = h.root.join("outside");
+    fs::rename(path.join("src"), &outside).unwrap();
+    symlink(&outside, path.join("src")).unwrap();
+    let error = h
+        .worktrees
+        .dirty(&h.repository, &work, None, true)
+        .unwrap_err();
+    assert!(
+        error.message.contains("unsupported_tree_path"),
+        "{}",
+        error.message
+    );
+    fs::remove_file(path.join("src")).unwrap();
+    fs::rename(&outside, path.join("src")).unwrap();
     // A folder link on the way to a tracked file is refused, not walked through, even when it stays inside.
     let elsewhere = path.join("elsewhere");
     fs::rename(path.join("src"), &elsewhere).unwrap();
