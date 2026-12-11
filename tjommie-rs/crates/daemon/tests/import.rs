@@ -841,6 +841,70 @@ fn rebases_a_bot_folder_that_is_a_junction_inside_the_source() {
     assert!(!moved.exists());
 }
 
+/// A stored folder that reaches the source through a link elsewhere moves to the target too.
+#[cfg(unix)]
+#[test]
+fn rebases_a_bot_folder_that_links_into_the_source_from_outside() {
+    let source = source();
+    let elsewhere = temp("tjommie link-");
+    let link = elsewhere.path().join("writer");
+    std::os::unix::fs::symlink(source.path().join("bots").join("legacy-bot"), &link).unwrap();
+    Connection::open(source.path().join("data").join("tjommie.db"))
+        .unwrap()
+        .execute(
+            "UPDATE bots SET home_folder = ?1 WHERE id = 'legacy-bot'",
+            [text(&link)],
+        )
+        .unwrap();
+    let target = temp("tjommie target ñ-");
+    import::copy_data(source.path(), target.path(), false).unwrap();
+    let home: String = Connection::open(target.path().join("data").join("tjommie.db"))
+        .unwrap()
+        .query_row(
+            "SELECT home_folder FROM bots WHERE id = 'legacy-bot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(home, text(&target.path().join("bots").join("legacy-bot")));
+}
+
+/// `..` after a folder that doesn't exist can't be followed, so such a path is never rebased.
+#[cfg(unix)]
+#[test]
+fn refuses_a_stored_folder_that_climbs_out_with_dot_dot() {
+    let source = source();
+    let elsewhere = temp("tjommie link-");
+    let link = elsewhere.path().join("writer");
+    std::os::unix::fs::symlink(source.path().join("bots").join("legacy-bot"), &link).unwrap();
+    let stored = link.join("missing/../../../x");
+    Connection::open(source.path().join("data").join("tjommie.db"))
+        .unwrap()
+        .execute(
+            "UPDATE bots SET home_folder = ?1 WHERE id = 'legacy-bot'",
+            [text(&stored)],
+        )
+        .unwrap();
+    let target = temp("tjommie target ñ-");
+    let error = import::copy_data(source.path(), target.path(), false).unwrap_err();
+    assert!(error.to_string().contains("can't tell where"), "{error}");
+    assert!(!target.path().join("data").join("tjommie.db").exists());
+}
+
+/// The fixture as a Windows PC left it stores `C:\...` folders, which can't be placed here.
+#[cfg(unix)]
+#[test]
+fn refuses_a_database_made_on_windows() {
+    let source = temp("tjommie source ñ-");
+    let data = source.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::copy(FIXTURE, data.join("tjommie.db")).unwrap();
+    let target = temp("tjommie target ñ-");
+    let error = import::copy_data(source.path(), target.path(), false).unwrap_err();
+    assert!(error.to_string().contains("made on Windows"), "{error}");
+    assert!(!target.path().join("data").join("tjommie.db").exists());
+}
+
 #[test]
 fn never_imports_into_the_source_root() {
     let source = source();

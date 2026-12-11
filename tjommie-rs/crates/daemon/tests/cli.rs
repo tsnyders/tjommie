@@ -388,6 +388,36 @@ fn runs_the_native_binary_of_a_macos_npm_codex_install() {
 
 #[cfg(unix)]
 #[test]
+fn runs_a_version_managers_cli_on_the_node_beside_it() {
+    for version in [
+        ".nvm/versions/node/v20.1.0",
+        ".local/share/fnm/aliases/default",
+    ] {
+        let temp = dir();
+        let home = common::canonical(temp.path());
+        let prefix = home.join(version);
+        let entry = npm_global(&prefix, "claude", "@anthropic-ai/claude-code/cli.js");
+        // A Node that is searched first.
+        let system = home.join("system");
+        write_file(&system.join("node"));
+        assert_eq!(
+            SystemCli::new().with_system_dirs(vec![system]).resolve_cli(
+                Provider::Claude,
+                &env(&[("PATH", ""), ("HOME", &text(&home))]),
+                mac("arm64")
+            ),
+            Some(CliCommand {
+                file: text(&prefix.join("bin/node")),
+                args: vec![text(&entry)],
+                codex_package: None
+            }),
+            "{version}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn runs_a_macos_npm_claude_install_with_node_not_through_its_link() {
     let temp = dir();
     let prefix = common::canonical(temp.path());

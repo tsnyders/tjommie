@@ -761,6 +761,11 @@ impl SystemCli {
                     .extension()
                     .is_some_and(|extension| extension == "js")
             });
+        let own_node = found
+            .as_deref()
+            .filter(|_| linked_entry.is_some())
+            .and_then(Path::parent)
+            .and_then(|bin| version_manager_node(bin, env));
         let entry = match (linked_entry, found) {
             (Some(entry), _) => entry,
             (None, Some(file)) => return Some(command(&file, vec![])),
@@ -774,12 +779,14 @@ impl SystemCli {
         {
             return Some(native);
         }
-        // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH.
+        // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH, unless a
+        // version manager installed the entry beside its own.
         let node_name = if windows { "node.exe" } else { "node" };
-        let node = dirs
-            .iter()
-            .map(|dir| dir.join(node_name))
-            .find(|file| file.exists())?;
+        let node = own_node.or_else(|| {
+            dirs.iter()
+                .map(|dir| dir.join(node_name))
+                .find(|file| file.exists())
+        })?;
         Some(command(&node, vec![text(&entry)]))
     }
 
@@ -841,8 +848,8 @@ impl SystemCli {
     }
 }
 
-/// Where Homebrew, the CLIs' own installers and npm put commands that a Dock-launched app's PATH lacks. The home
-/// folder comes from the environment at run time.
+/// Where Homebrew, the CLIs' own installers, npm and the Node version managers (Volta, asdf, fnm, nvm) put commands
+/// that a Dock-launched app's PATH lacks. The home folder comes from the environment at run time.
 fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
     let home = env
         .get("HOME")
@@ -850,9 +857,48 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
         .filter(|home| home.is_absolute());
     let mut dirs = system_dirs.to_vec();
     if let Some(home) = home {
-        dirs.extend([home.join(".local/bin"), home.join(".npm-global/bin")]);
+        dirs.extend(
+            [
+                ".local/bin",
+                ".npm-global/bin",
+                ".volta/bin",
+                // Best effort: asdf's shims need `asdf` on the child's PATH. To be checked on a real Mac (M3a A8).
+                ".asdf/shims",
+                // fnm's per-shell folders come and go; its default alias stays.
+                ".local/share/fnm/aliases/default/bin",
+                "Library/Application Support/fnm/aliases/default/bin",
+            ]
+            .map(|folder| home.join(folder)),
+        );
+        dirs.extend(newest_nvm_bin(&home));
     }
     dirs
+}
+
+/// The `node` in `bin`, if that is a Node version's own folder under nvm or fnm.
+fn version_manager_node(bin: &Path, env: &Env) -> Option<PathBuf> {
+    let nvm = Path::new(env.get("HOME")?).join(".nvm/versions/node");
+    let managed = bin.starts_with(nvm) || bin.ends_with("fnm/aliases/default/bin");
+    Some(bin.join("node")).filter(|node| managed && node.exists())
+}
+
+/// nvm has a folder per Node version and no fixed one for its default, so the newest stands in.
+fn newest_nvm_bin(home: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(home.join(".nvm/versions/node"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let version = entry
+                .file_name()
+                .to_str()?
+                .strip_prefix('v')?
+                .split('.')
+                .map(|part| part.parse().ok())
+                .collect::<Option<Vec<u32>>>()?;
+            Some((version, entry.path()))
+        })
+        .max()
+        .map(|(_, folder)| folder.join("bin"))
 }
 
 impl CliHost for SystemCli {
@@ -1453,6 +1499,34 @@ pub async fn wait_for_cli_exit(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_managers_under_the_home_folder_are_searched() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        // v9 sorts after v20 as text.
+        for version in ["v9.11.2", "v20.1.0", "v18.20.4"] {
+            std::fs::create_dir_all(home.join(".nvm/versions/node").join(version)).unwrap();
+        }
+        let env = Env::from([("HOME".to_owned(), text(home))]);
+        let mut expected = vec![PathBuf::from("/fixed/bin")];
+        expected.extend(
+            [
+                ".local/bin",
+                ".npm-global/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".local/share/fnm/aliases/default/bin",
+                "Library/Application Support/fnm/aliases/default/bin",
+                ".nvm/versions/node/v20.1.0/bin",
+            ]
+            .map(|folder| home.join(folder)),
+        );
+        assert_eq!(
+            unix_install_dirs(&[PathBuf::from("/fixed/bin")], &env),
+            expected
+        );
+    }
 
     #[test]
     fn a_reaped_empty_group_is_never_signalled_again() {
