@@ -771,6 +771,8 @@ fn prunes_only_managed_deny_rules_for_missing_data_roots_and_preserves_live_root
     assert_eq!(settings(&f), merged);
 }
 
+// Windows only: a file opened without delete sharing keeps its folder from being removed.
+#[cfg(windows)]
 #[test]
 fn logs_stale_folder_removal_failures_and_continues_account_setup() {
     let f = Fixture::new();

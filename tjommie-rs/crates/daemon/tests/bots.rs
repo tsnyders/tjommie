@@ -551,6 +551,8 @@ fn does_not_restore_a_partially_removed_folder_after_successful_database_deletio
     assert_eq!(fs::read_dir(&f.bots_dir).unwrap().count(), 0);
 }
 
+// Windows only: a file opened without delete sharing can't be removed, which no Unix file system does.
+#[cfg(windows)]
 #[test]
 fn logs_leftover_cleanup_failures_and_retries_them_on_the_next_sweep() {
     let f = fixture();
