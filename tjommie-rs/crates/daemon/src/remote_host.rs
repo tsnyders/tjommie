@@ -1064,8 +1064,9 @@ pub fn lan_addresses() -> Vec<String> {
         // SAFETY: the list's records stay valid until freeifaddrs.
         let current = unsafe { &*entry };
         let socket = current.ifa_addr;
-        // SAFETY: a non-null ifa_addr points at a sockaddr; an AF_INET one is a sockaddr_in.
+        // SAFETY: a non-null ifa_addr points at a sockaddr.
         if !socket.is_null() && i32::from(unsafe { (*socket).sa_family }) == libc::AF_INET {
+            // SAFETY: an AF_INET socket address is a sockaddr_in, valid as long as the list.
             let ipv4 = unsafe { &*socket.cast::<libc::sockaddr_in>() };
             // s_addr is in network order, so its bytes in memory are the address bytes.
             let ip = Ipv4Addr::from(ipv4.sin_addr.s_addr.to_ne_bytes());

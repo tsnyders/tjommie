@@ -362,18 +362,16 @@ pub(crate) fn production_root() -> Option<PathBuf> {
 }
 
 /// The data root without `TJOMMIE_HOME` names the production folder only in a release build (a debug build's is
-/// `Tjommie-rs`), so the release name is put on its base.
+/// `Tjommie-rs`), so the release name is put on its base. With no home folder at all, `data_root_from` gives a
+/// relative path.
 #[cfg(not(windows))]
 pub(crate) fn production_root() -> Option<PathBuf> {
-    let env = |key: &str| {
+    let root = crate::paths::data_root_from(|key| {
         (key != "TJOMMIE_HOME")
             .then(|| std::env::var_os(key))
             .flatten()
-    };
-    env("HOME").filter(|home| !home.is_empty())?;
-    crate::paths::data_root_from(env)
-        .parent()
-        .map(|base| base.join("Tjommie"))
+    });
+    root.is_absolute().then(|| root.with_file_name("Tjommie"))
 }
 
 /// Whether `root` is, contains or lies inside the production data root (`production_root`), or shares its

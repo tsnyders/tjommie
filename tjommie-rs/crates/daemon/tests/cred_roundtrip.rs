@@ -295,14 +295,38 @@ fn a_dev_root_is_not_the_production_root() {
     assert!(!cred::is_production_root(dev.path()));
 }
 
-/// It only names the production folder; nothing inside it is opened.
+/// The test runs itself again with a temp `HOME`, so the production folder it creates is its own and no other test
+/// sees the change.
 #[cfg(target_os = "macos")]
 #[test]
 fn application_support_tjommie_is_the_production_root() {
-    let home = std::env::var_os("HOME").expect("HOME is set under cargo test");
-    let production = Path::new(&home).join("Library/Application Support/Tjommie");
-    assert!(cred::is_production_root(&production));
-    assert!(cred::is_production_root(&production.join("accounts")));
+    const CHILD: &str = "TJOMMIE_TEST_OWN_HOME";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let child = daemon::spawn::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application_support_tjommie_is_the_production_root",
+            ])
+            .env("HOME", home.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+        return;
+    }
+    let home = std::env::var_os("HOME").unwrap();
+    let support = Path::new(&home).join("Library/Application Support");
+    std::fs::create_dir_all(support.join("Tjommie/accounts")).unwrap();
+    std::fs::create_dir_all(support.join("Other")).unwrap();
+    assert!(cred::is_production_root(&support.join("Tjommie")));
+    assert!(cred::is_production_root(&support.join("Tjommie/accounts")));
+    // The sibling exists too: a "no" shows the containment check answered, not the fail-closed path.
+    assert!(!cred::is_production_root(&support.join("Other")));
 }
 
 #[cfg(target_os = "macos")]
