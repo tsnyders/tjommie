@@ -2,11 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+#[cfg(windows)]
+use std::sync::LazyLock;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use protocol::model::Autonomy;
+#[cfg(windows)]
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -21,9 +25,10 @@ use super::{
     StartOptions, Subscribers, TurnResult, Usage, js, read_lines, redact_provider_event,
 };
 use crate::cli::{
-    BoxFuture, CliChild, CliCommand, CliExit, CliHost, Env, KillTree, LaunchOptions, Retirement,
-    cli_env, process_env,
+    BoxFuture, CliChild, CliCommand, CliExit, CliHost, KillTree, LaunchOptions, Retirement,
 };
+#[cfg(windows)]
+use crate::cli::{Env, cli_env, process_env};
 
 const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
 /// The `turn_done` error when a worker could not prove that Claude's process tree has gone.
@@ -722,10 +727,21 @@ async fn collect_tail(mut stderr: Box<dyn AsyncRead + Send + Unpin>, tail: Arc<M
     }
 }
 
+#[cfg(windows)]
 static USER_SID: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(windows)]
 static SID: LazyLock<Regex> = LazyLock::new(|| Regex::new("S-1-[0-9-]+").unwrap());
 
+/// Only the owner may enter the folder that will hold the session's secrets.
+#[cfg(unix)]
+fn restrict_session_folder(folder: &Path) -> Result<(), ProviderError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| ProviderError::Failed("Could not make Claude's session files private.".into()))
+}
+
 /// Windows ignores POSIX file modes. Remove inherited ACL entries before placing secrets in the folder.
+#[cfg(windows)]
 fn restrict_session_folder(folder: &Path) -> Result<(), ProviderError> {
     let env = cli_env(&Env::new(), &process_env());
     let sid = {
