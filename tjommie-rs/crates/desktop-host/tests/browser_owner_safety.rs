@@ -1,7 +1,7 @@
 //! F7: the engine never works in the owner's production folders unless the build is production. Nothing here creates
 //! a folder or starts a browser: the refusal comes first.
 
-// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+// WebView2 is Windows-only; freed by the macOS plan's M3.5 (embedded browser on Mac).
 #![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

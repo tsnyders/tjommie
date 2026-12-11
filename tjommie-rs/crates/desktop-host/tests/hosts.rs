@@ -4,8 +4,6 @@
 //! have the engine). Nothing here touches the app's data folder, Credential Manager or the network beyond 127.0.0.1: the
 //! vault's records live in a temp folder and its secrets in memory.
 
-// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
-#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
@@ -249,7 +247,8 @@ struct App {
 }
 
 fn app() -> App {
-    let root = tempfile::tempdir().expect("a temp root");
+    // No link on the way (macOS's temp folder is behind one), or the vault refuses to open.
+    let root = desktop_host::owner_safety::test_root().expect("a temp root");
     let (hosts, requests) = Hosts::new(Parts {
         root: root.path().to_owned(),
         secrets: Some(Arc::new(Secrets::default())),

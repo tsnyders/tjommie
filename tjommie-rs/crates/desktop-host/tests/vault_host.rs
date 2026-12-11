@@ -3,7 +3,7 @@
 //! arriving after a newer cancel, a lease that changes lifetime); those run against a scripted loopback fake instead.
 //! Nothing here touches the app's data folder, Credential Manager or the network beyond 127.0.0.1.
 
-// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
+// Still Windows-only; freed by the macOS plan's M3.4 ("This Mac" local daemon mode and full CI).
 #![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

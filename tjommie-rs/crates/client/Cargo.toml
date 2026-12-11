@@ -18,12 +18,9 @@ url = "2.5.8"
 
 [dev-dependencies]
 base64 = "0.23.1"
+daemon = { path = "../daemon" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
-
-# The daemon builds only on Windows until the macOS plan's M3.1, which makes this unconditional again.
-[target.'cfg(windows)'.dev-dependencies]
-daemon = { path = "../daemon" }
 
 [lints]
 workspace = true
