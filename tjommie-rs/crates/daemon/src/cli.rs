@@ -450,6 +450,11 @@ fn safe_child_env(env: &Env, map_folder: &dyn Fn(&str) -> String) -> Env {
     cli_env_mapped(&folders, env, map_folder)
 }
 
+#[cfg(windows)]
+const PATH_SEPARATOR: &str = ";";
+#[cfg(not(windows))]
+const PATH_SEPARATOR: &str = ":";
+
 /// `nodeEnv`: the environment a CLI is started with.
 pub fn node_env(cmd: &CliCommand, env: &Env) -> Env {
     node_env_mapped(cmd, env, &|folder| folder.to_string())
@@ -471,7 +476,7 @@ fn node_env_mapped(cmd: &CliCommand, env: &Env, map_folder: &dyn Fn(&str) -> Str
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect();
-            safe.insert("PATH".into(), joined.join(";"));
+            safe.insert("PATH".into(), joined.join(PATH_SEPARATOR));
         }
     }
     // The Rust daemon never runs as Electron, so TypeScript's ELECTRON_RUN_AS_NODE has no counterpart.
@@ -503,10 +508,10 @@ impl Runtime {
             other => other,
         };
         Runtime {
-            platform: if cfg!(windows) {
-                "win32"
-            } else {
-                std::env::consts::OS
+            platform: match std::env::consts::OS {
+                "windows" => "win32",
+                "macos" => "darwin",
+                other => other,
             },
             arch,
         }
@@ -545,20 +550,22 @@ fn plain(path: PathBuf) -> PathBuf {
 /// Prefer native executables: Codex's npm wrapper starts its binary without windowsHide, opening a terminal even when
 /// the wrapper is hidden. Unknown layouts keep their JS entry.
 fn npm_codex(entry: &Path, runtime: Runtime) -> Option<CliCommand> {
-    if runtime.platform != "win32" || !["x64", "arm64"].contains(&runtime.arch) {
+    if !["win32", "darwin"].contains(&runtime.platform) || !["x64", "arm64"].contains(&runtime.arch)
+    {
         return None;
     }
-    let triple = if runtime.arch == "x64" {
-        "x86_64-pc-windows-msvc"
-    } else {
-        "aarch64-pc-windows-msvc"
+    let (triple, exe) = match (runtime.platform, runtime.arch) {
+        ("win32", "x64") => ("x86_64-pc-windows-msvc", "codex.exe"),
+        ("win32", _) => ("aarch64-pc-windows-msvc", "codex.exe"),
+        (_, "x64") => ("x86_64-apple-darwin", "codex"),
+        _ => ("aarch64-apple-darwin", "codex"),
     };
     let canonical = plain(std::fs::canonicalize(entry).ok()?);
     let root = canonical.parent()?.parent()?.to_path_buf();
-    // Node's module lookup for @openai/codex-win32-<arch>; older npm releases bundle vendor in the main package.
+    // Node's module lookup for @openai/codex-<platform>-<arch>; older npm releases bundle vendor in the main package.
     let platform_package = Path::new("node_modules")
         .join("@openai")
-        .join(format!("codex-win32-{}", runtime.arch))
+        .join(format!("codex-{}-{}", runtime.platform, runtime.arch))
         .join("package.json");
     let vendor = canonical
         .parent()?
@@ -569,12 +576,9 @@ fn npm_codex(entry: &Path, runtime: Runtime) -> Option<CliCommand> {
         .and_then(|package| Some(package.parent()?.join("vendor")))
         .unwrap_or_else(|| root.join("vendor"));
     let target = vendor.join(triple);
-    let file = [
-        target.join("bin").join("codex.exe"),
-        target.join("codex").join("codex.exe"),
-    ]
-    .into_iter()
-    .find(|file| file.exists())?;
+    let file = [target.join("bin").join(exe), target.join("codex").join(exe)]
+        .into_iter()
+        .find(|file| file.exists())?;
     let path_dir = target.join("path");
     Some(CliCommand {
         file: text(&file),
@@ -593,6 +597,8 @@ pub struct SystemCli {
     install: Option<Arc<WorkerInstall>>,
     /// Owner account folders already mapped into the worker, by lower-cased resolved path.
     account_folders: Mutex<HashMap<String, String>>,
+    /// Fixed folders searched after PATH, outside Windows.
+    system_dirs: Vec<PathBuf>,
 }
 
 impl Default for SystemCli {
@@ -614,15 +620,23 @@ impl SystemCli {
             worker: None,
             install: None,
             account_folders: Mutex::default(),
+            system_dirs: ["/opt/homebrew/bin", "/usr/local/bin"]
+                .map(PathBuf::from)
+                .to_vec(),
         }
     }
 
     pub fn with_worker(worker: Arc<dyn WorkerBoundary>) -> Self {
         SystemCli {
             worker: Some(worker),
-            install: None,
-            account_folders: Mutex::default(),
+            ..Self::new()
         }
+    }
+
+    /// Replaces the fixed folders searched after PATH, so a test never finds the host's own installs.
+    pub fn with_system_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.system_dirs = dirs;
+        self
     }
 
     /// Reports launches outside a required worker to the daemon's worker install, which then stops being exclusive.
@@ -655,8 +669,12 @@ impl SystemCli {
         };
         let root = text(&worker.worker_root());
         let (root_key, folder_key) = (resolved_lower(&root), resolved_lower(folder));
+        let separator = std::path::MAIN_SEPARATOR;
         let inside = folder_key == root_key
-            || folder_key.starts_with(&format!("{}\\", root_key.trim_end_matches('\\')));
+            || folder_key.starts_with(&format!(
+                "{}{separator}",
+                root_key.trim_end_matches(separator)
+            ));
         if inside {
             return folder.to_string();
         }
@@ -714,36 +732,53 @@ impl SystemCli {
             .map(|(_, value)| value.as_str())
             .unwrap_or("");
         // Relative entries (`.`) would make the lookup depend on the daemon's working directory.
-        let dirs: Vec<&Path> = path
-            .split(';')
-            .map(Path::new)
+        let mut dirs: Vec<PathBuf> = path
+            .split(PATH_SEPARATOR)
+            .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
             .collect();
-        let exe = if runtime.platform == "win32" {
+        let windows = runtime.platform == "win32";
+        if !windows {
+            dirs.extend(unix_install_dirs(&self.system_dirs, env));
+        }
+        let exe = if windows {
             format!("{cli}.exe")
         } else {
             cli.to_string()
         };
-        if let Some(file) = dirs
+        let found = dirs
             .iter()
             .map(|dir| dir.join(&exe))
-            .find(|file| file.exists())
-        {
-            return Some(command(&file, vec![]));
-        }
-        let entry = dirs
-            .iter()
-            .map(|dir| dir.join(npm_entry(name)))
-            .find(|entry| entry.exists())?;
+            .find(|file| file.exists());
+        // npm on Unix links `bin/<cli>` to the JS entry. Treat that as an npm install: run directly, its `env node`
+        // line fails under a Dock-launched app's PATH.
+        let linked_entry = found
+            .as_deref()
+            .filter(|_| !windows)
+            .and_then(|file| std::fs::canonicalize(file).ok())
+            .filter(|target| {
+                target
+                    .extension()
+                    .is_some_and(|extension| extension == "js")
+            });
+        let entry = match (linked_entry, found) {
+            (Some(entry), _) => entry,
+            (None, Some(file)) => return Some(command(&file, vec![])),
+            (None, None) => dirs
+                .iter()
+                .map(|dir| dir.join(npm_entry(name)))
+                .find(|entry| entry.exists())?,
+        };
         if name == Provider::Codex
             && let Some(native) = npm_codex(&entry, runtime)
         {
             return Some(native);
         }
         // TypeScript runs a JS entry on its own Node. The Rust daemon has none, so it uses the Node on PATH.
+        let node_name = if windows { "node.exe" } else { "node" };
         let node = dirs
             .iter()
-            .map(|dir| dir.join("node.exe"))
+            .map(|dir| dir.join(node_name))
             .find(|file| file.exists())?;
         Some(command(&node, vec![text(&entry)]))
     }
@@ -804,6 +839,20 @@ impl SystemCli {
             }),
         }
     }
+}
+
+/// Where Homebrew, the CLIs' own installers and npm put commands that a Dock-launched app's PATH lacks. The home
+/// folder comes from the environment at run time.
+fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
+    let home = env
+        .get("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    let mut dirs = system_dirs.to_vec();
+    if let Some(home) = home {
+        dirs.extend([home.join(".local/bin"), home.join(".npm-global/bin")]);
+    }
+    dirs
 }
 
 impl CliHost for SystemCli {
@@ -909,8 +958,12 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
         None => Box::new(tokio::io::empty()),
     };
     let exit = ChildExit::new();
+    #[cfg(unix)]
+    let retired = Arc::new(AtomicBool::new(false));
     tokio::spawn({
         let exit = exit.clone();
+        #[cfg(unix)]
+        let retired = Arc::clone(&retired);
         async move {
             exit.fire(match child.wait().await {
                 Ok(status) => CliExit::Exited {
@@ -919,10 +972,20 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
                 },
                 Err(error) => CliExit::Failed(error.to_string()),
             });
+            #[cfg(unix)]
+            group_retired(pid, &exit, &retired);
         }
     });
+    #[cfg(unix)]
+    let seen = exit.clone();
     let kill_tree: KillTree = Arc::new(move || {
+        #[cfg(unix)]
+        let skip = group_retired(pid, &seen, &retired);
         Box::pin(async move {
+            #[cfg(unix)]
+            if skip {
+                return Ok(());
+            }
             kill_tree_and_wait(pid)
                 .await
                 .map_err(|error| error.to_string())
@@ -984,6 +1047,7 @@ async fn collect(child: CliChild, timeout: Duration) -> io::Result<CliOutput> {
 /// A Windows system tool by absolute path: `%SystemRoot%\System32\<program>`, or `C:\Windows\System32` when `SystemRoot`
 /// is unset. Never found through PATH, where Git's Unix `whoami` (which rejects `/user`) can come before the real one, and
 /// any folder could hold a look-alike.
+#[cfg(windows)]
 pub fn system32(program: &str) -> PathBuf {
     let root =
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -994,6 +1058,9 @@ pub fn system32(program: &str) -> PathBuf {
 /// MCP servers), so stopping one means stopping its whole tree.
 pub fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    let _ = kill_group(pid);
+    #[cfg(windows)]
     let _ = crate::spawn::command(system32("taskkill.exe"))
         .args(["/pid", &pid.to_string(), "/T", "/F"])
         .env_clear()
@@ -1002,6 +1069,34 @@ pub fn kill_tree(pid: Option<u32>) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// Whether the child has been reaped and nothing is left in its group. From then on the system may give its PID to an
+/// unrelated process, so the answer sticks in `retired` and that PID is never signalled again.
+#[cfg(unix)]
+fn group_retired(pid: Option<u32>, exit: &ChildExit, retired: &AtomicBool) -> bool {
+    if exit.status().is_some() && pid.is_some_and(group_gone) {
+        retired.store(true, Ordering::Relaxed);
+    }
+    retired.load(Ordering::Relaxed)
+}
+
+/// `killpg(SIGKILL)` to the process group `spawn::command` gave the child. `ESRCH` (already gone) is success. A PID
+/// that is 0, 1 or out of range is refused: `killpg(0)` would be the daemon's own group.
+#[cfg(unix)]
+fn kill_group(pid: u32) -> io::Result<()> {
+    let group = libc::pid_t::try_from(pid)
+        .ok()
+        .filter(|group| *group > 1)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: killpg takes plain integers and touches no memory.
+    if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        error => Err(error),
+    }
 }
 
 /// taskkill's output, keeping at most 65,536 characters of each stream.
@@ -1062,6 +1157,39 @@ pub async fn kill_tree_and_wait(pid: Option<u32>) -> Result<(), KillTreeError> {
             message: "Cannot stop a CLI without its process ID".into(),
         });
     };
+    stop_tree(pid).await
+}
+
+#[cfg(unix)]
+async fn stop_tree(pid: u32) -> Result<(), KillTreeError> {
+    // macOS can refuse the signal to a group of unreaped processes, so what counts is that the group empties.
+    let signalled = kill_group(pid);
+    if targets_gone(pid, &[], &mut group_gone).await {
+        return Ok(());
+    }
+    Err(KillTreeError {
+        pid: Some(pid),
+        report: None,
+        message: signalled.err().map_or_else(
+            || "Could not stop the CLI process tree. Try Stop again.".into(),
+            |error| format!("Could not stop the CLI process tree ({error}). Try Stop again."),
+        ),
+    })
+}
+
+/// The process and every other member of the group it leads have gone.
+#[cfg(unix)]
+fn group_gone(pid: u32) -> bool {
+    process_gone(pid)
+        && libc::pid_t::try_from(pid).is_ok_and(|group| {
+            // SAFETY: signal 0 only checks that the group has a member.
+            let found = unsafe { libc::killpg(group, 0) } == 0;
+            !found && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        })
+}
+
+#[cfg(windows)]
+async fn stop_tree(pid: u32) -> Result<(), KillTreeError> {
     let mut command = crate::spawn::command(system32("taskkill.exe"));
     command
         .args(["/pid", &pid.to_string(), "/T", "/F"])
@@ -1210,8 +1338,20 @@ async fn targets_gone(root: u32, targets: &[u32], gone: &mut impl FnMut(u32) -> 
     }
 }
 
+#[cfg(unix)]
+pub fn process_gone(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe {
+        libc::kill(pid, 0) != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
 /// `process.kill(pid, 0)` failing with ESRCH: no such process, or it has exited. A process this user may not open
 /// counts as still there.
+#[cfg(windows)]
 pub fn process_gone(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
@@ -1236,8 +1376,15 @@ pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err(format!("Refusing to open a non-https URL: {url}"));
     }
-    let _ = crate::spawn::command(system32("rundll32.exe"))
-        .args(["url.dll,FileProtocolHandler", url])
+    #[cfg(windows)]
+    let (program, args) = (
+        system32("rundll32.exe"),
+        vec!["url.dll,FileProtocolHandler", url],
+    );
+    #[cfg(unix)]
+    let (program, args) = (PathBuf::from("/usr/bin/open"), vec![url]);
+    let _ = crate::spawn::command(program)
+        .args(args)
         .env_clear()
         .envs(cli_env(&Env::new(), &process_env()))
         .stdin(Stdio::null())
@@ -1261,5 +1408,30 @@ pub async fn wait_for_cli_exit(
             exit.wait().await;
             Ok(())
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reaped_empty_group_is_never_signalled_again() {
+        let mut child = crate::spawn::command("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = Some(child.id());
+        child.wait().unwrap();
+        let exit = ChildExit::new();
+        let retired = AtomicBool::new(false);
+        assert!(!group_retired(pid, &exit, &retired));
+        exit.fire(CliExit::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        assert!(group_retired(pid, &exit, &retired));
+        // The answer holds once the number is in use again.
+        assert!(group_retired(Some(std::process::id()), &exit, &retired));
     }
 }
