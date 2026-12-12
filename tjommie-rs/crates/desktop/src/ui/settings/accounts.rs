@@ -76,11 +76,20 @@ fn note(remote: bool) -> &'static str {
     }
 }
 
+/// The section's note on This Mac, whose keys stay on the Mac (plan M3, L2).
+const NOTE_THIS_MAC: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+     never sees your password. API keys stay on this Mac.";
+
 /// The section's title and note. A paired Mac's note is read as an element of its own.
 fn frame(cx: &App) -> Div {
     let remote = remote_mac(cx);
     if !remote {
-        return super::frame("accounts", "Accounts", note(remote), cx);
+        let said = if crate::ui::this_mac::this_mac(cx) {
+            NOTE_THIS_MAC
+        } else {
+            note(remote)
+        };
+        return super::frame("accounts", "Accounts", said, cx);
     }
     let theme = theme(cx);
     super::frame("accounts", "Accounts", "", cx).child(
@@ -2200,6 +2209,39 @@ mod tests {
         assert!(node("settings.accounts.note").is_none());
         assert!(node("settings.accounts.a1.signin_note").is_none());
         assert!(node("settings.accounts.a1.signin").is_some());
+    }
+
+    /// This Mac keeps API keys on the Mac: no Windows store, no host PC, in the note, the key form and the removal.
+    #[gpui::test]
+    fn this_macs_accounts_keep_keys_on_the_mac(cx: &mut TestAppContext) {
+        let (cx, _) = open_as(
+            cx,
+            Chrome::Mac,
+            None,
+            vec![signed_out(), key(json!({}))],
+            rpc(),
+        );
+        click(cx, "settings.accounts.codex.add");
+        click(cx, "settings.accounts.codex.add.key");
+        assert_eq!(
+            text("account_form.key_help"),
+            "Stored on this Mac and given only to the Codex process."
+        );
+        click(cx, "account_form.cancel");
+        click(cx, "settings.accounts.k1.more");
+        click(cx, "settings.accounts.k1.remove");
+        assert_eq!(
+            text("account_form.note"),
+            "The key is removed from this Mac. Usage history stays."
+        );
+    }
+
+    #[test]
+    fn this_macs_accounts_note_names_no_pc_or_windows() {
+        for pc_only in ["PC", "Windows", "Credential Manager"] {
+            assert!(!super::NOTE_THIS_MAC.contains(pc_only), "{pc_only}");
+        }
+        assert!(super::NOTE_THIS_MAC.ends_with("API keys stay on this Mac."));
     }
 
     /// The note drawn off a paired Mac is `c29756e`'s, word for word; on one it names the host PC.

@@ -60,6 +60,17 @@ const HOW_TO_PAIR: &str = "Open Tjommie on the phone or other PC, and scan this 
 const REVOKE_NOTE: &str = "It is cut off at once and can't connect again unless you pair it again. Your other devices \
                            aren't affected.";
 
+// What This Mac says: the Mac's own Tjommie, which is the host (plan M3, L2).
+const THIS_MAC_NOTE: &str = "Every paired device has full control of Tjommie, including pairing and revoking devices. \
+                             Phones and other computers can connect over Wi-Fi or, through the relay, from anywhere. \
+                             This Mac has to be awake. This Mac's own window always works.";
+const THIS_MAC_FIREWALL: &str = "On the same Wi-Fi, macOS may ask once to allow incoming connections. If you say no, \
+                                 the relay still works.";
+const THIS_MAC_NOT_LISTENING: &str = "This Mac isn't accepting devices right now.";
+const THIS_MAC_HOW_TO_PAIR: &str = "Open Tjommie on the phone or other computer, and scan this code or paste it \
+                                    there. It works once and lasts ten minutes. Pairing works on the same Wi-Fi as \
+                                    this Mac, or over mobile data when the relay is on.";
+
 // What a Mac paired with the PC says instead.
 const MAC_NOTE: &str = "Every paired device has full control of Tjommie, including pairing and revoking devices. Phones \
                         and other computers can connect over Wi-Fi or, through the relay, from anywhere. Your PC has to \
@@ -324,7 +335,13 @@ fn device_line(device: &Device, connected: bool, now: &jiff::Zoned) -> String {
 /// Windows pins hold the words and their style, which both branches below share, not that a release build draws them
 /// (`frame` gives no handle to a note of its own).
 fn section_note(mac: bool, cx: &App) -> AnyElement {
-    let text = if mac { MAC_NOTE } else { NOTE };
+    let text = if mac {
+        MAC_NOTE
+    } else if crate::ui::this_mac::this_mac(cx) {
+        THIS_MAC_NOTE
+    } else {
+        NOTE
+    };
     let theme = theme(cx);
     let line = div()
         .mt(r(theme.space.s8))
@@ -518,6 +535,8 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                         "settings.devices.not_listening",
                         if mac {
                             MAC_NOT_LISTENING
+                        } else if crate::ui::this_mac::this_mac(cx) {
+                            THIS_MAC_NOT_LISTENING
                         } else {
                             NOT_LISTENING
                         },
@@ -544,7 +563,13 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                 .child(relay)
                 .child(value(
                     "settings.devices.firewall",
-                    if mac { MAC_FIREWALL } else { FIREWALL },
+                    if mac {
+                        MAC_FIREWALL
+                    } else if crate::ui::this_mac::this_mac(cx) {
+                        THIS_MAC_FIREWALL
+                    } else {
+                        FIREWALL
+                    },
                     cx,
                 ))
         }))
@@ -1272,6 +1297,8 @@ fn open_pair(window: &mut Window, cx: &mut App) {
     let closing = pairing.clone();
     let how = if paired_mac(cx) {
         MAC_HOW_TO_PAIR
+    } else if crate::ui::this_mac::this_mac(cx) {
+        THIS_MAC_HOW_TO_PAIR
     } else {
         HOW_TO_PAIR
     };
@@ -3117,8 +3144,9 @@ mod tests {
     }
 
     /// A window on its own computer, on Windows or a Mac, is as origin/main (c29756e) has it: the relay saves at once,
-    /// with no question and no Turn off, in the same words.
-    fn own_window_is_unchanged(cx: &mut TestAppContext, on: Chrome) {
+    /// with no question and no Turn off, in `words`.
+    fn own_window_is_unchanged(cx: &mut TestAppContext, on: Chrome, words: [&str; 4]) {
+        let [note, firewall, not_listening, how] = words;
         chrome(cx, on);
         let _file = device_file(cx, "d2");
         let (cx, calls_made) = app(
@@ -3127,11 +3155,11 @@ mod tests {
             own(Some(CUSTOM)),
             saves_settings(rpc(two_devices(), status(&[], false))),
         );
-        assert_eq!(text("settings.devices.note"), NOTE_071);
+        assert_eq!(text("settings.devices.note"), note);
         assert!(node("settings.devices.d2.this").is_none());
         assert!(node("settings.devices.relay.off").is_none());
-        assert_eq!(text("settings.devices.firewall"), FIREWALL_071);
-        assert_eq!(text("settings.devices.not_listening"), NOT_LISTENING_071);
+        assert_eq!(text("settings.devices.firewall"), firewall);
+        assert_eq!(text("settings.devices.not_listening"), not_listening);
         assert_eq!(
             text("settings.devices.relay.public"),
             "Use the public relay"
@@ -3149,16 +3177,46 @@ mod tests {
         assert!(node("dialog.title").is_none(), "no question");
         assert_eq!(calls(&calls_made.calls(), "settings.set").len(), 2);
         click(cx, "settings.devices.pair");
-        assert_eq!(text("settings.devices.pair.how"), HOW_071);
+        assert_eq!(text("settings.devices.pair.how"), how);
     }
 
     #[gpui::test]
     fn a_windows_own_window_is_unchanged(cx: &mut TestAppContext) {
-        own_window_is_unchanged(cx, Chrome::Windows);
+        own_window_is_unchanged(
+            cx,
+            Chrome::Windows,
+            [NOTE_071, FIREWALL_071, NOT_LISTENING_071, HOW_071],
+        );
     }
 
+    /// This Mac (plan M3, L2) is a host of its own: its words name this Mac, never a PC or Windows; the relay behaves
+    /// as on Windows.
     #[gpui::test]
-    fn a_macs_own_window_is_unchanged(cx: &mut TestAppContext) {
-        own_window_is_unchanged(cx, Chrome::Mac);
+    fn this_macs_own_window_says_this_mac_and_behaves_as_windows(cx: &mut TestAppContext) {
+        own_window_is_unchanged(
+            cx,
+            Chrome::Mac,
+            [
+                super::THIS_MAC_NOTE,
+                super::THIS_MAC_FIREWALL,
+                super::THIS_MAC_NOT_LISTENING,
+                super::THIS_MAC_HOW_TO_PAIR,
+            ],
+        );
+    }
+
+    /// None of This Mac's Devices words is a PC's or Windows'.
+    #[test]
+    fn this_macs_devices_words_name_no_pc_or_windows() {
+        for words in [
+            super::THIS_MAC_NOTE,
+            super::THIS_MAC_FIREWALL,
+            super::THIS_MAC_NOT_LISTENING,
+            super::THIS_MAC_HOW_TO_PAIR,
+        ] {
+            for pc_only in ["PC", "Windows"] {
+                assert!(!words.contains(pc_only), "{pc_only} in {words}");
+            }
+        }
     }
 }
