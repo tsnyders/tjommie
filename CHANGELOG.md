@@ -8,6 +8,7 @@
 - On a Mac, files you send to an agent are marked as downloaded, so macOS warns before they are opened.
 - On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
+- Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
 
 ## 0.7.2 — 2026-12-04
 

@@ -60,6 +60,12 @@ jobs:
       - run: npm ci
         working-directory: .
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: ci-rust
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: true # TEMP measurement
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The daemon's provider-fixtures switch (a feature for tests only; replays recorded conversations in place of a real
@@ -160,6 +166,12 @@ jobs:
       - run: npm ci
         working-directory: .
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: ci-rust-macos-client
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: true # TEMP measurement
       # No Metal toolchain step: the pinned gpui-kit builds GPUI's shaders at run time, so the build never runs
       # `xcrun metal` (M1.0 spike S1).
       - run: cargo fmt --all --check
