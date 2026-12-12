@@ -30,7 +30,7 @@ it.each(["", '<queries><intent><action android:name="android.intent.action.VIEW"
     }
     cpSync(join(source, "native"), join(mobile, "native"), { recursive: true });
     write(join(mobile, "package.json"), JSON.stringify({ type: "module", version: "0.3.2" }));
-    write(join(scratch, "packages", "desktop", "assets", "icon-256.png"), "synthetic icon");
+    write(join(scratch, "assets", "icon-256.png"), "synthetic icon");
     mkdirSync(join(main, "res", "mipmap-anydpi-v26"), { recursive: true });
     write(join(main, "res", "values", "styles.xml"), '<resources><style><item name="windowNoTitle">true</item></style></resources>');
     write(join(main, "AndroidManifest.xml"), `<manifest xmlns:android="http://schemas.android.com/apk/res/android">${queries}<uses-permission android:name="android.permission.FOREGROUND_SERVICE" /><uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" /><application><activity /><service android:name=".AttachmentSaveService" android:exported="false" android:foregroundServiceType="dataSync" android:stopWithTask="true" /></application></manifest>`);
