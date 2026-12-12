@@ -13,6 +13,7 @@
 - Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
 - On a Mac, Tjommie runs your agents on the Mac itself, listed first in the sidebar as "This Mac". They run under your Mac account, with your files, and Tjommie says so once and again in Settings and Diagnostics; Login Vault and Project Review stay off for now.
 - New agents made on "This Mac" start at "Always ask", so they check with you first. Agents made on a Windows PC start as before.
+- The Mac release now carries the agents service inside Tjommie.app, and publishes the debug symbols of the Mac app and the service as Tjommie-<version>-macos-symbols.zip.
 
 ## 0.7.2 — 2026-12-04
 

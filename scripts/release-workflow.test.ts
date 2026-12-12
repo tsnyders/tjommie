@@ -409,13 +409,14 @@ describe("release.yml", () => {
       });
     });
 
-    // Five assets: the installer, the update feed, the Mac disk image, the APK and the debug symbols (a separate asset, never in the installer).
+    // Six assets: the installer, the update feed, the Mac disk image, the APK and the debug symbols of Windows and of the Mac (separate assets,
+    // never in the installer or the app).
     it("publishes the installer, latest.yml, the Mac disk image, the APK and the debug symbols, with no block map", () => {
       const script = findStep("release", /Publish GitHub release/).run ?? "";
-      const assets = ['"release-assets/Tjommie-Setup-$version.exe"', "release-assets/latest.yml", '"release-assets/Tjommie-$version-arm64.dmg"', '"release-assets/Tjommie-Android-$version.apk"', '"release-assets/Tjommie-$version-symbols.zip"'];
+      const assets = ['"release-assets/Tjommie-Setup-$version.exe"', "release-assets/latest.yml", '"release-assets/Tjommie-$version-arm64.dmg"', '"release-assets/Tjommie-Android-$version.apk"', '"release-assets/Tjommie-$version-symbols.zip"', '"release-assets/Tjommie-$version-macos-symbols.zip"'];
       for (const asset of assets) expect(script).toContain(asset);
-      // Exactly those five are handed to `gh release create`: nothing else is published by accident.
-      expect([...script.matchAll(/^\s+"?(release-assets\/[^"\s\\]+)"?\s*\\$/gm)].map((match) => match[1])).toHaveLength(5);
+      // Exactly those six are handed to `gh release create`: nothing else is published by accident.
+      expect([...script.matchAll(/^\s+"?(release-assets\/[^"\s\\]+)"?\s*\\$/gm)].map((match) => match[1])).toHaveLength(6);
       expect(script).not.toMatch(/blockmap/i);
     });
 
@@ -771,8 +772,10 @@ describe("release.yml", () => {
 
     it("checks the production app for the test driver, then bundles the pinned pdfium into a production Tjommie.app on a versioned disk image", () => {
       const order = [
-        /cargo build --release --locked -p desktop/,
+        /cargo build --release --locked -p daemon -p desktop/,
         /The Mac app was compiled as production, with no test driver/,
+        /The daemon is not the provider-fixtures build/,
+        /Pack the debug symbols/,
         /fetch-pdfium\.sh/,
         /fetch-cargo-about\.sh/,
         /make-third-party-notices\.ts --mac/,
@@ -809,7 +812,7 @@ describe("release.yml", () => {
       // The line it looks for is the one the build script prints, for the identity the build step sets.
       const build = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "build.rs"), "utf8");
       expect(build).toContain('println!("cargo::rustc-cfg=tjommie_identity=\\"{identity}\\"");');
-      expect(findStep("macos", /cargo build --release --locked -p desktop/).env).toEqual({ TJOMMIE_IDENTITY: "production" });
+      expect(findStep("macos", /cargo build --release --locked -p daemon -p desktop/).env).toEqual({ TJOMMIE_IDENTITY: "production" });
       const names = macos().map((step) => step.name ?? "");
       expect(names.indexOf("The Mac app was compiled as production, with no test driver")).toBeLessThan(names.indexOf("Assemble, sign and image Tjommie.app"));
     });
@@ -852,8 +855,40 @@ describe("release.yml", () => {
         ["macos-assets", "${{ needs.verify.outputs.dry_run == 'false' }}"],
         ["release-dryrun-macos", "${{ needs.verify.outputs.dry_run == 'true' }}"],
       ]);
-      expect(uploads[0]?.with?.path).toBe("dist-macos/Tjommie-*-arm64.dmg");
-      expect(String(uploads[1]?.with?.path).trim().split("\n")).toEqual(["dist-macos/Tjommie-*-arm64.dmg", "dist-macos/macos-release-manifest.json"]);
+      expect(String(uploads[0]?.with?.path).trim().split("\n")).toEqual(["dist-macos/Tjommie-*-arm64.dmg", "dist-macos/Tjommie-*-macos-symbols.zip"]);
+      expect(String(uploads[1]?.with?.path).trim().split("\n")).toEqual([
+        "dist-macos/Tjommie-*-arm64.dmg",
+        "dist-macos/Tjommie-*-macos-symbols.zip",
+        "dist-macos/macos-release-manifest.json",
+      ]);
+    });
+
+    // Plan M3 CI-6: the app carries its own daemon, from the same production build, checked for the provider fixtures like the Windows one.
+    it("bundles the daemon cargo built, checked for the provider fixtures, and records it in the manifest", () => {
+      const fixtures = findStep("macos", /The daemon is not the provider-fixtures build/).run ?? "";
+      expect(fixtures).toContain("daemon=tjommie-rs/target/release/tjommie-daemon\ntest -f \"$daemon\"");
+      const marker = /BUILD_MARKER: &str = "([^"]+)"/.exec(readFileSync(join(repo, "tjommie-rs", "crates", "daemon", "src", "provider_fixtures.rs"), "utf8"))?.[1];
+      expect(marker).toBeTruthy();
+      expect(fixtures).toContain(`marker=${marker}`);
+      expect(fixtures).toContain('if grep -qaF "$marker" "$daemon"; then\n  echo "::error::The daemon is the provider-fixtures build."\n  exit 1');
+      // Where the app's launcher looks for it (bundle-app.sh signs it there, inside out).
+      expect(findStep("macos", /bundle-app\.sh/).run).toContain("--daemon tjommie-rs/target/release/tjommie-daemon");
+      const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
+      expect(manifest).toContain('DAEMON="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/daemon/tjommie-daemon"');
+      expect(manifest).toContain('if [ "$DAEMON_SIGNATURE" != adhoc ]; then');
+      expect(manifest).toContain('"binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon"');
+      expect(manifest).toContain('"uuid": os.environ["DAEMON_UUID"]');
+    });
+
+    // The dSYMs of the app and the daemon, each checked against its binary's UUID and its own crate's line tables, zipped beside the image.
+    it("packs the dSYMs of the app and the daemon into Tjommie-<version>-macos-symbols.zip", () => {
+      const pack = findStep("macos", /Pack the debug symbols/).run ?? "";
+      expect(pack).toContain("for pair in tjommie-desktop=crates/desktop/src tjommie-daemon=crates/daemon/src; do");
+      expect(pack).toContain('dsymutil "$bin" -o "$dsym"');
+      expect(pack).toMatch(/does not carry the binary's UUID\."\n\s+exit 1\n/);
+      expect(pack).toMatch(/has no line tables for [^\n]*\n\s+exit 1\n/);
+      expect(pack).toContain('zip -qry "$GITHUB_WORKSPACE/dist-macos/Tjommie-$VERSION-macos-symbols.zip" tjommie-desktop.dSYM tjommie-daemon.dSYM)');
+      expect(findStep("macos", /bundle-app\.sh/).run ?? "").not.toMatch(/dSYM|symbols/i);
     });
   });
 
@@ -870,11 +905,11 @@ describe("release.yml", () => {
     // The provider-fixtures review's F2: the daemon is built under the production identity too, which is what makes the fixtures' compile_error!
     // fire if they were ever switched on. It is one cargo invocation for both crates, so one environment covers both; nothing else builds a
     // crate of this repository in a job of this workflow (a second, bare `cargo build -p daemon` would have no identity).
-    it("builds only in the invocations that set the production identity: the daemon and the desktop on Windows, the desktop on the Mac", () => {
+    it("builds only in the invocations that set the production identity: the daemon and the desktop on Windows and on the Mac", () => {
       const builders = everyStep().filter(({ step }) => /\bcargo(?:\.exe)?\s+(?:build|install|run|rustc|test|check|clippy|doc)\b/.test(step.run ?? ""));
       expect(builders.map(({ job, step }) => `${job}: ${step.run}`)).toEqual([
         "windows: cargo build --release --locked -p daemon -p desktop",
-        "macos: cargo build --release --locked -p desktop",
+        "macos: cargo build --release --locked -p daemon -p desktop",
       ]);
       for (const { step } of builders) expect(step.env?.TJOMMIE_IDENTITY).toBe("production");
       // No identity is set anywhere but there: not at a job, so a step cannot quietly depend on it, and not to anything else.
