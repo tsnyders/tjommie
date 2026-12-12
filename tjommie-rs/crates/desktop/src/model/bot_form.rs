@@ -32,8 +32,40 @@ pub struct RoutineDraft {
     pub enabled: bool,
 }
 
+/// Whose account the agents run under, for the words and the new-agent default. `ThisMac` is a Mac's own Tjommie; a
+/// Windows PC, and any PC a Mac or a phone has paired with, is `Windows` until a host says otherwise (plan M3, L4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentHost {
+    Windows,
+    ThisMac,
+}
+
+impl AgentHost {
+    pub fn of(this_mac: bool) -> Self {
+        if this_mac {
+            Self::ThisMac
+        } else {
+            Self::Windows
+        }
+    }
+
+    /// "Windows" or "Mac": whose account an agent's commands run under.
+    fn account(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::ThisMac => "Mac",
+        }
+    }
+}
+
 /// The form a new agent starts from (`NEW_BOT`). A function, because its strings are allocated.
 pub fn new_bot() -> BotForm {
+    new_bot_on(AgentHost::Windows)
+}
+
+/// [`new_bot`] on `host`: an agent made on This Mac asks first ("Always ask"), as its agents have no isolation from the
+/// person's own account.
+pub fn new_bot_on(host: AgentHost) -> BotForm {
     BotForm {
         name: String::new(),
         color: BotColor::Blue,
@@ -42,7 +74,10 @@ pub fn new_bot() -> BotForm {
         provider: Provider::Claude,
         model: "sonnet".to_owned(),
         account_id: None,
-        autonomy: Autonomy::Folder,
+        autonomy: match host {
+            AgentHost::Windows => Autonomy::Folder,
+            AgentHost::ThisMac => Autonomy::Ask,
+        },
         project_folder: None,
         browser: false,
         can_message: Vec::new(),
@@ -194,11 +229,21 @@ pub const AUTONOMY_LEVELS: [(Autonomy, &str); 3] = [
 
 /// The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
+    autonomy_help_on(AgentHost::Windows, autonomy, provider)
+}
+
+/// [`autonomy_help`] for `host`: only Full auto names the account, so only it changes.
+pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider) -> &'static str {
     match autonomy {
         Autonomy::Ask => "Always ask: asks before every change it makes.",
-        Autonomy::Full => {
-            "Full auto: never asks. It can run any command and change any file your Windows account can."
-        }
+        Autonomy::Full => match host {
+            AgentHost::Windows => {
+                "Full auto: never asks. It can run any command and change any file your Windows account can."
+            }
+            AgentHost::ThisMac => {
+                "Full auto: never asks. It can run any command and change any file your Mac account can."
+            }
+        },
         Autonomy::Folder if provider == Provider::Claude => {
             "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
         }
@@ -208,10 +253,58 @@ pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
     }
 }
 
+/// What the Full auto confirmation says: the account is the host's.
+pub fn full_auto_confirm(host: AgentHost, name: &str) -> String {
+    format!(
+        "In Full auto, {name} can run any command and change any file your {} account can, without checking with \
+         you first. Only choose it for agents you trust with that.",
+        host.account()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_new_agent_asks_first_on_this_mac_and_keeps_own_folder_on_a_pc() {
+        assert_eq!(new_bot().autonomy, Autonomy::Folder);
+        assert_eq!(new_bot_on(AgentHost::Windows).autonomy, Autonomy::Folder);
+        assert_eq!(new_bot_on(AgentHost::ThisMac).autonomy, Autonomy::Ask);
+        // Only the autonomy differs.
+        let mac = BotForm {
+            autonomy: Autonomy::Folder,
+            ..new_bot_on(AgentHost::ThisMac)
+        };
+        assert_eq!(mac, new_bot());
+    }
+
+    #[test]
+    fn full_auto_names_the_hosts_account_and_a_pcs_words_are_unchanged() {
+        assert_eq!(
+            full_auto_confirm(AgentHost::Windows, "Pnet"),
+            "In Full auto, Pnet can run any command and change any file your Windows account can, without checking with you first. Only choose it for agents you trust with that."
+        );
+        assert_eq!(
+            full_auto_confirm(AgentHost::ThisMac, "Pnet"),
+            "In Full auto, Pnet can run any command and change any file your Mac account can, without checking with you first. Only choose it for agents you trust with that."
+        );
+        assert_eq!(
+            autonomy_help_on(AgentHost::ThisMac, Autonomy::Full, Provider::Claude),
+            "Full auto: never asks. It can run any command and change any file your Mac account can."
+        );
+        assert_eq!(
+            autonomy_help(Autonomy::Full, Provider::Claude),
+            autonomy_help_on(AgentHost::Windows, Autonomy::Full, Provider::Claude)
+        );
+        for host in [AgentHost::Windows, AgentHost::ThisMac] {
+            assert_eq!(
+                autonomy_help_on(host, Autonomy::Ask, Provider::Codex),
+                autonomy_help(Autonomy::Ask, Provider::Codex)
+            );
+        }
+    }
 
     /// The TypeScript fixture: "Pnet apply", a cloud on Claude's Sonnet, that can message b2 and b3.
     fn bot() -> Bot {

@@ -170,10 +170,17 @@ fn key_field(
     } else {
         ""
     };
-    let help = format!(
-        "Stored in Windows Credential Manager{on_host} and given only to the {} process.",
-        provider_name(provider)
-    );
+    let help = if crate::ui::this_mac::this_mac(cx) {
+        format!(
+            "Stored on this Mac and given only to the {} process.",
+            provider_name(provider)
+        )
+    } else {
+        format!(
+            "Stored in Windows Credential Manager{on_host} and given only to the {} process.",
+            provider_name(provider)
+        )
+    };
     let input =
         div()
             .relative()
@@ -871,6 +878,9 @@ pub(super) fn open_remove(
     let what = match account.kind {
         AccountKind::ApiKey if remote_mac(cx) => {
             "The key is removed from Windows Credential Manager on the host PC."
+        }
+        AccountKind::ApiKey if crate::ui::this_mac::this_mac(cx) => {
+            "The key is removed from this Mac."
         }
         AccountKind::ApiKey => "The key is removed from Windows Credential Manager.",
         AccountKind::Subscription => "Disconnects this account from Tjommie.",

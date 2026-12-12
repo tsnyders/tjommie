@@ -290,14 +290,18 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             .child(updates(window, app, mac, cx)),
         None => card.child(unavailable()),
     };
-    let host_row = host_settings(remote_mac(cx));
+    let this_mac = crate::ui::this_mac::this_mac(cx);
+    let host_row = host_settings(remote_mac(cx), this_mac);
+    // This Mac's agents run under the Mac account; Settings keeps that as a quiet row (plan M3, L2).
+    let isolation =
+        this_mac.then(|| crate::ui::this_mac::isolation_row("settings.general.isolation"));
     super::frame(
         "general",
         "General",
         "These app controls belong to the device you are using, even when you connect to another PC.",
         cx,
     )
-    .child(card.child(host_row))
+    .child(card.child(host_row).children(isolation))
     .into_any_element()
 }
 
@@ -311,10 +315,17 @@ fn host_settings_text(remote: bool) -> &'static str {
     }
 }
 
+/// What the row says on This Mac, which has no host PC of its own to name.
+const HOST_SETTINGS_THIS_MAC: &str = "Agents, Accounts, Usage and Devices refer to the selected host. Switching hosts changes those sections.";
+
 /// Which sections belong to the host. A paired Mac's row is read as an element of its own.
-fn host_settings(remote: bool) -> AnyElement {
+fn host_settings(remote: bool, this_mac: bool) -> AnyElement {
     let title = "Connected host settings";
-    let said = host_settings_text(remote);
+    let said = if this_mac {
+        HOST_SETTINGS_THIS_MAC
+    } else {
+        host_settings_text(remote)
+    };
     let row = SettingsRow::new(title).description(said).ruled();
     if !remote {
         return row.into_any_element();
@@ -1871,6 +1882,42 @@ mod tests {
         app(cx, Route::Settings(Section::General), state, FakeRpc::new());
         assert!(crate::ui::testing::node("settings.general.title").is_some());
         crate::ui::testing::node("settings.general.host_settings").map(|node| node.text)
+    }
+
+    fn isolation_row(
+        cx: &mut TestAppContext,
+        chrome: Chrome,
+        host: Option<&str>,
+    ) -> Option<String> {
+        connected_host_row(cx, chrome, host);
+        node("settings.general.isolation").map(|node| node.text)
+    }
+
+    /// The quiet isolation row (plan M3, L2): on This Mac only, never on a PC host or a Windows client.
+    #[gpui::test]
+    fn the_isolation_row_shows_on_this_mac(cx: &mut TestAppContext) {
+        assert_eq!(
+            isolation_row(cx, Chrome::Mac, None).as_deref(),
+            Some(
+                "Worker isolation: not available on macOS yet. Agents on this Mac run under your Mac account, with your files. Isolating them is planned."
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn the_isolation_row_is_absent_on_a_mac_paired_with_a_pc(cx: &mut TestAppContext) {
+        assert_eq!(isolation_row(cx, Chrome::Mac, Some("pc-1")), None);
+    }
+
+    #[gpui::test]
+    fn the_isolation_row_is_absent_on_windows(cx: &mut TestAppContext) {
+        assert_eq!(isolation_row(cx, Chrome::Windows, None), None);
+    }
+
+    #[test]
+    fn this_macs_host_row_names_no_host_pc() {
+        assert!(!super::HOST_SETTINGS_THIS_MAC.contains("PC"));
+        assert!(!super::HOST_SETTINGS_THIS_MAC.contains("Windows"));
     }
 
     /// Plan 0.7.S1: on a Mac paired with a PC, General names every section the PC owns, Logins included.
