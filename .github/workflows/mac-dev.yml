@@ -180,8 +180,8 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
 
   # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8):
-  # installer/macos/smoke-bundle.sh bundles a stand-in binary with the real tools and checks the result. rust-dev.yml's
-  # dev-macos bundles the real app the same way.
+  # installer/macos/smoke-bundle.sh bundles a stand-in binary and daemon with the real tools and checks the result, the
+  # daemon at Contents/Resources/daemon and signed. rust-dev.yml's dev-macos bundles the real app the same way.
   bundle-smoke:
     name: The Mac app bundler
     runs-on: macos-latest

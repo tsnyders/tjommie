@@ -1,5 +1,5 @@
 #!/bin/sh
-# Proves the Mac app's bundler end to end without the real app (macOS plan M1.8): a stand-in binary, the pinned
+# Proves the Mac app's bundler end to end without the real app (macOS plan M1.8): a stand-in binary and daemon, the pinned
 # libpdfium.dylib (tools/fetch-pdfium.sh), and installer/macos/bundle-app.sh with the real sips, iconutil, codesign and
 # ditto; then the bundle, its zip and its disk image are checked, and a production app without third-party notices is
 # shown to be refused. About a minute, no Rust build: ci.yml's rust-macos-client runs it on
@@ -21,6 +21,7 @@ mkdir -p -- "$scratch"
 
 printf 'int main(void) { return 0; }\n' >"$scratch/stub.c"
 cc -o "$scratch/tjommie-desktop" "$scratch/stub.c"
+cc -o "$scratch/tjommie-daemon" "$scratch/stub.c"
 "$repo/tjommie-rs/tools/fetch-pdfium.sh" "$scratch/pdfium/libpdfium.dylib" "$scratch/pdfium/licenses" >/dev/null
 version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/package.json")
 
@@ -39,7 +40,8 @@ esac
 printf 'Tjommie - third-party notices (a stand-in)\n' >"$scratch/notices.txt"
 "$here/bundle-app.sh" --identity dev --version "$version" --binary "$scratch/tjommie-desktop" \
     --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
-    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt"
+    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt" \
+    --daemon "$scratch/tjommie-daemon"
 
 app="$scratch/out/Tjommie RS.app"
 plist() {
@@ -60,6 +62,15 @@ cmp "$scratch/pdfium/libpdfium.dylib" "$app/Contents/Frameworks/libpdfium.dylib"
 # Where the About screen reads them on a Mac (notices_path in crates/desktop/src/ui/settings/about.rs).
 cmp "$scratch/notices.txt" "$app/Contents/Resources/third-party-notices.txt"
 codesign --verify --deep --strict --verbose=2 "$app"
+# The daemon is where the app looks for it (mac_bundled_daemon_path, M3 L1), signed on its own and then sealed.
+daemon="$app/Contents/Resources/daemon/tjommie-daemon"
+[ -x "$daemon" ] || fail 'The bundled daemon is missing or not executable.'
+codesign -v --strict --verbose=2 "$daemon"
+signed=$(codesign -dv "$daemon" 2>&1)
+case $signed in
+    *'Identifier=dev.tjommie.app.dev.daemon'*) ;;
+    *) fail "The daemon is not signed under the dev identity: $signed" ;;
+esac
 codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Format|CDHash|Signature|CodeDirectory)'
 # Ad hoc, so Gatekeeper refuses it until the owner chooses Open Anyway: shown, not required.
 spctl --assess --type execute -vv "$app" 2>&1 || true
@@ -69,6 +80,7 @@ ditto -x -k "$scratch/out/Tjommie-macos-arm64.zip" "$scratch/unzipped"
 unzipped="$scratch/unzipped/Tjommie RS.app"
 [ -x "$unzipped/Contents/MacOS/TjommieRS" ] || fail 'The unzipped executable is not executable.'
 codesign --verify --deep --strict "$unzipped"
+codesign -v --strict "$unzipped/Contents/Resources/daemon/tjommie-daemon"
 "$unzipped/Contents/MacOS/TjommieRS"
 
 # The disk image holds the same signed app beside a link to Applications.
@@ -80,6 +92,7 @@ ls "$mounted"
 [ "$(readlink "$mounted/Applications")" = /Applications ] || fail 'The disk image has no link to Applications.'
 [ -x "$mounted/Tjommie RS.app/Contents/MacOS/TjommieRS" ] || fail 'The disk image has no executable app.'
 codesign --verify --deep --strict "$mounted/Tjommie RS.app"
+[ -x "$mounted/Tjommie RS.app/Contents/Resources/daemon/tjommie-daemon" ] || fail 'The disk image has no daemon.'
 cmp "$scratch/pdfium/libpdfium.dylib" "$mounted/Tjommie RS.app/Contents/Frameworks/libpdfium.dylib"
 cmp "$scratch/notices.txt" "$mounted/Tjommie RS.app/Contents/Resources/third-party-notices.txt"
-echo 'The bundle is whole and signed, its zip and disk image keep it so, and its executable runs.'
+echo 'The bundle is whole and signed, its daemon too, its zip and disk image keep it so, and its executable runs.'
