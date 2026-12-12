@@ -313,7 +313,7 @@ describe("the GitHub workflows", () => {
     it("bundles the daemon where the app runs it, signed inside out, and the Drive build ships a real one", () => {
       const host = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "daemon_process.rs"), "utf8");
       expect(host).toMatch(/fn mac_bundled_daemon_path[\s\S]*?\.join\("Resources"\)\s*\.join\("daemon"\)\s*\.join\(DAEMON_BIN\)/);
-      expect(host).toContain('#[cfg(not(windows))]\npub const DAEMON_BIN: &str = "tjommie-daemon";');
+      expect(host).toMatch(/#\[cfg\(not\(windows\)\)\]\r?\npub const DAEMON_BIN: &str = "tjommie-daemon";/);
       const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
       const lines = script.split("\n").map((line) => line.trim());
       const at = (line: string): number => {
