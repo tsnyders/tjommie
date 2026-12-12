@@ -1569,6 +1569,8 @@ mod tests {
     /// "has Pair a device as an explicit button, and makes no code on its own".
     #[gpui::test]
     fn says_what_pairing_means_and_makes_no_code_on_its_own(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let (_, calls_made) = app(
             cx,
             Route::Settings(Section::Devices),
@@ -1586,6 +1588,8 @@ mod tests {
     /// Connected now for a device on the line, and Not seen yet for one that never connected".
     #[gpui::test]
     fn shows_each_device_with_when_it_was_seen(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let devices = vec![
             device("d1", "Sample Phone", None),
             device("d2", "Spare Laptop", Some("2026-11-01T10:00:00.000Z")),

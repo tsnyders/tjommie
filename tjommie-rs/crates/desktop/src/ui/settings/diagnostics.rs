@@ -629,6 +629,8 @@ mod tests {
     /// success".
     #[gpui::test]
     fn copies_exactly_the_preview_and_says_a_cancelled_save(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let rpc = FakeRpc::new().on::<method::DiagnosticsGet>(|_| Ok(host("0.3.2")));
         let (cx, _) = app(
             cx,
@@ -655,6 +657,8 @@ mod tests {
     /// app's runtime is installed here as `live::start` installs it; before the fix the save panicked with no runtime.
     #[gpui::test]
     fn saves_the_report_where_the_picker_says(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         // The write is a real Tokio thread, so its wake-ups aren't the test scheduler's own.
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Builder::new_multi_thread()
