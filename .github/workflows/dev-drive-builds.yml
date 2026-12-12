@@ -93,7 +93,7 @@ jobs:
           key: dev-drive-builds-mac
           # Only dev and main write the cache; other branches restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
-      - run: cargo build --release --locked -p desktop
+      - run: cargo build --release --locked -p desktop -p daemon
       - name: The build has no test driver or update feed
         run: |
           for needle in tjommie-ui- tjommie-test-path-answer tsnyders/tjommie/releases/latest/download; do
@@ -102,6 +102,17 @@ jobs:
               exit 1
             fi
           done
+      # As installer/check-production-binaries.ps1 checks the Windows daemon: no provider-fixtures build marker
+      # (provider_fixtures.rs's BUILD_MARKER), after showing the search finds it among binary bytes.
+      - name: The daemon is not the provider-fixtures build
+        run: |
+          marker=TJOMMIE-PROVIDER-FIXTURES-BUILD-7f3a9c41
+          printf '\000\377%s\000\303(' "$marker" > "$RUNNER_TEMP/planted.bin"
+          grep -qaF "$marker" "$RUNNER_TEMP/planted.bin" || { echo "::error::The search cannot find a planted marker."; exit 1; }
+          if grep -qaF "$marker" target/release/tjommie-daemon; then
+            echo "::error::The daemon is the provider-fixtures build."
+            exit 1
+          fi
       - name: Fetch the pinned libpdfium.dylib and its licences
         run: ./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib" "$RUNNER_TEMP/pdfium/licenses"
       - name: Assemble and sign Tjommie RS.app
@@ -110,7 +121,8 @@ jobs:
           ../installer/macos/bundle-app.sh --identity dev --version "$version" \
             --binary target/release/tjommie-desktop \
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
-            --icon ../assets/icon-256.png --out "$RUNNER_TEMP/app"
+            --icon ../assets/icon-256.png --out "$RUNNER_TEMP/app" \
+            --daemon target/release/tjommie-daemon
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: drive-Mac

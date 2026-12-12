@@ -307,6 +307,41 @@ describe("the GitHub workflows", () => {
         expect(line?.slice(1), kind).toEqual([product, mac("exe"), mac("app_id")]);
       }
     });
+
+    // M3 CI-5: the daemon goes where the app looks for it (desktop-host's mac_bundled_daemon_path), signed before the app,
+    // and the Drive build bundles a release daemon that is not the provider-fixtures build.
+    it("bundles the daemon where the app runs it, signed inside out, and the Drive build ships a real one", () => {
+      const host = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "daemon_process.rs"), "utf8");
+      expect(host).toMatch(/fn mac_bundled_daemon_path[\s\S]*?\.join\("Resources"\)\s*\.join\("daemon"\)\s*\.join\(DAEMON_BIN\)/);
+      expect(host).toMatch(/#\[cfg\(not\(windows\)\)\]\r?\npub const DAEMON_BIN: &str = "tjommie-daemon";/);
+      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
+      const lines = script.split("\n").map((line) => line.trim());
+      const at = (line: string): number => {
+        const index = lines.indexOf(line);
+        expect(index, line).toBeGreaterThan(-1);
+        return index;
+      };
+      const copy = at('cp -- "$daemon" "$contents/Resources/daemon/tjommie-daemon"');
+      const sign = at('[ -z "$daemon" ] || codesign --force --sign - --identifier "$identifier.daemon" "$contents/Resources/daemon/tjommie-daemon"');
+      expect(copy).toBeLessThan(sign);
+      expect(sign).toBeLessThan(at('codesign --force --sign - "$app"'));
+      expect(at(`[ -z "$daemon" ] || [ -f "$daemon" ] || fail "Missing: '$daemon' (the daemon)."`)).toBeLessThan(at('rm -rf -- "$app" "$zip" "$dmg"'));
+      const smoke = readFileSync(join(repo, "installer", "macos", "smoke-bundle.sh"), "utf8");
+      expect(smoke).toContain('--daemon "$scratch/tjommie-daemon"');
+      expect(smoke).toContain('codesign -v --strict --verbose=2 "$daemon"');
+
+      const job = workflow("dev-drive-builds.yml").jobs.mac;
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      expect(runs).toContain("cargo build --release --locked -p desktop -p daemon");
+      expect(runs).toContain("--daemon target/release/tjommie-daemon");
+      const fixtures = readFileSync(join(repo, "tjommie-rs", "crates", "daemon", "src", "provider_fixtures.rs"), "utf8");
+      const marker = /pub const BUILD_MARKER: &str = "([^"]+)";/.exec(fixtures)?.[1];
+      expect(marker).toBeDefined();
+      const check = job.steps.find((step) => step.name === "The daemon is not the provider-fixtures build")?.run ?? "";
+      expect(check).toContain(`marker=${marker}`);
+      expect(check).toContain('grep -qaF "$marker" "$RUNNER_TEMP/planted.bin"');
+      expect(check).toContain('if grep -qaF "$marker" target/release/tjommie-daemon; then');
+    });
   });
 
   // The check has teeth: the very line GitHub rejected is refused by the parser, and its quoted form is not.
