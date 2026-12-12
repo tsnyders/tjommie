@@ -263,9 +263,14 @@ async fn a_real_claude_turn_replies_and_stop_leaves_no_process() {
         sign_in_command(&data_paths(&root).unwrap().accounts.join("claude-main"))
     );
 
+    // Bot names are unique and the data root is kept between runs, so each run names its bot afresh.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let (id, method, params) = call(
         "bots.create",
-        json!({ "name": "Real claude test", "color": "blue", "shape": "circle", "provider": "claude", "model": "sonnet",
+        json!({ "name": format!("Real claude test {stamp}"), "color": "blue", "shape": "circle", "provider": "claude", "model": "sonnet",
             "instructions": "You are a test bot. Be brief and do exactly what you are asked.",
             "autonomy": "full", "browser": false, "projectFolder": project.0 }),
     );
