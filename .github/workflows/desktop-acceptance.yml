@@ -215,7 +215,7 @@ jobs:
       - run: npm ci
       - name: Build and verify pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
       # Inside tjommie-rs so rustup applies rust-toolchain.toml.
       - name: Install the pinned Rust toolchain
         working-directory: tjommie-rs

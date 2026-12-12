@@ -10,7 +10,7 @@ import { rolldown } from "rolldown";
 import { buildInputHash, writePackagedProvenance } from "./packaged-provenance.ts";
 import { prepareUiAssets } from "../../../scripts/prepare-ui.ts";
 import { assertTestDefines, assertTestInstallDir, assertTestInstaller, testIdentity, testNsisInclude } from "./update-test-guards.ts";
-import { verifySpeechResources } from "../src/speech-resources.ts";
+import { verifySpeechResources } from "../../../installer/speech/speech-resources.ts";
 
 const repo = resolve(import.meta.dirname, "..", "..", "..");
 const require = createRequire(import.meta.url);

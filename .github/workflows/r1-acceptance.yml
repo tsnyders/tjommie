@@ -48,7 +48,7 @@ jobs:
         run: cargo build --release --locked -p daemon --bin tjommie-daemon
       - name: Build and verify pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
 
       - name: Package R1 with the production identity
         run: npm run package

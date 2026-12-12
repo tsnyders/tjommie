@@ -30,7 +30,7 @@ jobs:
         run: node scripts/phase4-spikes/vault/run.mjs
       - name: Build pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
       - name: Package isolated desktop identity
         shell: pwsh
         run: |

@@ -28,7 +28,7 @@ version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["v
 # The production app is the public download: without its third-party notices the bundler refuses, and writes nothing.
 if refused=$("$here/bundle-app.sh" --identity production --version "$version" --binary "$scratch/tjommie-desktop" \
     --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
-    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/refused" 2>&1); then
+    --icon "$repo/assets/icon-256.png" --out "$scratch/refused" 2>&1); then
     fail 'bundle-app.sh made a production app without third-party notices.'
 fi
 case $refused in
@@ -40,7 +40,7 @@ esac
 printf 'Tjommie - third-party notices (a stand-in)\n' >"$scratch/notices.txt"
 "$here/bundle-app.sh" --identity dev --version "$version" --binary "$scratch/tjommie-desktop" \
     --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
-    --icon "$repo/packages/desktop/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt" \
+    --icon "$repo/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt" \
     --daemon "$scratch/tjommie-daemon"
 
 app="$scratch/out/Tjommie RS.app"

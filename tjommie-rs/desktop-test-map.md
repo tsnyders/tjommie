@@ -141,7 +141,7 @@ Location kinds: `(unit)` is a `#[cfg(test)]` module, `(view)` is a GPUI `TestApp
 | `packages/desktop/src/daemon-process-tree-kill.test.ts` | `crates/desktop-host/src/daemon_process.rs` (unit) | T1.2 | Tree kill on shutdown timeout and on startup timeout. |
 | `packages/desktop/src/daemon-process.test.ts` | `crates/desktop-host/src/daemon_process.rs` (unit) | T1.2 | Includes `restart_limit_three_per_minute`. |
 | `packages/desktop/src/desktop.real.test.ts` | `None: never automated (real accounts and paid turns)` | - | Per the plan's real-test table. The owner smoke and checklist (T8.5) cover the flows. |
-| `packages/desktop/src/device-keys.test.ts` | `crates/desktop-host/src/device_keys.rs` (unit) | T1.3 | Name and size rules; cross-implementation test with `tools/cred-probe.ts`. |
+| `packages/desktop/src/device-keys.test.ts` | `crates/desktop-host/src/device_keys.rs` (unit) | T1.3 | Name and size rules; cross-implementation test against frozen TypeScript fixtures (`tests/cred_probe.rs`). |
 | `packages/desktop/src/diagnostics.test.ts` | `crates/desktop-host/src/diagnostics.rs` (unit) | T6.6 | Diagnostics info (version, identity, GPU, WebView2) and the crash log. |
 | `packages/desktop/src/embedded-browser.real.test.ts` | `crates/desktop-host/tests/browser_*.rs` and `crates/desktop/tests/e2e_browser_panel.rs` (e2e) | T3.1-T3.5 | Per the plan's real-test table. |
 | `packages/desktop/src/google-consent.test.ts` | `n/a: Google is not enabled in production (row 21); only the "not enabled" state is ported` | T5.5 | - |
@@ -178,7 +178,7 @@ Location kinds: `(unit)` is a `#[cfg(test)]` module, `(view)` is a GPUI `TestApp
 | `packages/desktop/src/speech-model-cleanup.test.ts` | `crates/desktop-host/src/speech/model.rs` (unit) | T6.5 | A failed cancel stays failed until restart verifies the partial is gone. |
 | `packages/desktop/src/speech-model.test.ts` | `crates/desktop-host/src/speech/model.rs` (unit) | T6.5 | Model file and digest. |
 | `packages/desktop/src/speech-permissions.test.ts` | `crates/desktop-host/src/speech/permission.rs` (unit; the Electron media-permission handler is n/a) | T6.5 | Microphone-off status text. |
-| `packages/desktop/src/speech-resources.test.ts` | `crates/desktop-host/src/speech/resources.rs` (unit) | T6.5 | Runtime files and digests. |
+| `installer/speech/speech-resources.test.ts` (was `packages/desktop/src/`) | `crates/desktop-host/src/speech/resources.rs` (unit) | T6.5 | Runtime files and digests. |
 | `packages/desktop/src/speech-runtime.test.ts` | `crates/desktop-host/src/speech/runtime.rs` (unit) | T6.5 | Includes `speech::stops_on_blur` and `wav_header_16k`. |
 | `packages/desktop/src/test-acl.test.ts` | `n/a: test-harness workaround that removes the Codex sandbox's deny entries from test folders; Phase 3 tests never run under Codex` | - | Not owner safety: `owner_safety::test_root()` is T0.6's own test. |
 | `packages/desktop/src/two-hosts.real.test.ts` | `crates/desktop/tests/e2e_remote_host.rs` (e2e) | T1.3 | Per the plan's real-test table. |

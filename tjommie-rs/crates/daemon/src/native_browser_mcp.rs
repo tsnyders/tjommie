@@ -4,9 +4,9 @@
 //! model sees it. Closing a bot's tool session bumps its epoch, so queued and late results answer "no longer
 //! authorized".
 //!
-//! The tool list and input schemas are `tjommie-rs/protocol/browser-tools.json`, generated from the desktop's zod
-//! definitions by `scripts/browser-tools-manifest.ts`; the rules zod's export drops are ported from
-//! `validateNativeBrowserTool` below.
+//! The tool list and input schemas are `tjommie-rs/protocol/browser-tools.json`, edited by hand (it began as an export of
+//! the retired desktop's zod definitions); the rules that export dropped are ported from `validateNativeBrowserTool`
+//! below.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
