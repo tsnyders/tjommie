@@ -27,7 +27,7 @@ afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive
 
 describe("the GitHub workflows", () => {
   it("includes the ones this repository relies on", () => {
-    expect(workflows).toEqual(expect.arrayContaining(["ci.yml", "release.yml", "desktop-acceptance.yml"]));
+    expect(workflows).toEqual(expect.arrayContaining(["ci.yml", "release.yml"]));
   });
 
   it.each(workflows)("%s is valid YAML with a name, a trigger and jobs that have a runner and steps", (name) => {

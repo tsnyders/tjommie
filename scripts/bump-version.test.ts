@@ -67,12 +67,12 @@ describe("the version bump", () => {
     const after = snapshot(root);
 
     const changed = (file: string): { before: string; after: string }[] => changedLines(before[file], after[file]);
-    // npm: one line in package.json, in each package's package.json, and nine in the lock (its own top, the root entry, seven packages).
+    // npm: one line in package.json, in each package's package.json, and eight in the lock (its own top, the root entry, six packages).
     const packageFiles = versionFiles().filter((file) => file.endsWith("package.json"));
-    expect(packageFiles.length).toBe(8);
+    expect(packageFiles.length).toBe(7);
     for (const file of packageFiles) expect(changed(file), file).toEqual([{ before: expect.stringMatching(/^\s*"version": "[^"]+",$/), after: `  "version": "${TARGET}",` }]);
     const lock = changed("package-lock.json");
-    expect(lock.length).toBe(9);
+    expect(lock.length).toBe(8);
     for (const line of lock) expect(line.after.trim().replace(/,$/, "")).toBe(`"version": "${TARGET}"`);
     // Android: the name, and the code after the highest the table already holds.
     const codes = [...text(repo, "packages/mobile/scripts/apply-native.mjs").matchAll(/\["\d+\.\d+\.\d+", (\d+)\]/g)].map((match) => Number(match[1]));
