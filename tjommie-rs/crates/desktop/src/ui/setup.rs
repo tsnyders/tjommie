@@ -125,6 +125,9 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
     let intro = if remote_mac(cx) {
         "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \
          its own sign-in, separate from how you use these tools yourself, and never sees your password."
+    } else if crate::ui::this_mac::this_mac(cx) {
+        "Tjommie runs your agents with Claude Code and Codex on this Mac. Sign in to each one once. Tjommie keeps its \
+         own sign-in, separate from how you use these tools yourself, and never sees your password."
     } else {
         "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its \
          own sign-in, separate from how you use these tools yourself, and never sees your password."
@@ -1373,7 +1376,7 @@ mod tests {
         );
     }
 
-    /// A Mac's own Tjommie (no paired PC) keeps 0.7.1's first run.
+    /// A Mac's own Tjommie (no paired PC) is This Mac: its first run says so, and names no host PC.
     #[gpui::test]
     fn a_macs_own_first_run_has_no_host_words(cx: &mut TestAppContext) {
         first_run_as(
@@ -1383,7 +1386,8 @@ mod tests {
             signed_in_without_sandbox(),
             preparing_rpc(),
         );
-        assert!(text("setup.intro").contains("on this PC."));
+        assert!(text("setup.intro").contains("on this Mac."));
+        assert!(!text("setup.intro").contains("PC"));
         assert!(node("setup.claude.signin_note").is_none());
         assert!(!text("setup.codex.sandbox").contains("host PC"));
     }
