@@ -1,9 +1,10 @@
 //! The daemon process, against real processes: a stand-in daemon (`examples/fake_daemon.rs`, which can crash, hang, stay
-//! silent or leave a grandchild holding its pipes) and, when it is built, the real `tjommie-daemon.exe`.
+//! silent or leave a grandchild holding its pipes) and, when it is built, the real `tjommie-daemon.exe` (`tjommie-daemon` on a
+//! Mac).
 //! Port of `daemon-process.test.ts` (the process tests) and `daemon-process-tree-kill.test.ts`.
 
-// A stand-in daemon killed with taskkill, and the real tjommie-daemon.exe; freed by the macOS plan's M3.4 ("This Mac" local daemon mode).
-#![cfg(windows)]
+// A stand-in daemon killed with taskkill on Windows and killpg on a Mac (the macOS plan's M3), and the real daemon.
+#![cfg(any(windows, target_os = "macos"))]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,
@@ -23,12 +24,14 @@ use desktop_host::daemon_process::{
     source_daemon_path, start, stop_before_quit,
 };
 use protocol::wire::{Empty, method};
+#[cfg(windows)]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-/// `examples/fake_daemon.exe`, built beside the test executables by `cargo test`.
+/// `examples/fake_daemon.exe` (no `.exe` on a Mac), built beside the test executables by `cargo test`.
 fn fake_daemon() -> PathBuf {
     let tests = std::env::current_exe().unwrap();
     let exe = tests
@@ -36,7 +39,7 @@ fn fake_daemon() -> PathBuf {
         .and_then(|deps| deps.parent())
         .unwrap()
         .join("examples")
-        .join("fake_daemon.exe");
+        .join(format!("fake_daemon{}", std::env::consts::EXE_SUFFIX));
     assert!(exe.exists(), "cargo test builds {}", exe.display());
     exe
 }
@@ -78,6 +81,7 @@ fn silent() -> Output {
     Arc::new(|_| {})
 }
 
+#[cfg(windows)]
 fn alive(pid: u32) -> bool {
     // SAFETY: plain Win32 calls on a handle this function opens and closes.
     unsafe {
@@ -89,6 +93,34 @@ fn alive(pid: u32) -> bool {
         let _ = CloseHandle(handle);
         ok && code == 259 // STILL_ACTIVE
     }
+}
+
+/// A process this test reaped (or that init reaped once its parent died) is gone; signal 0 only asks whether it is there.
+#[cfg(target_os = "macos")]
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: kill takes no pointers; signal 0 delivers nothing.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// The process group a Mac process is in.
+#[cfg(target_os = "macos")]
+fn group_of(pid: u32) -> libc::pid_t {
+    // SAFETY: getpgid takes no pointers.
+    unsafe { libc::getpgid(libc::pid_t::try_from(pid).unwrap_or(0)) }
+}
+
+/// Nothing at all is left in the Mac process group `group` (the `pgrep -g` check).
+#[cfg(target_os = "macos")]
+fn group_empty(group: u32) -> bool {
+    let Ok(group) = libc::pid_t::try_from(group) else {
+        return false;
+    };
+    // SAFETY: killpg takes no pointers; signal 0 delivers nothing.
+    let answer = unsafe { libc::killpg(group, 0) };
+    answer == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 async fn gone(pid: u32) -> bool {
@@ -224,6 +256,15 @@ async fn confirms_an_unresponsive_daemon_and_its_child_exited_before_recovery_ev
         )
     };
     assert!(alive(daemon_pid) && alive(child_pid));
+    // On a Mac the daemon leads a process group of its own, and what it starts joins it.
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        (group_of(daemon_pid), group_of(child_pid)),
+        (
+            libc::pid_t::try_from(daemon_pid).unwrap(),
+            libc::pid_t::try_from(daemon_pid).unwrap()
+        )
+    );
     let outcome = stop_before_quit(&daemon, Duration::from_millis(400))
         .await
         .unwrap();
@@ -234,6 +275,11 @@ async fn confirms_an_unresponsive_daemon_and_its_child_exited_before_recovery_ev
     assert!(
         gone(child_pid).await,
         "and so is the child that held its pipes"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        group_empty(daemon_pid),
+        "nothing is left in the daemon's group"
     );
 }
 

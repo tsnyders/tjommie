@@ -5,15 +5,16 @@
 //! Left out on purpose: the Electron-only pieces (`userDataFor`, `daemonExecutable`, the `runAsNode` switch for 0.4.2's
 //! Node daemon, an isolated test build's data root). What the panel hosts do when the daemon restarts is T3.2's.
 //!
-//! macOS runs no local daemon until the macOS plan's M3 (the Mac is a remote client of a Windows PC): [`daemon_exe_for`],
-//! [`start`] and so [`Supervisor::start`] refuse there, so nothing is spawned or killed on a Mac. The pure parts build
-//! everywhere.
+//! On macOS (the macOS plan's M3) the app runs its own daemon too, found in the app bundle or, from source, beside the
+//! debug build. It starts in its own process group, and a forced stop kills that whole group, so nothing it started there is
+//! left behind (the agents it runs, in groups of their own, it stops itself when its stdin closes). A Mac with no daemon
+//! to run stays a remote client of a Windows PC. The pure parts build everywhere.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicUsize;
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -41,8 +42,17 @@ pub const DEV_LAN_PORT: u16 = 47201;
 pub const BUILD_RUST_DAEMON: &str =
     "Build the Rust daemon first: cargo build -p daemon --bin tjommie-daemon (inside tjommie-rs)";
 pub const KEEPS_STOPPING: &str = "Tjommie's background service keeps stopping.";
-/// What a Mac says if anything asks it for a local daemon.
-const NO_LOCAL_DAEMON: &str = "A background service on this Mac is coming in Milestone M3. Pair with your Windows PC to use its agents.";
+/// The daemon's file name: an exe on Windows, a bare binary elsewhere.
+#[cfg(windows)]
+pub const DAEMON_BIN: &str = "tjommie-daemon.exe";
+#[cfg(not(windows))]
+pub const DAEMON_BIN: &str = "tjommie-daemon";
+/// What a Mac app without a bundled daemon says: it is a remote client of a Windows PC, as 0.7.2 was.
+#[cfg(target_os = "macos")]
+const NO_BUNDLED_DAEMON: &str = "This copy of Tjommie has no background service of its own. Pair with your Windows PC to use its agents.";
+/// What any other platform says if anything asks it for a local daemon.
+#[cfg(not(any(windows, target_os = "macos")))]
+const NO_LOCAL_DAEMON: &str = "Tjommie runs no background service on this computer. Pair with your Windows PC to use its agents.";
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const FORCE_STOP: Duration = Duration::from_secs(10);
@@ -223,6 +233,18 @@ pub fn packaged_daemon_path(resources: &Path) -> PathBuf {
     resources.join("daemon").join("tjommie-daemon.exe")
 }
 
+/// A Mac app's bundled daemon, from the folder of its exe (`Tjommie.app/Contents/MacOS`):
+/// `Tjommie.app/Contents/Resources/daemon/tjommie-daemon`.
+#[cfg(target_os = "macos")]
+fn mac_bundled_daemon_path(exe_folder: &Path) -> PathBuf {
+    exe_folder
+        .parent()
+        .unwrap_or(exe_folder)
+        .join("Resources")
+        .join("daemon")
+        .join(DAEMON_BIN)
+}
+
 /// The daemon a development run starts: the exe `TJOMMIE_DAEMON_EXE` names, else the debug build under the repo root.
 pub fn source_daemon_path(env: &[(String, String)], repo_root: &Path) -> PathBuf {
     match env_get(env, "TJOMMIE_DAEMON_EXE") {
@@ -231,7 +253,7 @@ pub fn source_daemon_path(env: &[(String, String)], repo_root: &Path) -> PathBuf
             .join("tjommie-rs")
             .join("target")
             .join("debug")
-            .join("tjommie-daemon.exe"),
+            .join(DAEMON_BIN),
     }
 }
 
@@ -274,23 +296,52 @@ pub fn daemon_command(
 ///   debug build under the repo, three folders above the exe's own folder (`target\debug\tjommie-desktop.exe`). A bundled
 ///   daemon that happens to sit beside one is not used.
 ///
-/// On macOS there is none to run before M3 (where it is found in the app bundle): always [`DaemonError::NotBuilt`].
+/// On macOS the bundled daemon is `Tjommie.app/Contents/Resources/daemon/tjommie-daemon` (the exe is in `Contents/MacOS`),
+/// and production runs it only when it is there: a Mac app built without one is a remote client, as before M3. The other
+/// rules are the same; from source that is `tjommie-rs/target/debug/tjommie-daemon`. Other platforms run none.
 pub fn daemon_exe_for(
     identity: &Identity,
     app_exe: &Path,
     env: &[(String, String)],
     exists: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf, DaemonError> {
-    if cfg!(not(windows)) {
-        return Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (identity, app_exe, env, exists);
+        Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()))
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        local_daemon_exe(identity, app_exe, env, exists)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn local_daemon_exe(
+    identity: &Identity,
+    app_exe: &Path,
+    env: &[(String, String)],
+    exists: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, DaemonError> {
     let folder = app_exe.parent().unwrap_or(Path::new("."));
+    #[cfg(windows)]
     let bundled = packaged_daemon_path(&folder.join("resources"));
+    #[cfg(target_os = "macos")]
+    let bundled = mac_bundled_daemon_path(folder);
     let installed = app_exe
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(identity.exe));
     match identity.kind {
+        #[cfg(windows)]
         Kind::Production => return Ok(bundled),
+        #[cfg(target_os = "macos")]
+        Kind::Production => {
+            return if exists(&bundled) {
+                Ok(bundled)
+            } else {
+                Err(DaemonError::NotBuilt(NO_BUNDLED_DAEMON.to_owned()))
+            };
+        }
         Kind::UpdateTest if installed => {
             return if exists(&bundled) {
                 Ok(bundled)
@@ -470,9 +521,24 @@ async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize
         .await;
 }
 
-/// Off Windows no daemon ever starts ([`start`] refuses), so there is never a tree to kill.
-#[cfg(not(windows))]
-async fn kill_tree(_pid: Option<u32>, _exit: &Exit, _probe: Option<&Arc<AtomicUsize>>) {}
+/// `killpg(pid, SIGKILL)`, unless the process has already exited: [`start`] puts the daemon at the head of its own process
+/// group, so this takes everything it started in that group with it (the `taskkill /T` of a Mac).
+#[cfg(unix)]
+async fn kill_tree(pid: Option<u32>, exit: &Exit, probe: Option<&Arc<AtomicUsize>>) {
+    let Some(group) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) else {
+        return;
+    };
+    // Never 0 or 1: killpg would reach this app's own group or every process.
+    if group <= 1 || exit.borrow().is_some() {
+        return;
+    }
+    if let Some(probe) = probe {
+        probe.fetch_add(1, Ordering::SeqCst);
+    }
+    // SAFETY: killpg takes no pointers; `group` is the pid of a child this process spawned as a group leader and has not
+    // yet reaped (its exit is unrecorded), so the id still names that group. ESRCH (it is already gone) is fine.
+    let _ = unsafe { libc::killpg(group, libc::SIGKILL) };
+}
 
 /// Reads a pipe, forwarding every chunk to `sink` and keeping its last `cap` bytes in `tail`.
 fn pump(
@@ -513,9 +579,6 @@ fn last_line(text: &str) -> &str {
 /// when this process quits or crashes. A daemon that stops first reports its own last stderr line; one that is silent past
 /// `start_timeout` is killed.
 pub async fn start(launch: &DaemonLaunch, on_output: Output) -> Result<RunningDaemon, DaemonError> {
-    if cfg!(not(windows)) {
-        return Err(DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned()));
-    }
     let token = new_token()?;
     let desktop_host_token = new_token()?;
     let mut command = spawn::command(&launch.exe);
@@ -526,6 +589,10 @@ pub async fn start(launch: &DaemonLaunch, on_output: Output) -> Result<RunningDa
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Its own process group, so a forced stop ([`kill_tree`]) reaches everything it started and a Ctrl-C in a terminal
+    // that ran the app is not delivered to it twice.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut *command, 0);
     let mut child = Command::from(std::process::Command::from(command))
         .spawn()
         .map_err(|error| DaemonError::Spawn(error.to_string()))?;
@@ -837,41 +904,74 @@ mod tests {
         assert_eq!(source_daemon_path(&[], &repo()), debug_build);
     }
 
-    #[cfg(not(windows))]
-    #[tokio::test]
-    async fn a_mac_never_starts_a_local_daemon_until_m3() {
-        use crate::identity::{DEV, PRODUCTION};
-        let refused = DaemonError::NotBuilt(NO_LOCAL_DAEMON.to_owned());
-        // Even a program that is there is never started: start refuses, and the supervisor reports it as its failure.
-        let launch = DaemonLaunch::new(PathBuf::from("/usr/bin/true"), Vec::new());
-        let output: Output = Arc::new(|_| {});
-        assert_eq!(
-            start(&launch, output.clone()).await.err(),
-            Some(refused.clone())
-        );
-        let supervisor = Supervisor::start(launch, output);
-        let mut state = supervisor.state();
-        let failed = state
-            .wait_for(|state| matches!(state, DaemonState::Failed(_)))
-            .await
-            .unwrap()
-            .clone();
-        assert_eq!(failed, DaemonState::Failed(refused.to_string()));
-        assert!(
-            supervisor
-                .stop_before_quit(Duration::from_secs(1))
-                .await
-                .is_none()
-        );
-        for identity in [PRODUCTION, DEV] {
-            let found = daemon_exe_for(
-                &identity,
-                Path::new("/Applications/Tjommie.app"),
-                &[],
-                |_| true,
-            );
-            assert_eq!(found, Err(refused.clone()));
+    /// A Mac app runs the daemon in its bundle's `Contents/Resources/daemon`, and only when it is there (else it is a remote
+    /// client, as before M3); from source it keeps the development rules and ignores a bundled one.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_mac_runs_its_bundled_daemon_when_there_and_a_source_run_keeps_the_development_rules() {
+        use crate::identity::{DEV, E2E, PRODUCTION, UPDATE_TEST};
+
+        let app = Path::new("/Applications/Tjommie.app/Contents/MacOS/Tjommie");
+        let bundled =
+            PathBuf::from("/Applications/Tjommie.app/Contents/Resources/daemon/tjommie-daemon");
+        fn only(wanted: PathBuf) -> impl Fn(&Path) -> bool {
+            move |path| path == wanted
         }
+        assert_eq!(
+            daemon_exe_for(&PRODUCTION, app, &[], only(bundled.clone())),
+            Ok(bundled.clone())
+        );
+        let elsewhere = env(&[("TJOMMIE_DAEMON_EXE", "/elsewhere/tjommie-daemon")]);
+        assert_eq!(
+            daemon_exe_for(&PRODUCTION, app, &elsewhere, |_| true),
+            Ok(bundled)
+        );
+        assert_eq!(
+            daemon_exe_for(&PRODUCTION, app, &[], |_| false),
+            Err(DaemonError::NotBuilt(NO_BUNDLED_DAEMON.to_owned()))
+        );
+
+        let test_app =
+            Path::new("/Applications/Tjommie Update Test.app/Contents/MacOS/Tjommie Update Test");
+        let test_bundled = PathBuf::from(
+            "/Applications/Tjommie Update Test.app/Contents/Resources/daemon/tjommie-daemon",
+        );
+        assert_eq!(
+            daemon_exe_for(&UPDATE_TEST, test_app, &elsewhere, |_| true),
+            Ok(test_bundled.clone())
+        );
+        let missing = daemon_exe_for(&UPDATE_TEST, test_app, &[], |_| false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains(&test_bundled.display().to_string()),
+            "{missing}"
+        );
+
+        let from_source = Path::new("/work/repo/tjommie-rs/target/debug/tjommie-desktop");
+        let debug_build = PathBuf::from("/work/repo/tjommie-rs/target/debug/tjommie-daemon");
+        for identity in [DEV, E2E, UPDATE_TEST] {
+            assert_eq!(
+                daemon_exe_for(&identity, from_source, &[], |_| true),
+                Ok(debug_build.clone())
+            );
+            assert_eq!(
+                daemon_exe_for(&identity, from_source, &elsewhere, |_| true),
+                Ok(PathBuf::from("/elsewhere/tjommie-daemon"))
+            );
+            assert_eq!(
+                daemon_exe_for(&identity, from_source, &[], |_| false),
+                Err(DaemonError::NotBuilt(BUILD_RUST_DAEMON.to_owned()))
+            );
+        }
+        // A dev app with a daemon beside it in its bundle still looks for the debug build.
+        let dev_app = Path::new("/Applications/TjommieRS.app/Contents/MacOS/TjommieRS");
+        let dev_bundled =
+            PathBuf::from("/Applications/TjommieRS.app/Contents/Resources/daemon/tjommie-daemon");
+        assert_ne!(
+            daemon_exe_for(&DEV, dev_app, &[], only(dev_bundled.clone())),
+            Ok(dev_bundled)
+        );
     }
 
     #[test]

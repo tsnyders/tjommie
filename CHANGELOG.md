@@ -8,6 +8,7 @@
 - On a Mac, files you send to an agent are marked as downloaded, so macOS warns before they are opened.
 - On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
+- On a Mac, Tjommie now runs its own agents service, so it works without a Windows PC. A copy of Tjommie that doesn't include the service still connects to your PC as before.
 - Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
 - Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
 
