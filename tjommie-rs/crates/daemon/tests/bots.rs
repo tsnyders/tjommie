@@ -135,7 +135,7 @@ fn creates_a_bot_with_defaults_a_home_folder_notes_md_and_an_inbox() {
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
     assert_eq!(bot.name, "Researcher");
-    assert_eq!(serde_json::to_value(bot.autonomy).unwrap(), "folder");
+    assert_eq!(bot.autonomy, daemon::bots::default_autonomy());
     assert!(!bot.browser && !bot.paused);
     assert_eq!(
         (
@@ -766,4 +766,14 @@ fn checks_the_physical_data_root_when_its_configured_path_is_a_junction() {
             .contains(DATA_ROOT)
         );
     }
+}
+
+#[test]
+fn a_new_agent_asks_first_on_a_mac_and_keeps_its_own_folder_elsewhere() {
+    use daemon::bots::default_autonomy_on;
+    assert_eq!(default_autonomy_on(true), protocol::model::Autonomy::Ask);
+    assert_eq!(
+        default_autonomy_on(false),
+        protocol::model::Autonomy::Folder
+    );
 }
