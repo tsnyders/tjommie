@@ -87,6 +87,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: dev-drive-builds-mac
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p desktop -p daemon
       - name: The build has no test driver or update feed
         run: |
@@ -137,6 +143,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: dev-drive-builds-windows
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p desktop -p daemon
       - name: The build has no test driver or update feed
         run: |
