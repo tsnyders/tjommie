@@ -2,7 +2,10 @@
 //! so once, as a notice, and keep it as a quiet row in Settings and Diagnostics. A Mac paired with a PC (`remote_mac`)
 //! and a Windows PC are not "This Mac".
 
-use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Role, div};
+use gpui::{
+    AnyElement, App, AppContext as _, IntoElement as _, ParentElement as _, Role,
+    StatefulInteractiveElement as _, div,
+};
 
 use crate::semantic::SemanticExt as _;
 
