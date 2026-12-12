@@ -26,7 +26,7 @@ if (firebase) {
   cpSync(firebase, join(app, "google-services.json"));
 }
 const res = join(app, "src", "main", "res");
-const icon = join(mobile, "..", "desktop", "assets", "icon-256.png");
+const icon = join(mobile, "..", "..", "assets", "icon-256.png");
 mkdirSync(join(res, "drawable"), { recursive: true });
 cpSync(icon, join(res, "drawable", "tjommie_logo.png"));
 for (const density of readdirSync(res).filter((name) => /^mipmap-(?:m|h|xh|xxh|xxxh)dpi$/.test(name))) {
