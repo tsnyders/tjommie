@@ -875,6 +875,28 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
     dirs
 }
 
+/// SP5: says once per result, in the app's desktop.log, which `claude` or `codex` the daemon found and the PATH it was
+/// given, so a Dock-launched app's lookup can be read without a terminal.
+#[cfg(target_os = "macos")]
+fn log_found_cli(name: Provider, env: &Env, found: Option<&CliCommand>) {
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let path = env.get("PATH").map_or("", String::as_str);
+    let line = match found {
+        Some(cmd) => format!(
+            "{} found: {} {} (PATH {path})",
+            cli_name(name),
+            cmd.file,
+            cmd.args.join(" ")
+        ),
+        None => format!("{} not found (PATH {path})", cli_name(name)),
+    };
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !logged.contains(&line) {
+        println!("{line}");
+        logged.push(line);
+    }
+}
+
 /// The `node` in `bin`, if that is a Node version's own folder under nvm or fnm.
 fn version_manager_node(bin: &Path, env: &Env) -> Option<PathBuf> {
     let nvm = Path::new(env.get("HOME")?).join(".nvm/versions/node");
@@ -943,7 +965,11 @@ impl CliHost for SystemCli {
     }
 
     fn find_cli(&self, name: Provider) -> Option<CliCommand> {
-        self.resolve_cli(name, &process_env(), Runtime::current())
+        let env = process_env();
+        let found = self.resolve_cli(name, &env, Runtime::current());
+        #[cfg(target_os = "macos")]
+        log_found_cli(name, &env, found.as_ref());
+        found
     }
 
     fn run_cli<'a>(

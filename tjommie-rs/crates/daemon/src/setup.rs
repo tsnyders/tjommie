@@ -1110,6 +1110,9 @@ impl Setup {
             let attempt = Arc::clone(attempt);
             move |exit| {
                 drop(stdin);
+                // SP5: how `claude auth login` ended, in desktop.log. Its output stays unlogged.
+                #[cfg(target_os = "macos")]
+                println!("Claude sign-in ended: {exit:?}");
                 let ok = matches!(exit, CliExit::Exited { code: Some(0), .. })
                     && !cancelling.load(Ordering::SeqCst);
                 attempt.finish(ok);
