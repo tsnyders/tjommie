@@ -392,6 +392,7 @@ impl Shell {
                 cx.notify();
             });
         });
+        crate::ui::this_mac::announce(cx);
         Self {
             focus,
             zoom: Zoom::default(),
