@@ -409,6 +409,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
                     )
                     .control(value("settings.diagnostics.last_error", "Unavailable", cx))
                     .ruled(),
+            )
+            .children(
+                crate::ui::this_mac::this_mac(cx)
+                    .then(|| crate::ui::this_mac::isolation_row("settings.diagnostics.isolation")),
             ),
     )
     .children(unavailable.then(|| {
@@ -552,6 +556,38 @@ mod tests {
         assert_eq!(report["host"]["selection"], "paired");
         assert_eq!(text("settings.diagnostics.storage"), "ok");
         assert_eq!(text("settings.diagnostics.relay"), "online");
+    }
+
+    fn isolation_row(cx: &mut TestAppContext, chrome: Chrome, on: Option<&str>) -> Option<String> {
+        cx.update(|cx| cx.set_global(chrome));
+        let state = AppState {
+            host: on.map(str::to_owned),
+            ..state(vec![], vec![], vec![])
+        };
+        let rpc = FakeRpc::new().on::<method::DiagnosticsGet>(|_| Ok(host("0.3.2")));
+        app(cx, Route::Settings(Section::Diagnostics), state, rpc);
+        node("settings.diagnostics.isolation").map(|node| node.text)
+    }
+
+    /// The quiet isolation row (plan M3, L2): Diagnostics repeats it on This Mac only.
+    #[gpui::test]
+    fn the_isolation_row_shows_on_this_mac(cx: &mut TestAppContext) {
+        assert_eq!(
+            isolation_row(cx, Chrome::Mac, None).as_deref(),
+            Some(
+                "Worker isolation: not available on macOS yet. Agents on this Mac run under your Mac account, with your files. Isolating them is planned."
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn the_isolation_row_is_absent_on_a_mac_paired_with_a_pc(cx: &mut TestAppContext) {
+        assert_eq!(isolation_row(cx, Chrome::Mac, Some("pc-1")), None);
+    }
+
+    #[gpui::test]
+    fn the_isolation_row_is_absent_on_windows(cx: &mut TestAppContext) {
+        assert_eq!(isolation_row(cx, Chrome::Windows, None), None);
     }
 
     /// diagnostics-section.test.tsx: "never reuses a previous host's diagnostic result after switching PCs".

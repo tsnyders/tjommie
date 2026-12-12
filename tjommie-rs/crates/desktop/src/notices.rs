@@ -16,6 +16,8 @@ pub enum Notice {
     /// A ready update was not installed because the background service would not stop (`main.ts`'s "Update not
     /// installed"): `daemon_stopped` says whether it is gone and starting again, or its stop could not be confirmed.
     UpdateNotInstalled { daemon_stopped: bool },
+    /// The first time a Mac's own Tjommie opens: its agents run under the Mac account (plan M3, L2).
+    MacAgents,
 }
 
 impl Notice {
@@ -25,6 +27,7 @@ impl Notice {
             Notice::ClosedUnexpectedly => {
                 "Tjommie closed unexpectedly and restarted. Your agents were restarted too."
             }
+            Notice::MacAgents => crate::ui::this_mac::AGENTS_NOTICE,
             Notice::UpdateNotInstalled {
                 daemon_stopped: true,
             } => {
