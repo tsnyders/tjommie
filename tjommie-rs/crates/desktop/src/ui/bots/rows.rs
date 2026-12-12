@@ -10,7 +10,7 @@ use gpui::{
 };
 use protocol::model::{Autonomy, Bot, Provider};
 
-use crate::model::bot_form::{AUTONOMY_LEVELS, autonomy_help};
+use crate::model::bot_form::{AUTONOMY_LEVELS, AgentHost, autonomy_help_on, full_auto_confirm};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Look, RadioGroup};
 use crate::ui::primitives::avatar::BotAvatar;
@@ -304,6 +304,7 @@ pub fn autonomy(
     };
     let on_change = Rc::new(on_change);
     let group_id = format!("{id}.levels");
+    let host = AgentHost::of(crate::ui::this_mac::this_mac(cx));
     row(
         id,
         "shield-check",
@@ -325,11 +326,7 @@ pub fn autonomy(
                             window,
                             cx,
                             format!("Let {name} work without asking?"),
-                            format!(
-                                "In Full auto, {name} can run any command and change any file your Windows \
-                                 account can, without checking with you first. Only choose it for agents you \
-                                 trust with that."
-                            ),
+                            full_auto_confirm(host, &name),
                             "Use Full auto",
                             false,
                             move |window, cx| on_change(Autonomy::Full, window, cx),
@@ -338,7 +335,7 @@ pub fn autonomy(
                         on_change(next, window, cx);
                     }
                 }))
-                .child(help(autonomy_help(autonomy, provider), cx))
+                .child(help(autonomy_help_on(host, autonomy, provider), cx))
                 .into_any_element()
         },
         window,
