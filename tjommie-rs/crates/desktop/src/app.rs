@@ -93,8 +93,9 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
         let options = window_options(&identity, shell::Chrome::default(), cx);
         match gpui_kit::open_window(options, cx, |window, cx| {
             // This PC's bots' browsers live under the window; nothing of WebView2 starts until a page is shown. A device
-            // that reaches only saved PCs (a Mac until M3) has no bots of its own: their PC's browsers stream to it.
-            if !crate::live::remote_only() {
+            // that reaches only saved PCs has no bots of its own: their PC's browsers stream to it. A Mac's own bots get a
+            // browser in a later milestone.
+            if cfg!(windows) && !crate::live::remote_only() {
                 LocalBrowser::start(window, identity, cx);
             }
             // What the vault's gate trusts a local request by, and a close that stops the daemon's clients first.
