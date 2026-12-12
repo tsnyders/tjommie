@@ -41,7 +41,9 @@ The TypeScript packages in `packages`:
 | `mobile` | The Android companion: Capacitor, with native plugins. See [`packages/mobile/README.md`](../packages/mobile/README.md). |
 | `relay` | The relay that connects phones to a PC away from home, and delivers push notifications. See [`relay-self-host.md`](relay-self-host.md). |
 | `ui` | A Next.js static export that the Android app shows. The GPUI app does not use it. |
-| `desktop` | The Electron shell of 0.5.x and earlier. It also holds the speech-runtime build (`scripts/build-speech-runtime.ps1`) that the installer's payload uses, and the `daemon-process` test that CI runs against the Rust daemon. The 0.6.0 app ships no Electron. |
+| `desktop` | The Electron shell of 0.5.x and earlier. It holds the `daemon-process` test that CI runs against the Rust daemon. The 0.6.0 app ships no Electron. |
+
+At the root, `assets` holds the app icon (`icon.svg`, and `icon-256.png`, which the app bundles are built with) and `installer` the Windows installer's scripts, with the speech-runtime build in `installer/speech`.
 
 ## Build
 
@@ -174,12 +176,11 @@ The test commands below are the ones in `.github/workflows/ci.yml`, in its order
 ```powershell
 npm ci
 node scripts/protocol-manifest.ts --check
-node scripts/browser-tools-manifest.ts --check
 node scripts/aegis-theme.ts --check
 npm run typecheck
 npm run lint
 $env:TJOMMIE_CI_HOSTED = '1'; npm test           # vitest
-./packages/desktop/scripts/build-speech-runtime.ps1
+./installer/speech/build-speech-runtime.ps1
 ```
 
 `npm run typecheck` begins with `npm run check:no-any`, which rejects explicit `any` types in first-party TypeScript. `npm test` fails when it finds no test files.

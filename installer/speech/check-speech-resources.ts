@@ -1,4 +1,4 @@
-import { verifySpeechResources } from "../src/speech-resources.ts";
+import { verifySpeechResources } from "./speech-resources.ts";
 
 if (process.argv.length !== 3) throw new Error("Pass the CI-built speech resource directory.");
 const manifest = verifySpeechResources(process.argv[2]);

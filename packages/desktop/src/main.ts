@@ -24,7 +24,7 @@ import { createDesktopDiagnostics } from "./diagnostics.ts";
 import { DesktopDeviceBridge, attachmentSaveName, isAttachmentUrl } from "./local-device-bridge.ts";
 import { installSpeechPermissions, speechOrigin } from "./speech-permissions.ts";
 import { SpeechRuntime } from "./speech-runtime.ts";
-import { packagedSpeechDigest } from "./speech-resources.ts";
+import { packagedSpeechDigest } from "../../../installer/speech/speech-resources.ts";
 import { NativeLoginVault } from "./login-vault.ts";
 import { NativeVaultEntry } from "./vault-entry.ts";
 import { VaultRecords, WindowsLoginCredentials } from "./vault-storage.ts";

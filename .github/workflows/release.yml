@@ -106,7 +106,7 @@ jobs:
           TJOMMIE_CI_HOSTED: '1'
       - name: Build and verify pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
       # Inside tjommie-rs so rustup applies rust-toolchain.toml.
       - name: Install the pinned Rust toolchain
         working-directory: tjommie-rs
@@ -357,7 +357,7 @@ jobs:
           installer/macos/bundle-app.sh --identity production --version "$VERSION" \
             --binary tjommie-rs/target/release/tjommie-desktop \
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
-            --icon packages/desktop/assets/icon-256.png --out "$RUNNER_TEMP/app" \
+            --icon assets/icon-256.png --out "$RUNNER_TEMP/app" \
             --notices "$RUNNER_TEMP/third-party-notices.txt"
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
