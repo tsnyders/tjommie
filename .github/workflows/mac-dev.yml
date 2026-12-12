@@ -54,6 +54,13 @@ jobs:
         working-directory: .
       - id: toolchain
         run: rustup toolchain install
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: mac-dev-client-crates
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       # Each step runs even when one before it failed, so one push shows every red step.
       - run: cargo fmt --check $CRATES
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -134,6 +141,13 @@ jobs:
         working-directory: .
       - id: toolchain
         run: rustup toolchain install
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: mac-dev-daemon
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       # Each step runs even when one before it failed, so one push shows every red step.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo clippy --locked -p daemon --all-targets -- -D warnings
