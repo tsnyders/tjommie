@@ -13,18 +13,25 @@ Last updated: 2026-12-12. Update this file in the same PR as any change that mak
 
 M3a is done (A1-A8). The Mac checks B5 1-17 pass on a real Mac. Windows ci.yml is green on `dev`.
 
+Done since M3a: spikes SP2 and SP3, and S2 lane L1 (the Mac starts its own daemon; PR #60, Mac CI green, checked on a real Mac).
+
 Next steps:
 
-1. Spikes SP2 and SP3 on the owner's Mac.
-2. S2 lane L1: the Mac starts its own daemon.
-3. 0.8.0: Mac-local agents, "start fresh" only. Agents run under the user's own account, so they default to "ask me first".
-4. Phone pairing with the Mac (L4): in 0.8.0 if SP3 finds no blocker, otherwise 0.8.1.
-5. 0.8.1: import, folder import first. Imported agents land at the strictest autonomy.
+1. CI-5: put the daemon inside the .app.
+2. L2.
+3. 0.8.0: Mac-local agents, "start fresh" only. Agents run under the user's own account, so they default to "ask me first". Phones pair with the Mac (L4) in 0.8.0.
+4. 0.8.1: import, folder import first. Imported agents land at the strictest autonomy.
+
+Findings of 2026-12-12 (owner's Mac):
+
+- SP2: a rebuilt daemon reading a Keychain item the previous build made triggers a macOS password prompt. Signing both builds with the same self-signed certificate did not avoid it. Only an Apple Team ID (Developer ID) would. So every Mac update prompts once per Keychain item.
+- How to handle that prompt (keep the Keychain with one item, or use a private file) is on hold by the owner.
+- SP3: a phone paired over the LAN with a Mac running its own daemon, with no Local Network, firewall or Keychain dialogs.
 
 Decisions of 2026-12-12:
 
 - No Apple Developer ID for now. The Mac app stays ad-hoc signed.
-- The Mac auto-updater (S3) is on hold. Revisit it if SP2 shows Keychain prompts survive a rebuild.
+- The Mac auto-updater (S3) stays on hold, because of the SP2 prompt.
 - Import straight from a PC only if Windows users ask for it.
 - Android: one real-phone pair, send and approve check on a dev APK before any release that changes the protocol.
 - Postponed: agent browser (S4), media and speech (S5), Liquid Glass.
