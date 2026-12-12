@@ -5,10 +5,11 @@
 //! Left out on purpose: the Electron-only pieces (`userDataFor`, `daemonExecutable`, the `runAsNode` switch for 0.4.2's
 //! Node daemon, an isolated test build's data root). What the panel hosts do when the daemon restarts is T3.2's.
 //!
-//! On macOS (the macOS plan's M3) the app runs its own daemon too, found in the app bundle or, from source, beside the
-//! debug build. It starts in its own process group, and a forced stop kills that whole group, so nothing it started there is
-//! left behind (the agents it runs, in groups of their own, it stops itself when its stdin closes). A Mac with no daemon
-//! to run stays a remote client of a Windows PC. The pure parts build everywhere.
+//! On macOS (the macOS plan's M3) the app runs its own daemon too, found in the app bundle (a dev-identity bundle too,
+//! unless `TJOMMIE_DAEMON_EXE` names another) or, from source, beside the debug build. It starts in its own process group,
+//! and a forced stop kills that whole group, so nothing it started there is left behind (the agents it runs, in groups of
+//! their own, it stops itself when its stdin closes). A Mac with no daemon to run stays a remote client of a Windows PC.
+//! The pure parts build everywhere.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -297,8 +298,10 @@ pub fn daemon_command(
 ///   daemon that happens to sit beside one is not used.
 ///
 /// On macOS the bundled daemon is `Tjommie.app/Contents/Resources/daemon/tjommie-daemon` (the exe is in `Contents/MacOS`),
-/// and production runs it only when it is there: a Mac app built without one is a remote client, as before M3. The other
-/// rules are the same; from source that is `tjommie-rs/target/debug/tjommie-daemon`. Other platforms run none.
+/// and production runs it only when it is there: a Mac app built without one is a remote client, as before M3. A dev app in
+/// a bundle (the dev Drive build, opened from Finder) also runs its bundled daemon when it is there, unless
+/// `TJOMMIE_DAEMON_EXE` names another. The other rules are the same; from source that is
+/// `tjommie-rs/target/debug/tjommie-daemon`. Other platforms run none.
 pub fn daemon_exe_for(
     identity: &Identity,
     app_exe: &Path,
@@ -353,6 +356,21 @@ fn local_daemon_exe(
                     identity.product
                 )))
             };
+        }
+        // A dev app in a bundle (the dev Drive build, opened from Finder with no launcher to name a daemon) runs the one it
+        // carries; TJOMMIE_DAEMON_EXE still wins, and without a bundled daemon it keeps the development rules below.
+        #[cfg(target_os = "macos")]
+        Kind::Dev
+            if folder.ends_with("Contents/MacOS")
+                && folder
+                    .ancestors()
+                    .nth(2)
+                    .and_then(Path::extension)
+                    .is_some_and(|ext| ext == "app")
+                && env_get(env, "TJOMMIE_DAEMON_EXE").is_none_or(str::is_empty)
+                && exists(&bundled) =>
+        {
+            return Ok(bundled);
         }
         Kind::UpdateTest | Kind::Dev | Kind::E2e => {}
     }
@@ -964,13 +982,46 @@ mod tests {
                 Err(DaemonError::NotBuilt(BUILD_RUST_DAEMON.to_owned()))
             );
         }
-        // A dev app with a daemon beside it in its bundle still looks for the debug build.
-        let dev_app = Path::new("/Applications/TjommieRS.app/Contents/MacOS/TjommieRS");
+        // A dev app in a bundle (the dev Drive build) runs the daemon it carries, unless TJOMMIE_DAEMON_EXE names another;
+        // without one in its bundle it keeps the development rules. An e2e app in a bundle never uses it.
+        let dev_app = Path::new("/Applications/Tjommie RS.app/Contents/MacOS/TjommieRS");
         let dev_bundled =
-            PathBuf::from("/Applications/TjommieRS.app/Contents/Resources/daemon/tjommie-daemon");
-        assert_ne!(
+            PathBuf::from("/Applications/Tjommie RS.app/Contents/Resources/daemon/tjommie-daemon");
+        assert_eq!(
             daemon_exe_for(&DEV, dev_app, &[], only(dev_bundled.clone())),
-            Ok(dev_bundled)
+            Ok(dev_bundled.clone())
+        );
+        let unset = env(&[("TJOMMIE_DAEMON_EXE", "")]);
+        assert_eq!(
+            daemon_exe_for(&DEV, dev_app, &unset, only(dev_bundled.clone())),
+            Ok(dev_bundled.clone())
+        );
+        assert_eq!(
+            daemon_exe_for(&DEV, dev_app, &elsewhere, |_| true),
+            Ok(PathBuf::from("/elsewhere/tjommie-daemon"))
+        );
+        assert_eq!(
+            daemon_exe_for(&DEV, dev_app, &[], |_| false),
+            Err(DaemonError::NotBuilt(BUILD_RUST_DAEMON.to_owned()))
+        );
+        let dev_debug = PathBuf::from("/Applications/tjommie-rs/target/debug/tjommie-daemon");
+        assert_eq!(
+            daemon_exe_for(&DEV, dev_app, &[], only(dev_debug.clone())),
+            Ok(dev_debug)
+        );
+        let e2e_app = Path::new("/Applications/Tjommie E2E.app/Contents/MacOS/Tjommie E2E");
+        let e2e_bundled =
+            PathBuf::from("/Applications/Tjommie E2E.app/Contents/Resources/daemon/tjommie-daemon");
+        assert_ne!(
+            daemon_exe_for(&E2E, e2e_app, &[], only(e2e_bundled.clone())),
+            Ok(e2e_bundled)
+        );
+        // A source run's daemon beside it in a `Resources` folder is not a bundle: still the debug build.
+        let source_beside =
+            PathBuf::from("/work/repo/tjommie-rs/target/Resources/daemon/tjommie-daemon");
+        assert_eq!(
+            daemon_exe_for(&DEV, from_source, &[], only(source_beside)),
+            Err(DaemonError::NotBuilt(BUILD_RUST_DAEMON.to_owned()))
         );
     }
 
