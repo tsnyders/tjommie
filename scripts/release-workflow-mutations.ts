@@ -80,8 +80,16 @@ export const mutations: Mutation[] = [
   { label: "the manifest stops carrying the NSIS hashes", from: ' -ToolHashes "$root\\dist-desktop\\tool-hashes-nsis.json"', to: "" },
   { label: "the dry-run artifact stops carrying the NSIS hashes", from: "            dist-desktop/tool-hashes-nsis.json" + nl, to: "" },
   { label: "the kept NSIS hashes are uploaded on a release too", from: "if: ${{ always() && needs.verify.outputs.dry_run == 'true' }}", to: "if: ${{ always() }}" },
-  { label: "the production identity is dropped from the cargo build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p daemon", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p daemon" },
-  { label: "the production identity is dropped from the Mac build", from: "          TJOMMIE_IDENTITY: production" + nl + "        run: cargo build --release --locked -p desktop", to: "          TJOMMIE_IDENTITY: dev" + nl + "        run: cargo build --release --locked -p desktop" },
+  { label: "the production identity is dropped from the cargo build", from: "      - name: Build the production desktop app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: production", to: "      - name: Build the production desktop app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: dev" },
+  { label: "the production identity is dropped from the Mac build", from: "      - name: Build the production Mac app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: production", to: "      - name: Build the production Mac app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: dev" },
+  // The Mac app's daemon and symbols (M3 CI-6).
+  { label: "the Mac build leaves out the daemon", from: "run: cargo build --release --locked -p daemon -p desktop" + nl + "      # What cargo compiled", to: "run: cargo build --release --locked -p desktop" + nl + "      # What cargo compiled" },
+  { label: "the Mac app is bundled without its daemon", from: ' \\' + nl + "            --daemon tjommie-rs/target/release/tjommie-daemon", to: "" },
+  { label: "the Mac provider-fixtures grep reads nothing", from: 'if grep -qaF "$marker" "$daemon"; then', to: 'if grep -qaF "$marker" /dev/null; then' },
+  { label: "the Mac symbols leave out the daemon", from: "tjommie-desktop.dSYM tjommie-daemon.dSYM)", to: "tjommie-desktop.dSYM)" },
+  { label: "the Mac manifest leaves out the daemon", from: '              "binaries": {"daemon":', to: '              "binaries": {"desktop":' },
+  { label: "the publish job leaves the Mac symbols out", from: '            "release-assets/Tjommie-$version-macos-symbols.zip" \\' + nl, to: "" },
+  { label: "a release does not upload the Mac symbols", from: "            dist-macos/Tjommie-*-arm64.dmg" + nl + "            dist-macos/Tjommie-*-macos-symbols.zip" + nl + "          if-no-files-found: error", to: "            dist-macos/Tjommie-*-arm64.dmg" + nl + "          if-no-files-found: error" },
   // The Mac app's notices (M1.10): a pinned cargo-about, the Mac app's own crates, the bundler given the file; built on the gate's image.
   { label: "the Mac notices step downloads cargo-about itself", from: 'run: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"', to: 'run: curl -fsSL -o "$RUNNER_TEMP/cargo-about/cargo-about" https://example.test/cargo-about' },
   { label: "the Mac notices list the crates of every target", from: "--target aarch64-apple-darwin --locked", to: "--locked" },
@@ -99,8 +107,8 @@ export const mutations: Mutation[] = [
   // The provider-fixtures review's F2: the daemon is built under the production identity, and its finished file is checked.
   {
     label: "the daemon is built outside the production identity",
-    from: "        run: cargo build --release --locked -p daemon -p desktop",
-    to: "        run: cargo build --release --locked -p desktop" + nl + "      - name: Build the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        run: cargo build --release --locked -p daemon",
+    from: "        run: cargo build --release --locked -p daemon -p desktop" + nl + "      # The M0 review's N3",
+    to: "        run: cargo build --release --locked -p desktop" + nl + "      - name: Build the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        run: cargo build --release --locked -p daemon" + nl + "      # The M0 review's N3",
   },
   {
     label: "the production-binary check is removed",
