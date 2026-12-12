@@ -11,8 +11,10 @@
 //!
 //! An e2e build's daemon gets port 0 and listens for phones on loopback only (no `0.0.0.0` in tests).
 //!
-//! A Mac reaches only saved Windows PCs until the macOS plan's M3 ([`remote_only`]): it starts no daemon, no daemon clients
-//! and no local dictation, and a new PC is paired here ([`Live::pair_remote`]). Keychain calls refuse the main thread, so
+//! A Mac runs its own daemon too (the macOS plan's M3) when it finds one: bundled in the app, or from source
+//! `TJOMMIE_DAEMON_EXE` or the debug build. Its login vault, browser and worker clients and local dictation are later
+//! milestones', so it starts none of them. A Mac with no daemon reaches only saved Windows PCs ([`remote_only`]), and a new
+//! PC is paired here ([`Live::pair_remote`]). Keychain calls refuse the main thread, so
 //! pairing, opening and forgetting a PC run on the live runtime.
 
 use std::path::{Path, PathBuf};
@@ -48,10 +50,17 @@ use crate::ui::shell::data::{self, Command, Recent, RecentKind, SavedHost, Shell
 /// The app's connection to a daemon.
 pub type Live = AppConnection<DesktopEnv>;
 
-/// Whether this device reaches only saved PCs and runs no daemon of its own: a Mac until the macOS plan's M3, which
-/// brings local bots there. Windows runs its own daemon.
+/// Whether this device has a daemon of its own to run, as [`start`] found; unset until then.
+static LOCAL_DAEMON: OnceLock<bool> = OnceLock::new();
+
+/// Whether this device reaches only saved PCs and runs no daemon of its own: a Mac that has no daemon to run ([`start`]
+/// decides). Windows always runs its own daemon.
 pub fn remote_only() -> bool {
-    cfg!(not(windows))
+    remote_only_with(cfg!(windows), LOCAL_DAEMON.get().copied().unwrap_or(false))
+}
+
+fn remote_only_with(windows: bool, local_daemon: bool) -> bool {
+    !windows && !local_daemon
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -595,10 +604,6 @@ impl Shared {
     }
 }
 
-/// What a Mac says if it is ever asked for this PC's daemon (it never is: it connects only to saved PCs).
-const NO_LOCAL_DAEMON: &str =
-    "Tjommie runs no background service on this Mac yet. Pair with your Windows PC.";
-
 /// The exe the daemon runs from, or why there is none: the bundled one in a packaged app (production, and the update test
 /// app the same installer installs), otherwise `TJOMMIE_DAEMON_EXE` or the debug build in this exe's target folder
 /// ([`daemon_process::daemon_exe_for`] has the rule, with its tests).
@@ -623,19 +628,9 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
             return;
         }
     };
-    let remote_only = remote_only();
-    // This device's local dictation runs on the same runtime; a Mac has none until M3.
-    if !remote_only {
-        crate::speech::start(&identity, &root, runtime.handle(), cx);
-    }
-    // The browser panel's logins menu reaches the selected PC's vault through the app's logins client.
-    cx.default_global::<crate::ui::browser::BrowserData>()
-        .on_logins = Some(std::rc::Rc::new(crate::ui::logins::browser_logins));
     let base: Env = std::env::vars().collect();
     let env = launch_env(&identity, &root, &base);
-    let daemon = if remote_only {
-        Daemon::Unavailable(NO_LOCAL_DAEMON.to_owned())
-    } else if identity.kind == Kind::Dev && root.join("daemon-token").exists() {
+    let daemon = if identity.kind == Kind::Dev && root.join("daemon-token").exists() {
         Daemon::Development { env }
     } else {
         match daemon_exe(&identity, &env) {
@@ -652,6 +647,19 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
             Err(reason) => Daemon::Unavailable(reason),
         }
     };
+    let remote_only = remote_only_with(cfg!(windows), !matches!(daemon, Daemon::Unavailable(_)));
+    if let (true, Daemon::Unavailable(reason)) = (remote_only, &daemon) {
+        log::info!("No background service on this device, so it reaches only saved PCs: {reason}");
+    }
+    let _ = LOCAL_DAEMON.set(!remote_only);
+    // This device's local dictation runs on the same runtime; a Mac has none until a later milestone.
+    let windows_local = cfg!(windows) && !remote_only;
+    if windows_local {
+        crate::speech::start(&identity, &root, runtime.handle(), cx);
+    }
+    // The browser panel's logins menu reaches the selected PC's vault through the app's logins client.
+    cx.default_global::<crate::ui::browser::BrowserData>()
+        .on_logins = Some(std::rc::Rc::new(crate::ui::logins::browser_logins));
     cx.set_global(DataRoot(root.clone()));
     let keys = DeviceKeys::new(&root)
         .inspect_err(|error| log::warn!("No device keys: {error}"))
@@ -671,8 +679,9 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     cx.set_global(DeviceFile(Arc::clone(&settings)));
     // The login vault, its gate and the control of the browser, Logins and worker clients of this PC's daemon. They start
     // when the daemon is running with its host token (`start_supervisor`), on the UI thread once the window has its engine.
-    // A Mac has no daemon, so none of them: only a bare control, which the quit asks and nothing starts.
-    let local_hosts = (!remote_only).then(|| crate::hosts::create(&root, runtime.handle(), cx));
+    // A Mac has none of them yet (its own daemon runs without them): only a bare control, which the quit asks and nothing
+    // starts.
+    let local_hosts = windows_local.then(|| crate::hosts::create(&root, runtime.handle(), cx));
     let control = match &local_hosts {
         Some((app_hosts, _, _)) => app_hosts.control.clone(),
         None => crate::hosts::HostControl::new(runtime.handle().clone()).0,
@@ -1103,6 +1112,15 @@ mod tests {
 
     fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
         daemon_process::env_get(env, name)
+    }
+
+    /// Windows always runs its own daemon; a Mac only reaches saved PCs when it has none to run.
+    #[test]
+    fn only_a_mac_with_no_daemon_of_its_own_reaches_only_saved_pcs() {
+        assert!(!remote_only_with(true, true));
+        assert!(!remote_only_with(true, false));
+        assert!(!remote_only_with(false, true));
+        assert!(remote_only_with(false, false));
     }
 
     /// M5 review M5: the feed copies the state at most once a frame, so a stream of events is one copy per frame.
