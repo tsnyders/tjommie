@@ -9,6 +9,7 @@
 - On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
 - Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
+- Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
 
 ## 0.7.2 — 2026-12-04
 
