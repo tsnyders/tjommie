@@ -1802,6 +1802,8 @@ mod tests {
     /// there is a name, a key and a cap"; the key leaves its field as it's sent.
     #[gpui::test]
     fn adds_a_key_only_with_a_name_a_key_and_a_cap(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let rpc = rpc().on::<method::AccountsCreate>(|_| Ok(key(json!({ "id": "k9" }))));
         let (cx, calls_made) = open(cx, settings(), vec![], rpc);
         click(cx, "settings.accounts.codex.add");
@@ -1883,6 +1885,8 @@ mod tests {
     /// account-dialogs.tsx: an account with agents on it can't be removed, and says which to move; one without asks first.
     #[gpui::test]
     fn remove_names_the_agents_to_move_first(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let rpc = rpc().on::<method::AccountsRemove>(|_| Ok(protocol::wire::Empty {}));
         let (cx, calls_made) = open(cx, settings(), vec![sub(json!({})), key(json!({}))], rpc);
         click(cx, "settings.accounts.a1.more");
