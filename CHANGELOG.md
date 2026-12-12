@@ -11,6 +11,8 @@
 - On a Mac, Tjommie now runs its own agents service, so it works without a Windows PC. A copy of Tjommie that doesn't include the service still connects to your PC as before.
 - On a Mac, Tjommie runs your agents on the Mac itself, listed first in the sidebar as "This Mac". They run under your Mac account, with your files, and Tjommie says so once and again in Settings and Diagnostics; Login Vault and Project Review stay off for now.
 - New agents made on "This Mac" start at "Always ask", so they check with you first. Agents made on a Windows PC start as before.
+- Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
+- Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
 
 ## 0.7.2 — 2026-12-04
 
