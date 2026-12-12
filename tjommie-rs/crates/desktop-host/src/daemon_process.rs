@@ -228,9 +228,21 @@ pub fn data_root_for(env: &[(String, String)], production: bool, home: &Path) ->
     })
 }
 
-/// The Rust daemon ships as one exe in the installed app's resources (`Contents/Resources` in a Mac app bundle).
+/// The Rust daemon ships as one exe in the installed app's resources.
 pub fn packaged_daemon_path(resources: &Path) -> PathBuf {
-    resources.join("daemon").join(DAEMON_BIN)
+    resources.join("daemon").join("tjommie-daemon.exe")
+}
+
+/// A Mac app's bundled daemon, from the folder of its exe (`Tjommie.app/Contents/MacOS`):
+/// `Tjommie.app/Contents/Resources/daemon/tjommie-daemon`.
+#[cfg(target_os = "macos")]
+fn mac_bundled_daemon_path(exe_folder: &Path) -> PathBuf {
+    exe_folder
+        .parent()
+        .unwrap_or(exe_folder)
+        .join("Resources")
+        .join("daemon")
+        .join(DAEMON_BIN)
 }
 
 /// The daemon a development run starts: the exe `TJOMMIE_DAEMON_EXE` names, else the debug build under the repo root.
@@ -315,7 +327,7 @@ fn local_daemon_exe(
     #[cfg(windows)]
     let bundled = packaged_daemon_path(&folder.join("resources"));
     #[cfg(target_os = "macos")]
-    let bundled = packaged_daemon_path(&folder.parent().unwrap_or(folder).join("Resources"));
+    let bundled = mac_bundled_daemon_path(folder);
     let installed = app_exe
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(identity.exe));
@@ -994,7 +1006,7 @@ mod tests {
     fn runs_the_bundled_rust_daemon_in_an_installed_app_whatever_the_environment_says() {
         let resources = Path::new("C:\\Users\\owner\\AppData\\Local\\Programs\\Tjommie\\resources");
         let bundled = packaged_daemon_path(resources);
-        assert_eq!(bundled, resources.join("daemon").join(DAEMON_BIN));
+        assert_eq!(bundled, resources.join("daemon").join("tjommie-daemon.exe"));
         let command = |env: &Env| daemon_command(env, Some(&bundled), &repo(), |_| false).unwrap();
         assert_eq!(command(&Vec::new()), bundled);
         // An installed app never runs an override, and never looks for the debug build.
