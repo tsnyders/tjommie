@@ -3,7 +3,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or [string]
     throw 'The pinned speech runtime builds on Windows GitHub Actions only.'
 }
 
-$repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+$repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $commit = 'd1be6fde11ac6e0407606b4e42fe72d34add8037'
 $output = Join-Path $repositoryRoot '.cache/speech-runtime'
 if (Test-Path -LiteralPath $output) { throw 'The speech runtime output must be absent before a fresh build.' }

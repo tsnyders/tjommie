@@ -74,7 +74,7 @@ export function MissingAvatar({ size = 18 }: { size?: number }) {
 }
 
 // The Team room mark: the rail's first item and WF2's Team room card. Three 14 px avatars on a #262626 tile, placed
-// as the wireframes draw them. The app icon (packages/desktop/assets/icon.svg) is an older copy on a darker tile.
+// as the wireframes draw them. The app icon (assets/icon.svg) is an older copy on a darker tile.
 export function TeamMark({ size = 40, dimmed = false }: { size?: number; dimmed?: boolean }) {
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true" style={{ opacity: dimmed ? 0.4 : 1 }}>

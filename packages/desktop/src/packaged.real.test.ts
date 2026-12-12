@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { packagedDaemonPath } from "./daemon-process.ts";
 import { closeRealApp, daemonConnection, launchRealApp, quitApp, refused, type RealApp } from "./real-app.ts";
 import type { SpeechApi } from "../../protocol/src/speech.ts";
-import { verifySpeechResources } from "./speech-resources.ts";
+import { verifySpeechResources } from "../../../installer/speech/speech-resources.ts";
 
 // Required by `npm run test:packaged` after `npm run package`. The general real suite excludes this file.
 const exe = join(resolve(import.meta.dirname, "..", "..", ".."), "dist-desktop", "installer", "win-unpacked", "Tjommie.exe");

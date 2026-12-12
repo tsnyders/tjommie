@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { tempRoot } from "./testing.ts";
+import { afterAll, describe, expect, it } from "vitest";
 import { packagedSpeechDigest, SPEECH_RESOURCE_NAMES, SPEECH_RUNTIME_COMMIT, verifySpeechResources } from "./speech-resources.ts";
+
+const roots: string[] = [];
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "tjommie-speech-"));
+  roots.push(root);
+  return root;
+}
+afterAll(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function fixture() {
   const root = tempRoot();

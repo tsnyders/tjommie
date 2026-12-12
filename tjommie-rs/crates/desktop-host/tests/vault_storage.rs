@@ -1,5 +1,8 @@
-//! The login vault's storage: the cases of `packages/desktop/src/login-vault.test.ts` that concern records and secrets,
-//! and the cross-implementation test. The TypeScript vault writes a login and Rust reads it, and the reverse.
+//! The login vault's storage: the cases of the retired TypeScript `login-vault.test.ts` that concern records and secrets,
+//! and the cross-implementation checks against the TypeScript vault, frozen in `fixtures/ts-oracles/` by
+//! `fixtures/ts-oracles/record.ts` (see git history): the namespaces it gave, the records file it wrote, which secrets it
+//! accepted and how it read stored blobs. What this no longer checks: the TypeScript reading a records file or a
+//! Credential Manager entry that Rust wrote; Rust instead writes rows, schema and blobs byte-identical to the TypeScript's.
 //! Each test works in a fresh folder under %TEMP%, so its Credential Manager targets live in a namespace of their own.
 //! Every target a test creates is deleted when the test ends, even when the test fails.
 
@@ -15,63 +18,18 @@
 use desktop_host::owner_safety::test_root;
 use desktop_host::spawn;
 use desktop_host::vault::credential::{self, LoginCredentials, login_target, namespace};
-use desktop_host::vault::storage::{VaultError, VaultRecords, VaultSecret};
+use desktop_host::vault::storage::{VaultError, VaultRecords, VaultSecret, validate_vault_secret};
 use protocol::vault::{LoginEntry, LoginOrigin};
 use rusqlite::Connection;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use tempfile::TempDir;
 use uuid::Uuid;
 
 /// A password that no record, log or fixture output may contain.
 const SECRET: &str = "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14";
 const TIME: &str = "2026-11-15T10:00:00.000Z";
-
-/// The two node-backed tests each start a PowerShell that compiles the TypeScript side's Credential Manager bridge, and the
-/// TypeScript transport kills it after 15 s. Two at once on a busy PC can both run out of time, so they take turns.
-static NODE_TURN: Mutex<()> = Mutex::new(());
-/// How many TypeScript fixtures run right now: more than one means a test forgot to take its turn.
-static NODE_RUNNING: AtomicUsize = AtomicUsize::new(0);
-
-fn node_turn() -> MutexGuard<'static, ()> {
-    NODE_TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Whether this is a GitHub-hosted runner. Its service logons cannot reliably reach Credential Manager, and the two
-/// cross-implementation tests need the TypeScript vault to read and write it, so they skip there, as the daemon's credential
-/// tests do for the same reason and by the same variable (`ci.yml` sets it for `cargo test`). Everywhere else they run.
-fn hosted_ci() -> bool {
-    std::env::var("TJOMMIE_CI_HOSTED").as_deref() == Ok("1")
-}
-
-/// What a cross-implementation test says when it skips.
-const HOSTED_SKIP: &str = "skipped: hosted Windows service logons cannot reliably reach Credential Manager, which the TypeScript vault side of this test uses";
-
-/// Counts one running fixture, and says so if it is not alone.
-struct FixtureRun;
-
-impl FixtureRun {
-    fn begin() -> Self {
-        let before = NODE_RUNNING.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(
-            before, 0,
-            "two TypeScript fixtures ran at once: a test did not take its turn (node_turn)"
-        );
-        Self
-    }
-}
-
-impl Drop for FixtureRun {
-    fn drop(&mut self) {
-        NODE_RUNNING.fetch_sub(1, Ordering::SeqCst);
-    }
-}
 
 /// A test's folder, its Credential Manager namespace and every reference it created. Dropping it deletes those targets,
 /// so a failing test leaves nothing behind in Credential Manager.
@@ -146,11 +104,6 @@ fn stored_json(entry: &LoginEntry) -> String {
     )
 }
 
-/// What the TypeScript `JSON.stringify({ username, password })` writes. The Credential Manager blob must match it.
-fn stored_secret_json(username: &str, password: &str) -> String {
-    format!(r#"{{"username":"{username}","password":"{password}"}}"#)
-}
-
 fn contains(haystack: &[u8], needle: &str) -> bool {
     haystack
         .windows(needle.len())
@@ -161,15 +114,6 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut text = path.as_os_str().to_owned();
     text.push(suffix);
     PathBuf::from(text)
-}
-
-fn raw_data(path: &Path, id: &str) -> String {
-    Connection::open(path)
-        .expect("the records open")
-        .query_row("SELECT data FROM logins WHERE id=?1", [id], |row| {
-            row.get::<_, String>(0)
-        })
-        .expect("the row is stored")
 }
 
 /// Fills the records with `rows` valid logins written straight to SQL, which is quicker than the entry limit's
@@ -190,91 +134,6 @@ fn fill(path: &Path, rows: usize) -> (String, String) {
         }
     }
     first.expect("at least one row")
-}
-
-fn node_available() -> bool {
-    let mut command = spawn::command("node");
-    command
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WriteRequest<'a> {
-    entry: &'a LoginEntry,
-    username: &'a str,
-    password: &'a str,
-}
-
-#[derive(Serialize)]
-struct ReadRequest<'a> {
-    username: &'a str,
-    password: &'a str,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Written {
-    reference: String,
-    namespace: String,
-}
-
-#[derive(serde::Deserialize)]
-struct SnapshotRow {
-    data: String,
-    reference: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
-    namespace: String,
-    rows: Vec<SnapshotRow>,
-    pending: Vec<String>,
-    secret_matches: bool,
-    list: Vec<LoginEntry>,
-}
-
-/// Runs `tests/fixtures/vault_crossimpl.ts` with node. The request goes in on stdin, never on the command line.
-fn run_fixture<T: DeserializeOwned>(operation: &str, root: &Path, request: &impl Serialize) -> T {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("vault_crossimpl.ts");
-    let _running = FixtureRun::begin();
-    let mut command = spawn::command("node");
-    command
-        .arg("--disable-warning=ExperimentalWarning")
-        .arg(&script)
-        .arg(operation)
-        .arg(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("node starts");
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    stdin
-        .write_all(
-            serde_json::to_string(request)
-                .expect("the request encodes")
-                .as_bytes(),
-        )
-        .expect("the request is written");
-    drop(stdin);
-    let output = child.wait_with_output().expect("node finishes");
-    // Everything node said, as it said it: a failure here is read from this message alone.
-    assert!(
-        output.status.success(),
-        "the TypeScript fixture `{operation}` ended with {}\n--- stderr ---\n{}\n--- stdout ---\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
-    );
-    serde_json::from_slice(&output.stdout).expect("the fixture prints JSON")
 }
 
 #[test]
@@ -600,104 +459,255 @@ fn a_malformed_reference_fails_closed_without_credential_manager() {
     assert!(matches!(creds.delete("short"), Err(VaultError::Storage)));
 }
 
+/// What the TypeScript vault did, frozen in `fixtures/ts-oracles/vault.json`.
+#[derive(Deserialize)]
+struct Oracle {
+    root: String,
+    namespaces: Vec<OracleNamespace>,
+    records: OracleRecords,
+    secret: OracleSecret,
+    secrets: Vec<OracleSecretCase>,
+    blobs: Vec<OracleBlob>,
+}
+
+#[derive(Deserialize)]
+struct OracleNamespace {
+    root: String,
+    namespace: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OracleRecords {
+    steps: Vec<OracleStep>,
+    pending: Vec<String>,
+    list: Vec<LoginEntry>,
+    list_bot: Vec<LoginEntry>,
+    rows: Vec<OracleRow>,
+    schema: Vec<OracleSchema>,
+    journal_mode: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OracleStep {
+    save: LoginEntry,
+    reference: String,
+    previous_revision: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct OracleRow {
+    id: String,
+    data: String,
+    reference: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OracleSchema {
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+    table_name: String,
+    sql: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OracleSecret {
+    reference: String,
+    username: String,
+    password: String,
+    target: String,
+    blob: String,
+}
+
+#[derive(Deserialize)]
+struct OracleSecretCase {
+    username: String,
+    password: String,
+    accepted: bool,
+}
+
+/// A stored blob and what the TypeScript read made of it: a secret or an error.
+#[derive(Deserialize)]
+struct OracleBlob {
+    blob: String,
+    username: Option<String>,
+    password: Option<String>,
+    error: Option<String>,
+}
+
+fn oracle() -> Oracle {
+    serde_json::from_str(include_str!("fixtures/ts-oracles/vault.json")).expect("vault.json parses")
+}
+
+/// The records file the TypeScript vault wrote, as it wrote it.
+const TYPESCRIPT_RECORDS: &[u8] = include_bytes!("fixtures/ts-oracles/vault.sqlite");
+
+fn rows(path: &Path) -> Vec<OracleRow> {
+    let db = Connection::open(path).expect("the records open");
+    let mut statement = db
+        .prepare("SELECT id, data, reference FROM logins ORDER BY rowid")
+        .expect("prepare");
+    statement
+        .query_map([], |row| {
+            Ok(OracleRow {
+                id: row.get(0)?,
+                data: row.get(1)?,
+                reference: row.get(2)?,
+            })
+        })
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("the rows read")
+}
+
+fn schema(path: &Path) -> (Vec<OracleSchema>, String) {
+    let db = Connection::open(path).expect("the records open");
+    let mut statement = db
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name")
+        .expect("prepare");
+    let schema = statement
+        .query_map([], |row| {
+            Ok(OracleSchema {
+                kind: row.get(0)?,
+                name: row.get(1)?,
+                table_name: row.get(2)?,
+                sql: row.get(3)?,
+            })
+        })
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("the schema reads");
+    let journal_mode = db
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("the journal mode");
+    (schema, journal_mode)
+}
+
 #[test]
-fn the_typescript_vault_writes_a_login_that_rust_reads() {
-    if hosted_ci() {
-        eprintln!("{HOSTED_SKIP}");
-        return;
+fn every_data_root_gets_the_namespace_the_typescript_vault_gave_it() {
+    let oracle = oracle();
+    assert!(oracle.namespaces.len() >= 2);
+    for case in &oracle.namespaces {
+        assert_eq!(
+            namespace(Path::new(&case.root)).expect("a namespace"),
+            case.namespace,
+            "the namespace of {}",
+            case.root
+        );
     }
-    if !node_available() {
-        eprintln!("skipped: node is not on PATH, so the TypeScript side cannot run");
-        return;
-    }
-    let _turn = node_turn();
-    let mut sandbox = Sandbox::new();
-    let id = Uuid::new_v4().to_string();
-    let entry = login(&id, "bot", 1);
-    let written: Written = run_fixture(
-        "write",
-        sandbox.root.path(),
-        &WriteRequest {
-            entry: &entry,
-            username: "alice",
-            password: SECRET,
-        },
-    );
-    sandbox.track(&written.reference);
-    assert_eq!(written.namespace, sandbox.ns, "the namespaces agree");
-
-    let path = sandbox.records_path();
-    let records = VaultRecords::open(&path).expect("Rust opens the TypeScript records");
-    let stored = records.get(&id, Some(1)).expect("the TypeScript's login");
-    assert_eq!(stored.entry, entry);
-    assert_eq!(stored.reference, written.reference);
+    let ns = namespace(Path::new(&oracle.root)).expect("a namespace");
     assert_eq!(
-        raw_data(&path, &id),
-        stored_json(&entry),
-        "byte-identical row"
-    );
-
-    let secret = sandbox
-        .credentials()
-        .read(&written.reference)
-        .expect("read")
-        .expect("the TypeScript's secret");
-    assert_eq!((secret.username(), secret.password()), ("alice", SECRET));
-    let blob =
-        credential::read_blob(&login_target(&sandbox.ns, &written.reference).expect("target"))
-            .expect("blob")
-            .expect("present");
-    assert_eq!(
-        blob.as_slice(),
-        stored_secret_json("alice", SECRET).as_bytes(),
-        "byte-identical blob"
+        login_target(&ns, &oracle.secret.reference).as_deref(),
+        Some(oracle.secret.target.as_str())
     );
 }
 
 #[test]
-fn rust_writes_a_login_that_the_typescript_vault_reads() {
-    if hosted_ci() {
-        eprintln!("{HOSTED_SKIP}");
-        return;
+fn rust_reads_the_records_the_typescript_vault_wrote() {
+    let oracle = oracle();
+    let sandbox = Sandbox::new();
+    let path = sandbox.records_path();
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the data folder");
+    fs::write(&path, TYPESCRIPT_RECORDS).expect("the TypeScript records are copied");
+
+    let records = VaultRecords::open(&path).expect("Rust opens the TypeScript records");
+    assert_eq!(records.list(None).expect("list"), oracle.records.list);
+    assert_eq!(
+        records.list(Some("bot")).expect("list"),
+        oracle.records.list_bot
+    );
+    assert_eq!(records.pending().expect("pending"), oracle.records.pending);
+    for row in &oracle.records.rows {
+        let stored = records.get(&row.id, None).expect("the TypeScript's login");
+        assert_eq!(stored.reference, row.reference);
+        assert_eq!(stored_json(&stored.entry), row.data);
     }
-    if !node_available() {
-        eprintln!("skipped: node is not on PATH, so the TypeScript side cannot run");
-        return;
+}
+
+#[test]
+fn rust_writes_the_records_the_typescript_vault_wrote() {
+    let oracle = oracle();
+    let sandbox = Sandbox::new();
+    let path = sandbox.records_path();
+    let mut records = VaultRecords::open(&path).expect("records open");
+    for step in &oracle.records.steps {
+        records
+            .saved(&step.save, &step.reference, step.previous_revision)
+            .expect("the TypeScript's save");
     }
-    let _turn = node_turn();
-    let mut sandbox = Sandbox::new();
-    let id = Uuid::new_v4().to_string();
-    let entry = login(&id, "bot", 1);
-    let mut records = VaultRecords::open(&sandbox.records_path()).expect("records open");
-    let reference = records.prepare().expect("prepare");
-    sandbox.track(&reference);
-    sandbox
-        .credentials()
-        .write(&reference, &VaultSecret::new("alice", SECRET))
-        .expect("write");
-    records.saved(&entry, &reference, None).expect("save");
+    assert_eq!(records.pending().expect("pending"), oracle.records.pending);
     drop(records);
 
-    let snapshot: Snapshot = run_fixture(
-        "read",
-        sandbox.root.path(),
-        &ReadRequest {
-            username: "alice",
-            password: SECRET,
-        },
-    );
-    assert_eq!(snapshot.namespace, sandbox.ns, "the namespaces agree");
-    assert_eq!(snapshot.rows.len(), 1);
+    assert_eq!(rows(&path), oracle.records.rows, "byte-identical rows");
     assert_eq!(
-        snapshot.rows[0].data,
-        stored_json(&entry),
-        "byte-identical row"
+        schema(&path),
+        (oracle.records.schema, oracle.records.journal_mode),
+        "the same tables, indexes and journal"
     );
-    assert_eq!(snapshot.rows[0].reference, reference);
-    assert!(snapshot.pending.is_empty());
-    assert!(
-        snapshot.secret_matches,
-        "the TypeScript reads the same secret"
+}
+
+#[test]
+fn rust_accepts_and_refuses_the_secrets_the_typescript_vault_did() {
+    let oracle = oracle();
+    assert!(oracle.secrets.iter().any(|case| case.accepted));
+    assert!(oracle.secrets.iter().any(|case| !case.accepted));
+    for (index, case) in oracle.secrets.iter().enumerate() {
+        let secret = VaultSecret::new(case.username.clone(), case.password.clone());
+        assert_eq!(
+            validate_vault_secret(&secret).is_ok(),
+            case.accepted,
+            "secret case {index}"
+        );
+    }
+}
+
+#[test]
+fn rust_writes_and_reads_credential_manager_blobs_as_the_typescript_vault_did() {
+    let oracle = oracle();
+    let mut sandbox = Sandbox::new();
+    let creds = sandbox.credentials();
+    let reference = oracle.secret.reference.clone();
+    sandbox.track(&reference);
+    let target = login_target(&sandbox.ns, &reference).expect("a target");
+
+    creds
+        .write(
+            &reference,
+            &VaultSecret::new(
+                oracle.secret.username.clone(),
+                oracle.secret.password.clone(),
+            ),
+        )
+        .expect("write");
+    let blob = credential::read_blob(&target)
+        .expect("read")
+        .expect("present");
+    assert_eq!(
+        blob.as_slice(),
+        oracle.secret.blob.as_bytes(),
+        "byte-identical blob"
     );
-    assert_eq!(snapshot.list, vec![entry]);
+
+    for (index, case) in oracle.blobs.iter().enumerate() {
+        credential::write_blob(&target, case.blob.as_bytes()).expect("the blob is stored");
+        let read = creds.read(&reference);
+        match (&case.username, &case.password, &case.error) {
+            (Some(username), Some(password), None) => {
+                let secret = read.expect("read").expect("present");
+                assert_eq!(
+                    (secret.username(), secret.password()),
+                    (username.as_str(), password.as_str()),
+                    "blob case {index}"
+                );
+            }
+            (None, None, Some(error)) => {
+                let refused = read.expect_err("the TypeScript refused this blob");
+                assert_eq!(&refused.to_string(), error, "blob case {index}");
+            }
+            _ => panic!("a blob case has a secret or an error"),
+        }
+    }
 }

@@ -1,9 +1,12 @@
-//! Rust and TypeScript read each other's device keys in the real Windows Credential Manager, byte for byte: the TypeScript
-//! side is `tools/cred-probe.ts`, which runs `packages/desktop/src/device-keys.ts` (needs `node` on PATH). Everything is
-//! under a RANDOM test namespace, derived from a throwaway root in the temp folder, and each entry is deleted by name when
-//! the test ends; the owner's `Tjommie/<production namespace>/...` entries are never read, written or listed.
+//! Rust keeps device keys exactly as the retired TypeScript desktop did (`device-keys.ts` over `credential-transport.ts`,
+//! removed with the Electron app). The TypeScript side is frozen in `fixtures/ts-oracles/device-keys.json`, recorded by
+//! `fixtures/ts-oracles/record.ts` (see git history) with a recording stand-in for Credential Manager: the namespace each
+//! data root gets, the target and stored text of each key, what each stored text reads back as, and which names and keys
+//! are refused, with the TypeScript's wording. Rust runs here over an in-memory store, so no real Credential Manager is
+//! touched and nothing needs node. What this no longer checks: the credential record itself (generic type, local-machine
+//! persistence, user name `Tjommie`) as the TypeScript's PowerShell wrote it into the real Credential Manager.
 
-// Windows Credential Manager itself, so no M3 task frees it; the Keychain's own tests are credman's and device_keys' (macOS plan M1.2, M1.3).
+// The fixture's data roots are Windows paths, resolved as Node resolved them on Windows.
 #![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
@@ -13,104 +16,255 @@
     clippy::panic
 )]
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::sync::Mutex;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use desktop_host::device_keys::{DeviceKeys, credential_namespace};
-use desktop_host::spawn;
+use desktop_host::device_keys::{
+    CredentialStore, DeviceKeyError, DeviceKeys, credential_namespace,
+};
+use serde::Deserialize;
 
-const NAMES: [&str; 2] = ["probe-from-typescript", "probe-from-rust"];
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fixture {
+    root: String,
+    namespaces: Vec<Namespace>,
+    sealed: Vec<Sealed>,
+    deleted_target: String,
+    stored_reads: Vec<StoredRead>,
+    names: Vec<Name>,
+    key_lengths: Vec<KeyLength>,
+}
 
-struct Root(PathBuf);
+#[derive(Deserialize)]
+struct Namespace {
+    root: String,
+    namespace: String,
+}
 
-impl Root {
-    /// A path in the temp folder that nothing else uses. It is never created: only its namespace matters.
-    fn random() -> Root {
-        let mut bytes = [0u8; 8];
-        getrandom::fill(&mut bytes).unwrap();
-        let name: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        let root = std::env::temp_dir().join(format!("tjommie-rs-cred-probe-{name}"));
-        let production = Path::new(&std::env::var("LOCALAPPDATA").unwrap()).join("Tjommie");
-        assert_ne!(
-            credential_namespace(&root).unwrap(),
-            credential_namespace(&production).unwrap(),
-            "the probe must never share the production namespace"
-        );
-        Root(root)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sealed {
+    name: String,
+    key_hex: String,
+    target: String,
+    stored: String,
+}
+
+/// A stored text and what the TypeScript read made of it: a key (`null` for none) or an error.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRead {
+    stored: String,
+    key_hex: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+    target: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyLength {
+    length: usize,
+    stored_length: Option<usize>,
+    error: Option<String>,
+}
+
+fn fixture() -> Fixture {
+    serde_json::from_str(include_str!("fixtures/ts-oracles/device-keys.json"))
+        .expect("device-keys.json parses")
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// An in-memory Credential Manager that remembers what was deleted.
+#[derive(Default)]
+struct Table {
+    entries: Mutex<BTreeMap<String, String>>,
+    deleted: Mutex<Vec<String>>,
+}
+
+impl Table {
+    fn holding(target: &str, stored: &str) -> Self {
+        let table = Self::default();
+        table
+            .entries
+            .lock()
+            .unwrap()
+            .insert(target.to_owned(), stored.to_owned());
+        table
+    }
+
+    fn entries(&self) -> BTreeMap<String, String> {
+        self.entries.lock().unwrap().clone()
     }
 }
 
-impl Drop for Root {
-    fn drop(&mut self) {
-        // Whatever happened, the test's entries go: by name, under the test namespace only.
-        if let Ok(keys) = DeviceKeys::new(&self.0) {
-            for name in NAMES {
-                let _ = keys.delete(name);
+impl CredentialStore for Table {
+    fn read(&self, target: &str) -> io::Result<Option<String>> {
+        Ok(self.entries.lock().unwrap().get(target).cloned())
+    }
+
+    fn write(&self, target: &str, value: &str) -> io::Result<()> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(target.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, target: &str) -> io::Result<()> {
+        self.entries.lock().unwrap().remove(target);
+        self.deleted.lock().unwrap().push(target.to_owned());
+        Ok(())
+    }
+}
+
+fn keys(fixture: &Fixture, table: Table) -> DeviceKeys<Table> {
+    DeviceKeys::with_store(Path::new(&fixture.root), table).unwrap()
+}
+
+/// The TypeScript's wording for a refusal, which is also Rust's.
+fn refusal(error: &str) -> DeviceKeyError {
+    let refusal = match error {
+        "Invalid device key." => DeviceKeyError::Invalid,
+        "Device key storage is unavailable." => DeviceKeyError::Unavailable,
+        other => panic!("an unexpected TypeScript error: {other}"),
+    };
+    assert_eq!(refusal.to_string(), error);
+    refusal
+}
+
+#[test]
+fn every_data_root_gets_the_namespace_the_typescript_gave_it() {
+    let fixture = fixture();
+    assert!(fixture.namespaces.len() >= 2);
+    for case in &fixture.namespaces {
+        assert_eq!(
+            credential_namespace(Path::new(&case.root)).unwrap(),
+            case.namespace,
+            "the namespace of {}",
+            case.root
+        );
+    }
+}
+
+#[test]
+fn rust_seals_a_key_as_the_typescript_stored_it() {
+    let fixture = fixture();
+    for sealed in &fixture.sealed {
+        let keys = keys(&fixture, Table::default());
+        keys.seal(&sealed.name, &bytes(&sealed.key_hex)).unwrap();
+        assert_eq!(
+            keys.store().entries(),
+            BTreeMap::from([(sealed.target.clone(), sealed.stored.clone())]),
+            "{}",
+            sealed.name
+        );
+    }
+}
+
+#[test]
+fn rust_reads_the_key_the_typescript_stored() {
+    let fixture = fixture();
+    for sealed in &fixture.sealed {
+        let keys = keys(&fixture, Table::holding(&sealed.target, &sealed.stored));
+        let read = keys
+            .read(&sealed.name)
+            .unwrap()
+            .expect("Rust finds the entry TypeScript wrote");
+        assert_eq!(
+            read.as_slice(),
+            bytes(&sealed.key_hex).as_slice(),
+            "{}",
+            sealed.name
+        );
+    }
+}
+
+#[test]
+fn rust_deletes_the_target_the_typescript_deleted() {
+    let fixture = fixture();
+    let sealed = fixture
+        .sealed
+        .iter()
+        .find(|sealed| sealed.target == fixture.deleted_target)
+        .expect("the deleted key was sealed first");
+    let keys = keys(&fixture, Table::holding(&sealed.target, &sealed.stored));
+    keys.delete(&sealed.name).unwrap();
+    assert!(keys.store().entries().is_empty());
+    assert_eq!(
+        *keys.store().deleted.lock().unwrap(),
+        vec![fixture.deleted_target.clone()]
+    );
+}
+
+#[test]
+fn rust_reads_or_refuses_each_stored_text_as_the_typescript_did() {
+    let fixture = fixture();
+    let first = &fixture.sealed[0];
+    assert!(fixture.stored_reads.iter().any(|read| read.error.is_some()));
+    for case in &fixture.stored_reads {
+        let keys = keys(&fixture, Table::holding(&first.target, &case.stored));
+        let read = keys
+            .read(&first.name)
+            .map(|key| key.map(|key| key.to_vec()));
+        let expected = match &case.error {
+            Some(error) => Err(refusal(error)),
+            None => Ok(case.key_hex.as_deref().map(bytes)),
+        };
+        let shown: String = case.stored.chars().take(16).collect();
+        assert_eq!(read, expected, "the stored text {shown:?}");
+    }
+}
+
+#[test]
+fn rust_takes_and_refuses_the_names_the_typescript_did() {
+    let fixture = fixture();
+    for case in &fixture.names {
+        let keys = keys(&fixture, Table::default());
+        let sealed = keys.seal(&case.name, &[1]);
+        match (&case.target, &case.error) {
+            (Some(target), None) => {
+                assert_eq!(sealed, Ok(()), "{:?}", case.name);
+                assert!(keys.store().entries().contains_key(target));
             }
+            (None, Some(error)) => assert_eq!(sealed, Err(refusal(error)), "{:?}", case.name),
+            _ => panic!("a name case has a target or an error"),
         }
     }
 }
 
-/// `node tools/cred-probe.ts <args>`, run from the tjommie-rs folder; returns what it printed.
-fn probe(args: &[&str]) -> String {
-    let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("tools")
-        .join("cred-probe.ts");
-    let output = spawn::command("node")
-        .arg(&tool)
-        .args(args)
-        .output()
-        .expect("node is on PATH");
-    assert!(
-        output.status.success(),
-        "cred-probe {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-// Real Credential Manager: skipped on hosted CI like the daemon's own Credential Manager tests (ci.yml sets TJOMMIE_CI_HOSTED=1
-// because hosted service logons can't reliably reach it). This runs on real PCs.
 #[test]
-fn typescript_and_rust_read_each_others_device_keys() {
-    if std::env::var("TJOMMIE_CI_HOSTED").as_deref() == Ok("1") {
-        eprintln!(
-            "skipped: hosted Windows service logons cannot reliably reach Credential Manager"
-        );
-        return;
+fn rust_takes_and_refuses_the_key_lengths_the_typescript_did() {
+    let fixture = fixture();
+    for case in &fixture.key_lengths {
+        let keys = keys(&fixture, Table::default());
+        let key: Vec<u8> = (0..=255u8).cycle().take(case.length).collect();
+        let sealed = keys.seal("length", &key);
+        match (case.stored_length, &case.error) {
+            (Some(stored_length), None) => {
+                assert_eq!(sealed, Ok(()), "{} bytes", case.length);
+                let entries = keys.store().entries();
+                let stored = entries.values().next().expect("one entry");
+                assert_eq!(stored.len(), stored_length, "{} bytes", case.length);
+            }
+            (None, Some(error)) => {
+                assert_eq!(sealed, Err(refusal(error)), "{} bytes", case.length);
+            }
+            _ => panic!("a length case has a stored length or an error"),
+        }
     }
-    let root = Root::random();
-    let root_text = root.0.to_str().unwrap();
-    let keys = DeviceKeys::new(&root.0).unwrap();
-
-    // TypeScript writes, Rust reads. 1920 bytes is the longest key, and every byte value appears.
-    let from_typescript: Vec<u8> = (0..=255u8).cycle().take(1920).collect();
-    probe(&[
-        "seal",
-        root_text,
-        NAMES[0],
-        &URL_SAFE_NO_PAD.encode(&from_typescript),
-    ]);
-    let read = keys
-        .read(NAMES[0])
-        .unwrap()
-        .expect("Rust finds the entry TypeScript wrote");
-    assert_eq!(read.as_slice(), from_typescript.as_slice());
-
-    // Rust writes, TypeScript reads.
-    let from_rust: Vec<u8> = (0..=255u8).rev().cycle().take(32).collect();
-    keys.seal(NAMES[1], &from_rust).unwrap();
-    assert_eq!(
-        probe(&["read", root_text, NAMES[1]]),
-        URL_SAFE_NO_PAD.encode(&from_rust)
-    );
-
-    // Deleting on one side is deleting on the other.
-    keys.delete(NAMES[0]).unwrap();
-    assert_eq!(probe(&["read", root_text, NAMES[0]]), "null");
-    probe(&["delete", root_text, NAMES[1]]);
-    assert!(keys.read(NAMES[1]).unwrap().is_none());
 }

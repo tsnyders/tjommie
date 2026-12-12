@@ -28,7 +28,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node scripts/protocol-manifest.ts --check
-      - run: node scripts/browser-tools-manifest.ts --check
       - run: node scripts/aegis-theme.ts --check
       - run: npm run typecheck
       - run: npm run lint
@@ -37,7 +36,7 @@ jobs:
           TJOMMIE_CI_HOSTED: '1'
       - name: Build and verify pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
 
   rust:
     runs-on: windows-latest

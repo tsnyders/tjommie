@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testIdentity } from "../scripts/update-test-guards.ts";
-import { verifySpeechResources } from "./speech-resources.ts";
+import { verifySpeechResources } from "../../../installer/speech/speech-resources.ts";
 
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>(), execSync: vi.fn() }));
 // CI and the release workflow run `npm test` before they build the Rust daemon, so the packaging script's check that the release
@@ -18,7 +18,7 @@ vi.mock("electron-builder", () => ({ default: { build: vi.fn(), Platform: { WIND
 vi.mock("rolldown", () => ({ rolldown: async () => ({ write: vi.fn(), close: vi.fn() }) }));
 vi.mock("../../../scripts/prepare-ui.ts", () => ({ prepareUiAssets: vi.fn() }));
 vi.mock("../scripts/packaged-provenance.ts", () => ({ buildInputHash: () => "fixture", writePackagedProvenance: vi.fn() }));
-vi.mock("./speech-resources.ts", () => ({ verifySpeechResources: vi.fn(() => ({ files: [{ name: "whisper-cli.exe" }] })) }));
+vi.mock("../../../installer/speech/speech-resources.ts", () => ({ verifySpeechResources: vi.fn(() => ({ files: [{ name: "whisper-cli.exe" }] })) }));
 
 it("leaves production packaging options unchanged, with no test hook or NSIS include", async () => {
   for (const key of ["TJOMMIE_PACKAGE_APP_ID", "TJOMMIE_PACKAGE_PRODUCT", "TJOMMIE_PACKAGE_TEST_ROOT", "TJOMMIE_PACKAGE_VERSION"]) vi.stubEnv(key, undefined);

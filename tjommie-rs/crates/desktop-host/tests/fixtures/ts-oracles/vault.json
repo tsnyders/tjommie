@@ -1,0 +1,267 @@
+{
+  "about": "Recorded from the TypeScript desktop's vault-storage.ts by record.ts (in git history), before packages/desktop was removed. vault.sqlite is the records file it wrote. Synthetic logins and password only.",
+  "root": "C:\\synthetic-vault-records",
+  "namespaces": [
+    {
+      "root": "C:\\synthetic-vault-records",
+      "namespace": "bec97de0d92d0980b6274333"
+    },
+    {
+      "root": "C:/Synthetic-Vault-Records/",
+      "namespace": "bec97de0d92d0980b6274333"
+    },
+    {
+      "root": "C:\\synthetic\\..\\SYNTHETIC-vault-records",
+      "namespace": "bec97de0d92d0980b6274333"
+    },
+    {
+      "root": "D:\\",
+      "namespace": "1836262184c1d1a391699fcb"
+    }
+  ],
+  "records": {
+    "steps": [
+      {
+        "save": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Synthetic account",
+          "origin": "https://login.invalid",
+          "botId": "bot",
+          "revision": 1,
+          "createdAt": "2026-11-15T10:00:00.000Z",
+          "updatedAt": "2026-11-15T10:00:00.000Z"
+        },
+        "reference": "00000000-0000-4000-8000-000000000001"
+      },
+      {
+        "save": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "name": "Synthetic account",
+          "origin": "https://login.invalid",
+          "botId": "other",
+          "revision": 1,
+          "createdAt": "2026-11-15T10:00:00.000Z",
+          "updatedAt": "2026-11-15T10:00:00.000Z"
+        },
+        "reference": "00000000-0000-4000-8000-000000000002"
+      },
+      {
+        "save": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Synthetic account, renamed",
+          "origin": "https://login.invalid",
+          "botId": "bot",
+          "revision": 2,
+          "createdAt": "2026-11-15T10:00:00.000Z",
+          "updatedAt": "2026-11-15T10:00:00.000Z"
+        },
+        "reference": "00000000-0000-4000-8000-000000000003",
+        "previousRevision": 1
+      }
+    ],
+    "pending": [
+      "00000000-0000-4000-8000-000000000001"
+    ],
+    "list": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Synthetic account, renamed",
+        "origin": "https://login.invalid",
+        "botId": "bot",
+        "revision": 2,
+        "createdAt": "2026-11-15T10:00:00.000Z",
+        "updatedAt": "2026-11-15T10:00:00.000Z"
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "name": "Synthetic account",
+        "origin": "https://login.invalid",
+        "botId": "other",
+        "revision": 1,
+        "createdAt": "2026-11-15T10:00:00.000Z",
+        "updatedAt": "2026-11-15T10:00:00.000Z"
+      }
+    ],
+    "listBot": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "Synthetic account, renamed",
+        "origin": "https://login.invalid",
+        "botId": "bot",
+        "revision": 2,
+        "createdAt": "2026-11-15T10:00:00.000Z",
+        "updatedAt": "2026-11-15T10:00:00.000Z"
+      }
+    ],
+    "rows": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "data": "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"Synthetic account, renamed\",\"origin\":\"https://login.invalid\",\"botId\":\"bot\",\"revision\":2,\"createdAt\":\"2026-11-15T10:00:00.000Z\",\"updatedAt\":\"2026-11-15T10:00:00.000Z\"}",
+        "reference": "00000000-0000-4000-8000-000000000003"
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "data": "{\"id\":\"22222222-2222-4222-8222-222222222222\",\"name\":\"Synthetic account\",\"origin\":\"https://login.invalid\",\"botId\":\"other\",\"revision\":1,\"createdAt\":\"2026-11-15T10:00:00.000Z\",\"updatedAt\":\"2026-11-15T10:00:00.000Z\"}",
+        "reference": "00000000-0000-4000-8000-000000000002"
+      }
+    ],
+    "schema": [
+      {
+        "type": "table",
+        "name": "login_deletions",
+        "tableName": "login_deletions",
+        "sql": "CREATE TABLE login_deletions (reference TEXT PRIMARY KEY)"
+      },
+      {
+        "type": "table",
+        "name": "logins",
+        "tableName": "logins",
+        "sql": "CREATE TABLE logins (id TEXT PRIMARY KEY, data TEXT NOT NULL, reference TEXT NOT NULL UNIQUE)"
+      },
+      {
+        "type": "index",
+        "name": "sqlite_autoindex_login_deletions_1",
+        "tableName": "login_deletions",
+        "sql": null
+      },
+      {
+        "type": "index",
+        "name": "sqlite_autoindex_logins_1",
+        "tableName": "logins",
+        "sql": null
+      },
+      {
+        "type": "index",
+        "name": "sqlite_autoindex_logins_2",
+        "tableName": "logins",
+        "sql": null
+      }
+    ],
+    "journalMode": "wal"
+  },
+  "secret": {
+    "reference": "00000000-0000-4000-8000-000000000003",
+    "username": "alice",
+    "password": "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14",
+    "target": "Tjommie/bec97de0d92d0980b6274333/login/00000000-0000-4000-8000-000000000003",
+    "blob": "{\"username\":\"alice\",\"password\":\"Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14\"}"
+  },
+  "secrets": [
+    {
+      "username": "alice",
+      "password": "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14",
+      "accepted": true
+    },
+    {
+      "username": "",
+      "password": "p",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "",
+      "accepted": false
+    },
+    {
+      "username": "a\nb",
+      "password": "p",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "p\r",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "p\u0000",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "tab\there",
+      "accepted": true
+    },
+    {
+      "username": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+      "password": "p",
+      "accepted": true
+    },
+    {
+      "username": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+      "password": "p",
+      "accepted": false
+    },
+    {
+      "username": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "password": "p",
+      "accepted": true
+    },
+    {
+      "username": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "password": "p",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "accepted": true
+    },
+    {
+      "username": "u",
+      "password": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "accepted": false
+    },
+    {
+      "username": "u",
+      "password": "\"\\\t\u0001€ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "accepted": true
+    },
+    {
+      "username": "u",
+      "password": "\"\\\t\u0001€pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "accepted": false
+    }
+  ],
+  "blobs": [
+    {
+      "blob": "{\"username\":\"alice\",\"password\":\"Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14\"}",
+      "username": "alice",
+      "password": "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14"
+    },
+    {
+      "blob": "{\"username\":\"alice\",\"password\":\"Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14\",\"extra\":1}",
+      "username": "alice",
+      "password": "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14"
+    },
+    {
+      "blob": "{\"password\":\"Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14\",\"username\":\"alice\"}",
+      "username": "alice",
+      "password": "Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14"
+    },
+    {
+      "blob": "{\"username\":\"alice\"}",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    },
+    {
+      "blob": "{\"username\":\"alice\",\"password\":7}",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    },
+    {
+      "blob": "{\"username\":\"\",\"password\":\"Synthetic-Login-Secret-ABSENT-FROM-OUTPUT-7d14\"}",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    },
+    {
+      "blob": "{\"username\":\"alice\",\"password\":\"a\\nb\"}",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    },
+    {
+      "blob": "not json",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    },
+    {
+      "blob": "null",
+      "error": "Logins could not access its protected storage. No secret was returned."
+    }
+  ]
+}
