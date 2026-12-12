@@ -6,7 +6,7 @@ import { codeOf, installer, powershell, repo, temp, windows } from "./ps-support
 
 // T8.2: installer/tjommie.nsi against what T8.1 recorded from a real R1 install and what Core's identity table says. This reads
 // the script's text and compiles it when a compiler is there (compiling only writes an installer into a temp folder). Nothing
-// here runs an installer or an uninstaller: those run on a GitHub-hosted runner, behind the hosted-runner guard.
+// here runs an installer or an uninstaller: those run on a GitHub-hosted runner.
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -82,9 +82,6 @@ describe("the identity table", () => {
 
   it("derives every GUID from its app id the way electron-builder does, so a wrong one cannot be typed in", () => {
     for (const [name, row] of Object.entries(table.identities)) expect(row.guid, name).toBe(uuidV5(row.appId, table.namespace));
-    // R1's own update-test identity, in its own guard table, is the same GUID.
-    const guards = readFileSync(join(repo, "packages", "desktop", "scripts", "update-test-guards.ts"), "utf8");
-    expect(guards).toContain(`guid: "${table.identities.updatetest?.guid}"`);
   });
 
   // Core's identity table (spec section 4) says what each app is called; the installer must agree with it.

@@ -1,16 +1,14 @@
-# A cheap static check for the PowerShell scripts that cannot be run where they are written (the installer acceptance scripts run only on
-# a GitHub-hosted runner): with the library loaded, every variable a script reads is assigned in it, is a parameter, or is an
+# A cheap static check for the PowerShell scripts that cannot be run where they are written (the installer scripts run only on a
+# GitHub-hosted runner or inside the installer): every variable a script reads is assigned in it, is a parameter, or is an
 # automatic variable; and every command it calls is a cmdlet, or a function defined in it or in a library it loads. A misspelled name
 # otherwise fails only when the branch that uses it runs, on the runner. Prints JSON: { file: [problems] }.
 #
-# Parsing and Get-Command only; nothing in the files is run. The libraries are dot-sourced, which defines functions and nothing else.
+# Parsing and Get-Command only; nothing in the files is run, and the libraries they dot-source are only parsed.
 # -Files is one comma-separated string: -File cannot pass an array.
 param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$Files)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $Installer 'hosted-runner.ps1')
-. (Join-Path $Installer 'accept-lib.ps1')
 
 $automatic = @('_', 'PSItem', 'PSScriptRoot', 'PSCommandPath', 'PSVersionTable', 'PID', 'true', 'false', 'null', 'args', 'input', 'Error', 'matches',
     'LASTEXITCODE', 'ErrorActionPreference', 'ProgressPreference', 'MyInvocation', 'PSBoundParameters', 'foreach', 'this', 'IsWindows', 'Host', 'PSEdition')

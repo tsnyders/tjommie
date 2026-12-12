@@ -41,7 +41,6 @@ The TypeScript packages in `packages`:
 | `mobile` | The Android companion: Capacitor, with native plugins. See [`packages/mobile/README.md`](../packages/mobile/README.md). |
 | `relay` | The relay that connects phones to a PC away from home, and delivers push notifications. See [`relay-self-host.md`](relay-self-host.md). |
 | `ui` | A Next.js static export that the Android app shows. The GPUI app does not use it. |
-| `desktop` | The Electron shell of 0.5.x and earlier. It holds the `daemon-process` test that CI runs against the Rust daemon. The 0.6.0 app ships no Electron. |
 
 At the root, `assets` holds the app icon (`icon.svg`, and `icon-256.png`, which the app bundles are built with) and `installer` the Windows installer's scripts, with the speech-runtime build in `installer/speech`.
 
@@ -209,18 +208,15 @@ $env:TJOMMIE_IDENTITY = 'dev'; cargo test --workspace --locked --no-run
 $env:TJOMMIE_IDENTITY = 'e2e'; cargo test --workspace --locked --no-run --features desktop/test-driver
 ```
 
-Then the e2e tests (next section), then the daemon-process test against the feature-off daemon, then the provider-fixtures tests, last:
+Then the e2e tests (next section), then the provider-fixtures tests, last:
 
 ```powershell
 cargo build -p daemon --bin tjommie-daemon --features provider-fixtures --locked
 $env:TJOMMIE_IDENTITY = 'e2e'; cargo test --workspace --locked --features desktop/test-driver --test 'e2e_*' --no-fail-fast
-cargo build --locked -p daemon --bin tjommie-daemon
-$env:TJOMMIE_DAEMON_EXE = "$PWD\target\debug\tjommie-daemon.exe"; $env:TJOMMIE_CI_HOSTED = '1'
-npx vitest run packages/desktop/src/daemon-process.test.ts     # from the repository root
 $env:TJOMMIE_CI_HOSTED = '1'; cargo test -p daemon --features provider-fixtures --locked --no-fail-fast
 ```
 
-Clear `TJOMMIE_IDENTITY` and `TJOMMIE_DAEMON_EXE` in your shell between steps if you run them by hand, or the next build is made for the wrong identity.
+Clear `TJOMMIE_IDENTITY` in your shell between steps if you run them by hand, or the next build is made for the wrong identity.
 
 The order is not arbitrary. All of them write `target\debug\tjommie-daemon.exe`: the feature build comes first for the e2e tests, the feature-off build replaces it before the daemon-process test, and the last step rebuilds it with the feature again.
 

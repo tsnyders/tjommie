@@ -296,7 +296,7 @@ fn atomic_write_survives_partial() {
 #[test]
 fn reads_electron_fixture() {
     // The bytes the Electron 0.5.x exporter (packages/desktop/src/desktop-ui-export.ts, T1.6) writes for a filled-in page.
-    // Regenerate with `npx vitest run packages/desktop/src/desktop-ui-export.test.ts` when the exporter changes.
+    // The exporter is retired (it is on the `legacy` branch), so these bytes are frozen.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")

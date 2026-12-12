@@ -107,7 +107,7 @@ jobs:
           Assert-NoFeed
       # The e2e tests start the daemon beside the app with TJOMMIE_PROVIDER_FIXTURES set (recorded turns, no real
       # provider), and a daemon built without the provider-fixtures feature refuses to start with that variable set, so
-      # build it with the feature first. The feature-off build below replaces it before the daemon-process test.
+      # build it with the feature first.
       - run: cargo build -p daemon --bin tjommie-daemon --features provider-fixtures --locked
       # The e2e tests drive that e2e build through its test driver, each on a temp root (Phase 3 plan T0.5). Every e2e
       # binary runs and reports, whichever fails first.
@@ -115,21 +115,10 @@ jobs:
         run: cargo test --workspace --locked --features desktop/test-driver --test 'e2e_*' --no-fail-fast
         env:
           TJOMMIE_IDENTITY: e2e
-      # The desktop's daemon-process test hosts the Rust exe when TJOMMIE_DAEMON_EXE names it (plan T9.1). Build it here so
-      # that test runs on every change instead of being skipped. It needs the node_modules the step above installed.
-      - run: cargo build --locked -p daemon --bin tjommie-daemon
-      - name: Run the desktop daemon-process test against the Rust exe
-        working-directory: .
-        run: npx vitest run packages/desktop/src/daemon-process.test.ts
-        env:
-          TJOMMIE_DAEMON_EXE: ${{ github.workspace }}\tjommie-rs\target\debug\tjommie-daemon.exe
-          TJOMMIE_CI_HOSTED: '1'
       # The provider-fixtures switch's own tests: the replay, the review refusal, the startup wiring check, the end-to-end
-      # daemon and the compile-fail guards. Separate from the workspace run, which is feature-off. It comes last on purpose:
-      # building these tests also builds target\debug\tjommie-daemon.exe WITH the feature, and the desktop daemon-process
-      # test above must run the feature-off exe. The compile-fail guards run a nested `cargo build` and `cargo rustc` on the
-      # daemon crate from its own folder (the same workspace target folder), which adds about a minute and makes the
-      # daemon rebuild once. The env is the workspace test step's.
+      # daemon and the compile-fail guards. Separate from the workspace run, which is feature-off. The compile-fail guards
+      # run a nested `cargo build` and `cargo rustc` on the daemon crate from its own folder (the same workspace target
+      # folder), which adds about a minute and makes the daemon rebuild once. The env is the workspace test step's.
       - run: cargo test -p daemon --features provider-fixtures --locked --no-fail-fast
         env:
           TJOMMIE_CI_HOSTED: '1'
