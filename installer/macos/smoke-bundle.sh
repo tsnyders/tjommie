@@ -52,6 +52,11 @@ for pair in CFBundleIdentifier=dev.tjommie.app.dev CFBundleExecutable=TjommieRS 
     key=${pair%%=*}
     [ "$(plist "$key")" = "${pair#*=}" ] || fail "Info.plist $key is '$(plist "$key")', not '${pair#*=}'."
 done
+# macOS 15 asks before an app uses the local network and shows this reason; without it the phone can't pair over Wi-Fi.
+case $(plist NSLocalNetworkUsageDescription) in
+*phone*) ;;
+*) fail 'Info.plist has no NSLocalNetworkUsageDescription that names the phone.' ;;
+esac
 [ -x "$app/Contents/MacOS/TjommieRS" ] || fail 'The executable is not executable.'
 file "$app/Contents/Resources/AppIcon.icns"
 iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$scratch/check.iconset"
