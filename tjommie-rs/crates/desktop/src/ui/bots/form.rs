@@ -22,7 +22,7 @@ use super::rows;
 use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{account_help, accounts_of, chosen_account, picker_state};
 use crate::model::attachments::file_name;
-use crate::model::bot_form::{BotForm, can_message_summary};
+use crate::model::bot_form::{BotForm, LeftChoice, can_message_summary, switch_provider};
 use crate::model::labels::{error_text, model_label};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, label, problem};
@@ -68,6 +68,8 @@ pub struct FormState {
     models: HashMap<Provider, Vec<ModelInfo>>,
     model_problems: HashMap<Provider, SharedString>,
     reading: HashSet<Provider>,
+    /// The account and model each provider had before the tabs switched away from it.
+    left: LeftChoice,
     _fields: Vec<Subscription>,
 }
 
@@ -115,6 +117,7 @@ impl FormState {
             models: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
+            left: LeftChoice::new(),
             _fields: fields,
         }
     }
@@ -132,6 +135,7 @@ impl FormState {
         });
         self.tab = form.provider;
         self.form = form;
+        self.left.clear();
         cx.notify();
     }
 }
@@ -521,6 +525,10 @@ fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
                     state.reading.remove(&tab);
                     match read {
                         Ok(models) => {
+                            // A switch to this provider before its models were read gets its default now (#72).
+                            if state.form.provider == tab && state.form.model.is_empty() {
+                                state.form.model = default_model(&models).unwrap_or_default();
+                            }
                             state.models.insert(tab, models);
                         }
                         Err(error) => {
@@ -565,13 +573,7 @@ fn model_controls(
         },
     )
     .map(|account| account.id.clone());
-    let default_model = models.as_ref().and_then(|models| {
-        models
-            .iter()
-            .find(|model| model.is_default)
-            .or_else(|| models.first())
-            .map(|model| model.id.clone())
-    });
+    let default_model = models.as_deref().and_then(default_model);
     let tabs = {
         let state = state.clone();
         RadioGroup::new("bot_form.model.provider", "Provider", tab)
@@ -581,6 +583,12 @@ fn model_controls(
                 state.update(cx, |state, cx| {
                     state.tab = next;
                     state.model_problems.clear();
+                    // The tab is the provider: its default account and model, or what it had (#72).
+                    let default = state
+                        .models
+                        .get(&next)
+                        .and_then(|models| default_model(models));
+                    switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
                     cx.notify();
                 })
             })
@@ -699,6 +707,15 @@ fn model_controls(
                 }),
         )
         .into_any_element()
+}
+
+/// A provider's default model: the one its list marks, or else its first.
+fn default_model(models: &[ModelInfo]) -> Option<String> {
+    models
+        .iter()
+        .find(|model| model.is_default)
+        .or_else(|| models.first())
+        .map(|model| model.id.clone())
 }
 
 fn note(text: &'static str, cx: &App) -> AnyElement {

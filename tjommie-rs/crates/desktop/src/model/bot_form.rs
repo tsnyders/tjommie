@@ -1,6 +1,8 @@
 //! Port of `packages/ui/lib/bot-form.ts` (T1.4): the bot form's values, what the person changed, and the summaries its rows
 //! show. The TypeScript `Pick<Bot, ...>` parameters take whole bots here: the callers hold the daemon's list.
 
+use std::collections::HashMap;
+
 use protocol::model::{Autonomy, Bot, BotColor, BotInput, BotPatch, BotShape, Provider};
 
 use super::format::{days_label, times_label};
@@ -82,6 +84,32 @@ pub fn new_bot_on(host: AgentHost) -> BotForm {
         browser: false,
         can_message: Vec::new(),
     }
+}
+
+/// The account and model a form had for a provider it switched away from.
+pub type LeftChoice = HashMap<Provider, (Option<String>, String)>;
+
+/// Switches the form to `to`'s account and model (#72): what `from` had is kept in `left`, and `to` gets back what it had
+/// before, or else its default account (`None`) and `default_model` (empty until its models are read).
+pub fn switch_provider(
+    form: &mut BotForm,
+    to: Provider,
+    left: &mut LeftChoice,
+    default_model: Option<&str>,
+) {
+    if form.provider == to {
+        return;
+    }
+    left.insert(
+        form.provider,
+        (form.account_id.take(), std::mem::take(&mut form.model)),
+    );
+    let (account_id, model) = left
+        .remove(&to)
+        .unwrap_or_else(|| (None, default_model.unwrap_or_default().to_owned()));
+    form.provider = to;
+    form.account_id = account_id;
+    form.model = model;
 }
 
 /// The form a bot opens with (`formFromBot`).
@@ -232,7 +260,7 @@ pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
     autonomy_help_on(AgentHost::Windows, autonomy, provider)
 }
 
-/// [`autonomy_help`] for `host`: only Full auto names the account, so only it changes.
+/// [`autonomy_help`] for `host`: Full auto names the account, and Codex's Own folder the home folder (#77).
 pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider) -> &'static str {
     match autonomy {
         Autonomy::Ask => "Always ask: asks before every change it makes.",
@@ -247,9 +275,14 @@ pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider)
         Autonomy::Folder if provider == Provider::Claude => {
             "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
         }
-        Autonomy::Folder => {
-            "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
-        }
+        Autonomy::Folder => match host {
+            AgentHost::Windows => {
+                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+            }
+            AgentHost::ThisMac => {
+                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+            }
+        },
     }
 }
 
@@ -297,6 +330,15 @@ mod tests {
         assert_eq!(
             autonomy_help(Autonomy::Full, Provider::Claude),
             autonomy_help_on(AgentHost::Windows, Autonomy::Full, Provider::Claude)
+        );
+        // #77: a Mac's Codex Own folder says "home folder", Windows' still "user profile".
+        assert!(
+            autonomy_help_on(AgentHost::ThisMac, Autonomy::Folder, Provider::Codex)
+                .contains("the rest of your home folder")
+        );
+        assert_eq!(
+            autonomy_help(Autonomy::Folder, Provider::Codex),
+            autonomy_help_on(AgentHost::Windows, Autonomy::Folder, Provider::Codex)
         );
         for host in [AgentHost::Windows, AgentHost::ThisMac] {
             assert_eq!(
@@ -474,6 +516,40 @@ mod tests {
             "1 agent"
         );
         assert_eq!(can_message_summary(&[], &[bot()]), "Nobody yet");
+    }
+
+    #[test]
+    fn switching_provider_picks_its_default_and_switching_back_restores_the_choice() {
+        let mut form = new_bot();
+        form.account_id = Some("claude-work".into());
+        form.model = "opus".into();
+        let mut left = LeftChoice::new();
+        switch_provider(&mut form, Provider::Codex, &mut left, Some("gpt-5"));
+        assert_eq!(
+            (
+                form.provider,
+                form.account_id.as_deref(),
+                form.model.as_str()
+            ),
+            (Provider::Codex, None, "gpt-5"),
+            "Codex's default account and model"
+        );
+        switch_provider(&mut form, Provider::Claude, &mut left, Some("sonnet"));
+        assert_eq!(
+            (
+                form.provider,
+                form.account_id.as_deref(),
+                form.model.as_str()
+            ),
+            (Provider::Claude, Some("claude-work"), "opus"),
+            "back to what Claude had"
+        );
+        let mut unread = new_bot();
+        switch_provider(&mut unread, Provider::Codex, &mut LeftChoice::new(), None);
+        assert_eq!(unread.model, "", "filled once Codex's models are read");
+        let before = form.clone();
+        switch_provider(&mut form, Provider::Claude, &mut left, Some("haiku"));
+        assert_eq!(form, before, "the same provider changes nothing");
     }
 
     #[test]

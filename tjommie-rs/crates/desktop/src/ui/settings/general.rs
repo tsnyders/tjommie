@@ -298,7 +298,11 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     super::frame(
         "general",
         "General",
-        "These app controls belong to the device you are using, even when you connect to another PC.",
+        if mac {
+            "These app controls belong to the device you are using, even when you connect to another computer."
+        } else {
+            "These app controls belong to the device you are using, even when you connect to another PC."
+        },
         cx,
     )
     .child(card.child(host_row).children(isolation))
