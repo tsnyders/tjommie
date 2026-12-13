@@ -7,6 +7,7 @@
 - On a Mac, the Dock icon shows how many approvals are waiting for you, even while the window is hidden or minimised.
 - On a Mac, files you send to an agent are marked as downloaded, so macOS warns before they are opened.
 - On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
+- On a Mac, when Claude or Codex is installed both by its own installer and through Homebrew, Tjommie now runs the installer copy, the one Terminal runs, instead of an older Homebrew one.
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
 - On a Mac, Tjommie now runs its own agents service, so it works without a Windows PC. A copy of Tjommie that doesn't include the service still connects to your PC as before.
 - Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
