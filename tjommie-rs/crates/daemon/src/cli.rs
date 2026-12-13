@@ -848,14 +848,17 @@ impl SystemCli {
     }
 }
 
-/// Where Homebrew, the CLIs' own installers, npm, bun, pnpm and the Node version managers (Volta, fnm, nvm, asdf, mise)
-/// put commands that a Dock-launched app's PATH lacks. The home folder comes from the environment at run time.
+/// Where the CLIs' own installers, npm, bun, pnpm, the Node version managers (Volta, fnm, nvm, asdf, mise) and Homebrew
+/// put commands that a Dock-launched app's PATH lacks. The user's own folders come before Homebrew and `/usr/local`, as
+/// in a login shell, so a newer installer copy beats an old cask (#76). The home folder comes from the environment at
+/// run time.
 fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
     let home = env
         .get("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
-    let mut dirs = system_dirs.to_vec();
+    let mut dirs = vec![];
+    let mut shims = vec![];
     if let Some(home) = home {
         dirs.extend(
             [
@@ -875,8 +878,12 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
         );
         dirs.extend(node_version_bins(&home));
         // Last: the shims need asdf or mise itself to pick a version. Best effort.
-        dirs.extend([".asdf/shims", ".local/share/mise/shims"].map(|folder| home.join(folder)));
+        shims = [".asdf/shims", ".local/share/mise/shims"]
+            .map(|folder| home.join(folder))
+            .to_vec();
     }
+    dirs.extend_from_slice(system_dirs);
+    dirs.extend(shims);
     dirs
 }
 
@@ -1601,7 +1608,7 @@ mod tests {
             std::fs::create_dir_all(home.join(version)).unwrap();
         }
         let env = Env::from([("HOME".to_owned(), text(home))]);
-        let mut expected = vec![PathBuf::from("/fixed/bin")];
+        let mut expected = vec![];
         expected.extend(
             [
                 ".local/bin",
@@ -1617,11 +1624,12 @@ mod tests {
                 ".nvm/versions/node/v9.11.2/bin",
                 ".asdf/installs/nodejs/22.3.0/bin",
                 ".local/share/mise/installs/node/22.3.0/bin",
-                ".asdf/shims",
-                ".local/share/mise/shims",
             ]
             .map(|folder| home.join(folder)),
         );
+        // The fixed folders (Homebrew) come after the user's own, and before the shims.
+        expected.push(PathBuf::from("/fixed/bin"));
+        expected.extend([".asdf/shims", ".local/share/mise/shims"].map(|folder| home.join(folder)));
         assert_eq!(
             unix_install_dirs(&[PathBuf::from("/fixed/bin")], &env),
             expected

@@ -442,6 +442,42 @@ fn runs_a_macos_npm_claude_install_with_node_not_through_its_link() {
 
 #[cfg(unix)]
 #[test]
+fn a_macos_copy_in_the_home_folder_beats_the_same_cli_in_homebrew() {
+    // The installer copy and an old Homebrew copy of each CLI, under a Dock-launched PATH and an empty one (#76).
+    let home = dir();
+    let brew = dir();
+    for name in ["claude", "codex"] {
+        write_file(&home.path().join(".local/bin").join(name));
+        write_file(&brew.path().join(name));
+    }
+    let cli = SystemCli::new().with_system_dirs(vec![brew.path().to_path_buf()]);
+    for path in ["/usr/bin:/bin:/usr/sbin:/sbin", ""] {
+        for (provider, name) in [(Provider::Claude, "claude"), (Provider::Codex, "codex")] {
+            assert_eq!(
+                cli.resolve_cli(
+                    provider,
+                    &env(&[("PATH", path), ("HOME", &text(home.path()))]),
+                    mac("arm64")
+                ),
+                Some(command(&text(&home.path().join(".local/bin").join(name)))),
+                "{name} with PATH {path:?}"
+            );
+        }
+    }
+    // Without the home copy, Homebrew's is still found.
+    let bare = dir();
+    assert_eq!(
+        cli.resolve_cli(
+            Provider::Claude,
+            &env(&[("PATH", ""), ("HOME", &text(bare.path()))]),
+            mac("arm64")
+        ),
+        Some(command(&text(&brew.path().join("claude"))))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn finds_a_macos_install_under_the_home_folder_after_path() {
     for folder in [
         ".local/bin",
