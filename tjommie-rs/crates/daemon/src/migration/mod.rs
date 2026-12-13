@@ -11,6 +11,8 @@ use rusqlite::{Connection, MAIN_DB};
 
 use crate::fsid;
 
+pub mod ingest;
+
 /// The Claude CLI's sign-in is never copied: refresh-token rotation would sign one of the two installs out.
 pub(crate) const CLAUDE_SIGN_IN: &str = ".credentials.json";
 
@@ -118,8 +120,12 @@ pub(crate) fn back_up(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Folders and regular files, without the Claude sign-in or browser profiles. Links are skipped: they could reach
-/// outside the root.
-pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+/// outside the root. `copied` hears each file's size once it is copied; an error from it stops the copy.
+pub(crate) fn copy_tree(
+    from: &Path,
+    to: &Path,
+    copied: &mut dyn FnMut(u64) -> io::Result<()>,
+) -> io::Result<()> {
     fs::create_dir_all(to)?;
     if !from.is_dir() {
         return Ok(());
@@ -129,14 +135,15 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
         let kind = entry.file_type()?;
         let (source, target) = (entry.path(), to.join(entry.file_name()));
         if kind.is_dir() && entry.file_name() != BROWSER_PROFILE {
-            copy_tree(&source, &target)?;
+            copy_tree(&source, &target, copied)?;
         } else if kind.is_file() && entry.file_name() != CLAUDE_SIGN_IN {
-            fs::copy(&source, &target).map_err(|error| {
+            let bytes = fs::copy(&source, &target).map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!("Couldn't copy {}: {error}", source.display()),
                 )
             })?;
+            copied(bytes)?;
         }
     }
     Ok(())
@@ -200,6 +207,25 @@ pub(crate) fn is_windows_path(path: &str) -> bool {
 }
 
 /// A path on which nothing exists (its drive is gone) names no place in the source.
+/// What `copy_tree` would copy, in bytes.
+pub(crate) fn tree_size(from: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(from) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() && entry.file_name() != BROWSER_PROFILE => {
+                tree_size(&entry.path())
+            }
+            Ok(kind) if kind.is_file() && entry.file_name() != CLAUDE_SIGN_IN => {
+                entry.metadata().map_or(0, |metadata| metadata.len())
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
 pub(crate) fn located(inside: io::Result<bool>) -> io::Result<bool> {
     match inside {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

@@ -94,7 +94,7 @@ pub fn copy_data(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     if source_logins.is_file() {
         back_up(&source_logins, &staged_logins)?;
     }
-    copy_tree(&source.join("bots"), &staged_bots)?;
+    copy_tree(&source.join("bots"), &staged_bots, &mut |_| Ok(()))?;
     let roots = Roots {
         from,
         source: &source.to_string_lossy(),
