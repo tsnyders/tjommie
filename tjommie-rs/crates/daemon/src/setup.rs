@@ -1316,6 +1316,10 @@ async fn close_server(server: &CodexServer) {
 }
 
 async fn codex_sandbox_status(rpc: &JsonRpcLines, cwd: &str) -> CodexSandboxReadiness {
+    // On a Mac Codex uses macOS's own sandbox (Seatbelt), which needs no setup: the checks below are Windows ones (#65).
+    if cfg!(target_os = "macos") {
+        return CodexSandboxReadiness::Ready;
+    }
     let (Ok(config), Ok(readiness)) = (
         rpc.request("config/read", json!({ "cwd": cwd })).await,
         rpc.request("windowsSandbox/readiness", json!({})).await,

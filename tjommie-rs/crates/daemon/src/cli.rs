@@ -848,8 +848,8 @@ impl SystemCli {
     }
 }
 
-/// Where Homebrew, the CLIs' own installers, npm and the Node version managers (Volta, asdf, fnm, nvm) put commands
-/// that a Dock-launched app's PATH lacks. The home folder comes from the environment at run time.
+/// Where Homebrew, the CLIs' own installers, npm, bun, pnpm and the Node version managers (Volta, fnm, nvm, asdf, mise)
+/// put commands that a Dock-launched app's PATH lacks. The home folder comes from the environment at run time.
 fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
     let home = env
         .get("HOME")
@@ -862,43 +862,66 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
                 ".local/bin",
                 ".npm-global/bin",
                 ".volta/bin",
-                // Best effort: asdf's shims need `asdf` on the child's PATH. To be checked on a real Mac (M3a A8).
-                ".asdf/shims",
+                ".bun/bin",
+                // pnpm's global folder on a Mac (`PNPM_HOME`).
+                "Library/pnpm",
+                // Claude Code's older local install: its wrapper script needs `node` on PATH, the link beside it doesn't.
+                ".claude/local/node_modules/.bin",
                 // fnm's per-shell folders come and go; its default alias stays.
                 ".local/share/fnm/aliases/default/bin",
                 "Library/Application Support/fnm/aliases/default/bin",
             ]
             .map(|folder| home.join(folder)),
         );
-        dirs.extend(newest_nvm_bin(&home));
+        dirs.extend(node_version_bins(&home));
+        // Last: the shims need asdf or mise itself to pick a version. Best effort.
+        dirs.extend([".asdf/shims", ".local/share/mise/shims"].map(|folder| home.join(folder)));
     }
     dirs
 }
 
-/// The `node` in `bin`, if that is a Node version's own folder under nvm or fnm.
+/// Where nvm, asdf and mise keep a folder per Node version.
+const NODE_VERSION_ROOTS: [&str; 3] = [
+    ".nvm/versions/node",
+    ".asdf/installs/nodejs",
+    ".local/share/mise/installs/node",
+];
+
+/// The `node` in `bin`, if that is a Node version's own folder under nvm, asdf, mise or fnm.
 fn version_manager_node(bin: &Path, env: &Env) -> Option<PathBuf> {
-    let nvm = Path::new(env.get("HOME")?).join(".nvm/versions/node");
-    let managed = bin.starts_with(nvm) || bin.ends_with("fnm/aliases/default/bin");
+    let home = Path::new(env.get("HOME")?);
+    let managed = NODE_VERSION_ROOTS
+        .iter()
+        .any(|root| bin.starts_with(home.join(root)))
+        || bin.ends_with("fnm/aliases/default/bin");
     Some(bin.join("node")).filter(|node| managed && node.exists())
 }
 
-/// nvm has a folder per Node version and no fixed one for its default, so the newest stands in.
-fn newest_nvm_bin(home: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(home.join(".nvm/versions/node"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let version = entry
-                .file_name()
-                .to_str()?
-                .strip_prefix('v')?
-                .split('.')
-                .map(|part| part.parse().ok())
-                .collect::<Option<Vec<u32>>>()?;
-            Some((version, entry.path()))
-        })
-        .max()
-        .map(|(_, folder)| folder.join("bin"))
+/// Every Node version's `bin` under nvm, asdf and mise, newest first: a CLI installed under an older Node is found too,
+/// and none of them has a fixed folder for its default.
+fn node_version_bins(home: &Path) -> Vec<PathBuf> {
+    let mut bins = vec![];
+    for root in NODE_VERSION_ROOTS {
+        let Ok(entries) = std::fs::read_dir(home.join(root)) else {
+            continue;
+        };
+        let mut versions: Vec<(Vec<u32>, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let version = entry
+                    .file_name()
+                    .to_str()?
+                    .trim_start_matches('v')
+                    .split('.')
+                    .map(|part| part.parse().ok())
+                    .collect::<Option<Vec<u32>>>()?;
+                Some((version, entry.path().join("bin")))
+            })
+            .collect();
+        versions.sort_by(|a, b| b.cmp(a));
+        bins.extend(versions.into_iter().map(|(_, bin)| bin));
+    }
+    bins
 }
 
 impl CliHost for SystemCli {
@@ -1504,9 +1527,16 @@ mod tests {
     fn the_version_managers_under_the_home_folder_are_searched() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        // v9 sorts after v20 as text.
-        for version in ["v9.11.2", "v20.1.0", "v18.20.4"] {
-            std::fs::create_dir_all(home.join(".nvm/versions/node").join(version)).unwrap();
+        // v9 sorts after v20 as text; a name that isn't a version (an alias) is left out.
+        for version in [
+            ".nvm/versions/node/v9.11.2",
+            ".nvm/versions/node/v20.1.0",
+            ".nvm/versions/node/v18.20.4",
+            ".asdf/installs/nodejs/22.3.0",
+            ".local/share/mise/installs/node/22.3.0",
+            ".local/share/mise/installs/node/latest",
+        ] {
+            std::fs::create_dir_all(home.join(version)).unwrap();
         }
         let env = Env::from([("HOME".to_owned(), text(home))]);
         let mut expected = vec![PathBuf::from("/fixed/bin")];
@@ -1515,10 +1545,18 @@ mod tests {
                 ".local/bin",
                 ".npm-global/bin",
                 ".volta/bin",
-                ".asdf/shims",
+                ".bun/bin",
+                "Library/pnpm",
+                ".claude/local/node_modules/.bin",
                 ".local/share/fnm/aliases/default/bin",
                 "Library/Application Support/fnm/aliases/default/bin",
                 ".nvm/versions/node/v20.1.0/bin",
+                ".nvm/versions/node/v18.20.4/bin",
+                ".nvm/versions/node/v9.11.2/bin",
+                ".asdf/installs/nodejs/22.3.0/bin",
+                ".local/share/mise/installs/node/22.3.0/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
             ]
             .map(|folder| home.join(folder)),
         );

@@ -7,7 +7,8 @@ name: Release
 # Two ways in:
 #   - a push of a v* tag publishes, exactly as before: the tag must match package.json and sit on main, and the release job needs both builds.
 #   - anything else is a DRY RUN. It builds everything the release builds, the Android APK included, runs every check, and uploads the
-#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows) and a manifest of the APK (release-dryrun-apk-manifest:
+#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows), the Mac disk image, its symbols and its manifest
+#     (release-dryrun-macos) and a manifest of the APK (release-dryrun-apk-manifest:
 #     its name, size, SHA-256, signer and version, never the APK, which is signed with the release key) as workflow ARTIFACTS ONLY. It never
 #     creates a release, never pushes a tag and never touches a latest.yml on any release. Start one with
 #     `gh workflow run release.yml --ref <branch>` (workflow_dispatch), or by pushing a branch named release-dryrun-<anything>.
@@ -276,8 +277,10 @@ jobs:
   # The Mac app (macOS plan M1.10; the owner's decision of 2026-11-30): the production Tjommie for Apple silicon and macOS 15 or later, as a
   # disk image published beside the Windows installer and the APK. It is signed ad hoc, not with an Apple Developer ID (the owner's decision),
   # so a user opens it once with Open Anyway, and it has no update feed of its own until the plan's M3: latest.yml stays the Windows
-  # installer's alone, and the Mac app never reads it. Nothing secret signs the image, so a dry run uploads it for inspection, as the Windows
-  # job does its installer (never install one: it is a production build of unreleased code). A release uploads it under macos-assets.
+  # installer's alone, and the Mac app never reads it. The app carries its own daemon (plan M3 CI-6) and its debug symbols are an asset of their
+  # own, Tjommie-<version>-macos-symbols.zip (the dSYMs of the app and the daemon). Nothing secret signs the image, so a dry run uploads it for
+  # inspection, as the Windows job does its installer (never install one: it is a production build of unreleased code). A release uploads the
+  # image and the symbols under macos-assets.
   macos:
     needs: verify
     # The image the required gate (ci.yml's rust-macos-client) tests the Mac client on, so the app that ships is built where it is tested;
@@ -301,11 +304,12 @@ jobs:
         working-directory: tjommie-rs
         run: rustup toolchain install
       # The production identity: bundle id dev.tjommie.app, named Tjommie, its data in ~/Library/Application Support/Tjommie. No test driver.
-      - name: Build the production Mac app
+      # One invocation for both crates, so the daemon is built under the production identity too (the provider-fixtures review's F2).
+      - name: Build the production Mac app and the daemon
         working-directory: tjommie-rs
         env:
           TJOMMIE_IDENTITY: production
-        run: cargo build --release --locked -p desktop
+        run: cargo build --release --locked -p daemon -p desktop
       # What cargo compiled, not what the build step asked for (the M1.10 review's I1): desktop-host's build script prints the identity it
       # compiled in (crates/desktop-host/build.rs; the app's names, bundle id and data folder follow it), once per build of it, so this fresh
       # runner has exactly one, and it has to be production. Then no test driver (the M0 review's N3), in the raw file cargo just wrote.
@@ -326,6 +330,39 @@ jobs:
               exit 1
             fi
           done
+      # As installer/check-production-binaries.ps1 checks the Windows daemon (and dev-drive-builds.yml the Mac one): no provider-fixtures
+      # build marker (provider_fixtures.rs's BUILD_MARKER) in the raw file cargo wrote, after showing the search finds it among binary bytes.
+      - name: The daemon is not the provider-fixtures build
+        run: |
+          daemon=tjommie-rs/target/release/tjommie-daemon
+          test -f "$daemon"
+          marker=TJOMMIE-PROVIDER-FIXTURES-BUILD-7f3a9c41
+          printf '\000\377%s\000\303(' "$marker" > "$RUNNER_TEMP/planted.bin"
+          grep -qaF "$marker" "$RUNNER_TEMP/planted.bin" || { echo "::error::The search cannot find a planted marker."; exit 1; }
+          if grep -qaF "$marker" "$daemon"; then
+            echo "::error::The daemon is the provider-fixtures build."
+            exit 1
+          fi
+      # The debug symbols are a release asset of their own and are never in the app: a dSYM of the desktop app and of the daemon, made from the
+      # raw files cargo wrote (ad hoc signing keeps their LC_UUID). Each dSYM has to carry its binary's UUID and the line tables of its own
+      # crate's sources, or the step fails, so a release never ships symbols that cannot symbolicate its crash logs.
+      - name: Pack the debug symbols
+        run: |
+          mkdir -p "$RUNNER_TEMP/symbols" dist-macos
+          for pair in tjommie-desktop=crates/desktop/src tjommie-daemon=crates/daemon/src; do
+            bin="tjommie-rs/target/release/${pair%%=*}"
+            dsym="$RUNNER_TEMP/symbols/${pair%%=*}.dSYM"
+            dsymutil "$bin" -o "$dsym"
+            if [ "$(dwarfdump --uuid "$bin" | awk '{print $2}')" != "$(dwarfdump --uuid "$dsym" | awk '{print $2}')" ]; then
+              echo "::error::${pair%%=*}.dSYM does not carry the binary's UUID."
+              exit 1
+            fi
+            if ! dwarfdump --debug-line "$dsym" | grep -F "${pair#*=}" > /dev/null; then
+              echo "::error::${pair%%=*}.dSYM has no line tables for ${pair#*=}."
+              exit 1
+            fi
+          done
+          (cd "$RUNNER_TEMP/symbols" && zip -qry "$GITHUB_WORKSPACE/dist-macos/Tjommie-$VERSION-macos-symbols.zip" tjommie-desktop.dSYM tjommie-daemon.dSYM)
       # pdfium for the PDF viewer, with its licences: the pinned build, checked by SHA-256 (archive, then the dylib inside it), which
       # bundle-app.sh checks again against the same pin before and after signing.
       - name: Fetch pdfium and check it against the recorded hash
@@ -351,14 +388,16 @@ jobs:
           node scripts/make-third-party-notices.ts --mac --strict --version "$VERSION" --crates "$RUNNER_TEMP/crates-licenses.txt" \
             --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" --out "$RUNNER_TEMP/third-party-notices.txt"
       # Tjommie.app, signed ad hoc, on a disk image beside a link to Applications; the version is package.json's (the verify job's output).
-      # bundle-app.sh refuses a production app without the notices.
+      # bundle-app.sh refuses a production app without the notices. --daemon puts the daemon at Contents/Resources/daemon/tjommie-daemon,
+      # where the app looks for it, and signs it ad hoc before the app. (Notarisation would want it in Contents/MacOS or Contents/Helpers.)
       - name: Assemble, sign and image Tjommie.app
         run: |
           installer/macos/bundle-app.sh --identity production --version "$VERSION" \
             --binary tjommie-rs/target/release/tjommie-desktop \
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
             --icon assets/icon-256.png --out "$RUNNER_TEMP/app" \
-            --notices "$RUNNER_TEMP/third-party-notices.txt"
+            --notices "$RUNNER_TEMP/third-party-notices.txt" \
+            --daemon tjommie-rs/target/release/tjommie-daemon
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
       # What was built, read back from the app it holds: the bundle's id, name, version and floor are checked against the release, and the
@@ -383,15 +422,31 @@ jobs:
             echo "::error::Tjommie.app's signature is '$SIGNATURE', not adhoc."
             exit 1
           fi
+          # The daemon the app holds: signed ad hoc, and the very build cargo wrote (its UUID) whose dSYM is in the symbols zip.
+          DAEMON="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/daemon/tjommie-daemon"
+          test -x "$DAEMON"
+          DAEMON_SIGNATURE=$(codesign -dv "$DAEMON" 2>&1 | sed -n 's/^Signature=//p')
+          if [ "$DAEMON_SIGNATURE" != adhoc ]; then
+            echo "::error::The bundled daemon's signature is '$DAEMON_SIGNATURE', not adhoc."
+            exit 1
+          fi
+          DAEMON_UUID=$(dwarfdump --uuid "$DAEMON" | awk '{print $2}')
+          if [ -z "$DAEMON_UUID" ] || [ "$DAEMON_UUID" != "$(dwarfdump --uuid tjommie-rs/target/release/tjommie-daemon | awk '{print $2}')" ]; then
+            echo "::error::The bundled daemon is not the one cargo built (UUID '$DAEMON_UUID')."
+            exit 1
+          fi
           RUSTC=$(cd tjommie-rs && rustc --version)
           XCODE=$(xcodebuild -version | tr '\n' ' ')
           DMG="dist-macos/Tjommie-$VERSION-arm64.dmg"
-          export RUSTC XCODE DMG NOTICES SIGNATURE
+          SYMBOLS="dist-macos/Tjommie-$VERSION-macos-symbols.zip"
+          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS
           python3 -I - <<'PY' > dist-macos/macos-release-manifest.json
           import hashlib, json, os, platform
           dmg = os.environ["DMG"]
           data = open(dmg, "rb").read()
           notices = open(os.environ["NOTICES"], "rb").read()
+          daemon = open(os.environ["DAEMON"], "rb").read()
+          symbols = open(os.environ["SYMBOLS"], "rb").read()
           print(json.dumps({
               "schema": 1,
               "dryRun": os.environ["DRY_RUN"] == "true",
@@ -405,6 +460,11 @@ jobs:
               "app": {"bundleId": "dev.tjommie.app", "name": "Tjommie", "minimumSystemVersion": "15.0",
                       "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": None,
                       "notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}},
+              "binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon", "bytes": len(daemon),
+                                      "sha256": hashlib.sha256(daemon).hexdigest(), "uuid": os.environ["DAEMON_UUID"],
+                                      "signature": os.environ["DAEMON_SIGNATURE"]}},
+              "symbols": {"name": os.path.basename(os.environ["SYMBOLS"]), "bytes": len(symbols),
+                          "sha256": hashlib.sha256(symbols).hexdigest()},
           }, indent=2))
           PY
           cat dist-macos/macos-release-manifest.json
@@ -412,7 +472,9 @@ jobs:
         if: ${{ needs.verify.outputs.dry_run == 'false' }}
         with:
           name: macos-assets
-          path: dist-macos/Tjommie-*-arm64.dmg
+          path: |
+            dist-macos/Tjommie-*-arm64.dmg
+            dist-macos/Tjommie-*-macos-symbols.zip
           if-no-files-found: error
       # A dry run's artifact has its own name, so nothing downstream can mistake it for the release's.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -421,6 +483,7 @@ jobs:
           name: release-dryrun-macos
           path: |
             dist-macos/Tjommie-*-arm64.dmg
+            dist-macos/Tjommie-*-macos-symbols.zip
             dist-macos/macos-release-manifest.json
           if-no-files-found: error
           retention-days: 14
@@ -652,5 +715,6 @@ jobs:
             "release-assets/Tjommie-$version-arm64.dmg" \
             "release-assets/Tjommie-Android-$version.apk" \
             "release-assets/Tjommie-$version-symbols.zip" \
+            "release-assets/Tjommie-$version-macos-symbols.zip" \
             --title "Tjommie $version" --notes-file release-notes/notes.md \
             --generate-notes --verify-tag

@@ -159,7 +159,7 @@ jobs:
       # A dev-identity app starts no daemon that merely sits beside it: it runs TJOMMIE_DAEMON_EXE, else a debug build three folders up
       # (crates/desktop-host/src/daemon_process.rs), so the download needs a launcher that names the exe beside it. It reads pdfium from
       # `resources\pdfium.dll` beside itself (crates/desktop/src/ui/files/pdf.rs), which is where this puts it. Local dictation needs
-      # `resources\speech` (packages/desktop/scripts/build-speech-runtime.ps1, minutes of build time), which this leaves out: dictation
+      # `resources\speech` (installer/speech/build-speech-runtime.ps1, minutes of build time), which this leaves out: dictation
       # is unavailable in the download while PDF preview works.
       - name: Assemble the download
         run: |

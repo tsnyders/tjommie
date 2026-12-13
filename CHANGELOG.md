@@ -10,10 +10,15 @@
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
 - On a Mac, Tjommie now runs its own agents service, so it works without a Windows PC. A copy of Tjommie that doesn't include the service still connects to your PC as before.
 - Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
+- On a Mac, Codex agents in their own folder run without any sandbox setup, because Codex uses macOS's own sandbox there. Accounts no longer shows the Windows sandbox note or the "Set up Codex's sandbox" button on a Mac.
+- On a Mac, signing a Claude account out or removing it also clears its sign-in from the Keychain, and a Claude account folder made fresh no longer picks up an old Keychain sign-in. Other Claude sign-ins are left alone.
+- On a Mac, Claude and Codex installed with Bun, pnpm, mise, asdf, Claude's own installer, or any nvm Node version (not only the newest) are now found.
+- On a Mac, when Claude Code or Codex isn't installed, Tjommie suggests Claude's installer script and `brew install --cask codex` instead of npm.
 - Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
 - On a Mac, Tjommie runs your agents on the Mac itself, listed first in the sidebar as "This Mac". They run under your Mac account, with your files, and Tjommie says so once and again in Settings and Diagnostics; Login Vault and Project Review stay off for now.
 - New agents made on "This Mac" start at "Always ask", so they check with you first. Agents made on a Windows PC start as before.
 - On a Mac, you can pair your phone with the Mac itself, over Wi-Fi or through the relay, and answer its approvals from the phone. If macOS asks whether Tjommie may use your local network, it now says why.
+- The Mac release now carries the agents service inside Tjommie.app, and publishes the debug symbols of the Mac app and the service as Tjommie-<version>-macos-symbols.zip.
 
 ## 0.7.2 — 2026-12-04
 
