@@ -527,7 +527,7 @@ fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
                         Ok(models) => {
                             // A switch to this provider before its models were read gets its default now (#72).
                             if state.form.provider == tab && state.form.model.is_empty() {
-                                state.form.model = default_model(&models).unwrap_or_default();
+                                state.form.model = provider_default(&models).unwrap_or_default();
                             }
                             state.models.insert(tab, models);
                         }
@@ -573,7 +573,7 @@ fn model_controls(
         },
     )
     .map(|account| account.id.clone());
-    let default_model = models.as_deref().and_then(default_model);
+    let default_model = models.as_deref().and_then(provider_default);
     let tabs = {
         let state = state.clone();
         RadioGroup::new("bot_form.model.provider", "Provider", tab)
@@ -587,7 +587,8 @@ fn model_controls(
                     let default = state
                         .models
                         .get(&next)
-                        .and_then(|models| default_model(models));
+                        .map(Vec::as_slice)
+                        .and_then(provider_default);
                     switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
                     cx.notify();
                 })
@@ -710,7 +711,7 @@ fn model_controls(
 }
 
 /// A provider's default model: the one its list marks, or else its first.
-fn default_model(models: &[ModelInfo]) -> Option<String> {
+fn provider_default(models: &[ModelInfo]) -> Option<String> {
     models
         .iter()
         .find(|model| model.is_default)
