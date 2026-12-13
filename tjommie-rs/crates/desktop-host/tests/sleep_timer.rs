@@ -1,7 +1,7 @@
 //! L7: the engine's default way to wait (`EngineConfig::sleep`) costs no thread per wait. The settle loops of the tools
 //! wait many times over, so a thread each would be hundreds of threads at the busiest moment.
 
-// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+// Counts Win32 threads around the WebView2 engine; freed by the macOS plan's M3.5 (embedded browser on Mac).
 #![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

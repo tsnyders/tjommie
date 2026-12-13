@@ -16,14 +16,14 @@ provider-fixtures = []
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 # The one lock around every Credential Manager call, shared with the desktop.
-credman = { version = "0.7.2", path = "../credman" }
+credman = { version = "0.8.0", path = "../credman" }
 ed25519-dalek = "2.2"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 http-body = "1.1.0"
 jiff = "0.2.41"
 jsonschema = { version = "0.61.0", default-features = false }
-protocol = { version = "0.7.2", path = "../protocol" }
+protocol = { version = "0.8.0", path = "../protocol" }
 regex = "1.13.1"
 reqwest = { version = "0.12.28", default-features = false, features = ["native-tls"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "backup"] }
@@ -36,12 +36,15 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs", "process"] }
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 tokio-util = "0.7.20"
-transport = { version = "0.7.2", path = "../transport" }
+transport = { version = "0.8.0", path = "../transport" }
 tungstenite = { version = "0.29", default-features = false }
 # Upload names arrive from a Mac in NFD; the PC stores them NFC. Already in the tree through `protocol`.
 unicode-normalization = "0.1.26"
 url = "2.5.8"
 uuid = { version = "1.26.0", features = ["v4"] }
+zeroize = { version = "1.8", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
@@ -62,7 +65,9 @@ windows = { version = "0.62.2", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }
-zeroize = { version = "1.8", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
@@ -73,6 +78,8 @@ serde_json = "1.0.154"
 rusqlite = { version = "0.41.1", features = ["functions"] }
 tokio ={ version = "1.54.1", features = ["process", "io-util", "macros", "test-util"] }
 tokio-tungstenite = "0.29"
+
+[target.'cfg(windows)'.dev-dependencies]
 # Tests spell roots with 8.3 short names.
 windows = { version = "0.62.2", features = ["Win32_Storage_FileSystem"] }
 

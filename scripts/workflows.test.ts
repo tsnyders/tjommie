@@ -27,7 +27,7 @@ afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive
 
 describe("the GitHub workflows", () => {
   it("includes the ones this repository relies on", () => {
-    expect(workflows).toEqual(expect.arrayContaining(["ci.yml", "release.yml", "desktop-acceptance.yml"]));
+    expect(workflows).toEqual(expect.arrayContaining(["ci.yml", "release.yml"]));
   });
 
   it.each(workflows)("%s is valid YAML with a name, a trigger and jobs that have a runner and steps", (name) => {
@@ -58,9 +58,9 @@ describe("the GitHub workflows", () => {
   // fail; it also runs the bundler on a stand-in app. rust-dev.yml's dev-macos builds the ad-hoc signed app with
   // installer/macos/bundle-app.sh and uploads only its disk image, the Mac installer.
   describe("the Mac app", () => {
-    type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; "continue-on-error"?: unknown };
+    type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; if?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown };
     type Job = Record<string, unknown> & { "runs-on": string; env?: Record<string, string>; steps: Step[] };
-    type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; jobs: Record<string, Job> };
+    type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; env?: Record<string, string>; jobs: Record<string, Job> };
     const workflow = (name: string): Workflow => parse(join(folder, name)).json as Workflow;
     const pinned = (job: Job): void => {
       for (const step of job.steps) {
@@ -85,14 +85,6 @@ describe("the GitHub workflows", () => {
       return words.filter((_, index) => index % 2 === 1);
     };
 
-    // The gate was staged until Wave 3 (M1.6, M1.7) merged; the final M1 integration flipped it in one commit: ci.yml's CLIPPY and TEST
-    // name all six client crates, DESKTOP is 'true', and STAGED here is false. If any of those drift apart, this test fails.
-    const STAGED = false;
-    const ALL = ["protocol", "transport", "client", "credman", "desktop-host", "desktop"];
-    const stage = STAGED
-      ? { clippy: ["protocol", "transport", "client", "credman", "desktop-host"], test: ["protocol", "transport", "client", "credman"], desktop: "false" }
-      : { clippy: ALL, test: ALL, desktop: "true" };
-
     it("checks the client crates on macOS 15 for every pull request, and nothing can switch it off", () => {
       const ci = workflow("ci.yml");
       expect(ci.on).toHaveProperty("pull_request", null);
@@ -104,8 +96,13 @@ describe("the GitHub workflows", () => {
       alwaysRuns(job, { "The dev desktop build has no update feed": "env.DESKTOP == 'true'", "Restore the login keychain": "always()" });
       for (const run of [
         "cargo fmt --all --check",
-        "cargo clippy --locked $CLIPPY --all-targets -- -D warnings",
-        "cargo test --locked --no-fail-fast $TEST",
+        // The whole workspace, the daemon included, since Mac M3a (CI-1, after A7), and the daemon's provider-fixtures pass.
+        "npm ci",
+        "cargo clippy --locked --workspace --all-targets -- -D warnings",
+        "cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings",
+        "cargo build --locked -p daemon --bin tjommie-daemon",
+        "cargo test --locked --no-fail-fast --workspace",
+        "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures",
         'installer/macos/smoke-bundle.sh "$RUNNER_TEMP/smoke"',
       ]) {
         expect(job.steps.filter((step) => step.run === run), run).toHaveLength(1);
@@ -121,11 +118,22 @@ describe("the GitHub workflows", () => {
       pinned(job);
     });
 
-    it(`is ${STAGED ? "staged until Wave 3 merges" : "the whole M1 client"}, exactly`, () => {
-      const env = workflow("ci.yml").jobs["rust-macos-client"].env;
-      expect(crates(env?.CLIPPY)).toEqual(stage.clippy);
-      expect(crates(env?.TEST)).toEqual(stage.test);
-      expect(env?.DESKTOP).toBe(stage.desktop);
+    it("lints and tests the whole workspace, with the daemon's tests on the hosted settings", () => {
+      const job = workflow("ci.yml").jobs["rust-macos-client"];
+      expect(job.env?.DESKTOP).toBe("true");
+      expect(job.env).not.toHaveProperty("CLIPPY");
+      expect(job.env).not.toHaveProperty("TEST");
+      for (const run of ["cargo test --locked --no-fail-fast --workspace", "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures"]) {
+        expect(job.steps.find((step) => step.run === run)?.env?.TJOMMIE_CI_HOSTED, run).toBe("1");
+      }
+      // The daemon is built before the tests that look for it.
+      const runs = job.steps.map((step) => step.run);
+      expect(runs.indexOf("cargo build --locked -p daemon --bin tjommie-daemon")).toBeLessThan(runs.indexOf("cargo test --locked --no-fail-fast --workspace"));
+    });
+
+    it("tests the daemon with the client crates on the newer macOS too", () => {
+      const env = workflow("mac-dev.yml").jobs["client-crates"].env;
+      expect(crates(env?.CRATES)).toEqual(["protocol", "transport", "client", "credman", "desktop-host", "desktop", "daemon"]);
     });
 
     it("builds the dev app on a Mac, signed ad hoc, and uploads its disk image", () => {
@@ -175,8 +183,9 @@ describe("the GitHub workflows", () => {
 
     // K0.7: the .dmg the owner tests must be built where the released one is. release.yml's macos job and ci.yml's gate both
     // run on macos-15, and dev-macos joins them, so owner-tested builds link the shipping SDK (plan K0.7).
-    // mac-dev.yml stays on macos-latest on purpose: its job is the newer-macOS test signal, which relies on its tests
-    // pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
+    // mac-dev.yml's client-crates and bundle-smoke stay on macos-latest on purpose: they are the newer-macOS test signal,
+    // which relies on their tests pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
+    // Its daemon job is the exception, below: the daemon ships beside the app, so it is built on macos-15.
     it("builds the owner-tested Mac app where the release is built, and keeps mac-dev on the newer macOS", () => {
       const release = workflow("release.yml").jobs["macos"];
       expect(release["runs-on"]).toBe("macos-15");
@@ -185,6 +194,43 @@ describe("the GitHub workflows", () => {
       expect(dev["runs-on"]).toBe(release["runs-on"]);
       const mac = workflow("mac-dev.yml");
       for (const id of ["client-crates", "bundle-smoke"]) expect(mac.jobs[id]["runs-on"], id).toBe("macos-latest");
+    });
+
+    // Mac M3a plan §5.1 (CI-2). M3a puts the daemon's Windows-only code behind cfg, and this job is the feedback loop for
+    // that work on a Mac. It is expected to be red until A6 lands, so it is not a gate — but, as with the client crates
+    // above (K0.6), nothing may let it report green without having run: no continue-on-error, and every conditional step
+    // is one of the two guards this test names.
+    it("lints, builds and tests the daemon on macOS 15 for every mac/** push", () => {
+      const workflowFile = workflow("mac-dev.yml");
+      expect(workflowFile.env?.MACOSX_DEPLOYMENT_TARGET).toBe("15.0");
+      const job = workflowFile.jobs["daemon"];
+      // The daemon ships beside the app, so it is built where the app is.
+      expect(job["runs-on"]).toBe("macos-15");
+      expect(job).not.toHaveProperty("continue-on-error");
+      const reportsFailure = "${{ !cancelled() && steps.toolchain.outcome == 'success' }}";
+      for (const step of job.steps) {
+        const label = step.name ?? step.run ?? step.uses ?? "";
+        expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
+        if (step.if !== undefined) expect([reportsFailure, "always()"], `${label}: if`).toContain(step.if);
+      }
+      for (const run of [
+        "cargo clippy --locked -p daemon --all-targets -- -D warnings",
+        "cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings",
+        "cargo build --locked -p daemon --bin tjommie-daemon",
+        "cargo test --locked --no-fail-fast -p daemon",
+        "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures",
+      ]) {
+        expect(job.steps.filter((step) => step.run === run), run).toHaveLength(1);
+      }
+      // The daemon shares credman's Keychain store, so its tests get the same keychain of their own as the client crates.
+      const keychain = job.steps.find((step) => step.name === "An ephemeral keychain for the Keychain tests")?.run ?? "";
+      expect(keychain).toContain("security create-keychain");
+      expect(keychain).toContain('security default-keychain -d user -s "$kc"');
+      expect(job.steps.filter((step) => step.name === "Restore the login keychain"), "restore").toHaveLength(1);
+      for (const run of ["cargo test --locked --no-fail-fast -p daemon", "cargo test --locked --no-fail-fast -p daemon --features provider-fixtures"]) {
+        expect(job.steps.find((step) => step.run === run)?.env?.TJOMMIE_CI_HOSTED, run).toBe("1");
+      }
+      pinned(job);
     });
 
     // The bundler's guards, read from its text, since only a Mac runs it: a pull request that weakens one fails here on any OS.
@@ -260,6 +306,41 @@ describe("the GitHub workflows", () => {
         const line = new RegExp(`^\\s*${kind}\\) product='([^']*)' executable='([^']*)' identifier='([^']*)' ;;$`, "m").exec(script);
         expect(line?.slice(1), kind).toEqual([product, mac("exe"), mac("app_id")]);
       }
+    });
+
+    // M3 CI-5: the daemon goes where the app looks for it (desktop-host's mac_bundled_daemon_path), signed before the app,
+    // and the Drive build bundles a release daemon that is not the provider-fixtures build.
+    it("bundles the daemon where the app runs it, signed inside out, and the Drive build ships a real one", () => {
+      const host = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "daemon_process.rs"), "utf8");
+      expect(host).toMatch(/fn mac_bundled_daemon_path[\s\S]*?\.join\("Resources"\)\s*\.join\("daemon"\)\s*\.join\(DAEMON_BIN\)/);
+      expect(host).toMatch(/#\[cfg\(not\(windows\)\)\]\r?\npub const DAEMON_BIN: &str = "tjommie-daemon";/);
+      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
+      const lines = script.split("\n").map((line) => line.trim());
+      const at = (line: string): number => {
+        const index = lines.indexOf(line);
+        expect(index, line).toBeGreaterThan(-1);
+        return index;
+      };
+      const copy = at('cp -- "$daemon" "$contents/Resources/daemon/tjommie-daemon"');
+      const sign = at('[ -z "$daemon" ] || codesign --force --sign - --identifier "$identifier.daemon" "$contents/Resources/daemon/tjommie-daemon"');
+      expect(copy).toBeLessThan(sign);
+      expect(sign).toBeLessThan(at('codesign --force --sign - "$app"'));
+      expect(at(`[ -z "$daemon" ] || [ -f "$daemon" ] || fail "Missing: '$daemon' (the daemon)."`)).toBeLessThan(at('rm -rf -- "$app" "$zip" "$dmg"'));
+      const smoke = readFileSync(join(repo, "installer", "macos", "smoke-bundle.sh"), "utf8");
+      expect(smoke).toContain('--daemon "$scratch/tjommie-daemon"');
+      expect(smoke).toContain('codesign -v --strict --verbose=2 "$daemon"');
+
+      const job = workflow("dev-drive-builds.yml").jobs.mac;
+      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      expect(runs).toContain("cargo build --release --locked -p desktop -p daemon");
+      expect(runs).toContain("--daemon target/release/tjommie-daemon");
+      const fixtures = readFileSync(join(repo, "tjommie-rs", "crates", "daemon", "src", "provider_fixtures.rs"), "utf8");
+      const marker = /pub const BUILD_MARKER: &str = "([^"]+)";/.exec(fixtures)?.[1];
+      expect(marker).toBeDefined();
+      const check = job.steps.find((step) => step.name === "The daemon is not the provider-fixtures build")?.run ?? "";
+      expect(check).toContain(`marker=${marker}`);
+      expect(check).toContain('grep -qaF "$marker" "$RUNNER_TEMP/planted.bin"');
+      expect(check).toContain('if grep -qaF "$marker" target/release/tjommie-daemon; then');
     });
   });
 

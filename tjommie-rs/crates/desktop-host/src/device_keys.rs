@@ -14,7 +14,9 @@
 
 use std::fmt;
 use std::io;
-use std::path::{Component, Path};
+#[cfg(windows)]
+use std::path::Component;
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -323,24 +325,10 @@ fn resolve(root: &Path) -> io::Result<String> {
     })
 }
 
-/// Node's `path.posix.resolve()`: absolute, `/` separators, `.` and `..` folded by name (links are not followed), and no
-/// trailing `/` except the root itself.
+/// Node's `path.posix.resolve()`, which the daemon's `win::cred::resolve` shares through `credman::posix_root`.
 #[cfg(not(windows))]
 pub(crate) fn resolve(root: &Path) -> io::Result<String> {
-    let absolute = std::path::absolute(root)?;
-    let mut names = Vec::new();
-    for part in absolute.components() {
-        match part {
-            Component::Normal(name) => {
-                names.push(name.to_str().ok_or(io::ErrorKind::InvalidInput)?)
-            }
-            Component::ParentDir => {
-                names.pop();
-            }
-            _ => {}
-        }
-    }
-    Ok(format!("/{}", names.join("/")))
+    credman::posix_root(root)
 }
 
 /// `^[a-z0-9._-]{1,64}$`

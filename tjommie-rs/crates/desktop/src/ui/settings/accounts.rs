@@ -76,11 +76,20 @@ fn note(remote: bool) -> &'static str {
     }
 }
 
+/// The section's note on This Mac, whose keys stay on the Mac (plan M3, L2).
+const NOTE_THIS_MAC: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+     never sees your password. API keys stay on this Mac.";
+
 /// The section's title and note. A paired Mac's note is read as an element of its own.
 fn frame(cx: &App) -> Div {
     let remote = remote_mac(cx);
     if !remote {
-        return super::frame("accounts", "Accounts", note(remote), cx);
+        let said = if crate::ui::this_mac::this_mac(cx) {
+            NOTE_THIS_MAC
+        } else {
+            note(remote)
+        };
+        return super::frame("accounts", "Accounts", said, cx);
     }
     let theme = theme(cx);
     super::frame("accounts", "Accounts", "", cx).child(
@@ -322,7 +331,7 @@ fn stuck_cards(
 
 /// The link's wish (`Route::Account` with an action). It's forgotten once the route moves on, so the same link works again.
 fn wish(accounts: &Entity<Accounts>, cx: &mut App) -> Option<(String, AccountAction)> {
-    let wish = match route::current(cx) {
+    let wish = match route::settings_current(cx) {
         Route::Account {
             account,
             action: Some(action),
@@ -1147,7 +1156,30 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
     let install = (!installed).then(|| {
         // A paired Mac says where: the agents' tools have to be on the host PC.
         let on_host = if data.remote { " on the host PC" } else { "" };
+        let code = |command: &'static str| {
+            div()
+                .px(r(theme.space.s4))
+                .rounded(r(theme.radius.xs))
+                .bg(hsla(colors.surface.sunk))
+                .type_style(&theme.typography.desktop.code)
+                .child(command)
+        };
+        // A Mac's own Tjommie suggests each tool's own Mac installer.
+        let mac = crate::ui::this_mac::this_mac(cx);
         let (said, row) = match provider {
+            Provider::Claude if mac => {
+                let (lead, command) = (
+                    "Install Claude Code with ",
+                    crate::ui::this_mac::CLAUDE_INSTALL,
+                );
+                (
+                    format!("{lead}{command}, then check again."),
+                    div()
+                        .child(lead)
+                        .child(code(command))
+                        .child(", then check again."),
+                )
+            }
             Provider::Claude => {
                 let lead = format!("Install Claude Code{on_host} from ");
                 (
@@ -1167,18 +1199,16 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             }
             Provider::Codex => {
                 let lead = format!("Install Codex{on_host} with ");
+                let command = if mac {
+                    crate::ui::this_mac::CODEX_INSTALL
+                } else {
+                    "npm install -g @openai/codex"
+                };
                 (
-                    format!("{lead}npm install -g @openai/codex, then check again."),
+                    format!("{lead}{command}, then check again."),
                     div()
                         .child(lead)
-                        .child(
-                            div()
-                                .px(r(theme.space.s4))
-                                .rounded(r(theme.radius.xs))
-                                .bg(hsla(colors.surface.sunk))
-                                .type_style(&theme.typography.desktop.code)
-                                .child("npm install -g @openai/codex"),
-                        )
+                        .child(code(command))
                         .child(", then check again."),
                 )
             }
@@ -1205,8 +1235,10 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         ))
     });
 
+    // Codex's sandbox setup is a Windows step: a Mac's own Codex uses macOS's sandbox, which needs none (#65).
     let sandbox_row = (installed
-        && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready))
+        && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready)
+        && !crate::ui::this_mac::this_mac(cx))
     .then(|| {
         let said = sandbox_needed(data.remote);
         let set_up = data.mine.first().map(|first| {
@@ -1360,6 +1392,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             accounts.update(cx, |accounts, _| {
                 accounts.focused = Some((wanted.clone(), *action))
             });
+            // In the Settings window nothing moves the route back, so the wish is dropped from it here.
+            if super::window::on(cx) {
+                super::window::wish_met(cx);
+            }
             let control = target(&account.id, focus, &actions);
             // After this draw, once the control has drawn its focus handle.
             window.defer(cx, move |window, cx| {
@@ -1708,6 +1744,44 @@ mod tests {
         assert!(node("settings.accounts.k1.cap").unwrap().focused);
     }
 
+    /// Plan M3a B3: on a Mac a link goes to the Settings window, and its action lands on the card there: the control is
+    /// focused, and the same link pressed again after the keyboard has moved on focuses it again.
+    #[gpui::test]
+    fn a_link_followed_into_the_settings_window_focuses_its_control_each_time(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::shell::route::Navigate as _;
+        let (cx, _) = open(cx, Route::Agents, vec![key(json!({}))], rpc());
+        cx.update(|_, cx| {
+            cx.set_global(Chrome::Mac);
+            crate::ui::settings::window::init(cx);
+            cx.navigate(link("k1", AccountAction::Cap));
+        });
+        crate::ui::settings::window::draw_window(cx);
+        crate::ui::settings::window::draw_window(cx);
+        assert!(
+            node("settings.accounts.k1.cap").unwrap().focused,
+            "the link's action reached the card in the Settings window"
+        );
+        // The keyboard moves on, and the same link is followed again.
+        crate::ui::settings::window::in_window(cx, |window, cx| {
+            assert!(crate::ui::primitives::focus_by_id(
+                "settings.nav.general",
+                window,
+                cx
+            ));
+        });
+        crate::ui::settings::window::draw_window(cx);
+        assert!(!node("settings.accounts.k1.cap").unwrap().focused);
+        cx.update(|_, cx| cx.navigate(link("k1", AccountAction::Cap)));
+        crate::ui::settings::window::draw_window(cx);
+        crate::ui::settings::window::draw_window(cx);
+        assert!(
+            node("settings.accounts.k1.cap").unwrap().focused,
+            "a second press focuses it again"
+        );
+    }
+
     /// M5 review M9: a link followed with the mouse (the chat's Raise cap) scrolls its control into view, with no ring, as
     /// `scrollIntoView` did; a 240 px window puts it below the fold first.
     #[gpui::test]
@@ -1751,6 +1825,8 @@ mod tests {
     /// there is a name, a key and a cap"; the key leaves its field as it's sent.
     #[gpui::test]
     fn adds_a_key_only_with_a_name_a_key_and_a_cap(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let rpc = rpc().on::<method::AccountsCreate>(|_| Ok(key(json!({ "id": "k9" }))));
         let (cx, calls_made) = open(cx, settings(), vec![], rpc);
         click(cx, "settings.accounts.codex.add");
@@ -1832,6 +1908,8 @@ mod tests {
     /// account-dialogs.tsx: an account with agents on it can't be removed, and says which to move; one without asks first.
     #[gpui::test]
     fn remove_names_the_agents_to_move_first(cx: &mut TestAppContext) {
+        // A Windows PC's words: a Mac's own window is This Mac (its words are pinned in their own tests).
+        cx.update(|cx| cx.set_global(Chrome::Windows));
         let rpc = rpc().on::<method::AccountsRemove>(|_| Ok(protocol::wire::Empty {}));
         let (cx, calls_made) = open(cx, settings(), vec![sub(json!({})), key(json!({}))], rpc);
         click(cx, "settings.accounts.a1.more");
@@ -2106,8 +2184,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_macs_own_accounts_keep_071s_install_lines(cx: &mut TestAppContext) {
-        assert_eq!(install_lines(cx, Chrome::Mac, None), INSTALL_071);
+    fn a_macs_own_accounts_suggest_the_mac_installers(cx: &mut TestAppContext) {
+        assert_eq!(
+            install_lines(cx, Chrome::Mac, None),
+            [
+                "Install Claude Code with curl -fsSL https://claude.ai/install.sh | bash, then check again.",
+                "Install Codex with brew install --cask codex, then check again.",
+            ]
+        );
+    }
+
+    /// A Mac's own Codex uses macOS's sandbox: no Windows words and no setup button, even when the check failed.
+    #[gpui::test]
+    fn a_macs_own_accounts_offer_no_codex_sandbox_setup(cx: &mut TestAppContext) {
+        open_as(cx, Chrome::Mac, None, vec![unsandboxed()], rpc());
+        assert!(node("settings.accounts.codex.sandbox").is_none());
+        assert!(node("settings.accounts.codex.sandbox_setup").is_none());
     }
 
     /// Windows paired with another PC keeps 0.7.1's words (`c29756e`) and gains no note.
@@ -2158,6 +2250,39 @@ mod tests {
         assert!(node("settings.accounts.note").is_none());
         assert!(node("settings.accounts.a1.signin_note").is_none());
         assert!(node("settings.accounts.a1.signin").is_some());
+    }
+
+    /// This Mac keeps API keys on the Mac: no Windows store, no host PC, in the note, the key form and the removal.
+    #[gpui::test]
+    fn this_macs_accounts_keep_keys_on_the_mac(cx: &mut TestAppContext) {
+        let (cx, _) = open_as(
+            cx,
+            Chrome::Mac,
+            None,
+            vec![signed_out(), key(json!({}))],
+            rpc(),
+        );
+        click(cx, "settings.accounts.codex.add");
+        click(cx, "settings.accounts.codex.add.key");
+        assert_eq!(
+            text("account_form.key_help"),
+            "Stored on this Mac and given only to the Codex process."
+        );
+        click(cx, "account_form.cancel");
+        click(cx, "settings.accounts.k1.more");
+        click(cx, "settings.accounts.k1.remove");
+        assert_eq!(
+            text("account_form.note"),
+            "The key is removed from this Mac. Usage history stays."
+        );
+    }
+
+    #[test]
+    fn this_macs_accounts_note_names_no_pc_or_windows() {
+        for pc_only in ["PC", "Windows", "Credential Manager"] {
+            assert!(!super::NOTE_THIS_MAC.contains(pc_only), "{pc_only}");
+        }
+        assert!(super::NOTE_THIS_MAC.ends_with("API keys stay on this Mac."));
     }
 
     /// The note drawn off a paired Mac is `c29756e`'s, word for word; on one it names the host PC.

@@ -2,7 +2,7 @@
 //! profile `media`, reads its file through its source only, in reads of at most 256 KiB, and isn't counted once it
 //! closes.
 
-// WebView2 is Windows-only; a local browser on macOS is the macOS plan's M3.
+// WebView2 is Windows-only; freed by the macOS plan's M3.6 (media viewer on Mac).
 #![cfg(windows)]
 #![allow(
     clippy::expect_used,

@@ -5,6 +5,7 @@
 
 use crate::win::acl::{below, same_path};
 use crate::win::cred::Namespace;
+#[cfg(windows)]
 use crate::win::logon::{Ace, Descriptor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,9 +16,12 @@ pub(crate) const FAILURE: &str =
     "The isolated Windows provider could not start. No owner credential was sent to it.";
 const INVALID_INPUT: &str = "Invalid Windows worker launch input.";
 const LAUNCH_LIMIT: &str = "The Windows worker command exceeds its supported launch limit.";
+#[cfg(windows)]
 pub(crate) const SYSTEM: &str = "S-1-5-18";
+#[cfg(windows)]
 pub(crate) const ADMINISTRATORS: &str = "S-1-5-32-544";
 /// `FileSystemRights.ReadAndExecute | Synchronize`: all a runtime may grant anyone else.
+#[cfg(windows)]
 const READ_ONLY: u32 = 0x0012_00a9;
 
 /// `WINDOWS_WORKER_BOOTSTRAP` (`windows-worker.ts:25`), byte for byte: the fixed logon command reads one private
@@ -464,12 +468,14 @@ pub fn worker_environment(
     Ok(values)
 }
 
+#[cfg(windows)]
 fn trusted(sid: &str, owner_sid: &str) -> bool {
     sid == owner_sid || sid == SYSTEM || sid == ADMINISTRATORS
 }
 
 /// `AssertJobDescriptor` (`windows-worker.ps1:152-160`): owned by the owner, and only plain allows for the owner,
 /// SYSTEM and Administrators.
+#[cfg(windows)]
 pub fn assert_job_descriptor(descriptor: &Descriptor, owner_sid: &str) -> Result<(), String> {
     let untrusted = || "Untrusted job descriptor.".to_string();
     if descriptor.owner()?.as_deref() != Some(owner_sid) {
@@ -488,6 +494,7 @@ pub fn assert_job_descriptor(descriptor: &Descriptor, owner_sid: &str) -> Result
 
 /// `Assert-TrustedRuntimeDescriptor` (`windows-worker.ps1:14-24`): a trusted owner, a real DACL, and nobody else
 /// may do more than read and execute.
+#[cfg(windows)]
 pub fn assert_runtime_descriptor(descriptor: &Descriptor, owner_sid: &str) -> Result<(), String> {
     if !descriptor
         .owner()?
@@ -508,6 +515,7 @@ pub fn assert_runtime_descriptor(descriptor: &Descriptor, owner_sid: &str) -> Re
 }
 
 /// `Assert-TrustedRuntimeTree` (`windows-worker.ps1:25-35`): every file and folder below the runtime, with no links.
+#[cfg(windows)]
 pub fn assert_runtime_tree(root: &Path, owner_sid: &str) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt;
     const REPARSE_POINT: u32 = 0x400;
@@ -533,6 +541,7 @@ pub fn assert_runtime_tree(root: &Path, owner_sid: &str) -> Result<(), String> {
 }
 
 /// `Assert-TrustedReviewMutexDescriptor` (`windows-worker.ps1:36-42`).
+#[cfg(windows)]
 pub fn assert_mutex_descriptor(descriptor: &Descriptor, owner_sid: &str) -> Result<(), String> {
     if !descriptor
         .owner()?

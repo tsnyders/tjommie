@@ -255,6 +255,9 @@ impl TempRoot {
         let name: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = std::env::temp_dir().join(format!("tjommie-rs-test-{name}"));
         std::fs::create_dir_all(&path).unwrap();
+        // macOS reaches the temp folder through a link (`/var` to `/private/var`), and the daemon reports real paths.
+        #[cfg(unix)]
+        let path = std::fs::canonicalize(&path).unwrap();
         Self(path)
     }
 }
@@ -472,6 +475,7 @@ pub fn make_default_account(connection: &rusqlite::Connection, id: &str) {
         .unwrap();
 }
 
+#[cfg(windows)]
 fn run(program: &str, args: &[&std::ffi::OsStr]) {
     let status = std::process::Command::from(daemon::spawn::command(program))
         .args(args)
@@ -481,7 +485,13 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) {
     assert!(status.success(), "{program} {args:?} failed");
 }
 
-/// A directory junction, as `symlinkSync(target, link, "junction")` makes it.
+/// A directory junction, as `symlinkSync(target, link, "junction")` makes it. On Unix, a symlink.
+#[cfg(unix)]
+pub fn junction(target: &std::path::Path, link: &std::path::Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
 pub fn junction(target: &std::path::Path, link: &std::path::Path) {
     run(
         "cmd",
@@ -500,10 +510,55 @@ pub fn junction(target: &std::path::Path, link: &std::path::Path) {
 pub struct DenyDelete {
     home: PathBuf,
     relative: PathBuf,
+    /// The folder's mode before the denial.
+    #[cfg(unix)]
+    mode: std::fs::Permissions,
 }
 
 impl DenyDelete {
+    /// The home folder as it was, and any `<home>.deleting-*` folder it was renamed to.
+    fn homes(&self) -> Vec<PathBuf> {
+        let name = self
+            .home
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let parent = self
+            .home
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let renamed = std::fs::read_dir(&parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name().is_some_and(|file| {
+                    file.to_string_lossy()
+                        .starts_with(&format!("{name}.deleting-"))
+                })
+            });
+        std::iter::once(self.home.clone()).chain(renamed).collect()
+    }
+
+    /// Denies deleting `home/relative` and its siblings: Unix removes a file only from a writable folder.
+    #[cfg(unix)]
+    pub fn new(home: &std::path::Path, relative: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = home.join(relative).parent().unwrap().to_path_buf();
+        let mode = std::fs::metadata(&folder).unwrap().permissions();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Self {
+            home: home.to_path_buf(),
+            relative: PathBuf::from(relative),
+            mode,
+        }
+    }
+
     /// Denies deleting `home/relative` and the children of its folder.
+    #[cfg(windows)]
     pub fn new(home: &std::path::Path, relative: &str) -> Self {
         let file = home.join(relative);
         let user = std::env::var("USERNAME").unwrap();
@@ -530,34 +585,24 @@ impl DenyDelete {
     }
 }
 
+#[cfg(unix)]
+impl Drop for DenyDelete {
+    fn drop(&mut self) {
+        for home in self.homes() {
+            if let Some(folder) = home.join(&self.relative).parent() {
+                let _ = std::fs::set_permissions(folder, self.mode.clone());
+            }
+        }
+    }
+}
+
 /// Lifts the denial wherever the file is now: in the home folder, or in a `<home>.deleting-*` folder it was renamed to.
 /// Best effort and never panicking, so it also runs while a failed test unwinds and leaves nothing undeletable in %TEMP%.
+#[cfg(windows)]
 impl Drop for DenyDelete {
     fn drop(&mut self) {
         let user = std::env::var("USERNAME").unwrap_or_default();
-        let name = self
-            .home
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let parent = self
-            .home
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let renamed = std::fs::read_dir(&parent)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name().is_some_and(|file| {
-                    file.to_string_lossy()
-                        .starts_with(&format!("{name}.deleting-"))
-                })
-            });
-        for home in std::iter::once(self.home.clone()).chain(renamed) {
+        for home in self.homes() {
             let file = home.join(&self.relative);
             if !file.exists() {
                 continue;

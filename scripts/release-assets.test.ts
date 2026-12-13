@@ -132,13 +132,14 @@ describe("the release's assets", () => {
   const workflow = readFileSync(join(repo, ".github", "workflows", "release.yml"), "utf8").replaceAll("\r\n", "\n");
   const published = [...(/gh release create[\s\S]*?--title/.exec(workflow)?.[0] ?? "").matchAll(/"?(release-assets\/[^"\s\\]+)"?\s*\\\n/g)].map((match) => match[1]);
 
-  it("are the installer, latest.yml, the Mac disk image, the APK and the symbols zip, named for the version", () => {
+  it("are the installer, latest.yml, the Mac disk image, the APK and the Windows and Mac symbols zips, named for the version", () => {
     expect(published).toEqual([
       "release-assets/Tjommie-Setup-$version.exe",
       "release-assets/latest.yml",
       "release-assets/Tjommie-$version-arm64.dmg",
       "release-assets/Tjommie-Android-$version.apk",
       "release-assets/Tjommie-$version-symbols.zip",
+      "release-assets/Tjommie-$version-macos-symbols.zip",
     ]);
   });
 

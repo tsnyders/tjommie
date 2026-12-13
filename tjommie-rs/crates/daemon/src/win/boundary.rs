@@ -12,8 +12,10 @@ use crate::cli::{
     BoxFuture, ChildExit, CliChild, CliCommand, CliExit, CliHost, Env, LaunchOptions,
     WorkerPurpose, WorkerTermination,
 };
+#[cfg(windows)]
 use crate::win::cred;
 use crate::win::diag;
+#[cfg(windows)]
 use crate::win::logon::{self, WorkerProcess};
 use crate::win::policy_observer::WORKER_POLICY_OBSERVER;
 use crate::win::worker::{
@@ -33,6 +35,27 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::watch;
+
+/// Off Windows there is no logon module, and no worker is ever launched: the daemon builds no boundary (`startup`). The
+/// two helpers the portable boundary uses are here so it compiles, and `WorkerProcess` has no values.
+#[cfg(not(windows))]
+mod logon {
+    /// Overwrites a secret's bytes before it is dropped (`win::logon::wipe`).
+    pub(crate) fn wipe(secret: &mut str) {
+        // SAFETY: zeros keep the string valid UTF-8.
+        unsafe { secret.as_bytes_mut().fill(0) };
+    }
+
+    /// A random lowercase UUID, for job names (`win::logon::random_uuid`).
+    pub(crate) fn random_uuid() -> Result<String, String> {
+        Ok(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// A launched worker. Only Windows makes one.
+    pub enum WorkerProcess {}
+}
+#[cfg(not(windows))]
+use logon::WorkerProcess;
 
 pub const UNAVAILABLE: &str = "Logins needs the verified Windows worker account. Set up and verify provider isolation on the host before saving or filling logins.";
 const TERMINATION: &str = "The Windows worker launch could not confirm process-tree termination. Keep its account and working folders reserved.";
@@ -1199,12 +1222,14 @@ impl crate::worker_boundary_host::WorkerLease for HostLease {
 }
 
 /// The real Windows calls, each on a blocking thread.
+#[cfg(windows)]
 pub struct WindowsNative;
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }
 
+#[cfg(windows)]
 impl WorkerNative for WindowsNative {
     fn verify<'a>(
         &'a self,
@@ -1306,6 +1331,7 @@ impl WorkerNative for WindowsNative {
     }
 }
 
+#[cfg(windows)]
 struct WindowsLaunch {
     purpose: Purpose,
     worker_sid: String,
@@ -1315,6 +1341,7 @@ struct WindowsLaunch {
     stderr: Option<std::fs::File>,
 }
 
+#[cfg(windows)]
 impl NativeLaunch for WindowsLaunch {
     fn receipt(&self) -> Receipt {
         Receipt {

@@ -9,7 +9,7 @@ they are drawn half as wide again.
     python3 design/scripts/gen-menubar-mark.py          # from tjommie-rs: writes design/menubar-mark@2x.png
     python3 design/scripts/gen-menubar-mark.py --check  # exits 1 if that file is not what this draws
 
-No dependencies: it fills the icon's own outlines (packages/desktop/assets/icon.svg) and writes the PNG itself.
+No dependencies: it fills the icon's own outlines (assets/icon.svg) and writes the PNG itself.
 """
 import os
 import struct

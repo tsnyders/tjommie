@@ -415,6 +415,31 @@ pub fn mark_from_internet(path: &Path) -> io::Result<()> {
     fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
+/// Marks a file as downloaded from the internet, as a browser does (`com.apple.quarantine`), so Gatekeeper warns
+/// before opening or running it.
+#[cfg(target_os = "macos")]
+pub fn mark_from_internet(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // Flags (downloaded, not yet approved), the time in hex, and who downloaded it.
+    let value = format!("0081;{:x};Tjommie;", jiff::Timestamp::now().as_second());
+    // SAFETY: both strings are NUL-terminated and `value` is readable for the length given.
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn retry_data(item: &WorkItem) -> Option<ErrorData> {
     let retry_message_id = item.message_id.clone()?;
     let retry_bot_id = (item.source == WorkSource::Room).then(|| item.bot_id.clone());
@@ -1288,7 +1313,7 @@ impl Core<'_> {
             match copy_upload_into_inbox(home, &file.path, &file.name) {
                 Ok(name) => {
                     // Best effort: the file is already checked, so a missing mark doesn't stop the message.
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if let Err(error) = mark_from_internet(&home.join("inbox").join(&name)) {
                         self.log("Marking an uploaded file as downloaded", &error.to_string());
                     }

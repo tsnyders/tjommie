@@ -118,11 +118,27 @@ pub trait Navigate {
 
 impl Navigate for App {
     fn navigate(&mut self, route: Route) {
+        // On a Mac, Settings and its account links open the Settings window, and the main pane keeps its route.
+        if matches!(route, Route::Settings(_) | Route::Account { .. })
+            && crate::ui::settings::window::on(self)
+        {
+            crate::ui::settings::window::open_or_focus(route, self);
+            return;
+        }
         let current = &mut self.default_global::<Current>().0;
         if *current != route {
             *current = route;
             self.refresh_windows();
         }
+    }
+}
+
+/// The route Settings shows: the Settings window's where a Mac has one, else the main column's.
+pub fn settings_current(cx: &App) -> Route {
+    if crate::ui::settings::window::on(cx) {
+        crate::ui::settings::window::route(cx)
+    } else {
+        current(cx)
     }
 }
 

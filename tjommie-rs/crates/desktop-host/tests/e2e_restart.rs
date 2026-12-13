@@ -7,7 +7,7 @@
 //! new token serves the same engine. The shield (T3.5), the vault lock (T3.6) and the UI's reconnect (T1.2, the Client
 //! lane) add their own assertions to this test when they land.
 
-// WebView2 and the real daemon (a Windows-only dev-dependency until the macOS plan's M3.1).
+// Drives a real WebView2 page; freed by the macOS plan's M3.5 (embedded browser on Mac).
 #![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

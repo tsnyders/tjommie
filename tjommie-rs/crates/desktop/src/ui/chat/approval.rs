@@ -16,16 +16,19 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Global, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, svg,
+    AnyElement, App, AppContext as _, Entity, FocusHandle, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, svg,
 };
-use protocol::model::{ApprovalData, ApprovalDecision, ApprovalStatus, Autonomy, Bot, Message};
+use protocol::model::{
+    ApprovalData, ApprovalDecision, ApprovalStatus, Autonomy, Bot, Message, MessageData,
+    MessageKind, message_data,
+};
 use protocol::wire::{ApprovalsRespond, method};
 
 use super::rows::tool_icon;
 use crate::guard::{guarded, guarded_async};
-use crate::keymap::{self, Approve};
+use crate::keymap::{self, Approve, Deny};
 use crate::model::approval::{approval_detail, approval_rule};
 use crate::model::labels::error_text;
 use crate::motion::check::{DrawOn, check};
@@ -37,6 +40,7 @@ use crate::theme;
 use crate::ui::fields::Link;
 use crate::ui::primitives::button::{Pill, PillVariant};
 use crate::ui::primitives::focus_by_id;
+use crate::ui::shell::route::{self, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, theme};
 
@@ -62,6 +66,13 @@ struct HandOff {
 }
 
 impl Global for HandOff {}
+
+/// Each card's answer state by its message's id, as the card last drew it. An answer from outside the card (the Agent
+/// menu) goes through it, so the card still locks its buttons and shows its motion.
+#[derive(Default)]
+struct CardAnswers(HashMap<String, Entity<Answer>>);
+
+impl Global for CardAnswers {}
 
 /// The Approve motion, as plain state: the time comes in, so it is tested without a window.
 pub struct Approving {
@@ -242,6 +253,7 @@ pub fn card(
 ) -> AnyElement {
     let fields = Card::of(data);
     if fields.status != ApprovalStatus::Pending {
+        cx.default_global::<CardAnswers>().0.remove(&message.id);
         let decision = cx
             .try_global::<Decided>()
             .and_then(|decided| decided.0.get(fields.approval_id).copied());
@@ -261,6 +273,18 @@ pub fn card(
         );
     }
     pending(message, &fields, bot, window, cx)
+}
+
+/// The answer state of `id`'s card: the one the card draws and the Agent menu's answer goes through, made on first need.
+fn card_answer(id: &str, cx: &mut App) -> Entity<Answer> {
+    let known = cx.default_global::<CardAnswers>().0.get(id).cloned();
+    known.unwrap_or_else(|| {
+        let answer = cx.new(|_| Answer::default());
+        cx.default_global::<CardAnswers>()
+            .0
+            .insert(id.to_owned(), answer.clone());
+        answer
+    })
 }
 
 /// The card's focus, kept under its message while the card shows, and while its record keeps it.
@@ -368,11 +392,7 @@ fn pending(
     cx: &mut App,
 ) -> AnyElement {
     let id = message.id.clone();
-    let answer: Entity<Answer> = window.use_keyed_state(
-        SharedString::from(format!("approval.{id}.answer")),
-        cx,
-        |_, _| Answer::default(),
-    );
+    let answer = card_answer(&id, cx);
     let focus = card_focus(&id, window, cx);
 
     // The motion's frame.
@@ -452,6 +472,7 @@ fn pending(
     let title = SharedString::from(message.body.clone());
     let ring = focus_visible(&focus, window);
     let on_key = answer_with(ApprovalDecision::Once);
+    let on_deny_key = answer_with(ApprovalDecision::Deny);
     div()
         .semantic(format!("approval.{id}"), Role::Group)
         .aria_label("Needs you")
@@ -459,6 +480,9 @@ fn pending(
         .track_focus(&focus)
         .on_action(move |_: &Approve, window, cx| {
             guarded("approve by key", || on_key(window, cx));
+        })
+        .on_action(move |_: &Deny, window, cx| {
+            guarded("deny by key", || on_deny_key(window, cx));
         })
         .relative()
         .top(px(offset))
@@ -605,6 +629,42 @@ fn needs_you(cx: &App) -> AnyElement {
         )
         .child("Needs you")
         .into_any_element()
+}
+
+/// The oldest approval still waiting among `messages`: its message's id and its approval's id.
+fn oldest_waiting(messages: &[Message]) -> Option<(String, String)> {
+    messages.iter().find_map(|message| {
+        if message.kind != MessageKind::Approval {
+            return None;
+        }
+        let Ok(MessageData::Approval(data)) = message_data(message) else {
+            return None;
+        };
+        let card = Card::of(&data);
+        (card.status == ApprovalStatus::Pending)
+            .then(|| (message.id.clone(), card.approval_id.to_owned()))
+    })
+}
+
+/// Answers the oldest approval still waiting in the chat or room on screen, as the Agent menu's Approve and Deny do
+/// when the keyboard isn't on a card. Returns `false`, and does nothing, when no approval waits there.
+pub fn answer_open_chat(decision: ApprovalDecision, window: &mut Window, cx: &mut App) -> bool {
+    let (Route::Chat(conversation) | Route::Room(conversation)) = route::current(cx) else {
+        return false;
+    };
+    let waiting = store::state(cx)
+        .conversations
+        .get(&conversation)
+        .and_then(|conversation| oldest_waiting(&conversation.messages));
+    let Some((message_id, approval_id)) = waiting else {
+        return false;
+    };
+    let answer = card_answer(&message_id, cx);
+    // One answer at a time: a second press while it goes is the first one's.
+    if !answer.read(cx).busy {
+        respond(&answer, &approval_id, decision, Trigger::of(window), cx);
+    }
+    true
 }
 
 /// Sends the answer and starts its motion: Approve stamps (or snaps after a key); Deny lets go without one. The buttons
@@ -842,11 +902,14 @@ mod tests {
     }
 
     mod views {
-        use gpui::TestAppContext;
+        use gpui::{Action as _, TestAppContext};
         use serde_json::json;
 
+        use crate::keymap::Deny;
         use crate::model::testing::FakeRpc;
+        use crate::ui::chat::approval::answer_open_chat;
         use crate::ui::chat::tests::{calls_to, chat, message, with};
+        use crate::ui::primitives::focus_by_id;
         use crate::ui::shell::route::Route;
         use crate::ui::testing::{app, click, draw, node};
         use protocol::model::{ApprovalDecision, MessageKind};
@@ -888,6 +951,262 @@ mod tests {
             // The daemon refused it: the card is back, saying why.
             assert!(node("approval.m1.problem").is_some());
             assert!(node("approval.m1.approve").is_some());
+        }
+
+        fn later_card() -> protocol::model::Message {
+            with(
+                MessageKind::Approval,
+                json!({ "approvalId": "a2", "tool": "Bash", "detail": "{\"command\":\"npm test\"}", "status": "pending", "rule": null }),
+                message("m2", "b1", "Forge wants to run the tests", 2),
+            )
+        }
+
+        /// The Deny action, with a card focused, denies through the same answer as the Deny link.
+        #[gpui::test]
+        fn deny_denies_in_the_focused_card(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            click(cx, "approval.m1.title");
+            cx.dispatch_action(Deny);
+            draw(cx);
+            draw(cx);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0]["approvalId"], json!("a1"));
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
+        }
+
+        /// The Agent menu's answer, with the keyboard in the composer: it goes to the oldest waiting approval.
+        #[gpui::test]
+        fn answer_open_chat_answers_the_oldest_waiting_approval(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card(), later_card()], false),
+                FakeRpc::new(),
+            );
+            cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
+            draw(cx);
+            assert!(node("composer.b1.field").is_some_and(|field| field.focused));
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            draw(cx);
+            assert!(handled);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1, "one answer: {answers:?}");
+            assert_eq!(answers[0]["approvalId"], json!("a1"), "the oldest");
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Once));
+        }
+
+        /// The daemon takes the answer; its record hasn't come back yet, so the card stays and stays locked.
+        fn taking_rpc() -> FakeRpc {
+            FakeRpc::new().on::<protocol::wire::method::ApprovalsRespond>(|_| {
+                Ok(serde_json::from_value(json!({
+                    "id": "a1", "botId": "b1", "kind": "tool", "tool": "Bash", "summary": "Forge wants to run a command",
+                    "detail": "{\"command\":\"git push\"}", "rule": null, "payload": null, "status": "allowed",
+                    "messageId": "m1", "createdAt": "2026-11-15T08:01:00.000Z"
+                }))
+                .unwrap())
+            })
+        }
+
+        /// While the first answer goes, a second press sends nothing, and the card drawn meanwhile is locked.
+        #[gpui::test]
+        fn a_menu_answer_locks_the_card_and_is_sent_once(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                taking_rpc(),
+            );
+            assert!(node("approval.m1.approve").unwrap().enabled);
+            cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            draw(cx);
+            draw(cx);
+            assert_eq!(calls_to(&calls, "approvals.respond").len(), 1, "one answer");
+            // The card is still there, locked; it is not a fresh one.
+            let approve = node("approval.m1.approve").expect("the card is still drawn");
+            assert!(!approve.enabled, "the card shows the answer going");
+        }
+
+        /// A room's chat answers too; a screen that is no chat does nothing.
+        #[gpui::test]
+        fn answer_open_chat_answers_in_a_room_and_not_elsewhere(cx: &mut TestAppContext) {
+            use crate::model::state::{Conversation, ConversationStatus};
+            use crate::ui::shell::route::Navigate as _;
+            let mut waiting = chat(vec![], false);
+            for id in ["b1", "r1"] {
+                waiting.conversations.insert(
+                    id.into(),
+                    Conversation {
+                        status: ConversationStatus::Ready,
+                        messages: vec![pending_card()],
+                        has_more: false,
+                        pending: Vec::new(),
+                    },
+                );
+            }
+            // The room must exist, or its screen sends the route back to the rooms list.
+            waiting
+                .rooms
+                .push(crate::ui::testing::room("r1", "Team", &[]));
+            let (cx, calls) = app(cx, Route::Agents, waiting, FakeRpc::new());
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Once, window, cx));
+            assert!(!handled, "Agents is no chat");
+            assert!(calls_to(&calls, "approvals.respond").is_empty());
+            cx.update(|_, cx| cx.navigate(Route::Room("r1".into())));
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Deny, window, cx));
+            draw(cx);
+            assert!(handled, "a room's");
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
+        }
+
+        /// The Agent menu's Approve and Deny, as the platform sends them: an action dispatched in the window in front,
+        /// whose handler runs inside that window's own update.
+        fn menu_press(cx: &mut gpui::VisualTestContext, action: impl gpui::Action) {
+            cx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+            draw(cx);
+        }
+
+        fn with_menus(cx: &mut gpui::VisualTestContext) {
+            cx.update(|window, cx| crate::menus::init(window.window_handle(), cx));
+        }
+
+        #[gpui::test]
+        fn the_menus_approve_answers_with_the_main_window_in_front(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            menu_press(cx, crate::keymap::Approve);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Once));
+        }
+
+        #[gpui::test]
+        fn the_menus_deny_answers_with_the_main_window_in_front(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            menu_press(cx, crate::keymap::Deny);
+            let answers = calls_to(&calls, "approvals.respond");
+            assert_eq!(answers.len(), 1, "{answers:?}");
+            assert_eq!(answers[0]["decision"], json!(ApprovalDecision::Deny));
+        }
+
+        /// Agent ▸ Approve and Deny, picked with the mouse, answer while the composer has the keyboard, which is the usual
+        /// state of a chat.
+        #[gpui::test]
+        fn a_menu_pick_answers_while_the_composer_has_the_keyboard(cx: &mut TestAppContext) {
+            for (approve, decision) in [
+                (true, ApprovalDecision::Once),
+                (false, ApprovalDecision::Deny),
+            ] {
+                let (cx, calls) = app(
+                    cx,
+                    Route::Chat("b1".into()),
+                    chat(vec![pending_card()], false),
+                    FakeRpc::new(),
+                );
+                with_menus(cx);
+                cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
+                draw(cx);
+                assert!(node("composer.b1.field").is_some_and(|field| field.focused));
+                if approve {
+                    menu_press(cx, crate::keymap::Approve);
+                } else {
+                    menu_press(cx, crate::keymap::Deny);
+                }
+                let answers = calls_to(&calls, "approvals.respond");
+                assert_eq!(answers.len(), 1, "{answers:?}");
+                assert_eq!(answers[0]["decision"], json!(decision));
+            }
+        }
+
+        /// A field that leaves ⌘↩ unhandled would let AppKit offer it to the menu's Approve: the window takes the key, and
+        /// answers nothing.
+        #[gpui::test]
+        fn cmd_enter_typed_in_the_composer_is_taken_and_approves_nothing(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            with_menus(cx);
+            cx.update(|window, cx| assert!(focus_by_id("composer.b1.field", window, cx)));
+            draw(cx);
+            // gpui-kit binds ⌘↩ on a Mac and Ctrl+↩ elsewhere, to its own `Enter` action.
+            let chord = cx.update(|_, cx| {
+                if cx.platform_info().is_mac() {
+                    "cmd-enter"
+                } else {
+                    "ctrl-enter"
+                }
+            });
+            let taken = cx.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(chord).unwrap(), cx)
+            });
+            draw(cx);
+            assert!(taken, "the window reports the key handled");
+            assert!(calls_to(&calls, "approvals.respond").is_empty());
+        }
+
+        /// With the Settings window in front, the menu still answers the main window's chat, and brings it forward.
+        #[gpui::test]
+        fn a_menu_answer_from_the_settings_window_answers_the_main_chat(cx: &mut TestAppContext) {
+            use crate::ui::settings::window;
+            use crate::ui::shell::route::{Navigate as _, Section};
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![pending_card()], false),
+                FakeRpc::new(),
+            );
+            cx.update(|_, cx| {
+                cx.set_global(crate::ui::shell::Chrome::Mac);
+                window::init(cx);
+            });
+            with_menus(cx);
+            cx.update(|_, cx| cx.navigate(Route::Settings(Section::General)));
+            window::in_window(cx, |window, cx| {
+                window.dispatch_action(crate::keymap::Approve.boxed_clone(), cx)
+            });
+            draw(cx);
+            assert_eq!(calls_to(&calls, "approvals.respond").len(), 1);
+        }
+
+        /// With nothing waiting in the chat, the menu's answer does nothing and says so.
+        #[gpui::test]
+        fn answer_open_chat_does_nothing_when_no_approval_waits(cx: &mut TestAppContext) {
+            let (cx, calls) = app(
+                cx,
+                Route::Chat("b1".into()),
+                chat(vec![message("m1", "you", "Hello", 1)], false),
+                FakeRpc::new(),
+            );
+            let handled =
+                cx.update(|window, cx| answer_open_chat(ApprovalDecision::Deny, window, cx));
+            draw(cx);
+            assert!(!handled);
+            assert!(calls_to(&calls, "approvals.respond").is_empty());
         }
 
         #[gpui::test]

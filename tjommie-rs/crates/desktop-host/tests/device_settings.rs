@@ -296,7 +296,7 @@ fn atomic_write_survives_partial() {
 #[test]
 fn reads_electron_fixture() {
     // The bytes the Electron 0.5.x exporter (packages/desktop/src/desktop-ui-export.ts, T1.6) writes for a filled-in page.
-    // Regenerate with `npx vitest run packages/desktop/src/desktop-ui-export.test.ts` when the exporter changes.
+    // The exporter is retired (it is on the `legacy` branch), so these bytes are frozen.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
@@ -624,4 +624,33 @@ fn a_close_or_notification_choice_this_build_cannot_read_takes_its_default_and_t
     let settings = load_or_import(root.path());
     assert!(!settings.notifications.done);
     assert!(settings.notifications.failed && settings.notifications.enabled);
+}
+
+/// Plan M3 L2: the Mac's "agents run under your Mac account" notice is remembered once shown; until then the file has
+/// no such key, so Windows' file stays as it was, and a value of the wrong type reads as not yet shown.
+#[test]
+fn the_mac_agents_notice_is_remembered_once_shown() {
+    let root = root();
+    let unset = DeviceSettings::default();
+    assert!(!unset.mac_agents_notice_shown);
+    save(root.path(), &unset).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert!(saved.get("macAgentsNoticeShown").is_none(), "{saved}");
+    let shown = DeviceSettings {
+        mac_agents_notice_shown: true,
+        ..DeviceSettings::default()
+    };
+    save(root.path(), &shown).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["macAgentsNoticeShown"], json!(true));
+    assert_eq!(load_or_import(root.path()), shown);
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "macAgentsNoticeShown": "yes" }).to_string(),
+    );
+    assert!(!load_or_import(root.path()).mac_agents_notice_shown);
 }

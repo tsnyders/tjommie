@@ -5,13 +5,18 @@
 pub use protocol::model::Provider;
 use protocol::model::SETUP_CODEX_SANDBOX_REASON;
 use std::path::{Path, PathBuf};
-use std::{fs, io, ptr};
+#[cfg(windows)]
+use std::ptr;
+use std::{fs, io};
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_NONE_MAPPED, HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
     GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
     TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
+#[cfg(windows)]
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
     DeleteAce, EqualSid, GetAce, GetSecurityDescriptorControl, INHERITED_ACE, LookupAccountNameW,
@@ -19,17 +24,24 @@ use windows::Win32::Security::{
     PSID, SE_DACL_PROTECTED, SID_NAME_USE, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 const FAILURE_REASON: &str =
     "Tjommie couldn't check Codex's sandbox. If Codex was updated, run its sandbox setup again.";
 /// What `icacls … (RX,W)` writes, measured: read, execute and write, plus READ_CONTROL and SYNCHRONIZE.
+#[cfg(windows)]
 const RX_W: u32 = 0x0012_01bf;
 /// `FileSystemRights.ReadAndExecute` and `.Write`, which the TypeScript check tests for.
+#[cfg(windows)]
 const READ_AND_EXECUTE: u32 = 0x0002_00a9;
+#[cfg(windows)]
 const WRITE: u32 = 0x0000_0116;
+#[cfg(windows)]
 const SYNCHRONIZE: u32 = 0x0010_0000;
+#[cfg(windows)]
 const ACCESS_ALLOWED: u8 = 0;
+#[cfg(windows)]
 const ACCESS_DENIED: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +148,7 @@ pub struct Report {
 }
 
 /// `protectCodexData`: plan, run the native pass, log and return the status. Blocking; call it off the runtime.
+#[cfg(windows)]
 pub fn protect_codex_data(
     paths: &ProtectedPaths,
     bot_homes: &[BotHome],
@@ -324,34 +337,42 @@ pub fn plan_targets(
 
 /// `finish` and `failedPass` (`windows-acl.ts:270-284`).
 pub fn finish(plan: &Plan, result: Result<PassResult, String>) -> Report {
+    // Off Windows the pass sets file modes (`protect`), so its log lines don't speak of ACLs.
+    const LOG: &str = if cfg!(windows) {
+        "Codex data ACLs"
+    } else {
+        "Codex data protection"
+    };
     let result = match result {
         Ok(result) => result,
         Err(error) => {
             return Report {
                 protection: Protection::CheckFailed,
                 info: vec![],
-                errors: vec![format!("Codex data ACLs: {error}")],
+                errors: vec![format!("{LOG}: {error}")],
             };
         }
     };
     let mut info = vec![];
     if result.group_missing {
-        info.push(format!("Codex data ACLs: CodexSandboxUsers group does not exist yet. {SETUP_CODEX_SANDBOX_REASON}."));
+        info.push(format!(
+            "{LOG}: CodexSandboxUsers group does not exist yet. {SETUP_CODEX_SANDBOX_REASON}."
+        ));
     }
     info.extend(
         plan.expected
             .iter()
             .chain(&plan.skipped)
-            .map(|line| format!("Codex data ACLs: {line}")),
+            .map(|line| format!("{LOG}: {line}")),
     );
     if plan.setup_missing {
-        info.push("Codex data ACLs: Codex setup marker is not present yet.".into());
+        info.push(format!("{LOG}: Codex setup marker is not present yet."));
     }
     let errors: Vec<String> = plan
         .failures
         .iter()
         .chain(&result.failures)
-        .map(|line| format!("Codex data ACLs: {line}"))
+        .map(|line| format!("{LOG}: {line}"))
         .collect();
     let protection = if !errors.is_empty() || !plan.expected.is_empty() {
         Protection::CheckFailed
@@ -368,6 +389,7 @@ pub fn finish(plan: &Plan, result: Result<PassResult, String>) -> Report {
 }
 
 /// The ACL pass for `CodexSandboxUsers`, or `group_missing` when that group doesn't exist yet.
+#[cfg(windows)]
 pub fn run_pass(targets: &[AclTarget]) -> Result<PassResult, String> {
     match sandbox_group()? {
         Some(sid) => run_pass_for(&sid, targets),
@@ -382,6 +404,7 @@ pub fn run_pass(targets: &[AclTarget]) -> Result<PassResult, String> {
 
 /// The ACL pass for any group SID (`windows-acl.ts:93-121`): checks each target, applies a missing ACE and checks
 /// again. Targets marked `codex_dependent` are skipped once a `.sandbox-bin` check has failed.
+#[cfg(windows)]
 pub fn run_pass_for(sid: &str, targets: &[AclTarget]) -> Result<PassResult, String> {
     if !valid_sid(sid) {
         return Err("Invalid Codex sandbox group SID".into());
@@ -565,6 +588,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// `^S-1-\d+(?:-\d+)+$`
+#[cfg(windows)]
 fn valid_sid(sid: &str) -> bool {
     sid.strip_prefix("S-1-").is_some_and(|rest| {
         let parts: Vec<&str> = rest.split('-').collect();
@@ -576,6 +600,7 @@ fn valid_sid(sid: &str) -> bool {
 }
 
 /// `<COMPUTERNAME>\CodexSandboxUsers`, like the TypeScript pass's NTAccount lookup. `None` if it doesn't exist.
+#[cfg(windows)]
 fn sandbox_group() -> Result<Option<String>, String> {
     let computer =
         std::env::var("COMPUTERNAME").map_err(|_| "COMPUTERNAME is not set".to_string())?;
@@ -624,8 +649,10 @@ fn sandbox_group() -> Result<Option<String>, String> {
 }
 
 /// A SID parsed from its string form, freed on drop.
+#[cfg(windows)]
 struct Sid(PSID);
 
+#[cfg(windows)]
 impl Sid {
     fn parse(sid: &str) -> Result<Self, String> {
         let mut parsed = PSID::default();
@@ -641,6 +668,7 @@ impl Sid {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Sid {
     fn drop(&mut self) {
         // SAFETY: allocated by ConvertStringSidToSidW and freed once.
@@ -649,6 +677,7 @@ impl Drop for Sid {
 }
 
 /// An allow or deny ACE; other ACE types are ignored, like the TypeScript pass's access rules.
+#[cfg(windows)]
 struct Ace {
     index: u32,
     denied: bool,
@@ -660,11 +689,13 @@ struct Ace {
 }
 
 /// A file's security descriptor with its DACL, freed on drop.
+#[cfg(windows)]
 struct Descriptor {
     descriptor: PSECURITY_DESCRIPTOR,
     dacl: *mut ACL,
 }
 
+#[cfg(windows)]
 impl Descriptor {
     fn read(path: &Path) -> Result<Self, String> {
         let (mut descriptor, mut dacl) = (PSECURITY_DESCRIPTOR::default(), ptr::null_mut());
@@ -745,6 +776,7 @@ impl Descriptor {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Descriptor {
     fn drop(&mut self) {
         // SAFETY: allocated by GetNamedSecurityInfoW and freed once.
@@ -753,6 +785,7 @@ impl Drop for Descriptor {
 }
 
 /// `Test-Target` (`windows-acl.ts:67-92`).
+#[cfg(windows)]
 fn test_target(target: &AclTarget, group: &Sid) -> Result<bool, String> {
     let descriptor = Descriptor::read(&target.path)?;
     if target.mode == Mode::VerifyBin && !descriptor.protected()? {
@@ -793,6 +826,7 @@ fn test_target(target: &AclTarget, group: &Sid) -> Result<bool, String> {
 
 /// What icacls does for the pass: `/deny` and `/grant` with `(OI)(CI)(RX,W)` (or `(RX,W)` on a file), and
 /// `/remove:d`. Setting the DACL through SetNamedSecurityInfoW also updates inherited ACEs below a folder.
+#[cfg(windows)]
 fn apply(target: &AclTarget, group: &Sid) -> Result<(), String> {
     let descriptor = Descriptor::read(&target.path)?;
     if target.mode == Mode::RemoveDeny {

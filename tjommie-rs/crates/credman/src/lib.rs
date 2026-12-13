@@ -7,6 +7,8 @@
 //! in the temp folder (`unix.rs`).
 
 use std::io;
+#[cfg(not(windows))]
+use std::path::{Component, Path};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -54,6 +56,27 @@ pub fn delete_gone(
         }
     }
     Err(io::Error::other("Windows kept a deleted credential."))
+}
+
+/// Node's `path.posix.resolve()`: absolute, `/` separators, `.` and `..` folded by name (links are not followed), and no
+/// trailing `/` except the root itself. The one spelling of a data root that the daemon and the desktop both hash into
+/// their credential namespace, so they agree on it on a Mac.
+#[cfg(not(windows))]
+pub fn posix_root(root: &Path) -> io::Result<String> {
+    let absolute = std::path::absolute(root)?;
+    let mut names = Vec::new();
+    for part in absolute.components() {
+        match part {
+            Component::Normal(name) => {
+                names.push(name.to_str().ok_or(io::ErrorKind::InvalidInput)?)
+            }
+            Component::ParentDir => {
+                names.pop();
+            }
+            _ => {}
+        }
+    }
+    Ok(format!("/{}", names.join("/")))
 }
 
 struct Lock {
@@ -222,6 +245,23 @@ mod tests {
             assert!(started.elapsed() >= Duration::from_millis(90), "it waited");
             release.send(()).expect("let go");
         });
+    }
+
+    /// `path.posix.resolve`: `.` and `..` fold, a trailing `/` goes, and links aren't followed.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_posix_root_is_resolved_as_node_does() {
+        let root = |path: &str| posix_root(Path::new(path)).expect("resolved");
+        assert_eq!(root("/isolated/tjommie-test"), "/isolated/tjommie-test");
+        assert_eq!(root("/isolated/tjommie-test/"), "/isolated/tjommie-test");
+        assert_eq!(
+            root("/isolated/./other/../tjommie-test"),
+            "/isolated/tjommie-test"
+        );
+        assert_eq!(root("/../.."), "/");
+        assert_eq!(root("/"), "/");
+        let relative = root("synthetic/root");
+        assert!(relative.starts_with('/') && relative.ends_with("/synthetic/root"));
     }
 
     #[test]

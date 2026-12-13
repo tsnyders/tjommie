@@ -2,8 +2,6 @@
 //! bridge long-polls `/browser-host` with the private host token, runs each job and posts its answer. Plus what a
 //! daemon restart asks of the bridge (review focus 2, browser half).
 
-// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
-#![cfg(windows)]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,

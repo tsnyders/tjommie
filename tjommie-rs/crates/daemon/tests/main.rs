@@ -9,6 +9,8 @@ use common::{Daemon, LISTENING, TempRoot, connect, launch, refused, token, try_c
 use serde_json::json;
 
 const MISSING_MODE: &str = "Start Tjommie from the desktop app, or run cargo run -p daemon --bin tjommie-daemon -- --dev in tjommie-rs for development.";
+#[cfg(not(windows))]
+const NO_WORKER_ISOLATION: &str = "Worker isolation isn't available on macOS yet. Agents run under your macOS user account; Login Vault and Project Review stay off.";
 const ACCOUNTS_NOTICE: &str = "Using account folders from TJOMMIE_ACCOUNTS_DIR.";
 const STALE_NOTICE: &str = "Removed a leftover development daemon-token file.";
 
@@ -16,11 +18,13 @@ fn token_file(root: &Path) -> std::path::PathBuf {
     root.join("daemon-token")
 }
 
-async fn exits_plainly(mut daemon: Daemon, message: &str) {
+/// Hands the daemon back, because dropping it deletes its data root.
+async fn exits_plainly(mut daemon: Daemon, message: &str) -> Daemon {
     assert_eq!(daemon.exited().await.code(), Some(1));
     assert_eq!(daemon.stderr().trim(), message);
     assert_eq!(daemon.stdout(), "");
     assert!(!token_file(&daemon.root.0).exists());
+    daemon
 }
 
 async fn piped_production_token(stale: bool) {
@@ -207,7 +211,26 @@ async fn names_the_database_file_when_it_cannot_be_opened() {
     assert_eq!(daemon.stdout(), "");
 }
 
+/// Off Windows there are no worker accounts: both subcommands exit 1 with the macOS message, before they read their
+/// arguments, touch the data root or print anything.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn provision_and_accept_worker_say_isolation_is_not_on_macos_yet() {
+    for command in ["provision", "accept-worker"] {
+        for extra in [&[][..], &["--root", "elsewhere"][..]] {
+            let root = TempRoot::new();
+            let args: Vec<&str> = std::iter::once(command)
+                .chain(extra.iter().copied())
+                .collect();
+            let daemon = exits_plainly(launch(&args, root, &[]), NO_WORKER_ISOLATION).await;
+            let left = std::fs::read_dir(&daemon.root.0).unwrap().count();
+            assert_eq!(left, 0, "{command}");
+        }
+    }
+}
+
 /// Only the argument check: `provision` itself creates Windows accounts, so no test runs it.
+#[cfg(windows)]
 #[tokio::test]
 async fn refuses_arguments_to_provision_before_touching_anything() {
     let root = TempRoot::new();
@@ -220,6 +243,7 @@ async fn refuses_arguments_to_provision_before_touching_anything() {
 }
 
 /// Only the argument check: `accept-worker` itself creates and removes worker fixtures, so no test runs it here.
+#[cfg(windows)]
 #[tokio::test]
 async fn refuses_arguments_to_accept_worker_before_touching_anything() {
     let root = TempRoot::new();
@@ -233,6 +257,7 @@ async fn refuses_arguments_to_accept_worker_before_touching_anything() {
 
 /// With no worker configuration there is nothing to check: it says so and what to do first, creating nothing. The data
 /// root is a throwaway folder, never the owner's.
+#[cfg(windows)]
 #[tokio::test]
 async fn accept_worker_without_a_provisioned_root_says_to_provision_first() {
     let root = TempRoot::new();
@@ -382,4 +407,61 @@ async fn rejects_desktop_credentials_that_are_malformed_or_not_independent() {
         daemon.write(&format!("{line}\n")).await;
         exits_plainly(daemon, message).await;
     }
+}
+
+/// On a Mac Claude Code keeps a sign-in in the login Keychain, named for its folder's path, not in the folder. A new
+/// Claude folder is signed out once, so a data folder made again at the same path starts signed out (#70). The logout
+/// names the folder as `CLAUDE_CONFIG_DIR`, so Claude Code's own sign-in is never touched.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_signs_a_new_claude_folder_out_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = TempRoot::new();
+    let (bin, home, log) = (
+        tools.0.join("bin"),
+        tools.0.join("home"),
+        tools.0.join("calls.log"),
+    );
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$CLAUDE_CONFIG_DIR\" \"$*\" >> '{}'\necho '{{\"loggedIn\":false}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (path, home) = (bin.display().to_string(), home.display().to_string());
+    let env = [
+        ("PATH", path.as_str()),
+        ("HOME", home.as_str()),
+        ("TJOMMIE_SKIP_ACCOUNT_CHECK", "0"),
+    ];
+    let logouts = || -> Vec<String> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.ends_with("|auth logout"))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    let mut daemon = launch(&["--dev"], TempRoot::new(), &env);
+    daemon.ready().await;
+    let first = logouts();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].ends_with("/accounts/claude-main|auth logout"),
+        "{first:?}"
+    );
+    daemon.kill().await;
+
+    let mut again = launch(&["--dev"], daemon.root, &env);
+    again.ready().await;
+    assert_eq!(logouts(), first, "an existing folder is left as it is");
+    again.kill().await;
 }

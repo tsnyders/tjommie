@@ -771,6 +771,8 @@ fn prunes_only_managed_deny_rules_for_missing_data_roots_and_preserves_live_root
     assert_eq!(settings(&f), merged);
 }
 
+// Windows only: a file opened without delete sharing keeps its folder from being removed.
+#[cfg(windows)]
 #[test]
 fn logs_stale_folder_removal_failures_and_continues_account_setup() {
     let f = Fixture::new();
@@ -944,6 +946,7 @@ fn codex_sandbox(setups: &[ProviderSetup]) -> CodexSandboxReadiness {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn requires_both_elevated_account_config_and_app_server_readiness() {
     let f = Fixture::new();
@@ -988,6 +991,31 @@ async fn requires_both_elevated_account_config_and_app_server_readiness() {
         assert!(requests.contains(&("config/read".to_string(), json!({ "cwd": folder }))));
         assert!(requests.contains(&("windowsSandbox/readiness".to_string(), json!({}))));
     }
+}
+
+/// On a Mac Codex uses macOS's own sandbox, which needs no setup: Codex is ready without asking about the Windows one.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_needs_no_codex_sandbox_setup() {
+    let f = Fixture::new();
+    f.ensure();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (codex, _, _, _) = server({
+        let requests = Arc::clone(&requests);
+        move |method, _| {
+            requests.lock().unwrap().push(method.to_string());
+            match method {
+                "account/read" => Ok(json!({ "account": null })),
+                other => Err(other.to_string()),
+            }
+        }
+    });
+    f.host.push_server(codex);
+    assert_eq!(
+        codex_sandbox(&f.setup.check_setup(&f.db).await),
+        CodexSandboxReadiness::Ready
+    );
+    assert_eq!(*requests.lock().unwrap(), ["account/read"]);
 }
 
 fn claude_setup(version: Option<&str>, error: Option<&str>) -> ProviderSetup {

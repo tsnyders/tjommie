@@ -125,6 +125,9 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
     let intro = if remote_mac(cx) {
         "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \
          its own sign-in, separate from how you use these tools yourself, and never sees your password."
+    } else if crate::ui::this_mac::this_mac(cx) {
+        "Tjommie runs your agents with Claude Code and Codex on this Mac. Sign in to each one once. Tjommie keeps its \
+         own sign-in, separate from how you use these tools yourself, and never sees your password."
     } else {
         "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its \
          own sign-in, separate from how you use these tools yourself, and never sees your password."
@@ -392,6 +395,15 @@ fn content(
             vec![body("Checking".into(), Some("loader-circle"), false)],
             Vec::new(),
         ),
+        CardView::NotInstalled if claude && crate::ui::this_mac::this_mac(cx) => (
+            vec![install_line(
+                "claude",
+                "Install Claude Code with",
+                crate::ui::this_mac::CLAUDE_INSTALL,
+                cx,
+            )],
+            vec![check_again()],
+        ),
         CardView::NotInstalled if claude => (
             vec![body(
                 if remote {
@@ -578,18 +590,31 @@ fn line(
         .into_any_element()
 }
 
-/// Codex's install line, with its command in the code face.
+/// Codex's install line: on a Mac's own Tjommie its Homebrew cask, elsewhere npm.
 fn install_codex(cx: &App) -> AnyElement {
-    let theme = theme(cx);
-    let colors = palette(cx);
+    if crate::ui::this_mac::this_mac(cx) {
+        return install_line(
+            "codex",
+            "Install Codex with",
+            crate::ui::this_mac::CODEX_INSTALL,
+            cx,
+        );
+    }
     let lead = if remote_mac(cx) {
         "Install Codex on the host PC with"
     } else {
         "Install Codex with"
     };
+    install_line("codex", lead, NPM, cx)
+}
+
+/// A provider's install line, with its command in the code face.
+fn install_line(key: &str, lead: &'static str, command: &'static str, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let colors = palette(cx);
     div()
-        .semantic("setup.codex.body", Role::Paragraph)
-        .aria_label(format!("{lead} {NPM}, then check again."))
+        .semantic(format!("setup.{key}.body"), Role::Paragraph)
+        .aria_label(format!("{lead} {command}, then check again."))
         .flex()
         .flex_wrap()
         .items_center()
@@ -604,7 +629,7 @@ fn install_codex(cx: &App) -> AnyElement {
                 .bg(hsla(colors.surface.sunk))
                 .type_style(&theme.typography.desktop.code)
                 .text_color(hsla(colors.text.primary))
-                .child(NPM),
+                .child(command),
         )
         .child(", then check again.")
         .into_any_element()
@@ -925,8 +950,14 @@ mod tests {
         );
         assert_eq!(text("setup.claude.sign_in"), "Sign in to Claude");
         assert_eq!(text("setup.codex.version"), "Not installed");
+        // A test window takes its build's platform's chrome: a Mac's own Tjommie suggests Homebrew.
+        let install = if cfg!(target_os = "macos") {
+            "brew install --cask codex"
+        } else {
+            "npm install -g"
+        };
         assert!(
-            text("setup.codex.body").contains("npm install -g"),
+            text("setup.codex.body").contains(install),
             "{}",
             text("setup.codex.body")
         );
@@ -1373,7 +1404,26 @@ mod tests {
         );
     }
 
-    /// A Mac's own Tjommie (no paired PC) keeps 0.7.1's first run.
+    /// A Mac's own Tjommie suggests each tool's own Mac installer, not npm.
+    #[gpui::test]
+    fn a_macs_own_first_run_suggests_codexs_cask(cx: &mut TestAppContext) {
+        first_run_as(cx, Chrome::Mac, None, signed_out_and_missing(), started());
+        assert_eq!(
+            text("setup.codex.body"),
+            "Install Codex with brew install --cask codex, then check again."
+        );
+    }
+
+    #[gpui::test]
+    fn a_macs_own_first_run_suggests_claudes_installer(cx: &mut TestAppContext) {
+        first_run_as(cx, Chrome::Mac, None, missing_and_signed_out(), started());
+        assert_eq!(
+            text("setup.claude.body"),
+            "Install Claude Code with curl -fsSL https://claude.ai/install.sh | bash, then check again."
+        );
+    }
+
+    /// A Mac's own Tjommie (no paired PC) is This Mac: its first run says so, and names no host PC.
     #[gpui::test]
     fn a_macs_own_first_run_has_no_host_words(cx: &mut TestAppContext) {
         first_run_as(
@@ -1383,7 +1433,8 @@ mod tests {
             signed_in_without_sandbox(),
             preparing_rpc(),
         );
-        assert!(text("setup.intro").contains("on this PC."));
+        assert!(text("setup.intro").contains("on this Mac."));
+        assert!(!text("setup.intro").contains("PC"));
         assert!(node("setup.claude.signin_note").is_none());
         assert!(!text("setup.codex.sandbox").contains("host PC"));
     }

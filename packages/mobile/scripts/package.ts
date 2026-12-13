@@ -2,7 +2,7 @@ import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildInputHash } from "../../desktop/scripts/packaged-provenance.ts";
+import { buildInputHash } from "./build-inputs.ts";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");

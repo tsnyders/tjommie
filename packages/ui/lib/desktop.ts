@@ -40,7 +40,7 @@ export type UpdateState =
   | { status: "error"; message: string }
   | { status: "unsupported" };
 
-// The bridge the desktop app's preload script exposes (packages/desktop/src/preload.cjs).
+// The bridge the retired Electron app's preload script exposed (packages/desktop/src/preload.cjs, on the `legacy` branch).
 export type DesktopApi = {
   attachments?: AttachmentNativeApi;
   vault?: VaultNativeApi;

@@ -171,6 +171,21 @@ pub fn list_stored_bots(db: &Connection) -> Result<Vec<StoredBot>, RpcError> {
     ids.iter().map(|id| get_stored_bot(db, id)).collect()
 }
 
+/// What a new agent's autonomy is when the request names none: "Own folder" on Windows; "Always ask" on a Mac, whose
+/// agents run under the person's own account (no worker isolation yet; plan M3, L2).
+pub fn default_autonomy() -> Autonomy {
+    default_autonomy_on(cfg!(target_os = "macos"))
+}
+
+/// [`default_autonomy`] for a platform, so both are tested wherever the tests run.
+pub fn default_autonomy_on(macos: bool) -> Autonomy {
+    if macos {
+        Autonomy::Ask
+    } else {
+        Autonomy::Folder
+    }
+}
+
 /// Makes the home folder with `notes.md` and an `inbox`, then the row, its chat and its links in one transaction.
 pub fn create_bot(
     db: &Connection,
@@ -198,7 +213,7 @@ pub fn create_bot(
                 text(&input.provider),
                 input.model,
                 account_id,
-                text(&input.autonomy.unwrap_or(Autonomy::Folder)),
+                text(&input.autonomy.unwrap_or_else(default_autonomy)),
                 home.to_string_lossy(),
                 project_folder,
                 input.browser.unwrap_or(false),
@@ -929,6 +944,13 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                     && let Some(m6) = pause.late.m6.get()
                 {
                     m6.bot_paused(&params.id);
+                }
+                // A paused agent keeps nothing running: its CLI closes, now or when the current turn ends, and takes
+                // the commands it moved to the background with it (#71).
+                if params.paused
+                    && let Some(runner) = pause.late.runner.get()
+                {
+                    runner.bot_changed(&params.id, false)?;
                 }
                 let bot = pause.with_db(|db| {
                     let stored = get_stored_bot(db, &params.id)?;

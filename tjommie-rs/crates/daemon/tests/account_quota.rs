@@ -536,6 +536,14 @@ async fn does_not_fetch_with_an_expired_missing_or_unsafe_credential() {
     }
 }
 
+/// A folder link: a junction on Windows, a symlink on Unix.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    common::junction(target, link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
 #[tokio::test]
 async fn rejects_wrong_identity_oversized_credential_files_and_credential_directory_links_before_transport()
  {
@@ -560,7 +568,7 @@ async fn rejects_wrong_identity_oversized_credential_files_and_credential_direct
     let other = fixture(&[]);
     let links = tempfile::tempdir().unwrap();
     let linked_root = links.path().join("linked");
-    common::junction(other.root.path(), &linked_root);
+    link_folder(other.root.path(), &linked_root);
     let through_root = Account {
         folder: linked_root.join("selected").to_string_lossy().into_owned(),
         ..other.account.clone()
@@ -570,7 +578,7 @@ async fn rejects_wrong_identity_oversized_credential_files_and_credential_direct
     ));
     let root = tempfile::tempdir().unwrap();
     let linked_folder = root.path().join("selected");
-    common::junction(Path::new(&other.account.folder), &linked_folder);
+    link_folder(Path::new(&other.account.folder), &linked_folder);
     let through_folder = Account {
         folder: linked_folder.to_string_lossy().into_owned(),
         ..other.account.clone()

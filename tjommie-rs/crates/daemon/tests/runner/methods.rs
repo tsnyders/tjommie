@@ -78,6 +78,27 @@ fn error_of(response: &Value) -> (String, String) {
     )
 }
 
+/// The file's `com.apple.quarantine` attribute.
+#[cfg(target_os = "macos")]
+fn quarantine(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut value = [0u8; 256];
+    // SAFETY: both strings are NUL-terminated and `value` is writable for the length given.
+    let length = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    let length = usize::try_from(length).unwrap_or_else(|_| panic!("no quarantine attribute"));
+    String::from_utf8(value[..length].to_vec()).unwrap()
+}
+
 #[tokio::test]
 async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
     use base64::Engine;
@@ -134,13 +155,25 @@ async fn sends_uploaded_files_into_the_inbox_and_links_them_to_the_message() {
         fs::read(inbox.join("notes.md")).unwrap(),
         b"an earlier file"
     );
-    // Windows treats the copy as downloaded from the internet, as a browser's download would be.
-    let mut zone = inbox.join(&name).into_os_string();
-    zone.push(":Zone.Identifier");
-    assert_eq!(
-        fs::read_to_string(zone).unwrap(),
-        "[ZoneTransfer]\r\nZoneId=3\r\n"
-    );
+    // The copy is marked as downloaded from the internet, as a browser's download would be.
+    // On Windows that is `Zone.Identifier`, an NTFS alternate data stream.
+    #[cfg(windows)]
+    {
+        let mut zone = inbox.join(&name).into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(
+            fs::read_to_string(zone).unwrap(),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let value = quarantine(&inbox.join(&name));
+        assert!(
+            value.starts_with("0081;") && value.ends_with(";Tjommie;"),
+            "{value}"
+        );
+    }
     wait_for(|| h.sent(0) > 0).await;
     assert_eq!(
         h.session(0).sent()[0],

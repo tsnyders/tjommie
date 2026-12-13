@@ -49,6 +49,8 @@ actions!(
         CancelLogins,
         /// Approves in the focused approval card (T4.2).
         Approve,
+        /// Denies in the focused approval card, or in the open chat's oldest waiting one (Agent menu on a Mac).
+        Deny,
         /// Sends the composer's message (T4.3).
         Send,
         /// The mention list's row above (T4.3, T5.2).

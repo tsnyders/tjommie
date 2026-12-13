@@ -100,7 +100,16 @@ async fn creates_lists_changes_pauses_and_deletes_bots_and_announces_each_change
             created["setupReason"].clone(),
             created["autonomy"].clone()
         ),
-        (json!("idle"), Value::Null, json!("folder"))
+        (
+            json!("idle"),
+            Value::Null,
+            // A new agent on macOS asks first (plan M3, L2); on Windows it keeps its own folder.
+            json!(if cfg!(target_os = "macos") {
+                "ask"
+            } else {
+                "folder"
+            })
+        )
     );
     let id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -149,7 +158,16 @@ async fn creates_lists_changes_pauses_and_deletes_bots_and_announces_each_change
             .iter()
             .map(|event| event["data"]["autonomy"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["folder", "ask", "ask", "ask"]
+        [
+            if cfg!(target_os = "macos") {
+                "ask"
+            } else {
+                "folder"
+            },
+            "ask",
+            "ask",
+            "ask"
+        ]
     );
     assert_eq!(
         events_named(&h.client, "bot.deleted")

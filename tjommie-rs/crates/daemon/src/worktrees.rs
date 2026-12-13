@@ -1,12 +1,14 @@
 //! Port of `worktrees.ts`: the managed Git worktrees that project tasks run in, their owner markers, and the checks
 //! that keep repository hooks, filters, fsmonitor and replacement refs out of every Git call. Windows semantics
-//! throughout (the TypeScript `win32` branches); "same folder" and "inside folder" decisions go through `fsid`.
+//! throughout (the TypeScript `win32` branches), which a Mac keeps as the stricter rules; "same folder" and "inside
+//! folder" decisions go through `fsid`.
 
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -35,7 +37,9 @@ const MERGE_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 const STATUS_OUTPUT_LIMIT: u64 = 1024 * 1024;
 const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 const DIFF_LIMIT: usize = 512 * 1024;
+#[cfg(windows)]
 const REPARSE_POINT: u32 = 0x400;
+#[cfg(windows)]
 const ENV_KEYS: [&str; 11] = [
     "PATH",
     "SystemRoot",
@@ -47,6 +51,17 @@ const ENV_KEYS: [&str; 11] = [
     "COMSPEC",
     "HOME",
     "USERPROFILE",
+    "XDG_CONFIG_HOME",
+];
+/// What a Mac or Linux git needs: the search path, who and where the user is, the shell, the temp folder and the locale.
+#[cfg(unix)]
+const ENV_KEYS: [&str; 7] = [
+    "PATH",
+    "HOME",
+    "SHELL",
+    "USER",
+    "TMPDIR",
+    "LANG",
     "XDG_CONFIG_HOME",
 ];
 const GIT_FAILED: &str =
@@ -778,7 +793,7 @@ impl Worktrees {
             let mut owned = false;
             for field in &fields {
                 if let Some(path) = field.strip_prefix("worktree ")
-                    && same_location(Path::new(&path.replace('/', "\\")), work_path)?
+                    && same_location(&listed_path(path), work_path)?
                 {
                     owned = true;
                     break;
@@ -973,8 +988,27 @@ fn same_spelling(a: &Path, b: &Path) -> bool {
 
 /// `lstat(path).isSymbolicLink()` (`worktrees.ts:139`), widened to every reparse point: a symlink, a junction, or
 /// another reparse point that Node would report as a plain file.
+#[cfg(windows)]
 fn is_link(metadata: &fs::Metadata) -> bool {
     metadata.is_symlink() || (metadata.file_attributes() & REPARSE_POINT) != 0
+}
+
+/// `lstat(path).isSymbolicLink()` (`worktrees.ts:139`).
+#[cfg(unix)]
+fn is_link(metadata: &fs::Metadata) -> bool {
+    metadata.is_symlink()
+}
+
+/// A path as `git worktree list` prints it: with `/` separators, which Windows reads as `\`.
+fn listed_path(text: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(text.replace('/', "\\"))
+    }
+    #[cfg(unix)]
+    {
+        PathBuf::from(text)
+    }
 }
 
 /// `#safePath` (`worktrees.ts:135`): `name` under `root`, refusing anything outside it, the root itself, and any

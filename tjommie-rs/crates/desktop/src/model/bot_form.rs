@@ -1,6 +1,8 @@
 //! Port of `packages/ui/lib/bot-form.ts` (T1.4): the bot form's values, what the person changed, and the summaries its rows
 //! show. The TypeScript `Pick<Bot, ...>` parameters take whole bots here: the callers hold the daemon's list.
 
+use std::collections::HashMap;
+
 use protocol::model::{Autonomy, Bot, BotColor, BotInput, BotPatch, BotShape, Provider};
 
 use super::format::{days_label, times_label};
@@ -32,8 +34,40 @@ pub struct RoutineDraft {
     pub enabled: bool,
 }
 
+/// Whose account the agents run under, for the words and the new-agent default. `ThisMac` is a Mac's own Tjommie; a
+/// Windows PC, and any PC a Mac or a phone has paired with, is `Windows` until a host says otherwise (plan M3, L4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentHost {
+    Windows,
+    ThisMac,
+}
+
+impl AgentHost {
+    pub fn of(this_mac: bool) -> Self {
+        if this_mac {
+            Self::ThisMac
+        } else {
+            Self::Windows
+        }
+    }
+
+    /// "Windows" or "Mac": whose account an agent's commands run under.
+    fn account(self) -> &'static str {
+        match self {
+            Self::Windows => "Windows",
+            Self::ThisMac => "Mac",
+        }
+    }
+}
+
 /// The form a new agent starts from (`NEW_BOT`). A function, because its strings are allocated.
 pub fn new_bot() -> BotForm {
+    new_bot_on(AgentHost::Windows)
+}
+
+/// [`new_bot`] on `host`: an agent made on This Mac asks first ("Always ask"), as its agents have no isolation from the
+/// person's own account.
+pub fn new_bot_on(host: AgentHost) -> BotForm {
     BotForm {
         name: String::new(),
         color: BotColor::Blue,
@@ -42,11 +76,40 @@ pub fn new_bot() -> BotForm {
         provider: Provider::Claude,
         model: "sonnet".to_owned(),
         account_id: None,
-        autonomy: Autonomy::Folder,
+        autonomy: match host {
+            AgentHost::Windows => Autonomy::Folder,
+            AgentHost::ThisMac => Autonomy::Ask,
+        },
         project_folder: None,
         browser: false,
         can_message: Vec::new(),
     }
+}
+
+/// The account and model a form had for a provider it switched away from.
+pub type LeftChoice = HashMap<Provider, (Option<String>, String)>;
+
+/// Switches the form to `to`'s account and model (#72): what `from` had is kept in `left`, and `to` gets back what it had
+/// before, or else its default account (`None`) and `default_model` (empty until its models are read).
+pub fn switch_provider(
+    form: &mut BotForm,
+    to: Provider,
+    left: &mut LeftChoice,
+    default_model: Option<&str>,
+) {
+    if form.provider == to {
+        return;
+    }
+    left.insert(
+        form.provider,
+        (form.account_id.take(), std::mem::take(&mut form.model)),
+    );
+    let (account_id, model) = left
+        .remove(&to)
+        .unwrap_or_else(|| (None, default_model.unwrap_or_default().to_owned()));
+    form.provider = to;
+    form.account_id = account_id;
+    form.model = model;
 }
 
 /// The form a bot opens with (`formFromBot`).
@@ -194,24 +257,96 @@ pub const AUTONOMY_LEVELS: [(Autonomy, &str); 3] = [
 
 /// The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
+    autonomy_help_on(AgentHost::Windows, autonomy, provider)
+}
+
+/// [`autonomy_help`] for `host`: Full auto names the account, and Codex's Own folder the home folder (#77).
+pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider) -> &'static str {
     match autonomy {
         Autonomy::Ask => "Always ask: asks before every change it makes.",
-        Autonomy::Full => {
-            "Full auto: never asks. It can run any command and change any file your Windows account can."
-        }
+        Autonomy::Full => match host {
+            AgentHost::Windows => {
+                "Full auto: never asks. It can run any command and change any file your Windows account can."
+            }
+            AgentHost::ThisMac => {
+                "Full auto: never asks. It can run any command and change any file your Mac account can."
+            }
+        },
         Autonomy::Folder if provider == Provider::Claude => {
             "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
         }
-        Autonomy::Folder => {
-            "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
-        }
+        Autonomy::Folder => match host {
+            AgentHost::Windows => {
+                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+            }
+            AgentHost::ThisMac => {
+                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+            }
+        },
     }
+}
+
+/// What the Full auto confirmation says: the account is the host's.
+pub fn full_auto_confirm(host: AgentHost, name: &str) -> String {
+    format!(
+        "In Full auto, {name} can run any command and change any file your {} account can, without checking with \
+         you first. Only choose it for agents you trust with that.",
+        host.account()
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_new_agent_asks_first_on_this_mac_and_keeps_own_folder_on_a_pc() {
+        assert_eq!(new_bot().autonomy, Autonomy::Folder);
+        assert_eq!(new_bot_on(AgentHost::Windows).autonomy, Autonomy::Folder);
+        assert_eq!(new_bot_on(AgentHost::ThisMac).autonomy, Autonomy::Ask);
+        // Only the autonomy differs.
+        let mac = BotForm {
+            autonomy: Autonomy::Folder,
+            ..new_bot_on(AgentHost::ThisMac)
+        };
+        assert_eq!(mac, new_bot());
+    }
+
+    #[test]
+    fn full_auto_names_the_hosts_account_and_a_pcs_words_are_unchanged() {
+        assert_eq!(
+            full_auto_confirm(AgentHost::Windows, "Pnet"),
+            "In Full auto, Pnet can run any command and change any file your Windows account can, without checking with you first. Only choose it for agents you trust with that."
+        );
+        assert_eq!(
+            full_auto_confirm(AgentHost::ThisMac, "Pnet"),
+            "In Full auto, Pnet can run any command and change any file your Mac account can, without checking with you first. Only choose it for agents you trust with that."
+        );
+        assert_eq!(
+            autonomy_help_on(AgentHost::ThisMac, Autonomy::Full, Provider::Claude),
+            "Full auto: never asks. It can run any command and change any file your Mac account can."
+        );
+        assert_eq!(
+            autonomy_help(Autonomy::Full, Provider::Claude),
+            autonomy_help_on(AgentHost::Windows, Autonomy::Full, Provider::Claude)
+        );
+        // #77: a Mac's Codex Own folder says "home folder", Windows' still "user profile".
+        assert!(
+            autonomy_help_on(AgentHost::ThisMac, Autonomy::Folder, Provider::Codex)
+                .contains("the rest of your home folder")
+        );
+        assert_eq!(
+            autonomy_help(Autonomy::Folder, Provider::Codex),
+            autonomy_help_on(AgentHost::Windows, Autonomy::Folder, Provider::Codex)
+        );
+        for host in [AgentHost::Windows, AgentHost::ThisMac] {
+            assert_eq!(
+                autonomy_help_on(host, Autonomy::Ask, Provider::Codex),
+                autonomy_help(Autonomy::Ask, Provider::Codex)
+            );
+        }
+    }
 
     /// The TypeScript fixture: "Pnet apply", a cloud on Claude's Sonnet, that can message b2 and b3.
     fn bot() -> Bot {
@@ -381,6 +516,40 @@ mod tests {
             "1 agent"
         );
         assert_eq!(can_message_summary(&[], &[bot()]), "Nobody yet");
+    }
+
+    #[test]
+    fn switching_provider_picks_its_default_and_switching_back_restores_the_choice() {
+        let mut form = new_bot();
+        form.account_id = Some("claude-work".into());
+        form.model = "opus".into();
+        let mut left = LeftChoice::new();
+        switch_provider(&mut form, Provider::Codex, &mut left, Some("gpt-5"));
+        assert_eq!(
+            (
+                form.provider,
+                form.account_id.as_deref(),
+                form.model.as_str()
+            ),
+            (Provider::Codex, None, "gpt-5"),
+            "Codex's default account and model"
+        );
+        switch_provider(&mut form, Provider::Claude, &mut left, Some("sonnet"));
+        assert_eq!(
+            (
+                form.provider,
+                form.account_id.as_deref(),
+                form.model.as_str()
+            ),
+            (Provider::Claude, Some("claude-work"), "opus"),
+            "back to what Claude had"
+        );
+        let mut unread = new_bot();
+        switch_provider(&mut unread, Provider::Codex, &mut LeftChoice::new(), None);
+        assert_eq!(unread.model, "", "filled once Codex's models are read");
+        let before = form.clone();
+        switch_provider(&mut form, Provider::Claude, &mut left, Some("haiku"));
+        assert_eq!(form, before, "the same provider changes nothing");
     }
 
     #[test]

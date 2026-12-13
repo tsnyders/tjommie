@@ -41,7 +41,8 @@ The TypeScript packages in `packages`:
 | `mobile` | The Android companion: Capacitor, with native plugins. See [`packages/mobile/README.md`](../packages/mobile/README.md). |
 | `relay` | The relay that connects phones to a PC away from home, and delivers push notifications. See [`relay-self-host.md`](relay-self-host.md). |
 | `ui` | A Next.js static export that the Android app shows. The GPUI app does not use it. |
-| `desktop` | The Electron shell of 0.5.x and earlier. It also holds the speech-runtime build (`scripts/build-speech-runtime.ps1`) that the installer's payload uses, and the `daemon-process` test that CI runs against the Rust daemon. The 0.6.0 app ships no Electron. |
+
+At the root, `assets` holds the app icon (`icon.svg`, and `icon-256.png`, which the app bundles are built with) and `installer` the Windows installer's scripts, with the speech-runtime build in `installer/speech`.
 
 ## Build
 
@@ -64,6 +65,21 @@ A cold debug build compiles GPUI and takes a while. The dev profile keeps debug 
 | `production` | Tjommie | `%LOCALAPPDATA%\Tjommie` | 47100, 47101 | GitHub Releases |
 
 Only the production build has the update feed, and its address is not even in a dev or e2e binary. A release build is `TJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop`, and GitHub Actions does it.
+
+## Test builds on your devices, then a release
+
+`dev` is the branch to test from. Every push to it builds the Mac, Windows and Android apps.
+
+1. **Push to `dev`.** *Dev builds to Drive* runs on the commit. It labels the commit with a SemVer tag: package.json's version (`0.7.3`), or `0.7.3-dev.2`, `0.7.3-dev.3` ... when that tag already sits on another commit. A run can also be started by hand (`gh workflow run dev-drive-builds.yml --ref dev`), which labels the commit the same way. Pushes that arrive while two runs are already queued can skip a commit: no build and no tag for it.
+2. **Install from Google Drive.** The run builds the Mac disk image, the Windows zip and the signed Android APK in parallel and copies them to `gdrive:tjommie/<label>/{Mac,Windows,Mobile}`, with `build.json` beside them naming the commit and the run. The Mac app and the Windows binaries are dev-identity: their own data folder and ports, no update feed, so they never touch an installed Tjommie and keep their own sign-in. Run `Start Tjommie (dev).cmd` on Windows, not the exe: it names the daemon in the same folder. A dev build has PDF preview but no local dictation.
+3. **Approve it, then release.** Bump the version as the release rules say (crates, `package.json`, the Android versionCode in `packages/mobile/scripts/apply-native.mjs`, `CHANGELOG.md`), merge `dev` into `main`, and push `v<version>` on `main`:
+
+   ```powershell
+   git push origin main
+   git tag v0.7.2; git push origin v0.7.2
+   ```
+
+   `release.yml` builds the production installer and the APK and publishes the release. It refuses a tag that does not match `package.json` or that does not sit on `main`, and a dry run (`release-dryrun-<anything>`) builds and checks everything without publishing.
 
 ## Run from source
 
@@ -159,12 +175,11 @@ The test commands below are the ones in `.github/workflows/ci.yml`, in its order
 ```powershell
 npm ci
 node scripts/protocol-manifest.ts --check
-node scripts/browser-tools-manifest.ts --check
 node scripts/aegis-theme.ts --check
 npm run typecheck
 npm run lint
 $env:TJOMMIE_CI_HOSTED = '1'; npm test           # vitest
-./packages/desktop/scripts/build-speech-runtime.ps1
+./installer/speech/build-speech-runtime.ps1
 ```
 
 `npm run typecheck` begins with `npm run check:no-any`, which rejects explicit `any` types in first-party TypeScript. `npm test` fails when it finds no test files.
@@ -193,18 +208,15 @@ $env:TJOMMIE_IDENTITY = 'dev'; cargo test --workspace --locked --no-run
 $env:TJOMMIE_IDENTITY = 'e2e'; cargo test --workspace --locked --no-run --features desktop/test-driver
 ```
 
-Then the e2e tests (next section), then the daemon-process test against the feature-off daemon, then the provider-fixtures tests, last:
+Then the e2e tests (next section), then the provider-fixtures tests, last:
 
 ```powershell
 cargo build -p daemon --bin tjommie-daemon --features provider-fixtures --locked
 $env:TJOMMIE_IDENTITY = 'e2e'; cargo test --workspace --locked --features desktop/test-driver --test 'e2e_*' --no-fail-fast
-cargo build --locked -p daemon --bin tjommie-daemon
-$env:TJOMMIE_DAEMON_EXE = "$PWD\target\debug\tjommie-daemon.exe"; $env:TJOMMIE_CI_HOSTED = '1'
-npx vitest run packages/desktop/src/daemon-process.test.ts     # from the repository root
 $env:TJOMMIE_CI_HOSTED = '1'; cargo test -p daemon --features provider-fixtures --locked --no-fail-fast
 ```
 
-Clear `TJOMMIE_IDENTITY` and `TJOMMIE_DAEMON_EXE` in your shell between steps if you run them by hand, or the next build is made for the wrong identity.
+Clear `TJOMMIE_IDENTITY` in your shell between steps if you run them by hand, or the next build is made for the wrong identity.
 
 The order is not arbitrary. All of them write `target\debug\tjommie-daemon.exe`: the feature build comes first for the e2e tests, the feature-off build replaces it before the daemon-process test, and the last step rebuilds it with the feature again.
 

@@ -28,7 +28,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node scripts/protocol-manifest.ts --check
-      - run: node scripts/browser-tools-manifest.ts --check
       - run: node scripts/aegis-theme.ts --check
       - run: npm run typecheck
       - run: npm run lint
@@ -37,7 +36,7 @@ jobs:
           TJOMMIE_CI_HOSTED: '1'
       - name: Build and verify pinned local speech runtime
         shell: pwsh
-        run: ./packages/desktop/scripts/build-speech-runtime.ps1
+        run: ./installer/speech/build-speech-runtime.ps1
 
   rust:
     runs-on: windows-latest
@@ -60,6 +59,12 @@ jobs:
       - run: npm ci
         working-directory: .
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: ci-rust
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The daemon's provider-fixtures switch (a feature for tests only; replays recorded conversations in place of a real
@@ -102,7 +107,7 @@ jobs:
           Assert-NoFeed
       # The e2e tests start the daemon beside the app with TJOMMIE_PROVIDER_FIXTURES set (recorded turns, no real
       # provider), and a daemon built without the provider-fixtures feature refuses to start with that variable set, so
-      # build it with the feature first. The feature-off build below replaces it before the daemon-process test.
+      # build it with the feature first.
       - run: cargo build -p daemon --bin tjommie-daemon --features provider-fixtures --locked
       # The e2e tests drive that e2e build through its test driver, each on a temp root (Phase 3 plan T0.5). Every e2e
       # binary runs and reports, whichever fails first.
@@ -110,21 +115,10 @@ jobs:
         run: cargo test --workspace --locked --features desktop/test-driver --test 'e2e_*' --no-fail-fast
         env:
           TJOMMIE_IDENTITY: e2e
-      # The desktop's daemon-process test hosts the Rust exe when TJOMMIE_DAEMON_EXE names it (plan T9.1). Build it here so
-      # that test runs on every change instead of being skipped. It needs the node_modules the step above installed.
-      - run: cargo build --locked -p daemon --bin tjommie-daemon
-      - name: Run the desktop daemon-process test against the Rust exe
-        working-directory: .
-        run: npx vitest run packages/desktop/src/daemon-process.test.ts
-        env:
-          TJOMMIE_DAEMON_EXE: ${{ github.workspace }}\tjommie-rs\target\debug\tjommie-daemon.exe
-          TJOMMIE_CI_HOSTED: '1'
       # The provider-fixtures switch's own tests: the replay, the review refusal, the startup wiring check, the end-to-end
-      # daemon and the compile-fail guards. Separate from the workspace run, which is feature-off. It comes last on purpose:
-      # building these tests also builds target\debug\tjommie-daemon.exe WITH the feature, and the desktop daemon-process
-      # test above must run the feature-off exe. The compile-fail guards run a nested `cargo build` and `cargo rustc` on the
-      # daemon crate from its own folder (the same workspace target folder), which adds about a minute and makes the
-      # daemon rebuild once. The env is the workspace test step's.
+      # daemon and the compile-fail guards. Separate from the workspace run, which is feature-off. The compile-fail guards
+      # run a nested `cargo build` and `cargo rustc` on the daemon crate from its own folder (the same workspace target
+      # folder), which adds about a minute and makes the daemon rebuild once. The env is the workspace test step's.
       - run: cargo test -p daemon --features provider-fixtures --locked --no-fail-fast
         env:
           TJOMMIE_CI_HOSTED: '1'
@@ -135,7 +129,8 @@ jobs:
   # same floor.
   rust-macos-client:
     runs-on: macos-15
-    timeout-minutes: 90
+    # The daemon and its provider-fixtures tests on top of the client crates.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -143,20 +138,34 @@ jobs:
         working-directory: tjommie-rs
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
-      # The whole M1 Mac client: every client crate, and the desktop app's no-feed check (M1.8's staging, flipped at the
-      # final M1 integration; scripts/workflows.test.ts holds the job to exactly this set).
-      CLIPPY: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
-      TEST: -p protocol -p transport -p client -p credman -p desktop-host -p desktop
+      # The desktop app's no-feed check (M1.8). The job lints and tests the whole workspace, the daemon included, since
+      # Mac M3a (CI-1, after A7).
       DESKTOP: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # As in the rust job: the daemon's interop tests drive the TypeScript client through tools/remote-probe.ts, which
+      # imports the workspace packages that only `npm ci` installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        working-directory: .
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: ci-rust-macos-client
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       # No Metal toolchain step: the pinned gpui-kit builds GPUI's shaders at run time, so the build never runs
       # `xcrun metal` (M1.0 spike S1).
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked $CLIPPY --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The daemon's provider-fixtures switch is off in the step above; this one lints it, as the rust job does.
+      - run: cargo clippy --locked -p daemon --all-targets --features provider-fixtures -- -D warnings
       # The Keychain tests (credman::keychain) get an unlocked keychain of their own, first in the search list and the
       # default, so they never touch the runner's login keychain and nothing can ask for a password (M1.0 spike S3).
       - name: An ephemeral keychain for the Keychain tests
@@ -178,9 +187,14 @@ jobs:
         run: |
           lib=$(./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib")
           echo "TJOMMIE_PDFIUM_DLL=$lib" >> "$GITHUB_ENV"
-      - run: cargo test --locked --no-fail-fast $TEST
+      - run: cargo build --locked -p daemon --bin tjommie-daemon
+      - run: cargo test --locked --no-fail-fast --workspace
         env:
           # As in the rust job: the PDF tests fail without the pinned library rather than skip.
+          TJOMMIE_CI_HOSTED: '1'
+      # The provider-fixtures switch's own tests, separate from the feature-off run above, as in the rust job.
+      - run: cargo test --locked --no-fail-fast -p daemon --features provider-fixtures
+        env:
           TJOMMIE_CI_HOSTED: '1'
       # The Mac app's bundler (installer/macos/bundle-app.sh) with a stand-in binary: about a minute, no Rust build, so a
       # pull request that changes the bundler proves it here. rust-dev.yml's dev-macos bundles the real app the same way.

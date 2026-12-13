@@ -16,7 +16,9 @@ use protocol::wire::method;
 use super::form::{self, FormState};
 use super::{chip, footer, header, page};
 use crate::guard::{guarded, guarded_async};
-use crate::model::bot_form::{RoutineDraft, create_input, name_problem, new_bot, routines_summary};
+use crate::model::bot_form::{
+    AgentHost, RoutineDraft, create_input, name_problem, new_bot_on, routines_summary,
+};
 use crate::model::labels::error_text;
 use crate::model::routines::save_routine;
 use crate::model::suggestions::{Suggestion, suggestions};
@@ -63,9 +65,14 @@ pub struct NewBot {
     created: Option<Bot>,
 }
 
+/// The host a new agent is made on: This Mac asks first by default.
+fn host_of(cx: &App) -> AgentHost {
+    AgentHost::of(crate::ui::this_mac::this_mac(cx))
+}
+
 impl NewBot {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let form = cx.new(|cx| FormState::new(new_bot(), window, cx));
+        let form = cx.new(|cx| FormState::new(new_bot_on(host_of(cx)), window, cx));
         cx.observe(&form, |_, _, cx| {
             guarded("follow the form", || cx.notify());
         })
@@ -81,7 +88,7 @@ impl NewBot {
     }
 
     fn apply(&mut self, suggestion: &Suggestion, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = new_bot();
+        let mut next = new_bot_on(host_of(cx));
         next.name = suggestion.form.name.to_owned();
         next.color = suggestion.form.color;
         next.shape = suggestion.form.shape;
@@ -267,6 +274,11 @@ impl Render for NewBot {
                 )
             };
         let fields = form::fields(&self.form, None, None, name_error, routines, window, cx);
+        // This Mac's notice above the form, in its own space (#78); Windows' form is passed through as it was.
+        let fields = match crate::ui::this_mac::new_agent_notice(cx) {
+            Some(notice) => div().child(notice).child(fields).into_any_element(),
+            None => fields,
+        };
         let suggestions = suggestions_aside(&screen, window, cx);
         let actions: Vec<AnyElement> = match &self.created {
             Some(bot) => {

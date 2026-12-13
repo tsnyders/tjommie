@@ -1,101 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { codeOf, installer, powershell, runBody, runWith, temp, windows, windowsPowerShells } from "./ps-support.ts";
+import { codeOf, installer, powershell, repo, runBody, runWith, temp, windows, windowsPowerShells } from "./ps-support.ts";
 
 // T8.2: the NSIS installer (installer/tjommie.nsi) and the scripts it runs. Nothing in this file runs an installer or an
 // uninstaller, here or anywhere but a GitHub-hosted runner: it reads the script's text, compiles it when a compiler is
 // there (compiling only writes an .exe into a temp folder), and starts PowerShell helpers against stubs it makes itself.
 
 vi.setConfig({ testTimeout: 90_000 });
-
-// F2 of the T8.2 review: the guard was two environment variables, which anything can set. It now also needs what a real hosted runner
-// is, as T8.1 recorded it (user runneradmin, RUNNER_TEMP under D:\a\_temp, a run id and attempt), and the install result that a
-// script reads must carry this run's id and attempt. Both are pure functions of the facts they are given, so every missing
-// condition is tried here without a script that installs anything being started, and without pretending to be another user.
-describe.skipIf(!windows)("the hosted-runner guard", () => {
-  const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", RUNNER_TEMP: "D:\\a\\_temp", GITHUB_RUN_ID: "43653342616", GITHUB_RUN_ATTEMPT: "1" };
-  const problems = (user: string, environment: Record<string, string>): string[] => {
-    const pairs = Object.entries(environment).map(([key, value]) => `'${key}' = '${value}'`).join("; ");
-    return runBody("hosted-runner.ps1", `ConvertTo-Json -Compress -InputObject @(Get-HostedRunnerProblems '${user}' @{ ${pairs} })`) as string[];
-  };
-
-  it("accepts what a real hosted runner is, and nothing less", () => {
-    expect(problems("runneradmin", hosted)).toEqual([]);
-    expect(problems("RunnerAdmin", hosted)).toEqual([]); // Windows user names do not care about case
-    expect(problems("runneradmin", { ...hosted, RUNNER_TEMP: "D:\\a\\_temp\\r1-latest" })).toEqual([]);
-  });
-
-  it.each([
-    ["GITHUB_ACTIONS is not true", "runneradmin", { ...hosted, GITHUB_ACTIONS: "" }],
-    ["GITHUB_ACTIONS is not true", "runneradmin", { ...hosted, GITHUB_ACTIONS: "yes" }],
-    ["RUNNER_ENVIRONMENT is not github-hosted", "runneradmin", { ...hosted, RUNNER_ENVIRONMENT: "self-hosted" }],
-    ["the user is not runneradmin", "owner", hosted],
-    ["the user is not runneradmin", "", hosted],
-    ["RUNNER_TEMP is not under D:\\a\\_temp", "runneradmin", { ...hosted, RUNNER_TEMP: "" }],
-    ["RUNNER_TEMP is not under D:\\a\\_temp", "runneradmin", { ...hosted, RUNNER_TEMP: "C:\\Users\\alice\\AppData\\Local\\Temp" }],
-    ["RUNNER_TEMP is not under D:\\a\\_temp", "runneradmin", { ...hosted, RUNNER_TEMP: "D:\\a\\_temporary" }], // a prefix of the name, not a folder inside it
-    ["RUNNER_TEMP is not under D:\\a\\_temp", "runneradmin", { ...hosted, RUNNER_TEMP: "D:\\a\\_temp\\..\\.." }],
-    ["GITHUB_RUN_ID is not a run id", "runneradmin", { ...hosted, GITHUB_RUN_ID: "" }],
-    ["GITHUB_RUN_ID is not a run id", "runneradmin", { ...hosted, GITHUB_RUN_ID: "run-1" }],
-    ["GITHUB_RUN_ATTEMPT is not an attempt number", "runneradmin", { ...hosted, GITHUB_RUN_ATTEMPT: "" }],
-  ])("refuses when %s", (reason, user, environment) => {
-    const found = problems(user, environment);
-    expect(found).toHaveLength(1);
-    expect(found[0]).toBe(reason);
-  });
-
-  it("names every condition that fails, not just the first", () => {
-    expect(problems("owner", {})).toHaveLength(6);
-  });
-
-  // The install result that accept-over-r1.ps1 and collect-r1-facts.ps1 read says which R1 to act on. A hand-written one, or one left by
-  // another run, must not be accepted.
-  it("accepts an install result that carries this run's id and attempt, and nothing else", () => {
-    const binding = (result: string, runId: string, attempt: string): string[] =>
-      runBody("hosted-runner.ps1", `$result = '${result}' | ConvertFrom-Json\nConvertTo-Json -Compress -InputObject @(Get-InstallResultBindingProblems $result '${runId}' '${attempt}')`) as string[];
-    const bound = JSON.stringify({ installFolder: "C:\\x", githubRunId: "7", githubRunAttempt: "2", fresh: true });
-    expect(binding(bound, "7", "2")).toEqual([]);
-    expect(binding(JSON.stringify({ installFolder: "C:\\x" }), "7", "2")).toEqual(["the install result does not carry githubRunId", "the install result does not carry githubRunAttempt", "the install result was not made on a fresh runner"]);
-    expect(binding(bound, "8", "2")).toEqual(["the install result is from another run (githubRunId is 7, this run's is 8)"]);
-    expect(binding(bound, "7", "3")).toEqual(["the install result is from another run (githubRunAttempt is 2, this run's is 3)"]);
-    expect(binding(bound, "", "")).toHaveLength(2); // no run id here at all: it cannot be this run's
-    expect(binding(JSON.stringify({ installFolder: "C:\\x", githubRunId: "7", githubRunAttempt: "2", fresh: false }), "7", "2")).toEqual(["the install result was not made on a fresh runner"]);
-  });
-
-  it("makes every script that installs, uninstalls or stops anything check the guard first, and the ones that read an install result check its binding", () => {
-    for (const name of ["accept-fresh.ps1", "accept-over-r1.ps1", "collect-r1-facts.ps1", "install-latest-r1.ps1"]) expect(codeOf(join(installer, name)), name).toContain("Assert-HostedRunner");
-    for (const name of ["accept-over-r1.ps1", "collect-r1-facts.ps1"]) {
-      const text = codeOf(join(installer, name));
-      expect(text, name).toContain("Assert-InstallResultBoundToThisRun");
-      // Before anything that acts on the install it names.
-      expect(text.indexOf("Assert-InstallResultBoundToThisRun"), name).toBeLessThan(text.search(/Start-Process|Invoke-Step|Invoke-Phase|Stop-ProcessesInFolder|Add-Sentinels/));
-    }
-    const install = codeOf(join(installer, "install-latest-r1.ps1"));
-    expect(install).toMatch(/githubRunId\s*=\s*\$env:GITHUB_RUN_ID/);
-    expect(install).toMatch(/githubRunAttempt\s*=\s*\$env:GITHUB_RUN_ATTEMPT/);
-    expect(install).toMatch(/fresh\s*=\s*\$true/);
-    expect(install.indexOf("Assert-FreshRunner")).toBeLessThan(install.indexOf("fresh"));
-  });
-
-  // T8.4 review m2: the release's own latest.yml only shows two assets of one release agree. For the release the repository recorded (T8.1), the download is also
-  // held to the SHA-512 in installer/r1-install-facts.json, and the result says which of the two checks applied.
-  it("holds the downloaded R1 installer to the SHA-512 the repository recorded for that release, and says which check applied", () => {
-    const install = codeOf(join(installer, "install-latest-r1.ps1"));
-    expect(install).toContain("r1-install-facts.json");
-    expect(install).toContain("$pinnedByRepository = ($tag -eq [string]$pinned.tag)");
-    expect(install).toMatch(/\$pinnedByRepository -and \(\$sha512 -cne \[string\]\$pinned\.installerSha512\)/);
-    expect(install).toMatch(/pinnedByRepository\s*=\s*\$pinnedByRepository/);
-    expect(install).toMatch(/verifiedAgainst\s*=\s*\$verifiedAgainst/);
-    // It is judged after latest.yml's own check, and before anything is installed.
-    expect(install.indexOf("latest.yml SHA-512 does not match")).toBeLessThan(install.indexOf("$pinnedByRepository"));
-    expect(install.indexOf("$pinnedByRepository")).toBeLessThan(install.indexOf("Start-Process"));
-    // What it compares with is a real recorded value for the tag the T8.4 production job pins: a base64 SHA-512 (64 bytes) for v0.5.1.
-    const facts = JSON.parse(readFileSync(join(installer, "r1-install-facts.json"), "utf8")) as { release: { tag: string; installerSha512: string } };
-    expect(facts.release.tag).toBe("v0.5.1");
-    expect(Buffer.from(facts.release.installerSha512, "base64")).toHaveLength(64);
-  });
-});
 
 describe.skipIf(!windows)("the installer's helper that sets a shortcut's AppUserModelID", () => {
   // NSIS's CreateShortCut cannot set the property that Windows keys notifications by, so the installer makes the shortcut and
@@ -512,5 +424,31 @@ describe.skipIf(!windows)("the installer's helper that closes what runs from an 
     const broad = powershell(script, ["-Folder", "C:\\", "-ExceptProcessId", "0"], env);
     expect(broad.status).not.toBe(0);
     expect(`${broad.stdout}${broad.stderr}`).toMatch(/too broad/i);
+  });
+});
+
+// These scripts run only on a hosted runner or inside the installer, so a misspelled variable or command in a branch nobody has run
+// would cost a whole run to find. scripts/ps-lint.ps1 parses them (it runs nothing in them) and reports every variable read but never
+// assigned and every command that is neither a cmdlet nor a function defined in the script or the libraries it loads.
+describe.skipIf(!windows)("the installer scripts, linted", () => {
+  const lint = (folder: string, files: string[]): Record<string, string[]> => {
+    const run = powershell(join(repo, "scripts", "ps-lint.ps1"), ["-Installer", folder, "-Files", files.join(",")], { ...process.env });
+    if (run.status !== 0) throw new Error(`lint failed (${run.status}): ${run.stderr || run.stdout}`);
+    return JSON.parse(run.stdout) as Record<string, string[]>;
+  };
+
+  it("finds no variable that is read and never assigned, and no command that is not defined", () => {
+    const files = ["build-installer.ps1", "stop-install-processes.ps1", "unlink-reparse-points.ps1", "helper-log.ps1", "scoped-processes.ps1", "set-shortcut-aumid.ps1"];
+    const report = lint(installer, files);
+    for (const file of files) expect(report[file], file).toEqual([]);
+  });
+
+  it("does find a misspelled variable and a misspelled command (so the empty report above means something)", () => {
+    const folder = temp();
+    writeFileSync(join(folder, "bad.ps1"), "param([string]$Folder)\n$state = @{}\n$state['a'] = $Folderr\nInvoke-Setpu 'x' '/S'\n");
+    const problems = lint(folder, ["bad.ps1"])["bad.ps1"] ?? [];
+    expect(problems.some((problem) => problem.includes("$Folderr is read but never assigned"))).toBe(true);
+    expect(problems.some((problem) => problem.includes("command Invoke-Setpu is not defined"))).toBe(true);
+    expect(problems).toHaveLength(2);
   });
 });

@@ -556,9 +556,17 @@ struct ClaudeCredential {
     plan: Option<String>,
 }
 
-/// A file or folder's identity without following a link: (volume, file index, links, reparse point, directory, size).
-type Identity = (u32, u64, u32, bool, bool, u64);
+/// A volume serial, or on Unix a device.
+#[cfg(windows)]
+type Volume = u32;
+#[cfg(unix)]
+type Volume = u64;
 
+/// A file or folder's identity without following a link: (volume, file index, links, link, directory, size). A link is
+/// a reparse point on Windows and a symlink on Unix, where the file index is the inode.
+type Identity = (Volume, u64, u32, bool, bool, u64);
+
+#[cfg(windows)]
 fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -581,7 +589,32 @@ fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
     ))
 }
 
+#[cfg(unix)]
+fn identity_of(file: &std::fs::File) -> io::Result<Identity> {
+    file.metadata().map(|metadata| identity_from(&metadata))
+}
+
+#[cfg(unix)]
+fn identity_from(metadata: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt as _;
+    (
+        metadata.dev(),
+        metadata.ino(),
+        u32::try_from(metadata.nlink()).unwrap_or(u32::MAX),
+        metadata.file_type().is_symlink(),
+        metadata.is_dir(),
+        metadata.len(),
+    )
+}
+
+/// `lstat`: describes the path itself, never a link's target.
+#[cfg(unix)]
+fn lstat(path: &Path) -> io::Result<Identity> {
+    std::fs::symlink_metadata(path).map(|metadata| identity_from(&metadata))
+}
+
 /// `lstat`: opens the path itself, never a link's target.
+#[cfg(windows)]
 fn lstat(path: &Path) -> io::Result<Identity> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
@@ -594,6 +627,13 @@ fn lstat(path: &Path) -> io::Result<Identity> {
     identity_of(&file)
 }
 
+/// By identity on Unix, where `/var` and `/private/var` are one place; links are refused separately, by `lstat`.
+#[cfg(unix)]
+fn same_path(a: &Path, b: &Path) -> bool {
+    crate::fsid::same_location(a, b).unwrap_or(false)
+}
+
+#[cfg(windows)]
 fn same_path(a: &Path, b: &Path) -> bool {
     let resolve = |path: &Path| crate::win::cred::resolve(path).map(|text| text.to_lowercase());
     matches!((resolve(a), resolve(b)), (Ok(a), Ok(b)) if a == b)

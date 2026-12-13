@@ -281,6 +281,10 @@ pub struct DeviceSettings {
         deserialize_with = "or_default"
     )]
     pub start_at_login: Option<bool>,
+    /// "Agents on this Mac run under your Mac account" has been shown once (plan M3 L2). Omitted until it has, so
+    /// Windows' file stays unchanged.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub mac_agents_notice_shown: bool,
 }
 
 impl Default for DeviceSettings {
@@ -298,6 +302,7 @@ impl Default for DeviceSettings {
             close_behavior: CloseBehavior::default(),
             notifications: NotificationPrefs::default(),
             start_at_login: None,
+            mac_agents_notice_shown: false,
         }
     }
 }

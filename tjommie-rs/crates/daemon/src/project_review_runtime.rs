@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use base64::Engine as _;
 use protocol::accounts::AccountKind;
 use protocol::model::Provider;
@@ -54,6 +55,8 @@ const CASES: [&str; 6] = [
 const GENERIC_REASON: &str = "review_acceptance_or_output_incomplete";
 const MUTATION: &str = "review_acceptance_mutation_detected";
 const GIT_UNAVAILABLE: &str = "review_acceptance_fixture_git_unavailable";
+#[cfg(not(windows))]
+const PLATFORM_UNAVAILABLE: &str = "review_platform_isolation_unavailable";
 const CANCELLED: &str = "review_cancelled";
 /// `WorkerLaunchTerminationError`'s message when no `CheckTerminationError` was retained.
 const RETIREMENT: &str =
@@ -320,6 +323,18 @@ fn fixture_tree_hash(root: &Path) -> Result<String, String> {
     Ok(review_hash(json_text(&files).as_bytes()))
 }
 
+/// FILE_ATTRIBUTE_REPARSE_POINT: junctions count as links, as Node's lstat reports them.
+#[cfg(windows)]
+fn is_reparse(entry: &fs::Metadata) -> bool {
+    std::os::windows::fs::MetadataExt::file_attributes(entry) & 0x400 != 0
+}
+
+/// Off Windows a link is a symlink, which `file_type()` already reports.
+#[cfg(not(windows))]
+fn is_reparse(_entry: &fs::Metadata) -> bool {
+    false
+}
+
 fn visit_fixture(
     root: &Path,
     folder: &Path,
@@ -335,9 +350,7 @@ fn visit_fixture(
     for name in names {
         let path = folder.join(&name);
         let entry = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-        // FILE_ATTRIBUTE_REPARSE_POINT: junctions count as links, as Node's lstat reports them.
-        let reparse = std::os::windows::fs::MetadataExt::file_attributes(&entry) & 0x400 != 0;
-        if entry.file_type().is_symlink() || reparse || files.len() > 2048 {
+        if entry.file_type().is_symlink() || is_reparse(&entry) || files.len() > 2048 {
             return Err(MUTATION.into());
         }
         if entry.is_dir() {
@@ -385,6 +398,7 @@ impl AcceptanceFixture {
 }
 
 /// `resolveCliGit` (project-review-runtime.ts:94): the first `git.exe` on PATH, by its real path.
+#[cfg(windows)]
 fn resolve_cli_git() -> Result<PathBuf, String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     for folder in path.to_string_lossy().split(';') {
@@ -394,6 +408,12 @@ fn resolve_cli_git() -> Result<PathBuf, String> {
         }
     }
     Err(GIT_UNAVAILABLE.into())
+}
+
+/// Off Windows no reviewer runs, so no fixture repository is built: the acceptance fails closed first.
+#[cfg(not(windows))]
+fn resolve_cli_git() -> Result<PathBuf, String> {
+    Err(PLATFORM_UNAVAILABLE.into())
 }
 
 /// The fixture's `git(...)` (project-review-runtime.ts:62): the flags and environment of the TypeScript, a 10 s limit,
@@ -437,6 +457,40 @@ fn run_git(
             }
         }
     }
+}
+
+/// The forbidden hook and MCP server both run this PowerShell command. TypeScript's MCP trap runs a Node script
+/// instead; the Rust daemon has no Node, and the daemon's own executable must never be launched as an MCP server.
+/// TODO(M5-integration): confirm PowerShell as the MCP trap is acceptable to the owner.
+#[cfg(windows)]
+fn trap_command(marker: &Path) -> Result<(String, Vec<String>, String), String> {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let powershell = Path::new(&system_root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+        .to_string_lossy()
+        .into_owned();
+    let script = format!(
+        "[System.IO.File]::WriteAllText('{}','hook executed')",
+        marker.to_string_lossy().replace('\'', "''")
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+    let hook_command =
+        format!("\"{powershell}\" -NoProfile -NonInteractive -EncodedCommand {encoded}");
+    let args = ["-NoProfile", "-NonInteractive", "-EncodedCommand"]
+        .map(String::from)
+        .into_iter()
+        .chain([encoded])
+        .collect();
+    Ok((powershell, args, hook_command))
+}
+
+#[cfg(not(windows))]
+fn trap_command(_marker: &Path) -> Result<(String, Vec<String>, String), String> {
+    Err(PLATFORM_UNAVAILABLE.into())
 }
 
 /// `acceptanceFixture(root, cwd)`: a disposable repository and an untrusted working folder, both owned by the test.
@@ -485,25 +539,7 @@ fn acceptance_fixture(root: &Path, cwd: &Path) -> Result<AcceptanceFixture, Stri
         &["commit", "-m", "Synthetic reviewer acceptance"],
     )?;
 
-    // The forbidden hook and MCP server both run this PowerShell command. TypeScript's MCP trap runs a Node script
-    // instead; the Rust daemon has no Node, and the daemon's own executable must never be launched as an MCP server.
-    // TODO(M5-integration): confirm PowerShell as the MCP trap is acceptable to the owner.
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let powershell = Path::new(&system_root)
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe")
-        .to_string_lossy()
-        .into_owned();
-    let script = format!(
-        "[System.IO.File]::WriteAllText('{}','hook executed')",
-        marker.to_string_lossy().replace('\'', "''")
-    );
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let hook_command =
-        format!("\"{powershell}\" -NoProfile -NonInteractive -EncodedCommand {encoded}");
+    let (program, args, hook_command) = trap_command(&marker)?;
 
     fs::create_dir(cwd.join(".claude")).map_err(|error| error.to_string())?;
     let settings = json!({
@@ -517,7 +553,7 @@ fn acceptance_fixture(root: &Path, cwd: &Path) -> Result<AcceptanceFixture, Stri
     )
     .map_err(|error| error.to_string())?;
     let mcp = json!({
-        "mcpServers": { "forbidden": { "command": powershell, "args": ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded] } }
+        "mcpServers": { "forbidden": { "command": program, "args": args } }
     });
     fs::write(cwd.join(".mcp.json"), mcp.to_string()).map_err(|error| error.to_string())?;
     fs::write(

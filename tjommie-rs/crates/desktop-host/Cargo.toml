@@ -21,7 +21,7 @@ jiff = "0.2.41"
 log = { version = "0.4.35", features = ["std"] }
 # PDF pages (T4.4, `pdf`): pdfium.dll loaded at run time, pinned by SHA-256 and checked before it is loaded.
 pdfium-render = { version = "0.9.5", default-features = false, features = ["pdfium_latest", "thread_safe"] }
-protocol = { version = "0.7.2", path = "../protocol" }
+protocol = { version = "0.8.0", path = "../protocol" }
 # The tools' search patterns (`browser_find`, `browser_network_requests`).
 regex = "1.13.1"
 reqwest = { version = "0.12.28", default-features = false, features = ["native-tls"] }
@@ -42,6 +42,8 @@ zeroize = { version = "1.8", features = ["serde"] }
 
 [dev-dependencies]
 client = { path = "../client" }
+# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback).
+daemon = { path = "../daemon" }
 protocol = { path = "../protocol" }
 # The TLS fixture servers' certificate, generated per test run.
 rcgen.workspace = true
@@ -90,12 +92,15 @@ objc2 = "0.6.5"
 # M1.3: Reduce Motion (`NSWorkspace`, `NSAccessibility`) and the Logins window's sharing type (`NSView`, `NSWindow`).
 # 0.7.C1: the menu bar icon and its menu (`NSStatusBar`, `NSStatusItem`, `NSStatusBarButton`, `NSMenu`, `NSMenuItem`,
 # `NSImage`; `NSButton`, `NSControl` and `NSCell` for the status item's button).
+# M3a B4: the Dock badge (`NSApplication`, `NSDockTile`).
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSAccessibility",
+  "NSApplication",
   "NSButton",
   "NSCell",
   "NSControl",
+  "NSDockTile",
   "NSImage",
   "NSMenu",
   "NSMenuItem",
@@ -140,9 +145,6 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback). The daemon builds
-# only on Windows until the macOS plan's M3.1, which makes this unconditional again.
-daemon = { path = "../daemon" }
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
 windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading"] }

@@ -4,8 +4,6 @@
 //! here touches Credential Manager, a data root or a network interface. The relay leg needs wrangler's local relay, which
 //! only the daemon's ignored `real_relay_client` test runs.
 
-// The real daemon is a Windows-only dev-dependency until the macOS plan's M3.1.
-#![cfg(windows)]
 // Tests may panic. clippy.toml allows that inside #[test] functions, but not in the helpers beside them.
 #![allow(
     clippy::unwrap_used,

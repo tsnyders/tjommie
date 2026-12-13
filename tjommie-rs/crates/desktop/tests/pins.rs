@@ -75,12 +75,13 @@ fn motion_switches_only_with_the_test_driver() {
 }
 
 /// The Mac client's crates (macOS plan M1.1) keep Windows-only crates behind `cfg(windows)`, so a Mac build never pulls
-/// them in. M3 adds the daemon's manifest when the daemon builds on a Mac.
-const CLIENT_MANIFESTS: [(&str, &str); 6] = [
+/// them in. The daemon builds on a Mac too, so its manifest is pinned as well.
+const CLIENT_MANIFESTS: [(&str, &str); 7] = [
     ("protocol", include_str!("../../protocol/Cargo.toml")),
     ("transport", include_str!("../../transport/Cargo.toml")),
     ("client", include_str!("../../client/Cargo.toml")),
     ("credman", include_str!("../../credman/Cargo.toml")),
+    ("daemon", include_str!("../../daemon/Cargo.toml")),
     (
         "desktop-host",
         include_str!("../../desktop-host/Cargo.toml"),

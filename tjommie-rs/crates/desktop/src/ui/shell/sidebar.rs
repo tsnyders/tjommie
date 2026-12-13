@@ -108,20 +108,34 @@ impl RecentsMotion {
     }
 }
 
-/// The five sections, in the order they show: id key, icon, name, where they go.
-fn sections() -> [(&'static str, &'static str, &'static str, Route); 5] {
-    [
+/// The sections, in the order they show: id key, icon, name, where they go. Five; four where Settings is a window of its
+/// own (a Mac), whose gear sits beside the PC switcher instead (`settings_gear`).
+fn sections(cx: &App) -> Vec<(&'static str, &'static str, &'static str, Route)> {
+    let mut sections = vec![
         ("agents", "bot", "Agents", Route::Agents),
         ("rooms", "messages-square", "Rooms", Route::Rooms),
         ("projects", "folder-git-2", "Projects", Route::Projects),
         ("routines", "calendar-clock", "Routines", Route::Routines),
-        (
+    ];
+    if !crate::ui::settings::window::on(cx) {
+        sections.push((
             "settings",
             "settings",
             "Settings",
             Route::Settings(Section::General),
-        ),
-    ]
+        ));
+    }
+    sections
+}
+
+/// The gear that opens the Settings window, beside the PC switcher: only where Settings is a window of its own.
+fn settings_gear(cx: &App) -> Option<AnyElement> {
+    crate::ui::settings::window::on(cx).then(|| {
+        crate::ui::primitives::button::IconButton::new("sidebar.settings", "settings", "Settings")
+            .ghost()
+            .on_press(|_, cx| cx.navigate(Route::Settings(Section::General)))
+            .into_any_element()
+    })
 }
 
 /// The compact navigation of a narrow window (below 640 px, as `rail.tsx` hid itself under `sm`): a 56 px column of the
@@ -139,7 +153,7 @@ pub(super) fn compact(
         paint.selection = Rgba::default();
         paint.need_glow = None;
     });
-    let links: Vec<AnyElement> = sections()
+    let links: Vec<AnyElement> = sections(cx)
         .into_iter()
         .map(|(key, icon, label, to)| {
             let selected = section_selected(&to, route);
@@ -179,7 +193,9 @@ pub(super) fn compact(
         focus_handle("sidebar.host", window, cx),
         true,
         pair_pc::remote_only(cx),
+        this_name(super::Chrome::of(cx)),
     );
+    let gear = settings_gear(cx);
     let chrome = super::Chrome::of(cx);
     let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
@@ -210,6 +226,7 @@ pub(super) fn compact(
                 .items_center()
                 .gap(r(theme.space.s8))
                 .child(host)
+                .children(gear)
                 .child(new),
         )
         .into_any_element()
@@ -226,7 +243,7 @@ pub(super) fn sidebar(
         paint.selection = Rgba::default();
         paint.need_glow = None;
     });
-    let sections = sections();
+    let sections = sections(cx);
     let nav: Vec<AnyElement> = sections
         .into_iter()
         .map(|(key, icon, label, to)| {
@@ -270,6 +287,7 @@ pub(super) fn sidebar(
         focus_handle("sidebar.host", window, cx),
         false,
         pair_pc::remote_only(cx),
+        this_name(super::Chrome::of(cx)),
     );
     // The arrows move between the sections, and between Recents (T5.6); Tab still stops at each.
     let sections_list = window
@@ -281,6 +299,7 @@ pub(super) fn sidebar(
         .read(cx)
         .clone();
     let recents_scroll = scroll_handle("sidebar.recents", window, cx);
+    let gear = settings_gear(cx);
     let chrome = super::Chrome::of(cx);
     let fullscreen = window.is_fullscreen();
     let theme = theme(cx);
@@ -367,6 +386,7 @@ pub(super) fn sidebar(
                 // The host button gives way to New agent (`.host-btn`'s min-width: 0): a PC name too long for the space ends
                 // with "…" at the button's edge, 8 px clear of New agent (`host_line`).
                 .child(div().flex_1().min_w_0().child(host))
+                .children(gear.map(|gear| div().flex_none().child(gear)))
                 .child(div().flex_none().child(new_agent(chrome))),
         )
         .into_any_element()
@@ -705,13 +725,23 @@ pub(super) struct HostRow {
     pub status: Option<&'static str>,
 }
 
-/// The host list: This PC, then the saved PCs. Only the PC in use has a known state; the others aren't connected. A device
-/// that reaches only saved PCs (`remote_only`) has no This PC to go back to.
+/// What the device's own Tjommie is called in the host list: "This Mac" on a Mac (plan M3 L2), "This PC" on Windows. It
+/// shows only where the device runs a Tjommie of its own, which a Mac does once it has found its daemon.
+fn this_name(chrome: super::Chrome) -> &'static str {
+    match chrome {
+        super::Chrome::Mac => "This Mac",
+        super::Chrome::Windows => "This PC",
+    }
+}
+
+/// The host list: This PC (This Mac, on a Mac), then the saved PCs. Only the PC in use has a known state; the others
+/// aren't connected. A device that reaches only saved PCs (`remote_only`) has no This PC to go back to.
 pub(super) fn host_rows(
     saved: &[SavedHost],
     current: Option<&str>,
     connection: &Connection,
     remote_only: bool,
+    this_name: &'static str,
 ) -> Vec<HostRow> {
     let status = |id: &str| -> &'static str {
         if current != Some(id) {
@@ -726,7 +756,7 @@ pub(super) fn host_rows(
     };
     let this_pc = (!remote_only).then(|| HostRow {
         value: THIS_PC.into(),
-        label: "This PC".into(),
+        label: this_name.into(),
         status: None,
     });
     this_pc
@@ -761,10 +791,14 @@ pub(super) struct HostButton {
     pub initial: Option<SharedString>,
 }
 
-pub(super) fn host_button(data: &ShellData, remote_only: bool) -> HostButton {
+pub(super) fn host_button(
+    data: &ShellData,
+    remote_only: bool,
+    this_name: &'static str,
+) -> HostButton {
     let name: SharedString = match &data.host {
         None if remote_only => "No PC yet".into(),
-        None => "This PC".into(),
+        None => this_name.into(),
         Some(id) => data
             .saved
             .iter()
@@ -773,15 +807,23 @@ pub(super) fn host_button(data: &ShellData, remote_only: bool) -> HostButton {
     };
     HostButton {
         label: format!("Switch PC, now on {name}").into(),
-        initial: (data.host.is_none() && !remote_only).then(|| data.initial.clone()),
+        // A Mac's window may know no account initial yet: its face is then the monitor, as on another PC.
+        initial: (data.host.is_none() && !remote_only && !data.initial.is_empty())
+            .then(|| data.initial.clone()),
         name,
     }
 }
 
 /// The host button's menu. The button is a tab stop: Enter or Space opens the menu (T5.6). `compact`: the rail's, its
 /// face alone. `remote_only`: the list of a device that reaches only saved PCs (`host_rows`), with Forget for each.
-fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: bool) -> Menu {
-    let button = host_button(data, remote_only);
+fn host_menu(
+    data: &ShellData,
+    focus: FocusHandle,
+    compact: bool,
+    remote_only: bool,
+    this_name: &'static str,
+) -> Menu {
+    let button = host_button(data, remote_only, this_name);
     let via = data.via.clone();
     let current: Option<SharedString> = data.host.clone();
     let on = current.clone().unwrap_or_else(|| THIS_PC.into());
@@ -795,6 +837,7 @@ fn host_menu(data: &ShellData, focus: FocusHandle, compact: bool, remote_only: b
         data.host.as_deref(),
         &data.connection,
         remote_only,
+        this_name,
     )
     .into_iter()
     .fold(menu, |menu, row| {
@@ -1189,7 +1232,7 @@ mod tests {
     #[test]
     fn lists_this_pc_first_then_each_saved_pc_with_how_its_doing() {
         assert_eq!(
-            host_rows(&hosts(), None, &Connection::Ready, false),
+            host_rows(&hosts(), None, &Connection::Ready, false, "This PC"),
             [
                 row(THIS_PC, "This PC", None),
                 row(HOME, "Home PC", Some("Not connected")),
@@ -1200,8 +1243,9 @@ mod tests {
 
     #[test]
     fn gives_the_pc_in_use_the_connections_state_and_the_others_not_connected() {
-        let status =
-            |connection: Connection| host_rows(&hosts(), Some(HOME), &connection, false)[1].status;
+        let status = |connection: Connection| {
+            host_rows(&hosts(), Some(HOME), &connection, false, "This PC")[1].status
+        };
         assert_eq!(status(Connection::Ready), Some("Connected"));
         assert_eq!(status(Connection::Connecting), Some("Connecting"));
         assert_eq!(status(Connection::Reconnecting), Some("Connecting"));
@@ -1213,7 +1257,7 @@ mod tests {
         }
         assert_eq!(status(Connection::Removed), Some("Not connected"));
         assert_eq!(
-            host_rows(&hosts(), Some(HOME), &Connection::Ready, false)[2].status,
+            host_rows(&hosts(), Some(HOME), &Connection::Ready, false, "This PC")[2].status,
             Some("Not connected")
         );
     }
@@ -1248,7 +1292,7 @@ mod tests {
             ..ShellData::default()
         };
         assert_eq!(
-            host_button(&data, false),
+            host_button(&data, false, "This PC"),
             HostButton {
                 label: "Switch PC, now on This PC".into(),
                 name: "This PC".into(),
@@ -1266,14 +1310,14 @@ mod tests {
             ..ShellData::default()
         };
         assert_eq!(
-            host_button(&data, false),
+            host_button(&data, false, "This PC"),
             HostButton {
                 label: "Switch PC, now on Home PC".into(),
                 name: "Home PC".into(),
                 initial: None,
             }
         );
-        assert_eq!(host_button(&data, true).name, "Home PC");
+        assert_eq!(host_button(&data, true, "This PC").name, "Home PC");
     }
 
     /// macOS plan M1.7: a device that reaches only saved PCs lists them without This PC, and its button names the PC it
@@ -1281,7 +1325,7 @@ mod tests {
     #[test]
     fn a_device_that_reaches_only_saved_pcs_lists_no_this_pc() {
         assert_eq!(
-            host_rows(&hosts(), Some(HOME), &Connection::Ready, true),
+            host_rows(&hosts(), Some(HOME), &Connection::Ready, true, "This PC"),
             [
                 row(HOME, "Home PC", Some("Connected")),
                 row(WORK, "Work PC", Some("Not connected")),
@@ -1293,7 +1337,7 @@ mod tests {
             ..ShellData::default()
         };
         assert_eq!(
-            host_button(&none, true),
+            host_button(&none, true, "This PC"),
             HostButton {
                 label: "Switch PC, now on No PC yet".into(),
                 name: "No PC yet".into(),
@@ -1359,6 +1403,49 @@ mod tests {
         click(cx, "sidebar.host");
         assert!(node("host.this-pc").is_some());
         assert!(node("host.this-mac").is_none());
+    }
+
+    /// Plan M3 L2: a Mac that runs its own daemon lists This Mac first, then its paired PCs, and its button names it.
+    /// A PC's list is as it was.
+    #[gpui::test]
+    fn the_host_list_of_a_mac_with_its_own_daemon_lists_this_mac_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::testing::{click, node, text};
+        cx.update(|cx| {
+            cx.set_global(super::super::Chrome::Mac);
+            cx.set_global(ShellData {
+                connection: Connection::Ready,
+                saved: hosts(),
+                ..ShellData::default()
+            });
+            cx.set_global(pair_pc::Pairing::default());
+        });
+        let cx = crate::ui::primitives::test_window(cx, |window, cx| {
+            let data = cx.global::<ShellData>().clone();
+            sidebar(&Route::Agents, &data, window, cx)
+        });
+        assert_eq!(text("sidebar.host"), "Switch PC, now on This Mac");
+        click(cx, "sidebar.host");
+        assert_eq!(text("host.this-pc"), "This Mac");
+        assert!(
+            node(&format!("host.{HOME}")).is_some(),
+            "its paired PCs follow"
+        );
+        assert!(
+            node("host.this-mac").is_none(),
+            "no local-agents-later note"
+        );
+    }
+
+    #[test]
+    fn this_mac_is_the_macs_own_name_and_this_pc_windows() {
+        assert_eq!(this_name(super::super::Chrome::Mac), "This Mac");
+        assert_eq!(this_name(super::super::Chrome::Windows), "This PC");
+        assert_eq!(
+            host_rows(&hosts(), None, &Connection::Ready, false, "This Mac")[0].label,
+            "This Mac"
+        );
     }
 
     /// Forget is asked first; only the confirm forgets.

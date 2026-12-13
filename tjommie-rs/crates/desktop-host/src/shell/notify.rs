@@ -708,8 +708,11 @@ mod mac {
                     None => {}
                 }
             });
+            // Badge too: without it macOS hides the Dock badge (B4) and shows no "Badge application icon" setting.
             center.requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                UNAuthorizationOptions::Alert
+                    | UNAuthorizationOptions::Sound
+                    | UNAuthorizationOptions::Badge,
                 &asked,
             );
             MacNotifications { bundled }
