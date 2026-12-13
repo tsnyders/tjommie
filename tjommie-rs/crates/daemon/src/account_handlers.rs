@@ -128,7 +128,8 @@ impl Feed {
             ProviderSetup::Codex(codex) => codex.setup.version.clone(),
             _ => None,
         });
-        let Some(version) = version else {
+        // The ACL recipe is a Windows one; a Mac has no ACL pass to measure (#65).
+        let Some(version) = version.filter(|_| !cfg!(target_os = "macos")) else {
             return;
         };
         let mut logged = lock(&self.logged_codex_version);
