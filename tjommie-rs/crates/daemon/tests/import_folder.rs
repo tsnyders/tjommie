@@ -443,6 +443,8 @@ async fn a_run_announces_the_imported_agents_routines_and_rooms() {
     assert_eq!(routines[0]["enabled"], false);
     let rooms = named("room.updated");
     assert_eq!(rooms.len(), 1);
+    // "team" is the Everyone room: it holds every agent, Robin too, though only Scout had a member row.
     assert_eq!(rooms[0]["id"], "team");
-    assert_eq!(rooms[0]["botIds"], json!([SCOUT]));
+    assert_eq!(rooms[0]["everyone"], true);
+    assert_eq!(rooms[0]["botIds"], json!([SCOUT, ROBIN]));
 }
