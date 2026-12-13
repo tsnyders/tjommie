@@ -772,7 +772,7 @@ pub fn state(db: &Connection) -> Result<ImportState, RpcError> {
 }
 
 /// At start, before any import can run: finishes imported agents' folders a crash left as `.incoming`, and removes
-/// stages and uncommitted `.incoming` folders older than a day.
+/// stages and uncommitted `.incoming` folders (of ids that are not agents here) older than a day.
 pub fn sweep(db: &Connection, root: &Path) {
     let stale = |path: &Path| {
         fs::symlink_metadata(path)
@@ -812,8 +812,11 @@ pub fn sweep(db: &Connection, root: &Path) {
             continue;
         }
         let home = bots.join(id);
-        if live.contains(id) && !home.exists() {
-            if let Err(error) = fs::rename(entry.path(), &home) {
+        if live.contains(id) {
+            // A live agent's: finished if its home is missing, otherwise kept, never deleted.
+            if home.exists() {
+                eprintln!("An unfinished import folder for agent {id} is kept beside its home.");
+            } else if let Err(error) = fs::rename(entry.path(), &home) {
                 eprintln!("Could not finish an imported agent's folder. {error}");
             }
         } else if stale(&entry.path()) {

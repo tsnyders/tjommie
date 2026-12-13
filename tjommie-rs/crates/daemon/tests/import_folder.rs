@@ -412,6 +412,35 @@ fn the_sweep_finishes_an_imported_folder_left_incoming() {
     assert!(!bots.join(format!("{SCOUT}.incoming")).exists());
 }
 
+/// Marks a folder as last changed two days ago, older than the sweep's one day.
+#[cfg(unix)]
+fn age(path: &Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::open(path).unwrap().set_modified(then).unwrap();
+}
+
+/// A stale `.incoming` of a live agent whose home exists is kept; one of an id that isn't an agent here goes.
+#[cfg(unix)]
+#[test]
+fn the_sweep_never_deletes_a_live_agents_incoming_folder() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let target = target();
+    import(&target, &everything(&folder));
+    let bots = target.root.join("bots");
+    let kept = bots.join(format!("{SCOUT}.incoming"));
+    let gone = bots.join("unknown-agent.incoming");
+    for dir in [&kept, &gone] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("notes.md"), "# Notes\n").unwrap();
+        age(dir);
+    }
+    ingest::sweep(&target.db.lock().unwrap(), &target.root);
+    assert!(kept.join("notes.md").is_file());
+    assert!(bots.join(SCOUT).join("notes.md").is_file());
+    assert!(!gone.exists());
+}
+
 /// Open lists refresh without a restart: `import.run` announces the new agents, their routines and their rooms.
 #[tokio::test]
 async fn a_run_announces_the_imported_agents_routines_and_rooms() {
