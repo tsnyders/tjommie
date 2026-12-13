@@ -368,6 +368,7 @@ fn import_types_match_the_manifest() {
         model: "gpt-5".into(),
         messages: 3,
         bytes: 10,
+        file_bytes: 1,
         status,
     };
     let preview = ImportPreview {
@@ -381,7 +382,7 @@ fn import_types_match_the_manifest() {
         ],
         routines: 1,
         total_bytes: 10,
-        free_bytes: 1 << 40,
+        free_bytes: Some(1 << 40),
     };
     let value = serde_json::to_value(&preview).unwrap();
     assert_eq!(

@@ -43,6 +43,9 @@ export const ImportAgent = z.object({
   messages: Count,
   // The agent's home folder files.
   bytes: Count,
+  // The shared files its chats and rooms hold, copied when History and Files are both on. The space a run needs is the
+  // sum over the picked agents not already here of bytes, plus fileBytes with History on, when Files is on.
+  fileBytes: Count,
   status: ImportAgentStatus,
 });
 
@@ -52,7 +55,8 @@ export const ImportPreview = z.object({
   routines: Count,
   // Home folders and attachments: what the Files switch copies.
   totalBytes: Count,
-  freeBytes: Count,
+  // Null when this computer can't tell: the import isn't held back for it.
+  freeBytes: Count.nullable(),
 });
 export type ImportPreview = z.infer<typeof ImportPreview>;
 

@@ -102,8 +102,8 @@ impl Picked {
         }
     }
 
-    /// What this run copies, as the daemon counts it: the picked agents not already here, their files only if Files is
-    /// on. Not `total_bytes`, which is the whole folder.
+    /// What this run needs, as the daemon counts it: the picked agents not already here, their folders if Files is on
+    /// and their shared files if History is on too. Not `total_bytes`, which is the whole folder.
     fn needed(&self) -> u64 {
         if !self.files {
             return 0;
@@ -114,13 +114,16 @@ impl Picked {
             .filter(|agent| {
                 agent.status != ImportAgentStatus::AlreadyHere && self.agents.contains(&agent.id)
             })
-            .map(|agent| agent.bytes)
+            .map(|agent| agent.bytes + if self.history { agent.file_bytes } else { 0 })
             .sum()
     }
 
-    /// Free space must be at least twice what comes in (plan §4.8): the stage, then the agents' folders.
+    /// Free space must be at least twice what comes in (plan §4.8): the stage, then the agents' folders. Unknown free
+    /// space doesn't hold the import back; the daemon checks it the same way.
     fn short(&self) -> bool {
-        self.preview.free_bytes < self.needed().saturating_mul(2)
+        self.preview
+            .free_bytes
+            .is_some_and(|free| free < self.needed().saturating_mul(2))
     }
 }
 
@@ -557,12 +560,11 @@ fn preview(picked: &Picked, _window: &mut Window, cx: &mut App) -> AnyElement {
             .ruled(),
         );
     let short = picked.short();
-    let space = format!(
-        "Needs about {}. {} has {} free.",
-        size(picked.needed()),
-        capital(computer),
-        size(picked.preview.free_bytes)
-    );
+    let needs = format!("Needs about {}.", size(picked.needed()));
+    let space = match picked.preview.free_bytes {
+        Some(free) => format!("{needs} {} has {} free.", capital(computer), size(free)),
+        None => needs,
+    };
     let none = picked.agents.is_empty();
     let run = Pill::new("import.run", "Import")
         .variant(PillVariant::Primary)

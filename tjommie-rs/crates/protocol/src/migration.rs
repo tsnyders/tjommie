@@ -55,6 +55,7 @@ pub enum ImportAgentStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportAgent {
     pub id: String,
     pub name: String,
@@ -63,6 +64,9 @@ pub struct ImportAgent {
     pub messages: u64,
     /// The agent's home folder files.
     pub bytes: u64,
+    /// The shared files its chats and rooms hold, copied when History and Files are both on. The space a run needs is
+    /// the sum over the picked agents not already here of `bytes`, plus `file_bytes` with History on, when Files is on.
+    pub file_bytes: u64,
     pub status: ImportAgentStatus,
 }
 
@@ -74,7 +78,8 @@ pub struct ImportPreview {
     pub routines: u32,
     /// Home folders and attachments: what the Files switch copies.
     pub total_bytes: u64,
-    pub free_bytes: u64,
+    /// `None` when this computer can't tell: the import isn't held back for it.
+    pub free_bytes: Option<u64>,
 }
 
 /// A data root: the folder that holds `data/tjommie.db`.

@@ -332,6 +332,22 @@ fn a_name_already_here_is_renamed_and_team_history_follows_this_one() {
     );
 }
 
+/// The preview gives each agent's shared files apart from its folder, so the app counts what the run checks.
+#[test]
+fn the_preview_counts_each_agents_shared_files() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let target = target();
+    let preview = ingest::preview(&target.db, &target.root, &folder).unwrap();
+    let file_bytes: Vec<u64> = preview
+        .agents
+        .iter()
+        .map(|agent| agent.file_bytes)
+        .collect();
+    assert_eq!(file_bytes, vec![5, 0]);
+    assert!(preview.free_bytes.is_some());
+}
+
 #[test]
 fn a_newer_source_is_refused() {
     let source_dir = TempDir::new().unwrap();
@@ -409,7 +425,11 @@ fn a_linked_agent_folder_is_neither_counted_nor_copied() {
     std::os::unix::fs::symlink(&outside, &scout).unwrap();
     let target = target();
     let preview = ingest::preview(&target.db, &target.root, &folder).unwrap();
-    let scout_preview = preview.agents.iter().find(|agent| agent.id == SCOUT).unwrap();
+    let scout_preview = preview
+        .agents
+        .iter()
+        .find(|agent| agent.id == SCOUT)
+        .unwrap();
     assert_eq!(scout_preview.bytes, 0);
     import(&target, &everything(&folder));
     let home = target.root.join("bots").join(SCOUT);

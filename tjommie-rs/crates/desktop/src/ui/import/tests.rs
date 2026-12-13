@@ -46,6 +46,7 @@ fn agent(id: &str, name: &str, status: ImportAgentStatus) -> ImportAgent {
         model: "sonnet".to_owned(),
         messages: 12,
         bytes: 2 * GB,
+        file_bytes: GB,
         status,
     }
 }
@@ -67,7 +68,7 @@ fn folder_preview(free_bytes: u64) -> ImportPreview {
         ],
         routines: 2,
         total_bytes: 6 * GB,
-        free_bytes,
+        free_bytes: Some(free_bytes),
     }
 }
 
@@ -218,7 +219,7 @@ fn the_preview_lists_each_agent_and_the_space_it_needs(cx: &mut TestAppContext) 
         "an agent already here can't be picked"
     );
     assert!(node("import.agent.2").is_some());
-    assert!(text("import.space").starts_with("Needs about 3.7 GB."));
+    assert!(text("import.space").starts_with("Needs about 5.6 GB."));
     assert!(node("import.space_short").is_none());
     assert!(node("import.run").unwrap().enabled);
 }
@@ -343,15 +344,31 @@ fn sizes_and_agent_lines_read_plainly() {
 #[test]
 fn the_space_needed_counts_only_what_this_run_copies() {
     let mut picked = super::Picked::new("/tmp/Tjommie-copy".to_owned(), folder_preview(50 * GB));
-    assert_eq!(picked.needed(), 4 * GB, "not the folder's total_bytes");
+    assert_eq!(
+        picked.needed(),
+        6 * GB,
+        "folders and shared files, not total_bytes"
+    );
     picked.agents.push("bot-b".to_owned());
     assert_eq!(
         picked.needed(),
-        4 * GB,
+        6 * GB,
         "an agent already here copies nothing"
     );
     picked.agents.retain(|id| id != "bot-a");
-    assert_eq!(picked.needed(), 2 * GB);
+    assert_eq!(picked.needed(), 3 * GB);
+    picked.history = false;
+    assert_eq!(picked.needed(), 2 * GB, "no history, no shared files");
     picked.files = false;
     assert_eq!(picked.needed(), 0);
+}
+
+#[test]
+fn unknown_free_space_does_not_hold_the_import_back() {
+    let mut preview = folder_preview(0);
+    let picked = super::Picked::new("/tmp/Tjommie-copy".to_owned(), preview.clone());
+    assert!(picked.short());
+    preview.free_bytes = None;
+    let picked = super::Picked::new("/tmp/Tjommie-copy".to_owned(), preview);
+    assert!(!picked.short());
 }

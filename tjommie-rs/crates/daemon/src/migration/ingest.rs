@@ -216,6 +216,20 @@ struct Agent {
     project: bool,
     messages: u64,
     bytes: u64,
+    /// The shared files its own chat and its rooms hold (`files` copies them).
+    file_bytes: u64,
+}
+
+/// What a run needs free, twice over (plan §4.8), as the app counts it from the preview: each agent's folder with
+/// Files on, and its shared files with History on too. A file two agents share counts twice: never too little.
+fn needed(agents: &[&Agent], request: &ImportRun) -> u64 {
+    if !request.files {
+        return 0;
+    }
+    agents
+        .iter()
+        .map(|agent| agent.bytes + if request.history { agent.file_bytes } else { 0 })
+        .sum()
 }
 
 fn agents(stage: &Connection, folder: &Path) -> Result<Vec<Agent>, RpcError> {
@@ -236,10 +250,17 @@ fn agents(stage: &Connection, folder: &Path) -> Result<Vec<Agent>, RpcError> {
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut shared = stage.prepare(
+        "SELECT COALESCE(SUM(byte_length), 0) FROM attachments WHERE id IN
+           (SELECT l.attachment_id FROM message_attachments l JOIN messages m ON m.id = l.message_id
+            WHERE m.conversation_id = ?1
+               OR m.conversation_id IN (SELECT room_id FROM room_members WHERE bot_id = ?1))",
+    )?;
     rows.into_iter()
         .map(|(id, name, provider, model, project, messages)| {
             Ok(Agent {
                 bytes: tree_size(&folder.join("bots").join(&id)),
+                file_bytes: shared.query_row([&id], |row| row.get::<_, i64>(0))? as u64,
                 provider: provider.map_err(|_| damaged())?,
                 id,
                 name,
@@ -333,12 +354,13 @@ pub fn preview(
                 model: agent.model,
                 messages: agent.messages,
                 bytes: agent.bytes,
+                file_bytes: agent.file_bytes,
                 status,
             })
             .collect(),
         routines,
         total_bytes,
-        free_bytes: free_bytes(root).unwrap_or(0),
+        free_bytes: free_bytes(root),
     })
 }
 
@@ -417,7 +439,7 @@ pub fn run(
         cancel,
         report,
     };
-    if free_bytes(root).is_some_and(|free| free < progress.total.saturating_mul(2)) {
+    if free_bytes(root).is_some_and(|free| free < needed(&copying, request).saturating_mul(2)) {
         return Err(bad_state("There isn't enough free space for this import."));
     }
     let mut placed = Placed::default();
