@@ -392,11 +392,15 @@ fn runs_a_version_managers_cli_on_the_node_beside_it() {
     for version in [
         ".nvm/versions/node/v20.1.0",
         ".local/share/fnm/aliases/default",
+        ".asdf/installs/nodejs/20.1.0",
+        ".local/share/mise/installs/node/20.1.0",
     ] {
         let temp = dir();
         let home = common::canonical(temp.path());
         let prefix = home.join(version);
         let entry = npm_global(&prefix, "claude", "@anthropic-ai/claude-code/cli.js");
+        // A newer Node without the CLI: the CLI is still found under the older one (#66).
+        write_file(&home.join(".nvm/versions/node/v99.0.0/bin/node"));
         // A Node that is searched first.
         let system = home.join("system");
         write_file(&system.join("node"));
@@ -439,7 +443,13 @@ fn runs_a_macos_npm_claude_install_with_node_not_through_its_link() {
 #[cfg(unix)]
 #[test]
 fn finds_a_macos_install_under_the_home_folder_after_path() {
-    for folder in [".local/bin", ".npm-global/bin"] {
+    for folder in [
+        ".local/bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        "Library/pnpm",
+        ".claude/local/node_modules/.bin",
+    ] {
         let home = dir();
         let installed = home.path().join(folder).join("claude");
         write_file(&installed);
