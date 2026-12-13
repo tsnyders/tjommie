@@ -374,6 +374,72 @@ fn a_folder_without_a_database_is_refused() {
     assert_eq!(error.message, "This folder isn't a Tjommie data folder.");
 }
 
+/// A row that points at no agent: `foreign_key_check` finds it and nothing is read.
+#[test]
+fn a_damaged_database_is_refused() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    Connection::open(folder.join("data").join("tjommie.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO allow_rules (bot_id, rule) VALUES ('no-such-agent', 'Bash(ls)')",
+            [],
+        )
+        .unwrap();
+    let target = target();
+    let error = ingest::preview(&target.db, &target.root, &folder).unwrap_err();
+    assert_eq!(
+        error.message,
+        "This folder's database is damaged, so it can't be imported."
+    );
+    assert_eq!(count(&target, "SELECT COUNT(*) FROM bots"), 0);
+}
+
+/// A merge that fails part-way (here at the messages) rolls back: no agent, no setting, no folder, no shared file.
+#[test]
+fn a_merge_that_fails_part_way_changes_nothing() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let target = target();
+    target
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_import BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;",
+        )
+        .unwrap();
+    let error = ingest::run(
+        &target.db,
+        &target.root,
+        &everything(&folder),
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    )
+    .err()
+    .expect("the merge fails");
+    assert!(error.message.contains("disk trouble"), "{}", error.message);
+    assert_eq!(count(&target, "SELECT COUNT(*) FROM bots"), 0);
+    assert_eq!(
+        count(
+            &target,
+            "SELECT COUNT(*) FROM conversations WHERE kind = 'bot'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &target,
+            "SELECT COUNT(*) FROM settings WHERE key LIKE 'import.%'"
+        ),
+        0
+    );
+    assert!(!target.root.join("bots").read_dir().unwrap().any(|_| true));
+    let mut files = Vec::new();
+    files_under(&target.root.join("shared-files"), &mut files);
+    assert!(files.is_empty(), "{files:?}");
+}
+
 #[test]
 fn a_cancelled_import_changes_nothing() {
     let source_dir = TempDir::new().unwrap();
