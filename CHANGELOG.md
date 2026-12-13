@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a Mac, a command a Claude agent moved to the background now stops when you stop the agent, pause it, delete it or quit Tjommie, and when an idle agent's CLI closes. Pausing an agent now also closes its CLI once the current turn ends.
 - On a Mac, Settings opens in its own window, from ⌘, or the gear beside the PC switcher in the sidebar. Opening it again brings the same window forward.
 - On a Mac, Tjommie has a full menu bar, including an Agent menu with New Agent, New Room, Approve (⌘↩), Deny (⌘⌫) and Show Browser (⇧⌘B). Approve and Deny answer the waiting request in the chat on screen, and pressing ⌘↩ or ⌘⌫ while you type never approves or denies anything.
 - On a Mac, the Dock icon shows how many approvals are waiting for you, even while the window is hidden or minimised.

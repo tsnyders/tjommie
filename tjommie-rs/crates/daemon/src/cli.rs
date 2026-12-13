@@ -1189,22 +1189,84 @@ fn child_running(pid: u32) -> bool {
     child.is_some_and(|(exit, retired)| !group_retired(Some(pid), &exit, &retired))
 }
 
-/// `killpg(SIGKILL)` to the process group `spawn::command` gave the child. `ESRCH` (already gone) is success. A PID
-/// that is 0, 1 or out of range is refused: `killpg(0)` would be the daemon's own group.
+/// `killpg(SIGKILL)` to the process group `spawn::command` gave the child, and to every process below it that left that
+/// group. `ESRCH` (already gone) is success. A PID that is 0, 1 or out of range is refused: `killpg(0)` would be the
+/// daemon's own group.
 #[cfg(unix)]
 fn kill_group(pid: u32) -> io::Result<()> {
     let group = libc::pid_t::try_from(pid)
         .ok()
         .filter(|group| *group > 1)
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // Claude Code runs every shell command with `setsid`, so a command it moved to the background is in a session of its
+    // own and outlives a `killpg` of the CLI's group (#71). Find them while the CLI still parents them.
+    let below = descendants(pid);
     // SAFETY: killpg takes plain integers and touches no memory.
-    if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+    let killed = unsafe { libc::killpg(group, libc::SIGKILL) };
+    for (child, child_group) in &below {
+        // A group led by a process of this tree also takes what that process started after the list was read.
+        let leads = *child == *child_group && *child_group > 1 && *child_group != group;
+        // SAFETY: kill and killpg take plain integers and touch no memory.
+        unsafe {
+            if leads {
+                libc::killpg(*child_group, libc::SIGKILL);
+            }
+            libc::kill(*child, libc::SIGKILL);
+        }
+    }
+    if killed == 0 {
         return Ok(());
     }
     match io::Error::last_os_error() {
         error if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
         error => Err(error),
     }
+}
+
+/// Every process below `root` as `(pid, process group)`, read from `ps`. Empty when `ps` fails.
+#[cfg(unix)]
+fn descendants(root: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+    let output = crate::spawn::command("/bin/ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    output.map_or_else(
+        |_| Vec::new(),
+        |output| tree_below(root, &String::from_utf8_lossy(&output.stdout)),
+    )
+}
+
+/// The processes below `root` in `ps -o pid=,ppid=,pgid=` output, parents before their children.
+#[cfg(unix)]
+fn tree_below(root: u32, table: &str) -> Vec<(libc::pid_t, libc::pid_t)> {
+    let rows: Vec<[libc::pid_t; 3]> = table
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(str::parse::<libc::pid_t>);
+            match (fields.next(), fields.next(), fields.next()) {
+                (Some(Ok(pid)), Some(Ok(parent)), Some(Ok(group))) if pid > 1 => {
+                    Some([pid, parent, group])
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let Ok(root) = libc::pid_t::try_from(root) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for [pid, _, group] in rows.iter().filter(|row| row[1] == parent) {
+            if *pid != root && !found.iter().any(|(seen, _)| seen == pid) {
+                found.push((*pid, *group));
+                parents.push(*pid);
+            }
+        }
+    }
+    found
 }
 
 /// taskkill's output, keeping at most 65,536 characters of each stream.
@@ -1605,5 +1667,49 @@ mod tests {
         assert!(child_running(running.pid.unwrap()));
         kill_tree(running.pid);
         running.exit.wait().await;
+    }
+
+    #[test]
+    fn the_tree_below_a_cli_is_read_from_ps() {
+        let table = "  1     0     1\n 50     1    50\n 60    50    50\n 70    60    70\n 80    70    70\n 90     1    90\n";
+        assert_eq!(tree_below(50, table), [(60, 50), (70, 70), (80, 70)]);
+        assert!(tree_below(90, table).is_empty());
+        assert!(tree_below(50, "not a table").is_empty());
+    }
+
+    /// #71: Claude Code runs shell commands with `setsid`, so a command it moved to the background has left the CLI's
+    /// process group. Stopping the CLI must still end it.
+    #[tokio::test]
+    async fn a_stop_ends_a_command_that_left_the_cli_group() {
+        let script = r#"perl -e 'use POSIX; POSIX::setsid(); $| = 1; print "$$\n"; exec "sleep", "30"' & wait"#;
+        let mut command = tokio::process::Command::from(std::process::Command::from({
+            let mut command = crate::spawn::command("/bin/sh");
+            command.args(["-c", script]).stdout(Stdio::piped());
+            command
+        }));
+        command.kill_on_drop(true);
+        let mut cli = wrap(command.spawn().unwrap());
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while cli.stdout.read(&mut byte).await.unwrap() == 1 && byte[0] != b'\n' {
+            line.push(byte[0]);
+        }
+        let shell: u32 = String::from_utf8(line).unwrap().trim().parse().unwrap();
+        // SAFETY: `getpgid` only reads the process table.
+        let shell_group = unsafe { libc::getpgid(shell as libc::pid_t) };
+        assert_ne!(
+            shell_group as u32,
+            cli.pid.unwrap(),
+            "the command must have left the group"
+        );
+        (cli.kill_tree)().await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !process_gone(shell) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background command survived the stop"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }

@@ -945,6 +945,13 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                 {
                     m6.bot_paused(&params.id);
                 }
+                // A paused agent keeps nothing running: its CLI closes, now or when the current turn ends, and takes
+                // the commands it moved to the background with it (#71).
+                if params.paused
+                    && let Some(runner) = pause.late.runner.get()
+                {
+                    runner.bot_changed(&params.id, false)?;
+                }
                 let bot = pause.with_db(|db| {
                     let stored = get_stored_bot(db, &params.id)?;
                     Ok(pause.bot_view.to_bot(db, stored))
