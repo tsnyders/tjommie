@@ -397,7 +397,11 @@ pub fn run(
         .filter(|(_, status)| **status != ImportAgentStatus::AlreadyHere)
         .map(|(agent, _)| *agent)
         .collect();
-    let files = files(&staged, &copying, request)?;
+    let files = if attachment_host(&lock(db))?.is_some() {
+        files(&staged, &copying, request)?
+    } else {
+        Vec::new()
+    };
     drop(staged);
 
     let bots_dir = root.join("bots");
@@ -679,14 +683,7 @@ fn merge_in(
                FROM import_source.approvals
                WHERE status != 'pending' AND bot_id IN (SELECT id FROM temp.import_bots);",
         )?;
-        let host: Option<String> = db
-            .query_row(
-                "SELECT value FROM main.settings WHERE key = 'attachmentHostId'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(host) = host {
+        if let Some(host) = attachment_host(db)? {
             fill(db, "import_files", files.iter().map(String::as_str))?;
             db.execute(
                 "INSERT OR IGNORE INTO main.attachments
@@ -745,6 +742,16 @@ fn merge_in(
     put(db, LAST, &summary)?;
     put(db, CHOICE, &ImportChoice::Imported)?;
     Ok(Outcome { summary, imported })
+}
+
+/// The host id this computer records shared files under. Without one, shared files are neither copied nor recorded.
+fn attachment_host(db: &Connection) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT value FROM main.settings WHERE key = 'attachmentHostId'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn put<T: serde::Serialize>(db: &Connection, key: &str, value: &T) -> Result<(), RpcError> {

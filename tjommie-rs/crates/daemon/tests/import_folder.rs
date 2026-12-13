@@ -377,6 +377,24 @@ fn a_cancelled_import_changes_nothing() {
     assert!(!target.root.join("bots").read_dir().unwrap().any(|_| true));
 }
 
+/// Without an attachment host here, shared files are not recorded, so none are copied to lie there unused.
+#[test]
+fn without_an_attachment_host_no_shared_file_is_copied() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let target = target();
+    target
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM settings WHERE key = 'attachmentHostId'", [])
+        .unwrap();
+    import(&target, &everything(&folder));
+    assert_eq!(count(&target, "SELECT COUNT(*) FROM attachments"), 0);
+    let attachments = target.root.join("shared-files").join("attachments");
+    assert!(!attachments.join(format!("{FILE}.bin")).exists());
+}
+
 /// A source agent folder that is a link is neither counted nor copied: it could reach anywhere on this computer.
 #[cfg(unix)]
 #[test]
