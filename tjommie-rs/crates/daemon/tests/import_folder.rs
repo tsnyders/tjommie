@@ -377,6 +377,28 @@ fn a_cancelled_import_changes_nothing() {
     assert!(!target.root.join("bots").read_dir().unwrap().any(|_| true));
 }
 
+/// A source agent folder that is a link is neither counted nor copied: it could reach anywhere on this computer.
+#[cfg(unix)]
+#[test]
+fn a_linked_agent_folder_is_neither_counted_nor_copied() {
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let outside = source_dir.path().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("private.txt"), "not for import").unwrap();
+    let scout = folder.join("bots").join(SCOUT);
+    fs::remove_dir_all(&scout).unwrap();
+    std::os::unix::fs::symlink(&outside, &scout).unwrap();
+    let target = target();
+    let preview = ingest::preview(&target.db, &target.root, &folder).unwrap();
+    let scout_preview = preview.agents.iter().find(|agent| agent.id == SCOUT).unwrap();
+    assert_eq!(scout_preview.bytes, 0);
+    import(&target, &everything(&folder));
+    let home = target.root.join("bots").join(SCOUT);
+    assert!(!home.join("private.txt").exists());
+    assert!(home.join("notes.md").is_file());
+}
+
 #[test]
 fn the_sweep_finishes_an_imported_folder_left_incoming() {
     let source_dir = TempDir::new().unwrap();

@@ -127,7 +127,7 @@ pub(crate) fn copy_tree(
     copied: &mut dyn FnMut(u64) -> io::Result<()>,
 ) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    if !from.is_dir() {
+    if !is_real_dir(from) {
         return Ok(());
     }
     for entry in fs::read_dir(from)? {
@@ -206,9 +206,16 @@ pub(crate) fn is_windows_path(path: &str) -> bool {
         || path.starts_with(r"\\")
 }
 
-/// A path on which nothing exists (its drive is gone) names no place in the source.
+/// A folder that is not itself a link: a linked root could reach outside the data folder.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+}
+
 /// What `copy_tree` would copy, in bytes.
 pub(crate) fn tree_size(from: &Path) -> u64 {
+    if !is_real_dir(from) {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(from) else {
         return 0;
     };
@@ -226,6 +233,7 @@ pub(crate) fn tree_size(from: &Path) -> u64 {
         .sum()
 }
 
+/// A path on which nothing exists (its drive is gone) names no place in the source.
 pub(crate) fn located(inside: io::Result<bool>) -> io::Result<bool> {
     match inside {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
