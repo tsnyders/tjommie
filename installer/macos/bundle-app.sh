@@ -156,7 +156,7 @@ cat >"$contents/Info.plist" <<EOF
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>$product connects to Tjommie on your PC over your local network.</string>
+	<string>$product uses your local network to pair with your phone and to reach Tjommie on your other computers.</string>
 </dict>
 </plist>
 EOF
