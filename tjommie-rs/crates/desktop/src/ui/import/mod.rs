@@ -396,11 +396,7 @@ pub(crate) fn settings_card(window: &mut Window, cx: &mut App) -> Option<AnyElem
 fn flow_body(window: &mut Window, cx: &mut App) -> AnyElement {
     let shown = match stage(cx) {
         Stage::Idle => None,
-        Stage::Reading => Some(status(
-            "import.reading",
-            "Reading the folder…".to_owned(),
-            cx,
-        )),
+        Stage::Reading => Some(reading(cx)),
         Stage::Preview(picked) => Some(preview(&picked, window, cx)),
         Stage::Running {
             done,
@@ -416,6 +412,30 @@ fn flow_body(window: &mut Window, cx: &mut App) -> AnyElement {
         .children(shown)
         .children(said(cx).map(|text| problem("import.problem", text, cx)))
         .into_any_element()
+}
+
+/// "Reading the folder…" with Cancel: back to where it started; the preview's late answer is then dropped.
+fn reading(cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(status(
+            "import.reading",
+            "Reading the folder…".to_owned(),
+            cx,
+        ))
+        .child(div().mt(r(theme(cx).space.s16)).flex().child(back()))
+        .into_any_element()
+}
+
+/// Cancel before anything runs: back to Idle, nothing changed.
+fn back() -> Pill {
+    Pill::new("import.back", "Cancel").on_press(|_, cx| {
+        change(cx, |flow| {
+            flow.stage = Stage::Idle;
+            flow.problem = None;
+        })
+    })
 }
 
 fn status(id: &'static str, text: String, cx: &App) -> AnyElement {
@@ -570,12 +590,6 @@ fn preview(picked: &Picked, _window: &mut Window, cx: &mut App) -> AnyElement {
         .variant(PillVariant::Primary)
         .disabled(short || none)
         .on_press(|_, cx| run(cx));
-    let back = Pill::new("import.back", "Cancel").on_press(|_, cx| {
-        change(cx, |flow| {
-            flow.stage = Stage::Idle;
-            flow.problem = None;
-        })
-    });
     div()
         .flex()
         .flex_col()
@@ -597,7 +611,7 @@ fn preview(picked: &Picked, _window: &mut Window, cx: &mut App) -> AnyElement {
                 .flex()
                 .gap(r(theme.space.s12))
                 .child(run)
-                .child(back),
+                .child(back()),
         )
         .into_any_element()
 }

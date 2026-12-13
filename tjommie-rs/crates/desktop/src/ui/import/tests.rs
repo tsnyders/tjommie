@@ -314,6 +314,43 @@ fn progress_moves_the_bar_and_cancel_ends_the_run(cx: &mut TestAppContext) {
     assert_eq!(text("import.problem"), CANCELLED);
 }
 
+#[gpui::test]
+fn cancel_while_reading_goes_back_and_drops_the_late_preview(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new().on::<method::ImportPreview>(|_| Ok(folder_preview(50 * GB)));
+    let release = rpc.hold::<method::ImportPreview>();
+    let (cx, _) = settings(cx, None, rpc);
+    pick_folder(cx);
+    assert_eq!(text("import.reading"), "Reading the folder…");
+    click(cx, "import.back");
+    draw(cx);
+    assert!(matches!(stage(cx), Stage::Idle));
+    assert!(node("import.reading").is_none());
+    drop(release);
+    draw(cx);
+    assert!(
+        matches!(stage(cx), Stage::Idle),
+        "the late preview is dropped"
+    );
+    assert!(node("import.preview.title").is_none());
+}
+
+#[gpui::test]
+fn cancel_while_reading_on_the_first_run_returns_to_the_choice(cx: &mut TestAppContext) {
+    let rpc = unchosen(FakeRpc::new()).on::<method::ImportPreview>(|_| Ok(folder_preview(50 * GB)));
+    let release = rpc.hold::<method::ImportPreview>();
+    let (cx, _) = first_run(cx, None, rpc);
+    click(cx, "import.choice.folder");
+    cx.simulate_path_prompt_response(|_| Some(vec![PathBuf::from("/tmp/Tjommie-copy")]));
+    draw(cx);
+    assert!(node("import.reading").is_some());
+    click(cx, "import.back");
+    draw(cx);
+    drop(release);
+    draw(cx);
+    assert!(node("import.reading").is_none());
+    assert!(node("import.choice.title").is_some());
+}
+
 #[test]
 fn the_checklist_names_providers_folders_routines_and_autonomy() {
     let lines = checklist(&summary(), "this Mac");
