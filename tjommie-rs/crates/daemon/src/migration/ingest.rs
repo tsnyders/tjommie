@@ -905,12 +905,35 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                     if let Some(runner) = context.late.runner.get() {
                         runner.setup_changed();
                     }
-                    for id in &outcome.imported {
-                        let bot = context.with_db(|db| {
+                    // The usual change events, so open lists show the new agents, their routines and rooms.
+                    let (bots, routines, rooms) = context.with_db(|db| {
+                        let (mut bots, mut routines) = (Vec::new(), Vec::new());
+                        let mut room_ids = std::collections::BTreeSet::new();
+                        for id in &outcome.imported {
                             let stored = crate::bots::get_stored_bot(db, id)?;
-                            Ok(context.bot_view.to_bot(db, stored))
-                        })?;
+                            bots.push(context.bot_view.to_bot(db, stored));
+                            routines.extend(crate::routines::list_routines(db, Some(id))?);
+                            for room in db
+                                .prepare("SELECT room_id FROM room_members WHERE bot_id = ?1")?
+                                .query_map([id], |row| row.get::<_, String>(0))?
+                            {
+                                room_ids.insert(room?);
+                            }
+                        }
+                        let rooms = room_ids
+                            .iter()
+                            .map(|id| crate::rooms::get_room(db, id))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok((bots, routines, rooms))
+                    })?;
+                    for bot in bots {
                         context.events.send(Event::BotUpdated(bot));
+                    }
+                    for routine in routines {
+                        context.events.send(Event::RoutineUpdated(routine));
+                    }
+                    for room in rooms {
+                        context.events.send(Event::RoomUpdated(room));
                     }
                 }
                 Ok(outcome.summary)

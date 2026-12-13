@@ -1,9 +1,11 @@
 //! "Import agents" from a copied data folder (plan §4.6–4.8). Every source and target is a temp root.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use daemon::db::{self, MIGRATIONS};
 use daemon::migration::ingest::{self, Outcome};
@@ -11,6 +13,7 @@ use daemon::paths::data_paths;
 use protocol::migration::{ImportAgentStatus, ImportChoice, ImportRun};
 use protocol::model::Provider;
 use rusqlite::Connection;
+use serde_json::json;
 use tempfile::TempDir;
 
 /// Planted in every secret column and file of the source. None of it may reach the target.
@@ -385,4 +388,61 @@ fn the_sweep_finishes_an_imported_folder_left_incoming() {
     ingest::sweep(&target.db.lock().unwrap(), &target.root);
     assert!(bots.join(SCOUT).join("notes.md").is_file());
     assert!(!bots.join(format!("{SCOUT}.incoming")).exists());
+}
+
+/// Open lists refresh without a restart: `import.run` announces the new agents, their routines and their rooms.
+#[tokio::test]
+async fn a_run_announces_the_imported_agents_routines_and_rooms() {
+    use daemon::server::{Handlers, Server, ServerOptions};
+    let source_dir = TempDir::new().unwrap();
+    let folder = source(source_dir.path());
+    let root = common::TempRoot::new();
+    let server = Server::start(ServerOptions {
+        port: 0,
+        token: "t".into(),
+        handlers: Handlers::default(),
+        allowed_origins: vec![],
+        defer_requests: true,
+    })
+    .await
+    .unwrap();
+    let context = common::test_context(
+        &root.0,
+        server.broadcaster(),
+        Arc::new(common::no_cli_setup()),
+        Arc::new(common::MemoryKeys::default()),
+    );
+    server
+        .activate("t", daemon::context::handlers(&context))
+        .unwrap();
+    let mut client = common::connect(server.port()).await;
+    client.hello("t").await;
+    let response = client
+        .call(
+            1,
+            "import.run",
+            serde_json::to_value(everything(&folder)).unwrap(),
+        )
+        .await;
+    assert_eq!(response["result"]["imported"], 2, "{response}");
+    let named = |name: &str| -> Vec<serde_json::Value> {
+        client
+            .events
+            .iter()
+            .filter(|event| event["event"] == name)
+            .map(|event| event["data"].clone())
+            .collect()
+    };
+    let bots: Vec<_> = named("bot.updated")
+        .iter()
+        .map(|bot| bot["id"].clone())
+        .collect();
+    assert_eq!(bots, vec![json!(SCOUT), json!(ROBIN)]);
+    let routines = named("routine.updated");
+    assert_eq!(routines.len(), 1);
+    assert_eq!(routines[0]["enabled"], false);
+    let rooms = named("room.updated");
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0]["id"], "team");
+    assert_eq!(rooms[0]["botIds"], json!([SCOUT]));
 }
