@@ -84,11 +84,11 @@ fn summary() -> ImportSummary {
 }
 
 /// The first run alone, over the store's fake: no agents, on this computer's own daemon (or `host`'s).
-fn first_run(
-    cx: &mut TestAppContext,
+fn first_run<'a>(
+    cx: &'a mut TestAppContext,
     host: Option<&str>,
     rpc: FakeRpc,
-) -> (&mut VisualTestContext, Arc<FakeRpc>) {
+) -> (&'a mut VisualTestContext, Arc<FakeRpc>) {
     let mut connected = state(vec![], vec![], vec![]);
     connected.host = host.map(str::to_owned);
     let calls = cx.update(|cx| crate::ui::store::fake(cx, connected, rpc));
@@ -103,11 +103,11 @@ fn settings_card(window: &mut Window, cx: &mut App) -> gpui::AnyElement {
 }
 
 /// Settings' Import entry alone, over the store's fake.
-fn settings(
-    cx: &mut TestAppContext,
+fn settings<'a>(
+    cx: &'a mut TestAppContext,
     host: Option<&str>,
     rpc: FakeRpc,
-) -> (&mut VisualTestContext, Arc<FakeRpc>) {
+) -> (&'a mut VisualTestContext, Arc<FakeRpc>) {
     let mut connected = state(vec![], vec![], vec![]);
     connected.host = host.map(str::to_owned);
     let calls = cx.update(|cx| crate::ui::store::fake(cx, connected, rpc));
@@ -338,4 +338,20 @@ fn sizes_and_agent_lines_read_plainly() {
     let line = agent_line(&agent("bot-a", "Scout", ImportAgentStatus::New));
     assert!(line.starts_with("Claude Code · sonnet · 12 messages"));
     assert!(line.ends_with("New"));
+}
+
+#[test]
+fn the_space_needed_counts_only_what_this_run_copies() {
+    let mut picked = super::Picked::new("/tmp/Tjommie-copy".to_owned(), folder_preview(50 * GB));
+    assert_eq!(picked.needed(), 4 * GB, "not the folder's total_bytes");
+    picked.agents.push("bot-b".to_owned());
+    assert_eq!(
+        picked.needed(),
+        4 * GB,
+        "an agent already here copies nothing"
+    );
+    picked.agents.retain(|id| id != "bot-a");
+    assert_eq!(picked.needed(), 2 * GB);
+    picked.files = false;
+    assert_eq!(picked.needed(), 0);
 }

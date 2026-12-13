@@ -102,7 +102,8 @@ impl Picked {
         }
     }
 
-    /// What the import copies: the picked agents' files, if Files is on.
+    /// What this run copies, as the daemon counts it: the picked agents not already here, their files only if Files is
+    /// on. Not `total_bytes`, which is the whole folder.
     fn needed(&self) -> u64 {
         if !self.files {
             return 0;
@@ -110,7 +111,9 @@ impl Picked {
         self.preview
             .agents
             .iter()
-            .filter(|agent| self.agents.contains(&agent.id))
+            .filter(|agent| {
+                agent.status != ImportAgentStatus::AlreadyHere && self.agents.contains(&agent.id)
+            })
             .map(|agent| agent.bytes)
             .sum()
     }
