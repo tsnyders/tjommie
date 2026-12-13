@@ -1,10 +1,11 @@
-//! "This Mac": a Mac that runs its own daemon (plan M3, L2). Its agents run under the Mac account, so the screens say
-//! so once, as a notice, and keep it as a quiet row in Settings and Diagnostics. A Mac paired with a PC (`remote_mac`)
+//! "This Mac": a Mac that runs its own daemon (plan M3, L2). Its agents run under the Mac account, so New agent says so
+//! in a line of its own above the form (never a toast over the controls, #78), and Settings and Diagnostics keep it as
+//! a quiet row. A Mac paired with a PC (`remote_mac`)
 //! and a Windows PC are not "This Mac".
 
 use gpui::{
-    AnyElement, App, AppContext as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, div,
+    AnyElement, App, IntoElement as _, ParentElement as _, Role, StatefulInteractiveElement as _,
+    Styled as _, div,
 };
 
 use crate::semantic::SemanticExt as _;
@@ -12,8 +13,9 @@ use crate::semantic::SemanticExt as _;
 use crate::ui::primitives::settings_row::SettingsRow;
 use crate::ui::shell::{Chrome, pair_pc};
 use crate::ui::store;
+use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
-/// The one-time notice, as plain as the plan words it.
+/// The notice, as plain as the plan words it.
 pub(crate) const AGENTS_NOTICE: &str =
     "Agents on this Mac run under your Mac account, with your files. Isolating them is planned.";
 
@@ -53,28 +55,23 @@ pub(crate) fn this_mac(cx: &App) -> bool {
     )
 }
 
-/// Shows [`AGENTS_NOTICE`] the first time this Mac's own Tjommie opens, and remembers it on this device.
-pub(crate) fn announce(cx: &mut App) {
+/// [`AGENTS_NOTICE`] for New agent on this Mac: a line that takes its own space above the form, so it never lies over
+/// the Name field or a chat's model line (#78). `None` anywhere else, so Windows' form stays as it is.
+pub(crate) fn new_agent_notice(cx: &App) -> Option<AnyElement> {
     if !this_mac(cx) {
-        return;
+        return None;
     }
-    let Some(file) = cx.try_global::<crate::live::DeviceFile>() else {
-        return;
-    };
-    let file = std::sync::Arc::clone(&file.0);
-    if file.read().mac_agents_notice_shown {
-        return;
-    }
-    crate::notices::raise(crate::notices::Notice::MacAgents);
-    cx.background_spawn(async move {
-        if file
-            .try_update(|stored| stored.mac_agents_notice_shown = true)
-            .is_err()
-        {
-            log::warn!("Could not remember that the Mac agents notice was shown");
-        }
-    })
-    .detach();
+    let theme = theme(cx);
+    Some(
+        div()
+            .semantic("new_bot.mac_notice", Role::Status)
+            .aria_label(AGENTS_NOTICE)
+            .mb(r(theme.space.s16))
+            .type_style(&theme.typography.desktop.small)
+            .text_color(hsla(palette(cx).text.secondary))
+            .child(AGENTS_NOTICE)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

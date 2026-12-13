@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- On a Mac, a command a Claude agent moved to the background now stops when you stop the agent, pause it, delete it or quit Tjommie, and when an idle agent's CLI closes. Pausing an agent now also closes its CLI once the current turn ends.
 - On a Mac, Settings opens in its own window, from ⌘, or the gear beside the PC switcher in the sidebar. Opening it again brings the same window forward.
 - On a Mac, Tjommie has a full menu bar, including an Agent menu with New Agent, New Room, Approve (⌘↩), Deny (⌘⌫) and Show Browser (⇧⌘B). Approve and Deny answer the waiting request in the chat on screen, and pressing ⌘↩ or ⌘⌫ while you type never approves or denies anything.
 - On a Mac, the Dock icon shows how many approvals are waiting for you, even while the window is hidden or minimised.
 - On a Mac, files you send to an agent are marked as downloaded, so macOS warns before they are opened.
 - On a Mac, Claude, Codex and other CLIs installed through nvm (newest version), fnm, Volta or asdf are now found.
+- On a Mac, when Claude or Codex is installed both by its own installer and through Homebrew, Tjommie now runs the installer copy, the one Terminal runs, instead of an older Homebrew one.
 - Importing a database copied from a Windows PC now says why it can't be used on a Mac.
 - On a Mac, Tjommie now runs its own agents service, so it works without a Windows PC. A copy of Tjommie that doesn't include the service still connects to your PC as before.
 - Test and dev builds on GitHub reuse earlier Rust builds, so checks on a pull request finish sooner. Release builds stay clean builds.
@@ -15,10 +17,13 @@
 - On a Mac, Claude and Codex installed with Bun, pnpm, mise, asdf, Claude's own installer, or any nvm Node version (not only the newest) are now found.
 - On a Mac, when Claude Code or Codex isn't installed, Tjommie suggests Claude's installer script and `brew install --cask codex` instead of npm.
 - Tjommie's release builds are now optimised across crates (thin link-time optimisation), so the app and daemon files are smaller: about 8–10% on Windows and 25% on a Mac.
-- On a Mac, Tjommie runs your agents on the Mac itself, listed first in the sidebar as "This Mac". They run under your Mac account, with your files, and Tjommie says so once and again in Settings and Diagnostics; Login Vault and Project Review stay off for now.
+- On a Mac, Tjommie runs your agents on the Mac itself, listed first in the sidebar as "This Mac". They run under your Mac account, with your files, and Tjommie says so above the New agent form and in Settings and Diagnostics; Login Vault and Project Review stay off for now.
 - New agents made on "This Mac" start at "Always ask", so they check with you first. Agents made on a Windows PC start as before.
 - On a Mac, you can pair your phone with the Mac itself, over Wi-Fi or through the relay, and answer its approvals from the phone. If macOS asks whether Tjommie may use your local network, it now says why.
 - The Mac release now carries the agents service inside Tjommie.app, and publishes the debug symbols of the Mac app and the service as Tjommie-<version>-macos-symbols.zip.
+- On a Mac, the note that agents run under your Mac account no longer floats over the top of every screen. It now sits above the New agent form, where it never covers the Name field or a chat's model line.
+- On a Mac, Tjommie no longer uses Windows words: Codex's Own folder now says "home folder", Settings → General says "another computer", and the models menu and phone pairing say "this Mac".
+- New agent: switching Account and model to the other provider now picks that provider's default account and model straight away, and the row's header follows. Switching back brings back what you had chosen.
 
 ## 0.7.2 — 2026-12-04
 

@@ -1582,7 +1582,11 @@ impl Render for Composer {
             }
             let models = self.models.clone().unwrap_or_default();
             if models.is_empty() {
-                menu = menu.note("The other models show once this PC lists them.");
+                menu = menu.note(if crate::ui::this_mac::this_mac(cx) {
+                    "The other models show once this Mac lists them."
+                } else {
+                    "The other models show once this PC lists them."
+                });
             }
             for model in models {
                 let (pick, value) = (entity.clone(), model.id.clone());
