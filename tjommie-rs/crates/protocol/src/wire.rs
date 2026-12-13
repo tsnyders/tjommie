@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::model::{Message, Provider};
 use crate::{
-    Wire, accounts, attachments, browser, contract, diagnostics, google, model, projects, remote,
-    vault,
+    Wire, accounts, attachments, browser, contract, diagnostics, google, migration, model,
+    projects, remote, vault,
 };
 
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -410,6 +410,11 @@ methods! {
     "google.cancel" => GoogleCancel(google::GoogleCancel) -> google::GoogleStatus,
     "google.disconnect" => GoogleDisconnect(Empty) -> google::GoogleStatus,
     "google.grant" => GoogleGrant(google::GoogleGrant) -> google::GoogleStatus,
+    "import.state" => ImportState(Empty) -> migration::ImportState,
+    "import.choose" => ImportChoose(migration::ImportChoose) -> Empty,
+    "import.preview" => ImportPreview(migration::ImportFolder) -> migration::ImportPreview,
+    "import.run" => ImportRun(migration::ImportRun) -> migration::ImportSummary,
+    "import.cancel" => ImportCancel(Empty) -> Empty,
     "setup.status" => SetupStatus(Empty) -> Vec<model::ProviderSetup>,
     "setup.signIn" => SetupSignIn(ProviderParams) -> accounts::SignInStart,
     "setup.prepareCodexSandbox" => SetupPrepareCodexSandbox(Empty) -> model::ProviderSetup,
@@ -470,6 +475,7 @@ events! {
     "usage.changed" => UsageChanged(accounts::UsageChanged),
     "google.changed" => GoogleChanged(google::GoogleStatus),
     "browser.streamFrame" => BrowserStreamFrame(browser::BrowserStreamFrame),
+    "import.progress" => ImportProgress(migration::ImportProgress),
     "message.added" => MessageAdded(Message),
     "message.updated" => MessageUpdated(Message),
     "message.delta" => MessageDelta(MessageDelta),

@@ -50,7 +50,7 @@ fn method_names_equal_the_manifest() {
         sorted(METHODS.iter().copied()),
         sorted(manifest.methods.iter().map(|method| method.name.as_str()))
     );
-    assert_eq!(METHODS.len(), 110);
+    assert_eq!(METHODS.len(), 115);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn event_names_equal_the_manifest() {
         sorted(EVENTS.iter().copied()),
         sorted(manifest.events.iter().map(|event| event.name.as_str()))
     );
-    assert_eq!(EVENTS.len(), 27);
+    assert_eq!(EVENTS.len(), 28);
 }
 
 macro_rules! wire_types {
@@ -337,4 +337,71 @@ fn sign_in_codes_never_show_in_debug_output() {
     }
     // The code itself still reaches the wire.
     assert!(serde_json::to_string(&completion).unwrap().contains(code));
+}
+
+#[test]
+fn import_types_match_the_manifest() {
+    use protocol::migration::{
+        ImportAgent, ImportAgentStatus, ImportChoice, ImportPreview, ImportProgress, ImportState,
+        ImportSummary,
+    };
+    use protocol::model::Provider;
+    let summary = ImportSummary {
+        source: "Studio data".into(),
+        at: "2026-12-13T10:00:00.000Z".into(),
+        imported: 2,
+        skipped: 1,
+        routines_paused: 1,
+        needs_folder: vec!["Scout".into()],
+        needs_sign_in: vec![Provider::Claude],
+    };
+    let state = ImportState {
+        choice: Some(ImportChoice::Imported),
+        last: Some(summary.clone()),
+    };
+    assert_valid("import.state", &serde_json::to_value(&state).unwrap());
+    assert_valid("import.run", &serde_json::to_value(&summary).unwrap());
+    let agent = |status| ImportAgent {
+        id: "bot-1".into(),
+        name: "Scout".into(),
+        provider: Provider::Codex,
+        model: "gpt-5".into(),
+        messages: 3,
+        bytes: 10,
+        status,
+    };
+    let preview = ImportPreview {
+        source: "Studio data".into(),
+        agents: vec![
+            agent(ImportAgentStatus::New),
+            agent(ImportAgentStatus::AlreadyHere),
+            agent(ImportAgentStatus::Renamed {
+                to: "Scout (from Studio data)".into(),
+            }),
+        ],
+        routines: 1,
+        total_bytes: 10,
+        free_bytes: 1 << 40,
+    };
+    let value = serde_json::to_value(&preview).unwrap();
+    assert_eq!(
+        value["agents"][1]["status"],
+        json!({ "kind": "already_here" })
+    );
+    assert_valid("import.preview", &value);
+    let progress = Event::ImportProgress(ImportProgress {
+        done_bytes: 1,
+        total_bytes: 2,
+    });
+    assert_valid(
+        "import.progress",
+        &serde_json::to_value(&progress).unwrap()["data"],
+    );
+    assert!(
+        Request::decode(
+            "import.run",
+            json!({ "folder": "", "agents": [], "history": true, "routines": true, "files": true })
+        )
+        .is_err()
+    );
 }

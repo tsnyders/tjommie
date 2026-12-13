@@ -7,6 +7,7 @@ import { AttachmentIds, attachmentMethods } from "./attachments.ts";
 import { projectEvents, projectMethods } from "./projects.ts";
 import { diagnosticMethods } from "./diagnostics.ts";
 import { vaultMethods } from "./vault.ts";
+import { migrationEvents, migrationMethods } from "./migration.ts";
 import {
   Approval,
   ApprovalDecision,
@@ -56,6 +57,7 @@ export const methods = {
   ...accountMethods,
   ...browserMethods,
   ...googleMethods,
+  ...migrationMethods,
   "setup.status": { params: Empty, result: z.array(ProviderSetup) },
   "setup.signIn": { params: z.object({ provider: Provider }), result: z.object({ url: z.string().nullable(), attempt: z.string() }) },
   "setup.prepareCodexSandbox": { params: Empty, result: ProviderSetup.options[1] },
@@ -102,6 +104,7 @@ export const events = {
   ...accountEvents,
   ...googleEvents,
   ...browserEvents,
+  ...migrationEvents,
   "message.added": Message,
   "message.updated": Message,
   "message.delta": z.object({ id: z.string(), conversationId: z.string(), delta: z.string() }),
