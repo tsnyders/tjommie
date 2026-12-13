@@ -31,7 +31,7 @@ use crate::ui::shell::{Chrome, pair_pc};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 
 /// What a cancelled import says: the daemon deletes the stage, so nothing changed.
@@ -141,9 +141,9 @@ fn said(cx: &App) -> Option<SharedString> {
 }
 
 /// Whether the window's daemon is this computer's own: import reads a folder on this computer, and the daemon refuses
-/// a paired device.
+/// a paired device. Mac only for now: Windows' first run and Settings stay as they were.
 pub(crate) fn here(cx: &App) -> bool {
-    store::state(cx).host.is_none() && !pair_pc::remote_only(cx)
+    cfg!(target_os = "macos") && store::state(cx).host.is_none() && !pair_pc::remote_only(cx)
 }
 
 /// "this Mac" or "this PC".
