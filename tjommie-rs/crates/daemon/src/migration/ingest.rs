@@ -874,6 +874,7 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         .on::<method::ImportRun, _>(move |params, request| {
             let (context, root, running) = &go;
             let result = local(&request).and_then(|()| {
+                let caller = request.as_ref().expect("a local request has its context");
                 let cancel = {
                     let mut running = lock_running(running);
                     if running.is_some() {
@@ -884,21 +885,31 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                     }
                     running.insert(Arc::new(AtomicBool::new(false))).clone()
                 };
+                // A caller that goes away cancels its import.
+                let (signal, stop) = (caller.signal.clone(), cancel.clone());
+                let _finish = Finish {
+                    running,
+                    watch: tokio::runtime::Handle::current().spawn(async move {
+                        signal.cancelled().await;
+                        stop.store(true, Ordering::SeqCst);
+                    }),
+                };
                 let events = context.events.clone();
-                let outcome = run(
+                run(
                     &context.db,
                     root,
                     &params,
                     &cancel,
                     &mut |done_bytes, total_bytes| {
-                        events.send(Event::ImportProgress(ImportProgress {
-                            done_bytes,
-                            total_bytes,
-                        }));
+                        events.send_to(
+                            &caller.connection_id,
+                            &Event::ImportProgress(ImportProgress {
+                                done_bytes,
+                                total_bytes,
+                            }),
+                        );
                     },
-                );
-                *lock_running(running) = None;
-                outcome
+                )
             });
             let context = context.clone();
             async move {
@@ -951,6 +962,19 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
             });
             async move { result }
         })
+}
+
+/// Ends a run however it ends, a panic too: the next import may start and the caller's watch stops.
+struct Finish<'a> {
+    running: &'a Running,
+    watch: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.watch.abort();
+        *lock_running(self.running) = None;
+    }
 }
 
 fn lock_running(running: &Running) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
