@@ -41,6 +41,7 @@ pub mod m4;
 pub mod m5;
 pub mod m6;
 pub mod mcp;
+pub mod migration;
 pub mod models;
 pub mod native_browser_broker;
 pub mod native_browser_handlers;
