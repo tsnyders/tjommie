@@ -395,7 +395,11 @@ impl RemoteHost {
         if addresses.is_empty() {
             return Err(RpcError::new(
                 ErrorCode::BadState,
-                "Connect this PC to Wi-Fi or Ethernet before pairing a phone.",
+                if cfg!(target_os = "macos") {
+                    "Connect this Mac to Wi-Fi or Ethernet before pairing a phone."
+                } else {
+                    "Connect this PC to Wi-Fi or Ethernet before pairing a phone."
+                },
             ));
         }
         let previous: Vec<String> = self.state().invites.keys().cloned().collect();

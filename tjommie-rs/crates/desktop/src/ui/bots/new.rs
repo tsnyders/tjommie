@@ -274,6 +274,11 @@ impl Render for NewBot {
                 )
             };
         let fields = form::fields(&self.form, None, None, name_error, routines, window, cx);
+        // This Mac's notice above the form, in its own space (#78); Windows' form is passed through as it was.
+        let fields = match crate::ui::this_mac::new_agent_notice(cx) {
+            Some(notice) => div().child(notice).child(fields).into_any_element(),
+            None => fields,
+        };
         let suggestions = suggestions_aside(&screen, window, cx);
         let actions: Vec<AnyElement> = match &self.created {
             Some(bot) => {
