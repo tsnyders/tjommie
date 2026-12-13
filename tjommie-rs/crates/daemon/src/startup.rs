@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 use futures_util::FutureExt;
 use protocol::Event;
+use protocol::accounts::AccountKind;
 use protocol::model::{Autonomy, Message, Provider};
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,7 +37,7 @@ use crate::runner::{
 use crate::server::{
     Broadcaster, Handlers, RequestContext, Routes, RpcError, Server, ServerOptions,
 };
-use crate::setup::Setup;
+use crate::setup::{Account, Setup};
 use crate::turn_notices::turn_notice;
 use crate::win::acl::{ProtectedAccount, ProtectedPaths, Protection};
 use crate::win::boundary::WorkerBoundary;
@@ -455,7 +456,13 @@ async fn start_with(
         m6,
         publisher,
         workers,
+        sign_out_first,
     } = parts;
+    // Before the server answers, so no check sees a sign-in left in the Keychain by an earlier folder at this path.
+    // Signed out already, or no Claude Code: nothing to do either way.
+    if let Some((setup, account)) = sign_out_first {
+        let _ = setup.logout_account(&account).await;
+    }
     // The folder protection pass, then `runner.start()` and `scheduler.start()`, run before the server answers, as in
     // `daemon.ts:646-648`.
     let started = protected.and_then(|()| {
@@ -541,6 +548,8 @@ struct Parts {
     m6: Arc<M6>,
     publisher: JoinHandle<()>,
     workers: Option<InstalledWorkers>,
+    /// A new Claude folder on a Mac, and the setup that signs it out (#70).
+    sign_out_first: Option<(Setup, Account)>,
 }
 
 /// The provider and review worker boundaries (`startDaemon`'s `WindowsWorkerBoundary` pair), installed as the daemon's
@@ -751,9 +760,26 @@ fn assemble(
     let setup = Setup::new(cli.clone(), fetch);
 
     // 1. One account per provider, then the accounts runtime.
-    setup
+    // On a Mac Claude Code keeps a subscription's sign-in in the login Keychain, named for its folder's path, not in the
+    // folder. A data folder made again at the same path (moved, reset, reinstalled) would find the old sign-in, so a
+    // new Claude folder is signed out once before anything reads it (#70).
+    let claude_main = paths.accounts.join("claude-main");
+    let new_claude_folder = cfg!(target_os = "macos")
+        && !fixtures_on
+        && !launch.skip_account_check
+        && !claude_main.exists();
+    let made = setup
         .ensure_accounts(&lock(&db), &paths.accounts, &paths.root)
         .map_err(rpc)?;
+    let sign_out_first = made
+        .into_iter()
+        .find(|account| {
+            new_claude_folder
+                && account.provider == Provider::Claude
+                && account.kind == AccountKind::Subscription
+                && Path::new(&account.folder) == claude_main
+        })
+        .map(|account| (setup.clone(), account));
     let events = server.broadcaster();
     let view = LateBotView::default();
     let accounts = Accounts::new(AccountsOptions {
@@ -1046,6 +1072,7 @@ fn assemble(
         m6,
         publisher,
         workers,
+        sign_out_first,
     })
 }
 

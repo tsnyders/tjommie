@@ -408,3 +408,60 @@ async fn rejects_desktop_credentials_that_are_malformed_or_not_independent() {
         exits_plainly(daemon, message).await;
     }
 }
+
+/// On a Mac Claude Code keeps a sign-in in the login Keychain, named for its folder's path, not in the folder. A new
+/// Claude folder is signed out once, so a data folder made again at the same path starts signed out (#70). The logout
+/// names the folder as `CLAUDE_CONFIG_DIR`, so Claude Code's own sign-in is never touched.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_mac_signs_a_new_claude_folder_out_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = TempRoot::new();
+    let (bin, home, log) = (
+        tools.0.join("bin"),
+        tools.0.join("home"),
+        tools.0.join("calls.log"),
+    );
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$CLAUDE_CONFIG_DIR\" \"$*\" >> '{}'\necho '{{\"loggedIn\":false}}'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (path, home) = (bin.display().to_string(), home.display().to_string());
+    let env = [
+        ("PATH", path.as_str()),
+        ("HOME", home.as_str()),
+        ("TJOMMIE_SKIP_ACCOUNT_CHECK", "0"),
+    ];
+    let logouts = || -> Vec<String> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.ends_with("|auth logout"))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    let mut daemon = launch(&["--dev"], TempRoot::new(), &env);
+    daemon.ready().await;
+    let first = logouts();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].ends_with("/accounts/claude-main|auth logout"),
+        "{first:?}"
+    );
+    daemon.kill().await;
+
+    let mut again = launch(&["--dev"], daemon.root, &env);
+    again.ready().await;
+    assert_eq!(logouts(), first, "an existing folder is left as it is");
+    again.kill().await;
+}
