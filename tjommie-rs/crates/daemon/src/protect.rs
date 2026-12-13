@@ -40,6 +40,11 @@ pub fn protect_codex_data(
     let mut plan = plan_targets(paths, bot_homes, accounts);
     // Codex's sandbox setup is a Windows step: its absence is not a reason to hold Codex back here.
     plan.setup_missing = false;
+    // A folder that isn't there yet has nothing to keep private. On a Mac the first pass runs before the default
+    // accounts are made, so saying so only logged a Windows-style warning (#65).
+    if cfg!(target_os = "macos") {
+        plan.expected.clear();
+    }
     let (mut failures, mut applied) = (vec![], 0);
     for target in plan
         .targets

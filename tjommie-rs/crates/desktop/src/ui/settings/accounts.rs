@@ -1156,7 +1156,30 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
     let install = (!installed).then(|| {
         // A paired Mac says where: the agents' tools have to be on the host PC.
         let on_host = if data.remote { " on the host PC" } else { "" };
+        let code = |command: &'static str| {
+            div()
+                .px(r(theme.space.s4))
+                .rounded(r(theme.radius.xs))
+                .bg(hsla(colors.surface.sunk))
+                .type_style(&theme.typography.desktop.code)
+                .child(command)
+        };
+        // A Mac's own Tjommie suggests each tool's own Mac installer.
+        let mac = crate::ui::this_mac::this_mac(cx);
         let (said, row) = match provider {
+            Provider::Claude if mac => {
+                let (lead, command) = (
+                    "Install Claude Code with ",
+                    crate::ui::this_mac::CLAUDE_INSTALL,
+                );
+                (
+                    format!("{lead}{command}, then check again."),
+                    div()
+                        .child(lead)
+                        .child(code(command))
+                        .child(", then check again."),
+                )
+            }
             Provider::Claude => {
                 let lead = format!("Install Claude Code{on_host} from ");
                 (
@@ -1176,18 +1199,16 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
             }
             Provider::Codex => {
                 let lead = format!("Install Codex{on_host} with ");
+                let command = if mac {
+                    crate::ui::this_mac::CODEX_INSTALL
+                } else {
+                    "npm install -g @openai/codex"
+                };
                 (
-                    format!("{lead}npm install -g @openai/codex, then check again."),
+                    format!("{lead}{command}, then check again."),
                     div()
                         .child(lead)
-                        .child(
-                            div()
-                                .px(r(theme.space.s4))
-                                .rounded(r(theme.radius.xs))
-                                .bg(hsla(colors.surface.sunk))
-                                .type_style(&theme.typography.desktop.code)
-                                .child("npm install -g @openai/codex"),
-                        )
+                        .child(code(command))
                         .child(", then check again."),
                 )
             }
@@ -1214,8 +1235,10 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         ))
     });
 
+    // Codex's sandbox setup is a Windows step: a Mac's own Codex uses macOS's sandbox, which needs none (#65).
     let sandbox_row = (installed
-        && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready))
+        && sandbox.is_some_and(|sandbox| sandbox != CodexSandboxReadiness::Ready)
+        && !crate::ui::this_mac::this_mac(cx))
     .then(|| {
         let said = sandbox_needed(data.remote);
         let set_up = data.mine.first().map(|first| {
@@ -2161,8 +2184,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_macs_own_accounts_keep_071s_install_lines(cx: &mut TestAppContext) {
-        assert_eq!(install_lines(cx, Chrome::Mac, None), INSTALL_071);
+    fn a_macs_own_accounts_suggest_the_mac_installers(cx: &mut TestAppContext) {
+        assert_eq!(
+            install_lines(cx, Chrome::Mac, None),
+            [
+                "Install Claude Code with curl -fsSL https://claude.ai/install.sh | bash, then check again.",
+                "Install Codex with brew install --cask codex, then check again.",
+            ]
+        );
+    }
+
+    /// A Mac's own Codex uses macOS's sandbox: no Windows words and no setup button, even when the check failed.
+    #[gpui::test]
+    fn a_macs_own_accounts_offer_no_codex_sandbox_setup(cx: &mut TestAppContext) {
+        open_as(cx, Chrome::Mac, None, vec![unsandboxed()], rpc());
+        assert!(node("settings.accounts.codex.sandbox").is_none());
+        assert!(node("settings.accounts.codex.sandbox_setup").is_none());
     }
 
     /// Windows paired with another PC keeps 0.7.1's words (`c29756e`) and gains no note.

@@ -280,3 +280,18 @@ fn the_unix_pass_keeps_the_protected_folders_and_files_to_their_owner() {
     }
     assert_eq!(mode(&paths.token), 0o600);
 }
+
+/// On a Mac the first pass runs before the default accounts exist: a folder that isn't there has nothing to keep
+/// private, so it is not a failed check (#65).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macs_pass_does_not_fail_on_folders_not_made_yet() {
+    let root = TempRoot::new();
+    let paths = ProtectedPaths::new(&common::canonical(&root.0));
+    std::fs::create_dir_all(&paths.data).unwrap();
+
+    assert_eq!(
+        daemon::protect::protect_codex_data(&paths, &[], None),
+        Protection::Ready
+    );
+}

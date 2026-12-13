@@ -33,6 +33,11 @@ pub(crate) fn isolation_row(id: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+/// How a Mac installs the agents' tools: Claude Code's own installer and Codex's Homebrew cask, neither of which needs
+/// Node first (npm is the Windows way).
+pub(crate) const CLAUDE_INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+pub(crate) const CODEX_INSTALL: &str = "brew install --cask codex";
+
 /// Whether this device's own Tjommie is a Mac's: a Mac, on its own host (no saved PC chosen), that found a daemon of its
 /// own. The host kind decides, never the client's build (Windows' words must stay as they are).
 pub(crate) fn host_is_this_mac(chrome: Chrome, host: Option<&str>, remote_only: bool) -> bool {
