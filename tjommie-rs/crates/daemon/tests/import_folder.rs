@@ -381,9 +381,9 @@ fn a_damaged_database_is_refused() {
     let folder = source(source_dir.path());
     Connection::open(folder.join("data").join("tjommie.db"))
         .unwrap()
-        .execute(
-            "INSERT INTO allow_rules (bot_id, rule) VALUES ('no-such-agent', 'Bash(ls)')",
-            [],
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO allow_rules (bot_id, rule) VALUES ('no-such-agent', 'Bash(ls)');",
         )
         .unwrap();
     let target = target();
