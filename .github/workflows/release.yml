@@ -718,3 +718,35 @@ jobs:
             "release-assets/Tjommie-$version-macos-symbols.zip" \
             --title "Tjommie $version" --notes-file release-notes/notes.md \
             --generate-notes --verify-tag
+
+  # A copy of what was published, on Google Drive next to the dev builds. It runs only after `release` really published (a dry run skips
+  # `release`, so it skips this too), only reads the release, and is the only job here that sees the rclone config.
+  drive:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Download the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release download "$GITHUB_REF_NAME" --dir release-assets
+      - name: Install rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+      - name: Copy the release to Google Drive
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "::error::The RCLONE_CONF secret is missing."
+            exit 1
+          fi
+          conf="$RUNNER_TEMP/rclone.conf"
+          (umask 077; printf '%s\n' "$RCLONE_CONF" > "$conf")
+          trap 'rm -f "$conf"' EXIT
+          # A releases/ folder of its own: the dev builds already use plain-version folders such as gdrive:tjommie/0.8.1/.
+          rclone --config "$conf" copy release-assets "gdrive:tjommie/releases/${GITHUB_REF_NAME#v}" --verbose
