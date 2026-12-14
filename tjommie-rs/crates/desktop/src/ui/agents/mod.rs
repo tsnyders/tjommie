@@ -178,8 +178,10 @@ impl Render for AgentsScreen {
         // What needs the app mutably (focus handles) comes first; then the theme is read.
         let header = self.header(&state, window, cx);
         // No agents yet and nobody signed in: the first-run setup in place of the overview (M5 review M6).
-        let first_run =
-            crate::ui::setup::wanted(&state).then(|| crate::ui::setup::first_run(window, cx));
+        // An import started there keeps it until its result is closed, though its agents have arrived.
+        let first_run = (crate::ui::setup::wanted(&state)
+            || crate::ui::import::holds_first_run(cx))
+        .then(|| crate::ui::setup::first_run(window, cx));
         let overview = first_run.is_none();
         let mut grid: Vec<AnyElement> = shown
             .iter()

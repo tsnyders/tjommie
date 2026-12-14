@@ -113,7 +113,7 @@ fn basename(name: &str) -> &str {
     }
 }
 
-fn storage_name_ok(id: &str, storage: &str) -> bool {
+pub(crate) fn storage_name_ok(id: &str, storage: &str) -> bool {
     let valid = storage.len() == 40
         && storage.ends_with(".bin")
         && storage[..36]
@@ -245,7 +245,7 @@ fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
 
 /// The bytes free to this user on the volume holding `directory`.
 #[cfg(windows)]
-fn free_bytes(directory: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::core::PCWSTR;
     let wide: Vec<u16> = directory
@@ -263,7 +263,7 @@ fn free_bytes(directory: &Path) -> Option<u64> {
 
 /// The bytes free to this user on the volume holding `directory`: the blocks an unprivileged user may still take.
 #[cfg(unix)]
-fn free_bytes(directory: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
     let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
