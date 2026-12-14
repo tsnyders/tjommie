@@ -16,6 +16,7 @@ pub mod browser;
 pub mod diagnostics;
 pub mod google;
 pub mod mentions;
+pub mod migration;
 pub mod model;
 pub mod native_browser;
 pub mod projects;

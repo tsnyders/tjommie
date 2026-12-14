@@ -13,3 +13,4 @@ export * from "./attachments.ts";
 export * from "./projects.ts";
 export * from "./diagnostics.ts";
 export * from "./vault.ts";
+export * from "./migration.ts";

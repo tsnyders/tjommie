@@ -1001,6 +1001,7 @@ fn assemble(
 
     // 5. Attachments, Logins, the native browser and the worker host (M6). After the sweep, before activating.
     bots::sweep_deleted_bot_folders(&lock(&db), &paths.bots);
+    crate::migration::ingest::sweep(&lock(&db), &paths.root);
     let mut routes = Routes::default();
     let desktop_host_token = match auth {
         Auth::Production {

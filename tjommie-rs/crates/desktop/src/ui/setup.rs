@@ -121,6 +121,9 @@ pub(crate) fn sandbox_needed(remote: bool) -> &'static str {
 
 /// The first run, in the Agents screen's scroll area: what Tjommie needs, the two cards, and Create your first agent.
 pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
+    if let Some(import) = crate::ui::import::first_run(window, cx) {
+        return import;
+    }
     let cards = provider_cards(window, cx);
     let intro = if remote_mac(cx) {
         "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \

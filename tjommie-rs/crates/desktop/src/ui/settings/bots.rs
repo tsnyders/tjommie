@@ -56,10 +56,12 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
         Some(control) => row.control(control),
         None => row,
     };
+    let import = crate::ui::import::settings_card(window, cx);
     super::frame("bots", "Agents", "", cx)
         .child(super::heading("Agents asking each other", cx))
         .child(super::card(cx).child(row))
         .children(said.map(|text| problem("settings.bots.problem", text, cx)))
+        .children(import)
         .into_any_element()
 }
 

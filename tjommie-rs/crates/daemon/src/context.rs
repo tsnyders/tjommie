@@ -137,5 +137,6 @@ pub fn handlers(context: &Context) -> Handlers {
     let handlers = bots::register(handlers, context);
     let handlers = diagnostics::register(handlers, context);
     let handlers = account_handlers::register(handlers, context);
+    let handlers = crate::migration::ingest::register(handlers, context);
     google::register(handlers)
 }

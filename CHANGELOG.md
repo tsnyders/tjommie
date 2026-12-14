@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1 — 2026-12-14
+
+- On a Mac, you can bring agents over from another computer's copied Tjommie data folder: choose Import from a folder when you first set up, or use Settings > Agents > Import agents. They arrive asking before they act, their routines paused, and without the old computer's sign-ins; agents made on a Windows PC get folders on this computer instead.
+
 ## 0.8.0 — 2026-12-13
 
 - On a Mac, a command a Claude agent moved to the background now stops when you stop the agent, pause it, delete it or quit Tjommie, and when an idle agent's CLI closes.
