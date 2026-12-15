@@ -693,18 +693,24 @@ impl Rig {
         seen
     }
 
-    /// Pumps until a notice containing `text` arrives (other notices are kept out of the way).
+    /// Pumps until a notice containing `text` arrives (other notices are kept out of the way, and named if it never
+    /// comes, so a wrong notice is not mistaken for a missing one).
     pub fn wait_notice(&mut self, text: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(15);
+        let mut others = Vec::new();
         loop {
             for item in self.notifications() {
-                if let Notification::Notice { message, .. } = item
-                    && message.contains(text)
-                {
-                    return message;
+                if let Notification::Notice { message, .. } = item {
+                    if message.contains(text) {
+                        return message;
+                    }
+                    others.push(message);
                 }
             }
-            assert!(Instant::now() < deadline, "no notice containing {text:?}");
+            assert!(
+                Instant::now() < deadline,
+                "no notice containing {text:?}; the other notices: {others:?}"
+            );
             self.ui.settle(Duration::from_millis(100));
         }
     }

@@ -618,17 +618,38 @@ fn a_download_is_saved_in_the_bots_own_browser_files_folder_and_the_person_is_to
         "alpha",
         "setTimeout(() => { location.href = '/download.txt'; }, 0); 'scheduled'",
     );
-    let notice = rig.wait_notice("Downloaded report.txt");
-    assert_eq!(
-        notice,
-        "Downloaded report.txt to the agent's browser-files folder."
-    );
     let folder = rig
         .root
         .path()
         .join("bots")
         .join("alpha")
         .join("browser-files");
+    // The download's own end first: WebView2 renames the finished file into place, and only then tells how it ended.
+    // A slow download fails here, naming what is in the folder; a finished one with no notice fails below.
+    let names = || -> Vec<String> {
+        std::fs::read_dir(&folder)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !names().iter().any(|name| name.ends_with("-report.txt")) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the download never finished; browser-files holds {:?}",
+            names()
+        );
+        rig.ui.settle(Duration::from_millis(100));
+    }
+    let notice = rig.wait_notice("Downloaded report.txt");
+    assert_eq!(
+        notice,
+        "Downloaded report.txt to the agent's browser-files folder."
+    );
     let files: Vec<_> = std::fs::read_dir(&folder)
         .expect("browser-files")
         .flatten()
