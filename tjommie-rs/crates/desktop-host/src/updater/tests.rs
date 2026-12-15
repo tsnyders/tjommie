@@ -733,7 +733,7 @@ async fn an_intact_download_from_an_earlier_run_is_reused() {
         },
         UpdaterDeps {
             http: Arc::clone(&http) as Arc<dyn Http>,
-            inspector: Arc::new(FakeInspector(Ok(APP_ID.into()))),
+            inspector: Arc::new(FakeInspector(Ok(APP_ID.into()), None)),
             launcher: Arc::new(FakeLauncher::default()),
             quit: Arc::new(|| {}),
             before_restart: None,
@@ -1300,7 +1300,7 @@ async fn an_update_flows_through_the_real_client_to_ready() {
         },
         UpdaterDeps {
             http: Arc::new(ReqwestHttp::new(Policy::Loopback).unwrap()),
-            inspector: Arc::new(FakeInspector(Ok(APP_ID.into()))),
+            inspector: Arc::new(FakeInspector(Ok(APP_ID.into()), None)),
             launcher: Arc::new(FakeLauncher::default()),
             quit: Arc::new(|| {}),
             before_restart: None,
@@ -2000,7 +2000,7 @@ fn a_feed_listener_can_reenter_the_updater_without_deadlocking() {
                 },
                 UpdaterDeps {
                     http: Arc::clone(&http) as Arc<dyn Http>,
-                    inspector: Arc::new(FakeInspector(Ok(APP_ID.into()))),
+                    inspector: Arc::new(FakeInspector(Ok(APP_ID.into()), None)),
                     launcher: Arc::new(FakeLauncher::default()),
                     quit: Arc::new(|| {}),
                     before_restart: None,
