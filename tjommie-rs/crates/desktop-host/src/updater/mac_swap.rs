@@ -342,7 +342,7 @@ mod tests {
             })
         );
         for refused in [
-            "/Users/someone/Downloads/Tjommie.app/Contents/MacOS/Tjommie",
+            "/Volumes/Backup/Tjommie.app/Contents/MacOS/Tjommie",
             "/private/var/folders/xy/AppTranslocation/1234/d/Tjommie.app/Contents/MacOS/Tjommie",
             "/Applications/Utilities/Tjommie.app/Contents/MacOS/Tjommie",
             "/Applications/Tjommie/Contents/MacOS/Tjommie",
