@@ -7,8 +7,8 @@ name: Release
 # Two ways in:
 #   - a push of a v* tag publishes, exactly as before: the tag must match package.json and sit on main, and the release job needs both builds.
 #   - anything else is a DRY RUN. It builds everything the release builds, the Android APK included, runs every check, and uploads the
-#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows), the Mac disk image, its symbols and its manifest
-#     (release-dryrun-macos) and a manifest of the APK (release-dryrun-apk-manifest:
+#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows), the Mac disk image, its update zip and
+#     latest-mac.yml, its symbols and its manifest (release-dryrun-macos) and a manifest of the APK (release-dryrun-apk-manifest:
 #     its name, size, SHA-256, signer and version, never the APK, which is signed with the release key) as workflow ARTIFACTS ONLY. It never
 #     creates a release, never pushes a tag and never touches a latest.yml on any release. Start one with
 #     `gh workflow run release.yml --ref <branch>` (workflow_dispatch), or by pushing a branch named release-dryrun-<anything>.
@@ -400,6 +400,14 @@ jobs:
             --daemon tjommie-rs/target/release/tjommie-daemon
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
+          mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"
+      # The Mac app's update feed (plan M3 CI-7): latest-mac.yml, in latest.yml's schema, names the ditto zip of the signed app (ditto keeps
+      # the ad-hoc signature and the modes), its SHA-512 in base64 and its size. Only the zip is in it: never the disk image or the symbols.
+      - name: Write the Mac update feed
+        run: |
+          node scripts/make-latest-yml.ts --platform macos --installer "dist-macos/Tjommie-$VERSION-arm64.zip" --version "$VERSION" \
+            --out dist-macos/latest-mac.yml
+          cat dist-macos/latest-mac.yml
       # What was built, read back from the app it holds: the bundle's id, name, version and floor are checked against the release, and the
       # image's name, size and SHA-256 recorded with the toolchain. dryRun says which run this is; published is always false here.
       - name: Write the Mac release manifest
@@ -439,7 +447,9 @@ jobs:
           XCODE=$(xcodebuild -version | tr '\n' ' ')
           DMG="dist-macos/Tjommie-$VERSION-arm64.dmg"
           SYMBOLS="dist-macos/Tjommie-$VERSION-macos-symbols.zip"
-          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS
+          ZIP="dist-macos/Tjommie-$VERSION-arm64.zip"
+          FEED=dist-macos/latest-mac.yml
+          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS ZIP FEED
           python3 -I - <<'PY' > dist-macos/macos-release-manifest.json
           import hashlib, json, os, platform
           dmg = os.environ["DMG"]
@@ -447,6 +457,8 @@ jobs:
           notices = open(os.environ["NOTICES"], "rb").read()
           daemon = open(os.environ["DAEMON"], "rb").read()
           symbols = open(os.environ["SYMBOLS"], "rb").read()
+          zipped = open(os.environ["ZIP"], "rb").read()
+          feed = open(os.environ["FEED"], "rb").read()
           print(json.dumps({
               "schema": 1,
               "dryRun": os.environ["DRY_RUN"] == "true",
@@ -465,6 +477,8 @@ jobs:
                                       "signature": os.environ["DAEMON_SIGNATURE"]}},
               "symbols": {"name": os.path.basename(os.environ["SYMBOLS"]), "bytes": len(symbols),
                           "sha256": hashlib.sha256(symbols).hexdigest()},
+              "zip": {"name": os.path.basename(os.environ["ZIP"]), "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()},
+              "feed": {"name": os.path.basename(os.environ["FEED"]), "bytes": len(feed), "sha256": hashlib.sha256(feed).hexdigest()},
           }, indent=2))
           PY
           cat dist-macos/macos-release-manifest.json
@@ -475,6 +489,8 @@ jobs:
           path: |
             dist-macos/Tjommie-*-arm64.dmg
             dist-macos/Tjommie-*-macos-symbols.zip
+            dist-macos/Tjommie-*-arm64.zip
+            dist-macos/latest-mac.yml
           if-no-files-found: error
       # A dry run's artifact has its own name, so nothing downstream can mistake it for the release's.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -484,6 +500,8 @@ jobs:
           path: |
             dist-macos/Tjommie-*-arm64.dmg
             dist-macos/Tjommie-*-macos-symbols.zip
+            dist-macos/Tjommie-*-arm64.zip
+            dist-macos/latest-mac.yml
             dist-macos/macos-release-manifest.json
           if-no-files-found: error
           retention-days: 14
@@ -716,6 +734,8 @@ jobs:
             "release-assets/Tjommie-Android-$version.apk" \
             "release-assets/Tjommie-$version-symbols.zip" \
             "release-assets/Tjommie-$version-macos-symbols.zip" \
+            "release-assets/Tjommie-$version-arm64.zip" \
+            release-assets/latest-mac.yml \
             --title "Tjommie $version" --notes-file release-notes/notes.md \
             --generate-notes --verify-tag
 
