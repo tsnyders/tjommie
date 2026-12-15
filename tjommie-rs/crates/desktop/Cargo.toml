@@ -70,6 +70,8 @@ windows = { version = "0.62.2", features = ["Win32_Security_Credentials"] }
 # The Dock (plan 0.7.C1): a test asks GPUI's own app delegate what AppKit asks it.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6.5"
+# Spike SP7 (examples/sp7_browser.rs): the agent browser's CDP over a WebSocket, for the port-mode comparison.
+tokio-tungstenite = "0.29"
 
 [[bin]]
 name = "tjommie-desktop"

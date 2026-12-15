@@ -1790,6 +1790,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "toml 1.2.1+spec-1.1.0",
  "url",
  "windows 0.62.2",
