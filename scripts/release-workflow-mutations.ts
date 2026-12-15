@@ -89,7 +89,11 @@ export const mutations: Mutation[] = [
   { label: "the Mac symbols leave out the daemon", from: "tjommie-desktop.dSYM tjommie-daemon.dSYM)", to: "tjommie-desktop.dSYM)" },
   { label: "the Mac manifest leaves out the daemon", from: '              "binaries": {"daemon":', to: '              "binaries": {"desktop":' },
   { label: "the publish job leaves the Mac symbols out", from: '            "release-assets/Tjommie-$version-macos-symbols.zip" \\' + nl, to: "" },
-  { label: "a release does not upload the Mac symbols", from: "            dist-macos/Tjommie-*-arm64.dmg" + nl + "            dist-macos/Tjommie-*-macos-symbols.zip" + nl + "          if-no-files-found: error", to: "            dist-macos/Tjommie-*-arm64.dmg" + nl + "          if-no-files-found: error" },
+  { label: "a release does not upload the Mac symbols", from: "            dist-macos/Tjommie-*-macos-symbols.zip" + nl + "            dist-macos/Tjommie-*-arm64.zip" + nl + "            dist-macos/latest-mac.yml" + nl + "          if-no-files-found: error", to: "            dist-macos/Tjommie-*-arm64.zip" + nl + "            dist-macos/latest-mac.yml" + nl + "          if-no-files-found: error" },
+  { label: "the publish job leaves the Mac update zip out", from: '            "release-assets/Tjommie-$version-arm64.zip" \\' + nl, to: "" },
+  { label: "the publish job leaves latest-mac.yml out", from: "            release-assets/latest-mac.yml \\" + nl, to: "" },
+  { label: "a release does not upload the Mac update feed", from: "            dist-macos/latest-mac.yml" + nl + "          if-no-files-found: error", to: "          if-no-files-found: error" },
+  { label: "the Mac feed is written for the disk image", from: '--installer "dist-macos/Tjommie-$VERSION-arm64.zip"', to: '--installer "dist-macos/Tjommie-$VERSION-arm64.dmg"' },
   // The Mac app's notices (M1.10): a pinned cargo-about, the Mac app's own crates, the bundler given the file; built on the gate's image.
   { label: "the Mac notices step downloads cargo-about itself", from: 'run: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"', to: 'run: curl -fsSL -o "$RUNNER_TEMP/cargo-about/cargo-about" https://example.test/cargo-about' },
   { label: "the Mac notices list the crates of every target", from: "--target aarch64-apple-darwin --locked", to: "--locked" },
