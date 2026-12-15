@@ -459,9 +459,14 @@ async fn start_with(
         sign_out_first,
     } = parts;
     // Before the server answers, so no check sees a sign-in left in the Keychain by an earlier folder at this path.
-    // Signed out already, or no Claude Code: nothing to do either way.
-    if let Some((setup, account)) = sign_out_first {
-        let _ = setup.logout_account(&account).await;
+    // No Claude Code, or a sign-out that failed: nothing to do, and nothing said. On success the line names no item:
+    // Claude Code derives the Keychain item's name from the folder itself.
+    if let Some((setup, account)) = sign_out_first
+        && setup.logout_account(&account).await.is_ok()
+    {
+        eprintln!(
+            "Signed out any earlier sign-in for the new Claude account folder from the Keychain."
+        );
     }
     // The folder protection pass, then `runner.start()` and `scheduler.start()`, run before the server answers, as in
     // `daemon.ts:646-648`.
