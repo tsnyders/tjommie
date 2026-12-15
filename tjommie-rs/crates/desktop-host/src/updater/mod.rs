@@ -15,10 +15,16 @@
 //!
 //! There is no publisher signature: Windows builds are unsigned (owner decision, 2026-10-25), so links 1 and 2 (the
 //! GitHub account and TLS) are what the checksum in link 3 rests on, exactly as with electron-updater.
+//!
+//! A Mac (plan M3 U2) walks the same chain with `latest-mac.yml` and the app's zip: link 5 is the unzipped app's
+//! `CFBundleIdentifier`, link 6 also holds for its `CFBundleShortVersionString`, and the install is a swap of the
+//! `.app` in /Applications by a small helper once the app has quit (`mac_swap`).
 
 mod feed;
 mod github;
 mod http;
+#[cfg(target_os = "macos")]
+pub mod mac_swap;
 mod quit;
 mod state;
 pub mod version_info;
@@ -38,7 +44,7 @@ use url::Url;
 use crate::identity::{Identity, Kind};
 use crate::spawn;
 
-pub use feed::{MAX_FEED_BYTES, MAX_INSTALLER_BYTES, Release};
+pub use feed::{MAX_FEED_BYTES, MAX_INSTALLER_BYTES, Package, Release};
 pub use github::{ReleaseChecker, ReleaseHttp, ReleaseResponse, ReqwestReleaseHttp, parse_latest};
 pub use http::{Http, Policy, Progress, ReqwestHttp, is_model_host};
 pub use quit::{DaemonStop, QuitHost, QuitOutcome, run_quit};
@@ -76,9 +82,9 @@ pub struct UpdateEnv<'a> {
 /// - an update-test build checks only the local feed in `TJOMMIE_UPDATE_FEED` (a folder address: `latest.yml` is
 ///   looked for in it), and nothing without one;
 /// - dev and e2e builds never check anything, whatever the environment says;
-/// - macOS never checks: the feed is the Windows installer's, and the Mac's own updates are the macOS plan's M3.
+/// - a Mac (plan M3 U1) does the same with its own feed, `latest-mac.yml`; other systems never check.
 pub fn resolve_feed(identity: &Identity, env: &UpdateEnv<'_>) -> Result<Option<Url>, String> {
-    if cfg!(not(windows)) || env.updates == Some("off") {
+    if cfg!(not(any(windows, target_os = "macos"))) || env.updates == Some("off") {
         return Ok(None);
     }
     match identity.kind {
@@ -107,7 +113,12 @@ pub fn resolve_feed(identity: &Identity, env: &UpdateEnv<'_>) -> Result<Option<U
                 let path = format!("{}/", base.path());
                 base.set_path(&path);
             }
-            base.join("latest.yml")
+            let feed_file = if cfg!(target_os = "macos") {
+                feed::MAC_FEED_FILE
+            } else {
+                "latest.yml"
+            };
+            base.join(feed_file)
                 .map(Some)
                 .map_err(|_| "TJOMMIE_UPDATE_FEED is not an address.".to_string())
         }
@@ -172,6 +183,16 @@ fn resolve_release_check_on(
 /// Reads the `AppId` an installer carries.
 pub trait Inspector: Send + Sync {
     fn app_id(&self, installer: &Path) -> Result<String, String>;
+
+    /// Whether the verified download is this app's, and newer than `current`. `Err` is what the settings screen shows.
+    /// Windows' check is the `AppId` alone (the feed's version was already compared); a Mac's unzips the app and reads
+    /// its bundle id and version (`mac_swap::BundleInspector`).
+    fn check(&self, installer: &Path, app_id: &str, _current: &Version) -> Result<(), String> {
+        match self.app_id(installer) {
+            Ok(id) if id == app_id => Ok(()),
+            _ => Err(FOREIGN_APP.into()),
+        }
+    }
 }
 
 /// The real one: the installer's version resource.
@@ -186,6 +207,13 @@ impl Inspector for VersionResource {
 /// Starts the installer. It must outlive this process.
 pub trait InstallerLauncher: Send + Sync {
     fn launch(&self, installer: &Path, args: &[&str]) -> Result<(), String>;
+
+    /// Whether this app could install an update at all, asked once a newer version is known and before it is
+    /// downloaded. Windows' installer always can; a Mac's swap needs the app in /Applications and a folder this user
+    /// may change (`mac_swap::SwapLauncher`).
+    fn preflight(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -715,7 +743,7 @@ impl Updater {
         let policy = Policy::for_feed(feed)?;
         policy.check(feed)?;
         let text = deps.http.get_text(feed, MAX_FEED_BYTES).await?;
-        let release = feed::parse(&text)?;
+        let release = feed::parse(&text, Package::for_feed(feed))?;
         let newest_known = self
             .core()
             .ready
@@ -729,6 +757,7 @@ impl Updater {
             .join(&release.file_name)
             .map_err(|_| "The release feed names an installer that has no address.".to_string())?;
         policy.check(&installer_url)?;
+        deps.launcher.preflight()?;
 
         let folder = config
             .download_root
@@ -753,12 +782,9 @@ impl Updater {
             std::fs::rename(&partial, &file)
                 .map_err(|_| "The update could not be saved.".to_string())?;
         }
-        match deps.inspector.app_id(&file) {
-            Ok(id) if id == config.app_id => {}
-            _ => {
-                let _ = std::fs::remove_file(&file);
-                return Err(FOREIGN_APP.into());
-            }
+        if let Err(message) = deps.inspector.check(&file, &config.app_id, &config.current) {
+            let _ = std::fs::remove_file(&file);
+            return Err(message);
         }
         self.core().ready = Some(Ready {
             path: file,

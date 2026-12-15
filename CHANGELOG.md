@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, Tjommie now updates itself: it downloads the new version, checks it is genuine and newer, and swaps it in when you choose Restart or next quit. It only does this from the Applications folder, and says so when it can't; Settings, About shows the same update status as Settings, General.
+
 ## 0.8.2 — 2026-12-15
 
 - On a Mac, Delete agent in an agent's settings deletes the agent again. It used to wait almost a minute and then fail, so it looked as if nothing happened. Switching an agent's browser off no longer waits either.

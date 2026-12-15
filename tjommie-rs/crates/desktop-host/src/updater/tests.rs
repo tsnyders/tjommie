@@ -78,11 +78,22 @@ impl Http for FakeHttp {
     }
 }
 
-struct FakeInspector(Result<String, String>);
+/// The `AppId` it reads, and (a Mac's bundle check) a refusal of its own.
+struct FakeInspector(Result<String, String>, Option<String>);
 
 impl Inspector for FakeInspector {
     fn app_id(&self, _installer: &Path) -> Result<String, String> {
         self.0.clone()
+    }
+
+    fn check(&self, _installer: &Path, app_id: &str, _current: &Version) -> Result<(), String> {
+        if let Some(message) = &self.1 {
+            return Err(message.clone());
+        }
+        match &self.0 {
+            Ok(id) if id == app_id => Ok(()),
+            _ => Err(FOREIGN_APP.into()),
+        }
     }
 }
 
@@ -92,6 +103,8 @@ struct FakeLauncher {
     /// What a writer with the user's rights could do to the installer at the moment it is launched: (open it for
     /// writing, delete it, rename it), each true if it was refused.
     swaps: Mutex<Vec<(bool, bool, bool)>>,
+    /// Why this app can't install an update at all (a Mac outside /Applications), if it can't.
+    refused: Option<String>,
 }
 
 impl InstallerLauncher for FakeLauncher {
@@ -112,6 +125,10 @@ impl InstallerLauncher for FakeLauncher {
         ));
         Ok(())
     }
+
+    fn preflight(&self) -> Result<(), String> {
+        self.refused.clone().map_or(Ok(()), Err)
+    }
 }
 
 struct Fixture {
@@ -131,6 +148,8 @@ struct Options {
     app_id: Result<String, String>,
     before_restart: Option<BeforeRestart>,
     current: &'static str,
+    check_error: Option<String>,
+    preflight_error: Option<String>,
 }
 
 impl Default for Options {
@@ -140,13 +159,18 @@ impl Default for Options {
             app_id: Ok(APP_ID.into()),
             before_restart: None,
             current: "0.5.0",
+            check_error: None,
+            preflight_error: None,
         }
     }
 }
 
 fn fixture(http: Arc<FakeHttp>, options: Options) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let launcher = Arc::new(FakeLauncher::default());
+    let launcher = Arc::new(FakeLauncher {
+        refused: options.preflight_error,
+        ..FakeLauncher::default()
+    });
     let quits = Arc::new(AtomicUsize::new(0));
     let order = Arc::new(Mutex::new(Vec::new()));
     let quit = {
@@ -166,7 +190,7 @@ fn fixture(http: Arc<FakeHttp>, options: Options) -> Fixture {
         },
         UpdaterDeps {
             http: Arc::clone(&http) as Arc<dyn Http>,
-            inspector: Arc::new(FakeInspector(options.app_id)),
+            inspector: Arc::new(FakeInspector(options.app_id, options.check_error)),
             launcher: Arc::clone(&launcher) as Arc<dyn InstallerLauncher>,
             quit,
             before_restart: options.before_restart,
@@ -770,17 +794,18 @@ async fn overlapping_checks_are_one_check() {
     assert_eq!(f.updater.state(), ready("0.7.0"));
 }
 
-#[cfg(not(windows))]
+// Plan M3 U1: a Mac reads `latest-mac.yml`, production from the build, an update-test build from a local folder.
+#[cfg(target_os = "macos")]
 #[test]
-fn a_mac_has_no_update_feed_until_m3() {
+fn a_mac_reads_latest_mac_yml() {
     let production = Identity {
-        update_feed: Some("https://github.com/example/app/releases/latest/download/latest.yml"),
+        update_feed: Some("https://github.com/example/app/releases/latest/download/latest-mac.yml"),
         ..crate::identity::PRODUCTION
     };
-    assert_eq!(
-        resolve_feed(&production, &UpdateEnv::default()).unwrap(),
-        None
-    );
+    let feed = resolve_feed(&production, &UpdateEnv::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(Package::for_feed(&feed), Package::Zip);
     let test = Identity {
         kind: Kind::UpdateTest,
         ..crate::identity::DEV
@@ -789,7 +814,71 @@ fn a_mac_has_no_update_feed_until_m3() {
         update_feed: Some("http://127.0.0.1:9/feed/"),
         ..UpdateEnv::default()
     };
-    assert_eq!(resolve_feed(&test, &local).unwrap(), None);
+    assert_eq!(
+        resolve_feed(&test, &local).unwrap().unwrap().as_str(),
+        "http://127.0.0.1:9/feed/latest-mac.yml"
+    );
+    // A dev build has no feed at all.
+    assert_eq!(resolve_feed(&crate::identity::DEV, &local).unwrap(), None);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn linux_has_no_update_feed() {
+    let production = Identity {
+        update_feed: Some("https://github.com/example/app/releases/latest/download/latest.yml"),
+        ..crate::identity::PRODUCTION
+    };
+    assert_eq!(
+        resolve_feed(&production, &UpdateEnv::default()).unwrap(),
+        None
+    );
+}
+
+// Plan M3 U2: an app that can't swap itself (a Mac outside /Applications, or a folder it may not change) says so and
+// downloads nothing.
+#[tokio::test]
+async fn an_app_that_cant_install_downloads_nothing() {
+    let http = serving_a_new_version();
+    let f = fixture(
+        Arc::clone(&http),
+        Options {
+            preflight_error: Some("Move it to Applications.".into()),
+            ..Options::default()
+        },
+    );
+    f.updater.check().await;
+    assert_eq!(
+        f.updater.state(),
+        UpdateState::Error {
+            message: "Move it to Applications.".into()
+        }
+    );
+    assert_eq!(http.downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(f.updater.install_on_quit(), Ok(false));
+}
+
+// Plan M3 U2: the download's own check (a Mac's bundle id and version) shows its message and deletes the file.
+#[tokio::test]
+async fn a_refused_download_shows_why_and_is_deleted() {
+    let f = fixture(
+        serving_a_new_version(),
+        Options {
+            check_error: Some("The update is not newer.".into()),
+            ..Options::default()
+        },
+    );
+    f.updater.check().await;
+    assert_eq!(
+        f.updater.state(),
+        UpdateState::Error {
+            message: "The update is not newer.".into()
+        }
+    );
+    assert_eq!(f.updater.install_on_quit(), Ok(false));
+    assert!(f.launcher.launches.lock().unwrap().is_empty());
+    let folder = f.root.path().join("tjommie-update-0.7.0");
+    assert!(std::fs::read_dir(folder).unwrap().next().is_none());
 }
 
 // "disables checks by environment and ignores restart before an update is ready"
