@@ -243,3 +243,22 @@ async fn closing_a_bots_browser_tools_does_not_wait_on_a_database_lock_its_calle
         .expect("close returned while its caller held the database lock");
     f.close().await;
 }
+
+/// A Mac's desktop runs no browser host, so nothing ever takes a browser job there. Deleting an agent, or switching its
+/// browser off, must not send one: before this, `bots.delete` waited out the 45-second browser timeout on a Mac and
+/// then failed, so pressing Delete agent seemed to do nothing.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn on_a_mac_deleting_an_agent_or_its_browser_does_not_wait_for_a_desktop_browser_host() {
+    let f = fixture(Some(host_token())).await;
+    let quick = std::time::Duration::from_secs(5);
+    tokio::time::timeout(quick, f.m6.browser_off(&f.bot))
+        .await
+        .expect("browser_off waited for a browser host")
+        .unwrap();
+    tokio::time::timeout(quick, f.m6.bot_deleting(&f.bot))
+        .await
+        .expect("bot_deleting waited for a browser host")
+        .unwrap();
+    f.close().await;
+}
