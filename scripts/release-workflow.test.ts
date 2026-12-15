@@ -246,6 +246,7 @@ describe("release.yml", () => {
   // says `gh release create` fails here too, which is the safe way round (only which scripts are followed ignores comments).
   const publishingScripts = (text: string, syntax: Syntax, root = repo): string[] =>
     scriptsCalledBy(text, syntax, root).filter((path) => publishingIn(readFileSync(join(root, path), "utf8"), PUBLISHING_IN_SCRIPTS).length > 0);
+  const DRIVE_DOWNLOAD = 'gh release download "$GITHUB_REF_NAME" --dir release-assets';
   const ALLOWED_ACTIONS = ["actions/checkout", "actions/setup-node", "actions/setup-java", "actions/upload-artifact"];
 
   it("starts on a v* tag, a release-dryrun-* branch or a manual dispatch, and on nothing else", () => {
@@ -260,13 +261,14 @@ describe("release.yml", () => {
       expect(job.permissions === undefined || (typeof job.permissions === "object" && granted.every((level) => level === "read" || level === "none")), `${name} has no write permission`).toBe(true);
     }
     expect(jobs.release?.permissions).toEqual({ contents: "write" });
+    expect(jobs.drive?.permissions).toEqual({ contents: "read" });
   });
 
   it("lists every job after the jobs it needs (the walk below depends on it)", () => {
     jobNames.forEach((name, index) => {
       for (const need of needsOf(jobs[name])) expect(jobNames.indexOf(need), `${name} comes after ${need}`).toBeLessThan(index);
     });
-    expect(jobNames).toEqual(["verify", "windows", "macos", "android", "release"]);
+    expect(jobNames).toEqual(["verify", "windows", "macos", "android", "release", "drive"]);
   });
 
   it("hands the mode from the verify job to the others through step outputs", () => {
@@ -276,6 +278,15 @@ describe("release.yml", () => {
     expect(mode.run).toContain("node scripts/release-mode.ts");
     expect(mode.run).toContain('>> "$GITHUB_OUTPUT"');
     expect(jobs.windows.env).toEqual({ DRY_RUN: "${{ needs.verify.outputs.dry_run }}", VERSION: "${{ needs.verify.outputs.version }}" });
+  });
+
+  describe("the Drive copy job", () => {
+    it("runs only after a real publish, and only reads", () => {
+      expect(needsOf(jobs.drive)).toEqual(["release"]);
+      expect(jobs.drive.if, "no condition of its own: a skipped release skips it").toBeUndefined();
+      expect(jobs.drive.permissions).toEqual({ contents: "read" });
+      expect(jobs.drive.steps?.some((step) => step.uses), "no third-party action").toBe(false);
+    });
   });
 
   describe("the publish job", () => {
@@ -433,6 +444,8 @@ describe("release.yml", () => {
     it("has no step that creates a release, moves a tag or code, or calls an API", () => {
       for (const { job, step } of everyStep()) {
         if (job === "release") continue;
+        // The Drive copy reads the published release with the one command that only downloads; nothing else about it is exempt.
+        if (job === "drive" && step.run === DRIVE_DOWNLOAD) continue;
         for (const pattern of PUBLISHING) expect(step.run ?? "", `${job}: "${step.name ?? step.uses}" must not match ${pattern}`).not.toMatch(pattern);
       }
     });
@@ -460,6 +473,10 @@ describe("release.yml", () => {
         if (name === "release") {
           expect(secrets, "release names no secret of its own").toEqual([]);
           expect(token, "release holds the workflow token").toBe(true);
+        } else if (name === "drive") {
+          expect(secrets, "drive names only the rclone config").toEqual(["RCLONE_CONF"]);
+          expect(secretLooking, "drive sets no secret-looking variable but the token that reads the release").toEqual(["GH_TOKEN"]);
+          expect(token, "drive holds the workflow token, to read the release").toBe(true);
         } else if (name === "android") {
           for (const secret of secrets) expect(androidSecrets, `android may use secrets.${secret}`).toContain(secret);
           expect(token, "android has no workflow token").toBe(false);
@@ -740,7 +757,7 @@ describe("release.yml", () => {
     const context = contextFor("push", "refs/tags/v0.6.0");
     expect(context.dryRun).toBe("false");
     const run = walk(context);
-    expect(run.jobs).toEqual(["verify", "windows", "macos", "android", "release"]);
+    expect(run.jobs).toEqual(["verify", "windows", "macos", "android", "release", "drive"]);
     expect(uploads(run.steps)).toEqual(["android-assets", "macos-assets", "release-notes", "windows-assets"]);
     expect(run.steps.map(({ step }) => step.name ?? "")).toContain("Publish GitHub release");
   });
@@ -1147,7 +1164,7 @@ describe("release.yml", () => {
         if (job === "release") continue;
         expect(step.uses ?? "", `${job}: "${step.name ?? step.uses}"`).not.toMatch(/download-artifact/);
       }
-      for (const name of jobNames.filter((job) => job !== "release")) expect(jobs[name].permissions, `${name} has no permission of its own`).toBeUndefined();
+      for (const name of jobNames.filter((job) => job !== "release" && job !== "drive")) expect(jobs[name].permissions, `${name} has no permission of its own`).toBeUndefined();
       expect(jobs.release.permissions).toEqual({ contents: "write" });
       // The only artifact the publish job downloads for the APK is the one a dry run never writes.
       const downloads = stepsOf("release").filter((step) => step.uses?.startsWith("actions/download-artifact@")).map((step) => String(step.with?.name));

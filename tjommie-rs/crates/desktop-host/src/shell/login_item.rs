@@ -30,6 +30,8 @@ const MARKER: &str = "login-item-set";
 /// kept from the old "coming in M3" refusal because `desktop` still refers to it; the wording now explains why.
 pub const MAC_NOT_YET: &str =
     "Start at login is only available in Tjommie installed in Applications.";
+/// Why a dev or test build shows start at login as unavailable, on Windows and on a Mac alike.
+const NOT_INSTALLED: &str = "Start at login is only available in an installed build of Tjommie.";
 /// Plan 0.7.L1: why `SMAppServiceStatusNotFound` reads as unavailable, in words for the person.
 const SERVICE_NOT_FOUND: &str =
     "macOS could not find this login item. Reinstall Tjommie, then try again.";
@@ -357,9 +359,7 @@ impl LoginItem {
 
     fn windows_status(&self) -> LoginItemStatus {
         if !self.config.allowed {
-            LoginItemStatus::Unavailable(
-                "Start at login is only available in an installed build of Tjommie.".to_owned(),
-            )
+            LoginItemStatus::Unavailable(NOT_INSTALLED.to_owned())
         } else if self.windows_get() {
             LoginItemStatus::Enabled
         } else {
@@ -373,8 +373,9 @@ impl LoginItem {
         if let Some(reason) = mac_refusal(&self.config.exe) {
             return LoginItemStatus::Unavailable(reason);
         }
+        // Inside a bundle but not allowed: a dev or test build, which has no login item by design.
         if !self.config.allowed {
-            return LoginItemStatus::Unavailable(MAC_NOT_YET.to_owned());
+            return LoginItemStatus::Unavailable(NOT_INSTALLED.to_owned());
         }
         status_of(launch.status())
     }
@@ -717,6 +718,17 @@ mod tests {
         );
         assert!(matches!(item.status(), LoginItemStatus::Unavailable(_)));
         assert!(!item.get());
+    }
+
+    /// A dev build installed in Applications is not allowed; it says so, not that it must be installed.
+    #[test]
+    fn a_dev_build_in_applications_says_it_is_not_an_installed_build() {
+        let launch = FakeLaunch::new(MacStatus::NotRegistered);
+        let item = mac_item(&launch, false, bundle_exe());
+        assert_eq!(
+            item.status(),
+            LoginItemStatus::Unavailable(NOT_INSTALLED.to_owned())
+        );
     }
 
     /// Plan 0.7.L1: a run from a mounted disk image shows the "move to Applications" words.

@@ -100,4 +100,34 @@ codesign --verify --deep --strict "$mounted/Tjommie RS.app"
 [ -x "$mounted/Tjommie RS.app/Contents/Resources/daemon/tjommie-daemon" ] || fail 'The disk image has no daemon.'
 cmp "$scratch/pdfium/libpdfium.dylib" "$mounted/Tjommie RS.app/Contents/Frameworks/libpdfium.dylib"
 cmp "$scratch/notices.txt" "$mounted/Tjommie RS.app/Contents/Resources/third-party-notices.txt"
-echo 'The bundle is whole and signed, its daemon too, its zip and disk image keep it so, and its executable runs.'
+# The styled Finder window (installer/macos/dmg): dmgbuild's background (both sizes in one TIFF) and the .DS_Store that
+# places the two icons either side of its arrow, read back with the same pinned ds_store.
+[ -s "$mounted/.background.tiff" ] || fail 'The disk image has no background picture.'
+[ -s "$mounted/.DS_Store" ] || fail 'The disk image has no .DS_Store, so Finder shows no layout.'
+python3 -I -m venv "$scratch/venv"
+"$scratch/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+    --require-hashes -r "$here/dmg/requirements.txt"
+"$scratch/venv/bin/python" -I - "$mounted/.DS_Store" 'Tjommie RS.app' <<'PY' || fail 'The disk image window is not laid out.'
+import sys
+from ds_store import DSStore
+
+with DSStore.open(sys.argv[1], "r") as store:
+    app = tuple(store[sys.argv[2]]["Iloc"])
+    applications = tuple(store["Applications"]["Iloc"])
+    view = store["."]["icvp"]
+    window = store["."]["bwsp"]
+problems = []
+if app != (165, 190):
+    problems.append(f"the app is at {app}, not (165, 190)")
+if applications != (495, 190):
+    problems.append(f"Applications is at {applications}, not (495, 190)")
+if view.get("iconSize") != 128.0:
+    problems.append(f"the icons are {view.get('iconSize')} px, not 128")
+if view.get("backgroundType") != 2:
+    problems.append("the window has no background picture")
+if window.get("ShowToolbar") or window.get("ShowSidebar"):
+    problems.append("the window shows a toolbar or sidebar")
+print("\n".join(problems) or f"Laid out: app {app}, Applications {applications}, window {window.get('WindowBounds')}")
+sys.exit(bool(problems))
+PY
+echo 'The bundle is whole and signed, its daemon too, its zip and disk image keep it so, the disk image is laid out, and its executable runs.'

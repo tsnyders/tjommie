@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.8.2 — 2026-12-15
+
+- On a Mac, Delete agent in an agent's settings deletes the agent again. It used to wait almost a minute and then fail, so it looked as if nothing happened. Switching an agent's browser off no longer waits either.
+- On a Mac, VoiceOver and other accessibility tools can type into the message box (they took it for a pop-up button), and pressing a button through them, such as the Settings gear, works.
+- On a Mac, opening the Tjommie disk image shows the app beside the Applications folder with an arrow, so it's clear to drag Tjommie into Applications.
+
 ## 0.8.1 — 2026-12-14
 
 - On a Mac, you can bring agents over from another computer's copied Tjommie data folder: choose Import from a folder when you first set up, or use Settings > Agents > Import agents. They arrive asking before they act, their routines paused, and without the old computer's sign-ins; agents made on a Windows PC get folders on this computer instead.

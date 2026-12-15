@@ -256,12 +256,25 @@ describe("the GitHub workflows", () => {
       expect(at('codesign --verify --deep --strict --verbose=2 "$app"')).toBeGreaterThan(sign);
       expect(at('[ "$(sha256 "$contents/Frameworks/libpdfium.dylib")" = "$pinned" ] ||')).toBeGreaterThan(sign);
       expect(at('ditto -c -k --keepParent "$app" "$zip"')).toBeGreaterThan(sign);
-      // The disk image is made from the signed app, beside the link users drag it onto.
-      expect(at('ditto "$app" "$staging/$product.app"')).toBeGreaterThan(sign);
-      at('ln -s /Applications "$staging/Applications"');
-      // hdiutil is flaky on GitHub's Mac runners: it is retried, a bounded number of times, and then fails the bundle.
-      expect(at('until hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"; do')).toBeGreaterThan(sign);
-      at('[ "$tries" -lt 3 ] || fail "hdiutil create failed $tries times."');
+      // The disk image is made from the signed app by dmgbuild, pinned by hash, beside the link users drag it onto.
+      const install = at('"$venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \\');
+      expect(lines[install + 1]).toBe('--require-hashes -r "$here/dmg/requirements.txt"');
+      // hdiutil (under dmgbuild) is flaky on GitHub's Mac runners: it is retried, a bounded number of times, and then fails the bundle.
+      const build = at(
+        'until "$venv/bin/python" -I -m dmgbuild -s "$here/dmg/settings.py" -D "app=$app" -D "background=$here/dmg/background.png" "$product" "$dmg"; do',
+      );
+      expect(build).toBeGreaterThan(sign);
+      expect(build).toBeGreaterThan(install);
+      at('[ "$tries" -lt 3 ] || fail "dmgbuild failed $tries times."');
+      // Every requirement is pinned to a version and a hash, and the settings keep the app beside the Applications link.
+      const requirements = readFileSync(join(repo, "installer", "macos", "dmg", "requirements.txt"), "utf8");
+      const pins = requirements.split("\n").filter((line) => /^[A-Za-z]/.test(line));
+      expect(pins.map((line) => line.split(" ")[0])).toEqual(["dmgbuild==2.0.0", "ds_store==1.3.4", "mac_alias==2.2.4"]);
+      expect(requirements.match(/--hash=sha256:[0-9a-f]{64}$/gm)).toHaveLength(pins.length);
+      const settings = readFileSync(join(repo, "installer", "macos", "dmg", "settings.py"), "utf8");
+      expect(settings).toContain('symlinks = {"Applications": "/Applications"}');
+      expect(settings).toContain('format = "UDZO"');
+      expect(settings).toContain("icon_size = 128");
       expect(script).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>15\.0<\/string>/);
     });
 

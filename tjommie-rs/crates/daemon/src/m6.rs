@@ -206,7 +206,7 @@ impl M6 {
     pub async fn browser_off(&self, id: &str) -> Result<(), RpcError> {
         self.browser_mcp.close(id);
         self.streams.ended(id);
-        let Some(broker) = &self.native_broker else {
+        let Some(broker) = self.local_browser_host() else {
             return Ok(());
         };
         (self.native_request)(id.to_owned(), json!({ "kind": "close" }), None)
@@ -221,10 +221,20 @@ impl M6 {
         Ok(())
     }
 
+    /// The broker, when this computer's desktop serves its jobs. A Mac's desktop has no local bot browser yet, so it
+    /// starts no browser-host client (`live.rs` starts them on Windows only): a close or profile delete sent there is
+    /// never taken and waits out `BROWSER_TIMEOUT`, and there is no browser to close or profile to delete anyway.
+    fn local_browser_host(&self) -> Option<&Arc<NativeBrowserBroker>> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        self.native_broker.as_ref()
+    }
+
     /// `bots.delete`, before the row goes: the desktop deletes the bot's browser profile.
     pub async fn bot_deleting(&self, id: &str) -> Result<(), RpcError> {
         self.streams.ended(id);
-        if let Some(broker) = &self.native_broker {
+        if let Some(broker) = self.local_browser_host() {
             (self.native_request)(id.to_owned(), json!({ "kind": "delete_profile" }), None).await?;
             broker.close_bot(id);
         }
