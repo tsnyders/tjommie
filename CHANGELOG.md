@@ -3,7 +3,10 @@
 ## Unreleased
 
 - On a Mac, Delete agent in an agent's settings deletes the agent again. It used to wait almost a minute and then fail, so it looked as if nothing happened. Switching an agent's browser off no longer waits either.
-- You can bring agents over from another computer's copied Tjommie data folder: Settings > Import agents. They arrive asking before they act, their routines paused, and without the old computer's sign-ins; agents made on a Windows PC get folders on this computer instead.
+
+## 0.8.1 — 2026-12-14
+
+- On a Mac, you can bring agents over from another computer's copied Tjommie data folder: choose Import from a folder when you first set up, or use Settings > Agents > Import agents. They arrive asking before they act, their routines paused, and without the old computer's sign-ins; agents made on a Windows PC get folders on this computer instead.
 
 ## 0.8.0 — 2026-12-13
 
