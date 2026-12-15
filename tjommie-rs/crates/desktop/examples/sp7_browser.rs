@@ -16,7 +16,10 @@ fn main() {
     mac::run();
 }
 
+// Throwaway spike: CDP replies are read with serde_json's `value["key"]` (Null when absent, never a panic on a Value),
+// and Chrome is started directly (spawn::command() exists for Windows' CREATE_NO_WINDOW; this is macOS only).
 #[cfg(target_os = "macos")]
+#[allow(clippy::indexing_slicing, clippy::disallowed_methods)]
 mod mac {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -1004,7 +1007,7 @@ x.fillRect(0,0,320,120);requestAnimationFrame(f)})()</script>";
                                 cx.notify();
                             });
                             if closed {
-                                let _ = cx.update(|cx| cx.quit());
+                                cx.update(|cx| cx.quit());
                                 break;
                             }
                             if alive.is_err() {
