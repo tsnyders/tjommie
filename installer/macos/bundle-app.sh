@@ -8,7 +8,8 @@
 #
 # It writes <out>/<product>.app, <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and the
 # executable's mode) and <out>/Tjommie-macos-arm64.dmg, the installer: the app beside a link to Applications, to drag it
-# onto. Neither is notarised (no Apple Developer ID yet), so the README tells users to choose Open Anyway. The bundle:
+# onto, in a styled Finder window (installer/macos/dmg: dmgbuild, pinned by hash in a throwaway venv, so python3 3.11 or
+# later is needed). Neither is notarised (no Apple Developer ID yet), so the README tells users to choose Open Anyway. The bundle:
 #   Contents/Info.plist                     the identity's bundle id, product and executable; the version; macOS 15.0
 #   Contents/MacOS/<executable>             the binary
 #   Contents/Frameworks/libpdfium.dylib     the pinned pdfium, checked here against the pin before and after signing
@@ -95,10 +96,10 @@ contents="$app/Contents"
 zip="$out/Tjommie-macos-arm64.zip"
 dmg="$out/Tjommie-macos-arm64.dmg"
 iconset="$out/AppIcon.iconset"
-staging="$out/dmg"
+venv=$(mktemp -d "${TMPDIR:-/tmp}/tjommie-dmgbuild.XXXXXX")
 # Nothing of an earlier run survives a failed one, and neither scratch folder outlives this one.
 rm -rf -- "$app" "$zip" "$dmg"
-trap 'rm -rf -- "$iconset" "$staging"' EXIT
+trap 'rm -rf -- "$iconset" "$venv"' EXIT
 mkdir -p -- "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/pdfium-licenses"
 
 cp -- "$binary" "$contents/MacOS/$executable"
@@ -177,15 +178,17 @@ codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Signature)
 ditto -c -k --keepParent "$app" "$zip"
 printf '%s\n' "$zip"
 
-rm -rf -- "$staging"
-mkdir -p -- "$staging"
-ditto "$app" "$staging/$product.app"
-ln -s /Applications "$staging/Applications"
+# The disk image's Finder window (installer/macos/dmg/settings.py): the app on the left, Applications on the right, an
+# arrow between them. dmgbuild writes the .DS_Store without Finder and copies the signed app in with ditto.
+python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || fail "dmgbuild needs python3 3.11 or later."
+python3 -I -m venv "$venv"
+"$venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+    --require-hashes -r "$here/dmg/requirements.txt"
 # hdiutil now and then fails with "Resource busy" on GitHub's Mac runners (actions/runner-images#7522): three tries.
 tries=0
-until hdiutil create -volname "$product" -srcfolder "$staging" -format UDZO -ov "$dmg"; do
+until "$venv/bin/python" -I -m dmgbuild -s "$here/dmg/settings.py" -D "app=$app" -D "background=$here/dmg/background.png" "$product" "$dmg"; do
     tries=$((tries + 1))
-    [ "$tries" -lt 3 ] || fail "hdiutil create failed $tries times."
+    [ "$tries" -lt 3 ] || fail "dmgbuild failed $tries times."
     sleep 5
 done
 printf '%s\n' "$dmg"
