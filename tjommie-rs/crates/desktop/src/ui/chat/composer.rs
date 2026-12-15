@@ -1787,10 +1787,10 @@ impl Render for Composer {
         });
 
         let body = field_type(cx).clone();
-        // The field owns the mention list (a combo box, as the room composer's is) and reports its input's focus to
-        // the test driver (M4 review C4).
+        // The field owns the mention list (a combo box, as the room composer's is; a group on a Mac, #74) and reports
+        // its input's focus to the test driver (M4 review C4).
         let field = div()
-            .semantic(field_id, Role::ComboBox)
+            .semantic(field_id, crate::semantic::message_box_role())
             .aria_label(SharedString::from(format!("Message {}", bot.name)))
             .aria_expanded(listing)
             .semantic_focus(&field_focus)
@@ -4023,7 +4023,8 @@ mod tests {
                 let field = node("composer.b1.field").expect("the field");
                 assert_eq!(
                     (field.role.as_str(), field.text.as_str()),
-                    ("ComboBox", "Message Forge")
+                    ("Group", "Message Forge"),
+                    "a group on a Mac, not AccessKit's pop-up button (#74)"
                 );
                 assert_eq!(text("composer.b1.attach"), "Attach files");
                 assert_eq!(text("composer.b1.mention"), "Mention an agent");

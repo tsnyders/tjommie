@@ -401,7 +401,7 @@ impl Render for RoomComposer {
                 .child(NOBODY)
         });
         let field = div()
-            .semantic("room.composer.field", Role::ComboBox)
+            .semantic("room.composer.field", crate::semantic::message_box_role())
             .aria_label(format!("Message {name}"))
             .aria_expanded(open)
             .semantic_focus(&focus)

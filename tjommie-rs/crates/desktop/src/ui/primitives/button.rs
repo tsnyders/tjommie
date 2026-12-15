@@ -671,6 +671,16 @@ pub(crate) fn pressable(
         return element;
     };
     let on_key = on_press.clone();
+    // On a Mac an accessibility press (VoiceOver, AXPress) runs the handler itself (#74). GPUI's `on_click` registers
+    // no accessibility action: a press falls back to a pretend mouse click at the button's centre, which hit-testing
+    // can lose. Windows keeps that fallback unchanged.
+    #[cfg(target_os = "macos")]
+    let element = {
+        let on_a11y = on_press.clone();
+        element.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            guarded("press a button by accessibility", || on_a11y(window, cx));
+        })
+    };
     element
         .key_context(keymap::BUTTON)
         .on_click(move |_, window, cx| {

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On a Mac, Delete agent in an agent's settings deletes the agent again. It used to wait almost a minute and then fail, so it looked as if nothing happened. Switching an agent's browser off no longer waits either.
+- On a Mac, VoiceOver and other accessibility tools can type into the message box (they took it for a pop-up button), and pressing a button through them, such as the Settings gear, works.
 
 ## 0.8.1 — 2026-12-14
 

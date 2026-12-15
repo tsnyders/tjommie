@@ -59,6 +59,17 @@ impl<E> SemanticDisabled for E {
     }
 }
 
+/// The role of a message box: a text field with a mention list under it. Windows reads a combo box with the edit
+/// inside. AccessKit draws a combo box on a Mac as a pop-up button (AXPopUpButton), which VoiceOver and automation
+/// can't type into (#74), so there the box is a group and the text area inside is what takes the typing.
+pub fn message_box_role() -> Role {
+    if cfg!(target_os = "macos") {
+        Role::Group
+    } else {
+        Role::ComboBox
+    }
+}
+
 impl<E: InteractiveElement + Element> SemanticExt for E {
     fn semantic(self, id: impl Into<SharedString>, role: Role) -> Semantic<Stateful<E>> {
         let id: SharedString = id.into();
