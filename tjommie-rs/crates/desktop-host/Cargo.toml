@@ -144,6 +144,59 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
   "UNUserNotificationCenter",
 ] }
 
+# Spike SP7b (examples/sp7b_webkit.rs, not for merging): WKWebView as an agent's browser. objc2-web-kit is
+# "Zlib OR Apache-2.0 OR MIT"; the AppKit and Foundation features only add classes the spike calls.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKContentWorld",
+  "WKFindConfiguration",
+  "WKFindResult",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKOpenPanelParameters",
+  "WKPreferences",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
+  "WKSecurityOrigin",
+  "WKSnapshotConfiguration",
+  "WKUIDelegate",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebsiteDataStore",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSEvent",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSRunningApplication",
+  "NSTextInputClient",
+  "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSDate",
+  "NSDictionary",
+  "NSGeometry",
+  "NSObjCRuntime",
+  "NSObject",
+  "NSProcessInfo",
+  "NSRange",
+  "NSRunLoop",
+  "NSURL",
+  "NSURLRequest",
+  "NSUUID",
+  "NSValue",
+  "objc2-core-foundation",
+] }
+
 [target.'cfg(windows)'.dev-dependencies]
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
