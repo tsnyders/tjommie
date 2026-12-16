@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPA fixture</title>
+<style>body{font-family:sans-serif;margin:0} nav{position:sticky;top:0;background:#223;color:#fff;padding:10px} nav a{color:#fff;margin-right:16px}
+main{padding:16px} .card{border:1px solid #ccc;border-radius:8px;padding:12px;margin:8px 0} .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}</style></head><body>
+<nav><a href="/spa.html?view=home" data-view="home">Home</a><a href="/spa.html?view=list" data-view="list">List</a><a href="/spa.html?view=about" data-view="about">About</a> <span id="clock"></span></nav>
+<main id="app"></main>
+<script>
+const views = {
+  home: () => '<h1>Home</h1><p>Welcome. <button id="more">Load more</button></p><div class="cards" id="cards"></div>',
+  list: () => '<h1>List</h1><ul>' + Array.from({length: 60}, (_, i) => '<li>Item ' + i + '</li>').join('') + '</ul>',
+  about: () => '<h1>About</h1><p>A small client-side app with pushState routing.</p>',
+};
+let n = 0;
+function addCards(k) { const c = document.getElementById('cards'); if (!c) return; for (let i = 0; i < k; i++) { const d = document.createElement('div'); d.className = 'card'; d.textContent = 'Card ' + (++n) + ' — ' + 'lorem ipsum dolor sit amet '.repeat(3); c.appendChild(d); } }
+function render(v) { document.getElementById('app').innerHTML = (views[v] || views.home)(); if (v === 'home' || !views[v]) { n = 0; addCards(12); document.getElementById('more').onclick = () => addCards(6); } }
+document.querySelector('nav').addEventListener('click', (e) => { const a = e.target.closest('a'); if (!a) return; e.preventDefault(); history.pushState({}, '', a.href); render(a.dataset.view); });
+addEventListener('popstate', () => render(new URLSearchParams(location.search).get('view') || 'home'));
+render(new URLSearchParams(location.search).get('view') || 'home');
+setInterval(() => { document.getElementById('clock').textContent = new Date().toISOString().slice(11, 19); }, 1000);
+</script></body></html>

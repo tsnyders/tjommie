@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:sans-serif;background:#ffd}</style></head><body>
+<p>Inner frame <b id="who"></b> on <span id="origin"></span></p>
+<p>Taps: <span id="taps">0</span> <button id="tap" onclick="document.getElementById('taps').textContent = String(+document.getElementById('taps').textContent + 1)">Tap me</button></p>
+<input id="field" placeholder="type here">
+<script>document.getElementById('who').textContent = new URLSearchParams(location.search).get('who'); document.getElementById('origin').textContent = location.origin;</script>
+</body></html>

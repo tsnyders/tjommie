@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Form fixture</title>
+<style>
+@font-face { font-family: "Private"; src: url("/private-font.ttf"); }
+body { font-family: sans-serif; margin: 0; padding: 16px; max-width: 900px; }
+h1 { font-family: "Private", serif; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+label { display: block; margin: 8px 0; } input, textarea, select { font-size: 16px; width: 100%; box-sizing: border-box; }
+button { font-size: 18px; padding: 10px 18px; margin: 6px 0; }
+.filler { height: 1400px; background: linear-gradient(#eef, #fee); }
+</style></head><body>
+<h1>Order form</h1>
+<img id="private" src="/private.png" width="120" height="60" alt="private image">
+<p>Counter: <span id="count">0</span> <button id="inc" onclick="document.getElementById('count').textContent = String(+document.getElementById('count').textContent + 1)">Add one</button></p>
+<form id="f" method="post" action="/submit">
+<div class="grid">
+<label>Name <input id="name" name="name" autocomplete="name"></label>
+<label>Email <input id="email" name="email" type="email"></label>
+<label>Password <input id="pw" name="pw" type="password" value="initial-secret-value"></label>
+<label>Card <input id="card" name="card" autocomplete="cc-number" data-tj-mask></label>
+<label>Size <select id="size" name="size"><option>S</option><option>M</option><option>L</option></select></label>
+<label><input id="gift" type="checkbox" name="gift" style="width:auto"> Gift wrap</label>
+</div>
+<label>Notes <textarea id="notes" name="notes" rows="3"></textarea></label>
+<button id="submit" type="submit">Place order</button>
+</form>
+<p id="echo"></p>
+<div class="filler"></div>
+<img src="/nope.png" onerror="fetch('/beacon?from=onerror&amp;ua=' + encodeURIComponent(navigator.userAgent))" width="1" height="1" alt="">
+<a id="link" href="/submit-get?via=link">A plain link</a>
+<script>
+fetch('/beacon?from=inline&ua=' + encodeURIComponent(navigator.userAgent));
+document.getElementById('name').addEventListener('input', (e) => { document.getElementById('echo').textContent = 'Hello ' + e.target.value; });
+</script>
+</body></html>

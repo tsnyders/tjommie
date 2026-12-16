@@ -1,0 +1,8 @@
+{
+  "name": "sp8-page-mirror-spike",
+  "private": true,
+  "description": "SP8 spike: mirror an agent's browser page to the phone as a live DOM copy. Not part of the workspaces or CI.",
+  "type": "module",
+  "scripts": { "measure": "node run.mjs" },
+  "dependencies": { "rrweb": "2.4.0", "ws": "8.18.3" }
+}

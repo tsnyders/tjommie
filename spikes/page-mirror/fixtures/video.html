@@ -1,0 +1,9 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Video fixture</title>
+<style>body{font-family:sans-serif;padding:16px} video{width:480px;max-width:100%;background:#000}</style></head><body>
+<h1>Video</h1>
+<h2>File source</h2><video id="file" src="/clip.webm" muted loop playsinline controls></video>
+<h2>MediaSource / blob source</h2><video id="mse" muted playsinline></video>
+<script>
+fetch('/clip.webm').then(r => r.blob()).then(b => { const v = document.getElementById('mse'); v.src = URL.createObjectURL(b); v.loop = true; v.play(); });
+document.getElementById('file').play();
+</script></body></html>

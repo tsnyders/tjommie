@@ -1,0 +1,9 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Article fixture</title>
+<style>body{font-family:Georgia,serif;margin:0} header{background:#334;color:#fff;padding:12px 24px} .wrap{display:flex;gap:24px;padding:24px;max-width:1200px} aside{flex:0 0 260px;background:#f4f4f8;padding:12px} article{flex:1;line-height:1.6}
+@media (max-width: 700px){ .wrap{flex-direction:column} aside{flex:none} }</style></head><body>
+<header><b>The Daily Fixture</b></header><div class="wrap"><aside><h3>Contents</h3><ol id="toc"></ol></aside><article id="body"></article></div>
+<script>
+const body = document.getElementById('body'), toc = document.getElementById('toc');
+for (let s = 1; s <= 20; s++) { const h = document.createElement('h2'); h.id = 's' + s; h.textContent = 'Section ' + s; body.appendChild(h); toc.insertAdjacentHTML('beforeend', '<li><a href="#s' + s + '">Section ' + s + '</a></li>');
+  for (let p = 0; p < 3; p++) { const el = document.createElement('p'); el.textContent = ('Paragraph ' + p + ' of section ' + s + '. ') + 'The quick brown fox jumps over the lazy dog. '.repeat(8); body.appendChild(el); } }
+</script></body></html>
