@@ -5,7 +5,12 @@
 //! two minutes, then prints one JSON block between `=== SP7B RESULT BEGIN ===` and `=== SP7B RESULT END ===`.
 //! - `SP7B_INSTANCES`: web views in the cost run (default 3).
 //! - `SP7B_CHROME`: the Chrome binary for the side-by-side cost (default: Google Chrome in /Applications); `none` skips it.
-//! - `SP7B_DND=0`: skip the HTML5 drag and drop (run 1 showed it does not hang).
+//! - `SP7B_DND=0`: skip the HTML5 drag and drop (run 1 showed it does not hang); the JSON then says it was skipped.
+//! - `SP7B_FULL=1`: also run the run 1-2 input matrix and editing checks (settled; off by default in round 3).
+//!
+//! Round 3 adds: throttling with WebKit's private switches, an invisible window and a 1x1 pt window; every hover
+//! path; a stepwise store removal; and Chrome with one browser context per agent over a CDP pipe. Each phase runs
+//! on its own (a panic is recorded as `{"panicked": ...}`) and prints a `SP7B step:` line to stderr.
 //!
 //! It answers: (1) does a `WKUserScript` with forMainFrameOnly=false reach same- and cross-origin iframes, and how fast
 //! can it post messages; (2) do native `NSEvent`s reach the page as trusted events with the window visible, hidden,
@@ -28,25 +33,39 @@ fn main() {
 mod mac {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::ffi::CStr;
     use std::io::{Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::panic::AssertUnwindSafe;
     use std::process::{Command, Stdio};
     use std::ptr::NonNull;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     use block2::RcBlock;
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::runtime::{
+        AnyClass, AnyObject, Bool, Imp, MessageReceiver as _, NSObject, NSObjectProtocol,
+        ProtocolObject, Sel,
+    };
+    use objc2::{
+        ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class,
+        msg_send, sel,
+    };
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
-        NSEventModifierFlags, NSEventType, NSImage, NSResponder, NSScreen, NSWindow,
-        NSWindowOcclusionState, NSWindowStyleMask,
+        NSEventModifierFlags, NSEventType, NSImage, NSResponder, NSScreen, NSView, NSWindow,
+        NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowOcclusionState,
+        NSWindowSharingType, NSWindowStyleMask,
     };
     use objc2_foundation::{
-        NSArray, NSDate, NSDefaultRunLoopMode, NSError, NSNotFound, NSPoint, NSProcessInfo,
-        NSRange, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
+        NSActivityOptions, NSArray, NSDate, NSDefaultRunLoopMode, NSError, NSNotFound,
+        NSNotificationCenter, NSPoint, NSProcessInfo, NSRange, NSRect, NSSize, NSString, NSURL,
+        NSURLRequest, NSUUID,
     };
     use objc2_web_kit::{
         WKContentWorld, WKFindResult, WKFrameInfo, WKInactiveSchedulingPolicy,
@@ -443,20 +462,43 @@ Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         view: Retained<WKWebView>,
     }
 
+    /// The window class: AppKit's own, or the agent window that says it is key.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Plain,
+        Agent,
+    }
+
+    fn titled() -> NSWindowStyleMask {
+        NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable
+    }
+
     impl Probe {
         fn new(
             mtm: MainThreadMarker,
             config: &WKWebViewConfiguration,
             title: &str,
             at: f64,
-            agent_window: bool,
+            kind: Kind,
         ) -> Self {
             let rect = NSRect::new(NSPoint::new(at, at), NSSize::new(W, H));
-            let style = NSWindowStyleMask::Titled
-                | NSWindowStyleMask::Closable
-                | NSWindowStyleMask::Miniaturizable
-                | NSWindowStyleMask::Resizable;
-            let window = if agent_window {
+            Self::build(mtm, config, title, rect, titled(), kind)
+        }
+
+        /// A window with content `rect`; the web view is always W x H. A smaller window holds it in a plain view that
+        /// does not resize its subviews, so the page keeps the full viewport (the 1x1 pt window).
+        fn build(
+            mtm: MainThreadMarker,
+            config: &WKWebViewConfiguration,
+            title: &str,
+            rect: NSRect,
+            style: NSWindowStyleMask,
+            kind: Kind,
+        ) -> Self {
+            let window = if kind == Kind::Agent {
                 let w: Retained<AgentWindow> = unsafe {
                     msg_send![AgentWindow::alloc(mtm), initWithContentRect: rect, styleMask: style,
                         backing: NSBackingStoreType::Buffered, defer: false]
@@ -480,7 +522,17 @@ Cache-Control: no-store\r\nConnection: close\r\n\r\n",
             let view = unsafe {
                 WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, config)
             };
-            window.setContentView(Some(&view));
+            if rect.size.width < W || rect.size.height < H {
+                let holder = NSView::initWithFrame(
+                    NSView::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), rect.size),
+                );
+                holder.setAutoresizesSubviews(false);
+                holder.addSubview(&view);
+                window.setContentView(Some(&holder));
+            } else {
+                window.setContentView(Some(&view));
+            }
             Probe { window, view }
         }
 
@@ -663,9 +715,10 @@ Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         }
     }
 
-    fn mouse(p: &Probe, route: Route, ty: NSEventType, x: f64, y: f64) {
-        // CSS px from the top left of the view are window points from the bottom left (zoom 1, view fills the window).
-        let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+    fn mouse_event(p: &Probe, ty: NSEventType, x: f64, y: f64) -> Option<Retained<NSEvent>> {
+        // CSS px from the top left of the view are window points from the bottom left (zoom 1, the view's origin is the
+        // window's, W x H).
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             ty,
             NSPoint::new(x, H - y),
             NSEventModifierFlags::empty(),
@@ -675,15 +728,24 @@ Cache-Control: no-store\r\nConnection: close\r\n\r\n",
             0,
             1,
             1.0,
-        );
-        if let Some(ev) = ev {
+        )
+    }
+
+    fn mouse(p: &Probe, route: Route, ty: NSEventType, x: f64, y: f64) {
+        if let Some(ev) = mouse_event(p, ty, x, y) {
             deliver(p, route, &ev);
         }
     }
 
     /// A `mouseEntered:` as a tracking area would send it (WebKit treats it like a move).
     fn mouse_entered(p: &Probe, route: Route, x: f64, y: f64) {
-        let ev = unsafe {
+        if let Some(ev) = enter_event(p, x, y) {
+            deliver(p, route, &ev);
+        }
+    }
+
+    fn enter_event(p: &Probe, x: f64, y: f64) -> Option<Retained<NSEvent>> {
+        unsafe {
             NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
                 NSEventType::MouseEntered,
                 NSPoint::new(x, H - y),
@@ -695,9 +757,6 @@ Cache-Control: no-store\r\nConnection: close\r\n\r\n",
                 0,
                 std::ptr::null_mut(),
             )
-        };
-        if let Some(ev) = ev {
-            deliver(p, route, &ev);
         }
     }
 
@@ -1212,34 +1271,6 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
         })
     }
 
-    /// Remove a persistent store, retrying once a second while WebKit still reports it in use.
-    fn remove_store(mtm: MainThreadMarker, app: &NSApplication, id: &NSUUID) -> Value {
-        let mut attempts = Vec::new();
-        for _ in 0..10 {
-            let res: Rc<RefCell<Option<Option<String>>>> = Rc::default();
-            let r = res.clone();
-            let block = RcBlock::new(move |e: *mut NSError| {
-                *r.borrow_mut() =
-                    Some(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
-            });
-            unsafe {
-                WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(id, &block, mtm)
-            };
-            wait(app, Duration::from_secs(5), || res.borrow().is_some());
-            let outcome = res.borrow().clone();
-            match outcome {
-                Some(None) => {
-                    attempts.push(json!("ok"));
-                    return json!({ "ok": true, "attempts": attempts });
-                }
-                Some(Some(e)) => attempts.push(json!(e)),
-                None => attempts.push(json!("timeout")),
-            }
-            pump(app, Duration::from_secs(1));
-        }
-        json!({ "ok": false, "attempts": attempts })
-    }
-
     /// One Chrome per agent (its own --user-data-dir, SP7's flags), on the same page: the whole process tree.
     fn chrome_cost(app: &NSApplication, chrome: &str, url: &str, secs: u64) -> Value {
         let dir = std::env::temp_dir().join(format!("sp7b-chrome-{}", std::process::id()));
@@ -1300,6 +1331,1073 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
         out
     }
 
+    // ---------------------------------------------------------------- round 3: helpers
+
+    /// Runs `f`; a panic becomes `{"panicked": ...}`, so one failed test never hides the others.
+    fn guard(f: impl FnOnce() -> Value) -> Value {
+        match std::panic::catch_unwind(AssertUnwindSafe(f)) {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                json!({ "panicked": msg })
+            }
+        }
+    }
+
+    /// One guarded step, logged to stderr (a hang shows which step it was in).
+    fn phase(out: &mut serde_json::Map<String, Value>, key: &str, f: impl FnOnce() -> Value) {
+        eprintln!("SP7B step: {key}");
+        let t0 = Instant::now();
+        let v = guard(f);
+        eprintln!(
+            "SP7B step: {key} done in {:.1}s",
+            t0.elapsed().as_secs_f64()
+        );
+        out.insert(key.into(), v);
+    }
+
+    fn responds(obj: &AnyObject, name: &CStr) -> bool {
+        let sel = Sel::register(name);
+        unsafe { msg_send![obj, respondsToSelector: sel] }
+    }
+
+    fn spi_name(name: &CStr) -> String {
+        name.to_string_lossy().into_owned()
+    }
+
+    /// A private `-set...:(BOOL)` switch, only if the object answers it. Debug builds check the argument types first
+    /// and panic on a mismatch, which `catch_unwind` records as `ok: false`.
+    fn set_spi(obj: &AnyObject, name: &CStr, v: bool) -> Value {
+        if !responds(obj, name) {
+            return json!({ "exists": false });
+        }
+        let sel = Sel::register(name);
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+            obj.send_message::<(Bool,), ()>(sel, (Bool::new(v),));
+        }));
+        json!({ "exists": true, "set": v, "ok": r.is_ok() })
+    }
+
+    /// A private method with no arguments and no result, only if the object answers it.
+    fn call_spi(obj: &AnyObject, name: &CStr) -> Value {
+        if !responds(obj, name) {
+            return json!({ "selector": spi_name(name), "exists": false });
+        }
+        let sel = Sel::register(name);
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+            obj.send_message::<(), ()>(sel, ());
+        }));
+        json!({ "selector": spi_name(name), "exists": true, "ok": r.is_ok() })
+    }
+
+    const SPEED: &str = "({visibility:document.visibilityState,raf_fps:S.fps,interval_10ms_per_s:S.tick,\
+inner:[innerWidth,innerHeight],has_focus:document.hasFocus()})";
+
+    /// The page's speed over the last second. Full speed: rAF at least 50 fps and the 10 ms timer at least 75 a second
+    /// (a visible window gave 60 and 83 in run 2). Callers pump first.
+    fn speed(app: &NSApplication, view: &WKWebView) -> Value {
+        let page = eval(app, view, SPEED);
+        let full = page["raf_fps"].as_f64().is_some_and(|f| f >= 50.0)
+            && page["interval_10ms_per_s"]
+                .as_f64()
+                .is_some_and(|t| t >= 75.0);
+        json!({ "page": page, "full_speed": full })
+    }
+
+    fn win_info(w: &NSWindow) -> Value {
+        let mtm = MainThreadMarker::from(w);
+        let f = w.frame();
+        json!({
+            "alpha": w.alphaValue(),
+            "level": w.level(),
+            "ignores_mouse": w.ignoresMouseEvents(),
+            "has_shadow": w.hasShadow(),
+            "opaque": w.isOpaque(),
+            "sharing_type": w.sharingType().0,
+            "collection_behavior": w.collectionBehavior().0,
+            "is_visible": w.isVisible(),
+            "is_key": w.isKeyWindow(),
+            "occlusion_visible": w.occlusionState().contains(NSWindowOcclusionState::Visible),
+            "frame": [f.origin.x, f.origin.y, f.size.width, f.size.height],
+            "on_a_screen": intersects_a_screen(mtm, f),
+            "app_active": NSApplication::sharedApplication(mtm).isActive(),
+        })
+    }
+
+    /// An opaque borderless window 20 pt larger than `r` on every side, in front at `level`.
+    fn cover(mtm: MainThreadMarker, r: NSRect, level: isize) -> Retained<NSWindow> {
+        let rect = NSRect::new(
+            NSPoint::new(r.origin.x - 20.0, r.origin.y - 20.0),
+            NSSize::new(r.size.width + 40.0, r.size.height + 40.0),
+        );
+        let w = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { w.setReleasedWhenClosed(false) };
+        w.setOpaque(true);
+        w.setLevel(level);
+        w.orderFrontRegardless();
+        w
+    }
+
+    // ---------------------------------------------------------------- round 3: WebKit's private throttling switches
+
+    /// WKPreferences switches, each set to NO.
+    const PREFS_SPI: [&CStr; 4] = [
+        c"_setHiddenPageDOMTimerThrottlingEnabled:",
+        c"_setHiddenPageDOMTimerThrottlingAutoIncreases:",
+        c"_setPageVisibilityBasedProcessSuppressionEnabled:",
+        c"_setBackgroundWebContentRunningBoardThrottlingEnabled:",
+    ];
+    /// WKWebViewConfiguration switches, each set to YES.
+    const CONFIG_SPI: [&CStr; 2] = [
+        c"_setAlwaysRunsAtForegroundPriority:",
+        c"_setClientNavigationsRunAtForegroundPriority:",
+    ];
+    /// On the WKWebView, set to NO.
+    const OCCLUSION: &CStr = c"_setWindowOcclusionDetectionEnabled:";
+
+    #[derive(Clone, Copy, Default)]
+    struct Spi {
+        policy_none: bool,
+        prefs: bool,
+        config: bool,
+        occlusion_off: bool,
+    }
+
+    const ALL_SPI: Spi = Spi {
+        policy_none: true,
+        prefs: true,
+        config: true,
+        occlusion_off: true,
+    };
+
+    fn spi_config(
+        mtm: MainThreadMarker,
+        handler: Option<&Handler>,
+        spi: Spi,
+    ) -> (Retained<WKWebViewConfiguration>, Value) {
+        let cfg = config(mtm, handler, None, spi.policy_none);
+        let mut sw = serde_json::Map::new();
+        sw.insert(
+            "inactive_scheduling_policy_none".into(),
+            json!(spi.policy_none),
+        );
+        if spi.prefs {
+            let prefs = unsafe { cfg.preferences() };
+            for name in PREFS_SPI {
+                sw.insert(spi_name(name), set_spi(&prefs, name, false));
+            }
+        }
+        if spi.config {
+            for name in CONFIG_SPI {
+                sw.insert(spi_name(name), set_spi(&cfg, name, true));
+            }
+        }
+        (cfg, Value::Object(sw))
+    }
+
+    fn occlusion(view: &WKWebView, spi: Spi) -> Value {
+        if spi.occlusion_off {
+            set_spi(view, OCCLUSION, false)
+        } else {
+            Value::Null
+        }
+    }
+
+    const THROTTLE_STATES: [&str; 4] = ["visible", "hidden", "minimised", "offscreen"];
+
+    fn throttling(mtm: MainThreadMarker, app: &NSApplication, url: &str) -> Value {
+        let only = |f: fn(&mut Spi)| {
+            let mut s = Spi::default();
+            f(&mut s);
+            s
+        };
+        let variants: [(&str, Spi, bool); 7] = [
+            ("control", Spi::default(), false),
+            ("policy_none", only(|s| s.policy_none = true), false),
+            ("prefs_spi", only(|s| s.prefs = true), false),
+            ("config_spi", only(|s| s.config = true), false),
+            ("occlusion_off", only(|s| s.occlusion_off = true), false),
+            ("all_spi", ALL_SPI, false),
+            ("all_spi_plus_activity", ALL_SPI, true),
+        ];
+        let mut out = serde_json::Map::new();
+        let mut full = Vec::new();
+        for (name, spi, activity) in variants {
+            eprintln!("SP7B step: throttling.{name}");
+            let v = guard(|| throttle_variant(mtm, app, url, spi, activity));
+            if v["all_hidden_states_full_speed"] == json!(true) {
+                full.push(name);
+            }
+            out.insert(name.into(), v);
+        }
+        out.insert("full_speed_when_not_visible".into(), json!(full));
+        Value::Object(out)
+    }
+
+    fn throttle_variant(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        url: &str,
+        spi: Spi,
+        activity: bool,
+    ) -> Value {
+        let info = NSProcessInfo::processInfo();
+        let token = activity.then(|| {
+            info.beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical,
+                &ns("SP7b agent browser"),
+            )
+        });
+        let (cfg, switches) = spi_config(mtm, None, spi);
+        let p = Probe::new(mtm, &cfg, "SP7b throttle", 110.0, Kind::Plain);
+        let occ = occlusion(&p.view, spi);
+        let loaded = load(app, &p.view, url);
+        let mut states = serde_json::Map::new();
+        let mut all = true;
+        for state in THROTTLE_STATES {
+            let w = window_state(app, &p, state);
+            let s = speed(app, &p.view);
+            if state != "visible" && s["full_speed"] != json!(true) {
+                all = false;
+            }
+            states.insert(state.into(), json!({ "window": w, "speed": s }));
+        }
+        p.close(app);
+        if let Some(t) = &token {
+            unsafe { info.endActivity(t) };
+        }
+        json!({
+            "loaded": loaded,
+            "switches": switches,
+            "occlusion_detection_off": occ,
+            "process_activity": activity,
+            "states": states,
+            "all_hidden_states_full_speed": all,
+        })
+    }
+
+    // ---------------------------------------------------------------- round 3: a window nobody sees
+
+    /// Transient and Stationary are mutually exclusive (AppKit throws), so: all spaces, stationary, not in Cmd-`.
+    fn behaviour() -> NSWindowCollectionBehavior {
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+    }
+
+    fn hide_window(w: &NSWindow, alpha: f64, level: isize) {
+        w.setAlphaValue(alpha);
+        w.setIgnoresMouseEvents(true);
+        w.setHasShadow(false);
+        w.setOpaque(false);
+        w.setLevel(level);
+        w.setCollectionBehavior(behaviour());
+        w.setSharingType(NSWindowSharingType::None);
+        w.orderFrontRegardless();
+    }
+
+    fn invisible_window(mtm: MainThreadMarker, app: &NSApplication, url: &str) -> Value {
+        let mut cases = Vec::new();
+        let mut winners = Vec::new();
+        for alpha in [0.0, 0.01] {
+            for level in [-1isize, 3] {
+                for occ_off in [false, true] {
+                    let name = format!(
+                        "alpha_{alpha}_level_{level}_occlusion_{}",
+                        if occ_off { "off" } else { "on" }
+                    );
+                    eprintln!("SP7B step: invisible_window.{name}");
+                    let v = guard(|| invisible_case(mtm, app, url, (alpha, level), occ_off));
+                    if v["alone"]["full_speed"] == json!(true)
+                        && v["covered"]["full_speed"] == json!(true)
+                    {
+                        winners.push(name.clone());
+                    }
+                    cases.push(json!({ "case": name, "result": v }));
+                }
+            }
+        }
+        json!({
+            "collection_behavior": "CanJoinAllSpaces|Stationary|IgnoresCycle (Transient and Stationary are mutually exclusive)",
+            "cases": cases,
+            "full_speed_alone_and_covered": winners,
+        })
+    }
+
+    fn invisible_case(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        url: &str,
+        (alpha, level): (f64, isize),
+        occ_off: bool,
+    ) -> Value {
+        let spi = Spi {
+            policy_none: true,
+            occlusion_off: occ_off,
+            ..Spi::default()
+        };
+        let (cfg, _) = spi_config(mtm, None, spi);
+        let rect = NSRect::new(NSPoint::new(80.0, 80.0), NSSize::new(W, H));
+        let p = Probe::build(
+            mtm,
+            &cfg,
+            "SP7b invisible",
+            rect,
+            NSWindowStyleMask::Borderless,
+            Kind::Agent,
+        );
+        let occ = occlusion(&p.view, spi);
+        let loaded = load(app, &p.view, url);
+        hide_window(&p.window, alpha, level);
+        pump(app, Duration::from_millis(2500));
+        let alone = speed(app, &p.view);
+        let window = win_info(&p.window);
+        let input = input_case(app, &p, Route::View);
+        // A normal window in front of it (same level for a floating one, level 0 for one below normal).
+        let c = cover(mtm, p.window.frame(), level.max(0));
+        pump(app, Duration::from_millis(2500));
+        let covered = speed(app, &p.view);
+        let window_covered = win_info(&p.window);
+        c.close();
+        let snap = snapshot(app, &p.view);
+        p.close(app);
+        json!({
+            "loaded": loaded,
+            "occlusion_detection_off": occ,
+            "window": window,
+            "alone": alone,
+            "covered": covered,
+            "window_covered": window_covered,
+            "input_via_view": input,
+            "snapshot": snap,
+        })
+    }
+
+    /// A 1x1 pt window at the top right of the main screen; the web view inside stays W x H.
+    fn tiny_window(mtm: MainThreadMarker, app: &NSApplication, url: &str) -> Value {
+        let Some(screen) = NSScreen::mainScreen(mtm) else {
+            return json!({ "error": "no main screen" });
+        };
+        let vf = screen.visibleFrame();
+        let at = NSPoint::new(
+            vf.origin.x + vf.size.width - 1.0,
+            vf.origin.y + vf.size.height - 1.0,
+        );
+        let mut cases = Vec::new();
+        let mut winners = Vec::new();
+        for alpha in [1.0, 0.01] {
+            for occ_off in [false, true] {
+                let name = format!(
+                    "alpha_{alpha}_occlusion_{}",
+                    if occ_off { "off" } else { "on" }
+                );
+                eprintln!("SP7B step: tiny_window.{name}");
+                let v = guard(|| tiny_case(mtm, app, url, at, (alpha, occ_off)));
+                if v["full_viewport"] == json!(true) && v["alone"]["full_speed"] == json!(true) {
+                    winners.push(name.clone());
+                }
+                cases.push(json!({ "case": name, "result": v }));
+            }
+        }
+        json!({
+            "origin": [at.x, at.y],
+            "cases": cases,
+            "full_speed_and_full_viewport": winners,
+        })
+    }
+
+    fn tiny_case(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        url: &str,
+        at: NSPoint,
+        (alpha, occ_off): (f64, bool),
+    ) -> Value {
+        let spi = Spi {
+            policy_none: true,
+            occlusion_off: occ_off,
+            ..Spi::default()
+        };
+        let (cfg, _) = spi_config(mtm, None, spi);
+        let rect = NSRect::new(at, NSSize::new(1.0, 1.0));
+        let p = Probe::build(
+            mtm,
+            &cfg,
+            "SP7b tiny",
+            rect,
+            NSWindowStyleMask::Borderless,
+            Kind::Agent,
+        );
+        let occ = occlusion(&p.view, spi);
+        let loaded = load(app, &p.view, url);
+        hide_window(&p.window, alpha, 0);
+        pump(app, Duration::from_millis(2500));
+        let alone = speed(app, &p.view);
+        let inner = &alone["page"]["inner"];
+        let full_viewport = inner[0].as_f64().is_some_and(|w| (w - W).abs() < 0.5)
+            && inner[1].as_f64().is_some_and(|h| (h - H).abs() < 0.5);
+        let vf = p.view.frame();
+        let window = win_info(&p.window);
+        let input = input_case(app, &p, Route::View);
+        let c = cover(mtm, p.window.frame(), 0);
+        pump(app, Duration::from_millis(2500));
+        let covered = speed(app, &p.view);
+        c.close();
+        let snap = snapshot(app, &p.view);
+        p.close(app);
+        json!({
+            "loaded": loaded,
+            "occlusion_detection_off": occ,
+            "full_viewport": full_viewport,
+            "view_frame": [vf.origin.x, vf.origin.y, vf.size.width, vf.size.height],
+            "window": window,
+            "alone": alone,
+            "covered": covered,
+            "input_via_view": input,
+            "snapshot": snap,
+        })
+    }
+
+    // ---------------------------------------------------------------- round 3: every hover path
+
+    const HOVER_PATHS: [&str; 9] = [
+        "window_send_event",
+        "view_mouse_moved",
+        "view_mouse_entered",
+        "hit_test_view_mouse_moved",
+        "hit_test_view_mouse_entered",
+        "update_tracking_areas_then_view_mouse_moved",
+        "app_post_event",
+        "did_become_key_notification_then_view_mouse_moved",
+        "simulate_mouse_move_spi",
+    ];
+
+    /// One move to (x, y) along `path`; returns anything worth recording (the hit view's class, a missing SPI).
+    fn move_to(app: &NSApplication, p: &Probe, path: &str, x: f64, y: f64) -> Value {
+        let Some(ev) = mouse_event(p, NSEventType::MouseMoved, x, y) else {
+            return json!("no event");
+        };
+        let view = &p.view;
+        match path {
+            "window_send_event" => p.window.sendEvent(&ev),
+            "view_mouse_moved" => view.mouseMoved(&ev),
+            "view_mouse_entered" => {
+                if let Some(e) = enter_event(p, x, y) {
+                    view.mouseEntered(&e);
+                }
+            }
+            "hit_test_view_mouse_moved" | "hit_test_view_mouse_entered" => {
+                // The point is in the superview's coordinates; the content view sits at the window's origin.
+                let Some(hit) = view.hitTest(NSPoint::new(x, H - y)) else {
+                    return json!("hit test found no view");
+                };
+                let o: &AnyObject = &hit;
+                let class = o.class().name().to_string_lossy().into_owned();
+                if path.ends_with("entered") {
+                    if let Some(e) = enter_event(p, x, y) {
+                        hit.mouseEntered(&e);
+                    }
+                } else {
+                    hit.mouseMoved(&ev);
+                }
+                return json!({ "hit_view_class": class });
+            }
+            "update_tracking_areas_then_view_mouse_moved" => {
+                view.updateTrackingAreas();
+                view.mouseMoved(&ev);
+            }
+            "app_post_event" => {
+                app.postEvent_atStart(&ev, false);
+                pump(app, Duration::from_millis(100));
+            }
+            "did_become_key_notification_then_view_mouse_moved" => {
+                let w: &AnyObject = &p.window;
+                unsafe {
+                    NSNotificationCenter::defaultCenter()
+                        .postNotificationName_object(NSWindowDidBecomeKeyNotification, Some(w));
+                }
+                pump(app, Duration::from_millis(50));
+                view.mouseMoved(&ev);
+            }
+            _ => {
+                let o: &AnyObject = view;
+                if !responds(o, c"_simulateMouseMove:") {
+                    return json!("_simulateMouseMove: does not exist");
+                }
+                let _: () = unsafe { msg_send![o, _simulateMouseMove: &*ev] };
+            }
+        }
+        Value::Null
+    }
+
+    fn hover_path(app: &NSApplication, p: &Probe, path: &str, (hx, hy): (f64, f64)) -> Value {
+        move_to(app, p, path, 700.0, 600.0);
+        pump(app, Duration::from_millis(100));
+        let before = eval(app, &p.view, "h.matches(':hover')");
+        eval(
+            app,
+            &p.view,
+            "(S.hover=0,S.hoverEv=[],S.moves=0,S.lastMove=null,true)",
+        );
+        let detail = move_to(app, p, path, hx, hy);
+        pump(app, Duration::from_millis(200));
+        let s = eval(
+            app,
+            &p.view,
+            "({hover:S.hover,moves:S.moves,last_move:S.lastMove,hover_events:S.hoverEv,\
+matches_hover:h.matches(':hover'),has_focus:document.hasFocus()})",
+        );
+        let trusted = |k: &str| {
+            let want = format!("{k}:true");
+            s["hover_events"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|e| e.as_str() == Some(want.as_str())))
+        };
+        json!({
+            "matches_hover_before": before,
+            "matches_hover": s["matches_hover"],
+            "mouseover_count": s["hover"],
+            "trusted_mouseover": trusted("mouseover"),
+            "trusted_mousemove": trusted("mousemove"),
+            "moves": s["moves"],
+            "last_move": s["last_move"],
+            "hover_events": s["hover_events"],
+            "has_focus": s["has_focus"],
+            "detail": detail,
+        })
+    }
+
+    fn hover_case(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        url: &str,
+        kind: Kind,
+        state: &str,
+    ) -> Value {
+        let cfg = config(mtm, None, None, true);
+        let p = Probe::new(mtm, &cfg, "SP7b hover", 110.0, kind);
+        let loaded = load(app, &p.view, url);
+        let w = window_state(app, &p, state);
+        p.window.makeFirstResponder(Some(&p.view));
+        let h = center(app, &p, "h");
+        let mut paths = serde_json::Map::new();
+        let mut working = Vec::new();
+        for path in HOVER_PATHS {
+            let v = guard(|| hover_path(app, &p, path, h));
+            if v["matches_hover"] == json!(true) || v["trusted_mouseover"] == json!(true) {
+                working.push(path);
+            }
+            paths.insert(path.into(), v);
+        }
+        p.close(app);
+        json!({ "loaded": loaded, "window": w, "paths": paths, "working": working })
+    }
+
+    static FAKE_BUTTONS: AtomicUsize = AtomicUsize::new(1);
+
+    /// Stands in for `+[NSEvent pressedMouseButtons]` (WebKit fills MouseEvent.buttons from it): the left button.
+    extern "C-unwind" fn fake_pressed(_cls: *const AnyClass, _sel: Sel) -> usize {
+        FAKE_BUTTONS.load(Ordering::Relaxed)
+    }
+
+    const DRAG_STATE: &str = "({drag:S.drag,drag_moves:S.dragMoves,drag_buttons_max:S.dragButtons,last_move:S.lastMove})";
+    const DRAG_RESET: &str = "(S.drag=0,S.dragMoves=0,S.dragButtons=0,S.lastMove=null,true)";
+
+    fn drag_buttons(mtm: MainThreadMarker, app: &NSApplication, url: &str) -> Value {
+        let cfg = config(mtm, None, None, true);
+        let p = Probe::new(mtm, &cfg, "SP7b drag buttons", 110.0, Kind::Plain);
+        let loaded = load(app, &p.view, url);
+        window_state(app, &p, "visible");
+        p.window.makeFirstResponder(Some(&p.view));
+        let d = center(app, &p, "d");
+        eval(app, &p.view, DRAG_RESET);
+        drag(app, &p, Route::View, d, (80.0, 0.0));
+        let before = eval(app, &p.view, DRAG_STATE);
+        let Some(method) = NSEvent::class().class_method(sel!(pressedMouseButtons)) else {
+            p.close(app);
+            return json!({ "loaded": loaded, "before": before, "swizzle": "no class method pressedMouseButtons" });
+        };
+        let fake = unsafe {
+            std::mem::transmute::<extern "C-unwind" fn(*const AnyClass, Sel) -> usize, Imp>(
+                fake_pressed,
+            )
+        };
+        let original = unsafe { method.set_implementation(fake) };
+        let read_back = NSEvent::pressedMouseButtons();
+        let after = guard(|| {
+            eval(app, &p.view, DRAG_RESET);
+            drag(app, &p, Route::View, d, (80.0, 0.0));
+            eval(app, &p.view, DRAG_STATE)
+        });
+        unsafe { method.set_implementation(original) };
+        let restored = NSEvent::pressedMouseButtons();
+        p.close(app);
+        json!({
+            "loaded": loaded,
+            "before_swizzle": before,
+            "pressed_mouse_buttons_read_back": read_back,
+            "after_swizzle": after,
+            "buttons_seen_by_page": after["drag_buttons_max"],
+            "restored_pressed_mouse_buttons": restored,
+        })
+    }
+
+    fn hover(mtm: MainThreadMarker, app: &NSApplication, url: &str) -> Value {
+        let mut out = serde_json::Map::new();
+        for kind in [Kind::Plain, Kind::Agent] {
+            for state in ["visible", "hidden"] {
+                let key = format!(
+                    "{}_{state}",
+                    if kind == Kind::Agent {
+                        "agent_window"
+                    } else {
+                        "plain_window"
+                    }
+                );
+                eprintln!("SP7B step: hover.{key}");
+                out.insert(key, guard(|| hover_case(mtm, app, url, kind, state)));
+            }
+        }
+        eprintln!("SP7B step: hover.drag_buttons");
+        out.insert("drag_buttons".into(), guard(|| drag_buttons(mtm, app, url)));
+        Value::Object(out)
+    }
+
+    // ---------------------------------------------------------------- round 3: stepwise store removal
+
+    fn try_remove(mtm: MainThreadMarker, app: &NSApplication, id: &NSUUID) -> Result<(), String> {
+        let res: Rc<RefCell<Option<Option<String>>>> = Rc::default();
+        let r = res.clone();
+        let block = RcBlock::new(move |e: *mut NSError| {
+            *r.borrow_mut() =
+                Some(unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string()));
+        });
+        unsafe {
+            WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(id, &block, mtm)
+        };
+        wait(app, Duration::from_secs(5), || res.borrow().is_some());
+        let outcome = res.borrow_mut().take();
+        match outcome {
+            Some(None) => Ok(()),
+            Some(Some(e)) => Err(e),
+            None => Err("timeout".to_owned()),
+        }
+    }
+
+    struct Removal {
+        ids: Vec<Retained<NSUUID>>,
+        done: Vec<Option<String>>,
+        log: Vec<Value>,
+    }
+
+    impl Removal {
+        /// Try every store not yet removed; record the step at which each one went.
+        fn attempt(&mut self, mtm: MainThreadMarker, app: &NSApplication, step: &str) {
+            let mut results = Vec::new();
+            for (i, id) in self.ids.iter().enumerate() {
+                if self.done.get(i).is_some_and(Option::is_some) {
+                    continue;
+                }
+                let r = try_remove(mtm, app, id);
+                if r.is_ok()
+                    && let Some(d) = self.done.get_mut(i)
+                {
+                    *d = Some(step.to_owned());
+                }
+                results.push(json!({ "store": i, "result": r.err().unwrap_or_else(|| "removed".to_owned()) }));
+            }
+            self.log.push(json!({ "step": step, "attempts": results }));
+        }
+
+        fn all_done(&self) -> bool {
+            self.done.iter().all(Option::is_some)
+        }
+    }
+
+    struct Teardown<'a> {
+        probes: Vec<Probe>,
+        stores: Vec<Retained<WKWebsiteDataStore>>,
+        ids: Vec<Retained<NSUUID>>,
+        handler: Option<&'a Handler>,
+        kill_first: bool,
+    }
+
+    /// Lets go of the views and stores one step at a time and tries removeDataStore after each step.
+    fn teardown(mtm: MainThreadMarker, app: &NSApplication, t: Teardown<'_>) -> Value {
+        let Teardown {
+            probes,
+            stores,
+            ids,
+            handler,
+            kill_first,
+        } = t;
+        let pids: Vec<i32> = probes.iter().filter_map(Probe::web_pid).collect();
+        let mut rm = Removal {
+            done: vec![None; ids.len()],
+            ids,
+            log: Vec::new(),
+        };
+        let mut spi = Vec::new();
+        if kill_first {
+            for p in &probes {
+                spi.push(call_spi(&p.view, c"_killWebContentProcess"));
+            }
+            pump(app, Duration::from_millis(500));
+            rm.attempt(mtm, app, "web_content_killed");
+        }
+        for p in &probes {
+            autoreleasepool(|_| {
+                unsafe { p.view.stopLoading() };
+                p.view.removeFromSuperview();
+                p.window.setContentView(None);
+                p.window.close();
+            });
+        }
+        pump(app, Duration::from_millis(300));
+        rm.attempt(mtm, app, "views_removed_windows_closed");
+        for p in &probes {
+            unsafe { p.view.setUIDelegate(None) };
+            let _: () = unsafe { msg_send![&*p.view, setNavigationDelegate: None::<&AnyObject>] };
+            let ucc = unsafe { p.view.configuration().userContentController() };
+            unsafe { ucc.removeAllScriptMessageHandlers() };
+            unsafe { ucc.removeAllUserScripts() };
+        }
+        if let Some(h) = handler {
+            h.stats().frames.clear();
+        }
+        pump(app, Duration::from_millis(300));
+        rm.attempt(mtm, app, "delegates_and_handlers_cleared");
+        autoreleasepool(|_| drop(probes));
+        pump(app, Duration::from_millis(300));
+        rm.attempt(mtm, app, "views_and_configs_dropped");
+        autoreleasepool(|_| drop(stores));
+        pump(app, Duration::from_secs(1));
+        rm.attempt(mtm, app, "stores_dropped_pool_drained");
+        let exited = wait(app, Duration::from_secs(10), || {
+            pids.iter().all(|p| unsafe { libc::kill(*p, 0) } != 0)
+        });
+        rm.attempt(mtm, app, "web_content_exited");
+        if !rm.all_done() {
+            let cfg = unsafe { WKWebViewConfiguration::new(mtm) };
+            let pool: Retained<AnyObject> = unsafe { msg_send![&*cfg, processPool] };
+            spi.push(call_spi(&pool, c"_clearWebProcessCache"));
+            spi.push(call_spi(&pool, c"_terminateServiceWorkers"));
+            pump(app, Duration::from_millis(500));
+            rm.attempt(mtm, app, "process_pool_cleared");
+        }
+        if !rm.all_done() {
+            let ds = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+            spi.push(call_spi(&ds, c"_terminateNetworkProcess"));
+            pump(app, Duration::from_secs(1));
+            rm.attempt(mtm, app, "network_process_terminated");
+        }
+        for s in [0.5, 1.0, 2.0, 4.0] {
+            if rm.all_done() {
+                break;
+            }
+            pump(app, Duration::from_secs_f64(s));
+            rm.attempt(mtm, app, &format!("retry_after_{s}s"));
+        }
+        let all = rm.all_done();
+        json!({
+            "removed_at_step": rm.done,
+            "all_removed": all,
+            "steps": rm.log,
+            "web_content_pids": pids,
+            "web_content_exited": exited,
+            "spi": spi,
+        })
+    }
+
+    // ---------------------------------------------------------------- round 3: Chrome, one browser context per agent
+
+    struct Cdp {
+        tx: std::fs::File,
+        rx: mpsc::Receiver<Value>,
+        next: u64,
+    }
+
+    impl Cdp {
+        fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> Value {
+            self.next += 1;
+            let id = self.next;
+            let mut msg = json!({ "id": id, "method": method, "params": params });
+            if let Some(s) = session {
+                msg["sessionId"] = json!(s);
+            }
+            let mut bytes = msg.to_string().into_bytes();
+            bytes.push(0);
+            if self.tx.write_all(&bytes).is_err() {
+                return json!({ "error": "pipe write failed", "method": method });
+            }
+            let end = Instant::now() + Duration::from_secs(15);
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                match self.rx.recv_timeout(left) {
+                    Ok(v) if v["id"] == json!(id) => return v,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            json!({ "error": "timeout", "method": method })
+        }
+    }
+
+    /// Chrome with `--remote-debugging-pipe`: it reads CDP from fd 3 and writes to fd 4, NUL-terminated JSON.
+    fn chrome_pipe(
+        chrome: &str,
+        dir: &std::path::Path,
+        url: &str,
+    ) -> Option<(std::process::Child, Cdp)> {
+        let mut to_chrome = [0i32; 2];
+        let mut from_chrome = [0i32; 2];
+        unsafe {
+            if libc::pipe(to_chrome.as_mut_ptr()) != 0 {
+                return None;
+            }
+            if libc::pipe(from_chrome.as_mut_ptr()) != 0 {
+                libc::close(to_chrome[0]);
+                libc::close(to_chrome[1]);
+                return None;
+            }
+            for fd in to_chrome.iter().chain(from_chrome.iter()) {
+                libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+        }
+        let (child_in, child_out) = (to_chrome[0], from_chrome[1]);
+        let mut cmd = Command::new(chrome);
+        cmd.arg(format!("--user-data-dir={}", dir.display()))
+            .args([
+                "--remote-debugging-pipe",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--window-size=1000,700",
+                url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // In the child: copy both ends above fd 10 first (either may already be 3 or 4), then onto 3 and 4.
+        unsafe {
+            cmd.pre_exec(move || {
+                let a = libc::fcntl(child_in, libc::F_DUPFD_CLOEXEC, 10);
+                let b = libc::fcntl(child_out, libc::F_DUPFD_CLOEXEC, 10);
+                if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn();
+        unsafe {
+            libc::close(child_in);
+            libc::close(child_out);
+        }
+        let tx = unsafe { std::fs::File::from_raw_fd(to_chrome[1]) };
+        let mut rx_file = unsafe { std::fs::File::from_raw_fd(from_chrome[0]) };
+        let child = child.ok()?;
+        let (send, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf: Vec<u8> = Vec::new();
+            let mut chunk = vec![0u8; 65536];
+            loop {
+                let n = match rx_file.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                while let Some(i) = buf.iter().position(|b| *b == 0) {
+                    let msg: Vec<u8> = buf.drain(..=i).collect();
+                    let body = msg.get(..i).unwrap_or_default();
+                    if let Ok(v) = serde_json::from_slice::<Value>(body)
+                        && send.send(v).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
+        Some((child, Cdp { tx, rx, next: 0 }))
+    }
+
+    fn chrome_level(app: &NSApplication, root: i32, secs: u64, agents: usize) -> Value {
+        let tree = descendants(root);
+        let m = measure(app, &tree, secs);
+        json!({
+            "agents": agents,
+            "processes": tree.len(),
+            "rss_mb": sum(&m, "rss_mb", &tree),
+            "footprint_mb": sum(&m, "footprint_mb", &tree),
+            "cpu_pct": sum(&m, "cpu_pct", &tree),
+        })
+    }
+
+    fn delta(a: &Value, b: &Value, k: &str) -> f64 {
+        round1(b[k].as_f64().unwrap_or(0.0) - a[k].as_f64().unwrap_or(0.0))
+    }
+
+    /// One Chrome; agents 1..3 each in their own browser context (Target.createBrowserContext) and window, on `url`.
+    fn chrome_contexts(app: &NSApplication, chrome: &str, url: &str, secs: u64) -> Value {
+        let dir = std::env::temp_dir().join(format!("sp7b-chrome-ctx-{}", std::process::id()));
+        let Some((mut child, mut cdp)) = chrome_pipe(chrome, &dir, "about:blank") else {
+            return json!({ "error": "could not start Chrome with a CDP pipe" });
+        };
+        let root = i32::try_from(child.id()).unwrap_or(0);
+        pump(app, Duration::from_secs(8));
+        let version = cdp.call("Browser.getVersion", json!({}), None);
+        let mut levels = vec![chrome_level(app, root, secs, 0)];
+        let mut sessions: Vec<String> = Vec::new();
+        let mut errors = Vec::new();
+        for k in 1..=3usize {
+            let ctx = cdp.call(
+                "Target.createBrowserContext",
+                json!({ "disposeOnDetach": false }),
+                None,
+            );
+            let ctx_id = ctx["result"]["browserContextId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let target = cdp.call(
+                "Target.createTarget",
+                json!({ "url": url, "browserContextId": ctx_id, "newWindow": true }),
+                None,
+            );
+            let tid = target["result"]["targetId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let att = cdp.call(
+                "Target.attachToTarget",
+                json!({ "targetId": tid, "flatten": true }),
+                None,
+            );
+            match att["result"]["sessionId"].as_str() {
+                Some(s) => sessions.push(s.to_owned()),
+                None => errors
+                    .push(json!({ "agent": k, "context": ctx, "target": target, "attach": att })),
+            }
+            pump(app, Duration::from_secs(4));
+            let mut level = chrome_level(app, root, secs, k);
+            let page: Vec<Value> = sessions
+                .iter()
+                .map(|s| {
+                    cdp.call(
+                        "Runtime.evaluate",
+                        json!({ "expression": "typeof S==='undefined'?null:{fps:S.fps,vis:document.visibilityState}", "returnByValue": true }),
+                        Some(s),
+                    )["result"]["result"]["value"]
+                        .clone()
+                })
+                .collect();
+            level["page"] = json!(page);
+            levels.push(level);
+        }
+        let marginal: Vec<Value> = levels
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(json!({
+                    "to_agents": b["agents"],
+                    "footprint_mb": delta(a, b, "footprint_mb"),
+                    "rss_mb": delta(a, b, "rss_mb"),
+                    "cpu_pct": delta(a, b, "cpu_pct"),
+                })),
+                _ => None,
+            })
+            .collect();
+        let per_extra_agent = match (levels.get(1), levels.get(3)) {
+            (Some(a), Some(b)) => json!({
+                "footprint_mb": round1(delta(a, b, "footprint_mb") / 2.0),
+                "rss_mb": round1(delta(a, b, "rss_mb") / 2.0),
+                "cpu_pct": round1(delta(a, b, "cpu_pct") / 2.0),
+            }),
+            _ => Value::Null,
+        };
+        let tree = descendants(root);
+        let _ = cdp.call("Browser.close", json!({}), None);
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end && child.try_wait().ok().flatten().is_none() {
+            pump(app, Duration::from_millis(100));
+        }
+        for pid in tree {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        json!({
+            "product": version["result"]["product"],
+            "levels": levels,
+            "marginal": marginal,
+            "per_extra_agent_from_1_to_3": per_extra_agent,
+            "errors": errors,
+        })
+    }
+
+    // ---------------------------------------------------------------- environment
+
+    fn sysctl_str(name: &CStr) -> Option<String> {
+        let mut len: libc::size_t = 0;
+        let r = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if r != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        let r = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if r != 0 {
+            return None;
+        }
+        buf.truncate(len);
+        buf.push(0);
+        CStr::from_bytes_until_nul(&buf)
+            .ok()
+            .map(|s| s.to_string_lossy().trim().to_owned())
+    }
+
+    fn sysctl_u64(name: &CStr) -> Option<u64> {
+        let mut v: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        let r = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                (&raw mut v).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (r == 0).then_some(v)
+    }
+
     // ---------------------------------------------------------------- the run
 
     pub fn run() {
@@ -1311,12 +2409,19 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
         app.finishLaunching();
         let mut out = serde_json::Map::new();
         let os = NSProcessInfo::processInfo().operatingSystemVersion();
+        let mem_gb = sysctl_u64(c"hw.memsize").map(|b| round1(b as f64 / 1_073_741_824.0));
         out.insert(
             "env".into(),
             json!({
                 "macos": format!("{}.{}.{}", os.majorVersion, os.minorVersion, os.patchVersion),
                 "arch": std::env::consts::ARCH,
                 "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+                "mac_model": sysctl_str(c"hw.model"),
+                "cpu": sysctl_str(c"machdep.cpu.brand_string"),
+                "memory_gb": mem_gb,
+                "screens": park_origin(mtm).1,
+                "sp7b_dnd": std::env::var("SP7B_DND").ok(),
+                "sp7b_full": std::env::var("SP7B_FULL").ok(),
             }),
         );
         let Some(port) = start_server() else {
@@ -1331,23 +2436,61 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
         let _ = std::fs::write(&upload, "hello upload");
         ui.ivars().log.borrow_mut().upload = Some(upload.display().to_string());
 
-        // 1. The recorder: frames reached, worlds, console, cross-frame scripting, throughput, latency.
+        // The main probe: recorder, throughput, (input), tools.
         let cfg = config(mtm, Some(&handler), None, false);
-        let p = Probe::new(mtm, &cfg, "SP7b probe", 80.0, false);
+        let p = Probe::new(mtm, &cfg, "SP7b probe", 80.0, Kind::Plain);
         unsafe { p.view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui))) };
         p.window.makeKeyAndOrderFront(None);
         app.activateIgnoringOtherApps(true);
-        let loaded = load(&app, &p.view, &main_url);
-        wait(&app, Duration::from_secs(5), || {
+        phase(&mut out, "recorder", || {
+            recorder(&app, &p, &handler, &main_url)
+        });
+        phase(&mut out, "throughput", || throughput(&app, &p, &handler));
+        if std::env::var("SP7B_FULL").as_deref() == Ok("1") {
+            phase(&mut out, "input", || input(&app, &p));
+        } else {
+            out.insert(
+                "input".into(),
+                json!({ "skipped": "settled in runs 1-2; SP7B_FULL=1 runs it" }),
+            );
+        }
+        phase(&mut out, "tools", || tools(&app, &p, &ui, port));
+        p.close(&app);
+
+        phase(&mut out, "throttling", || throttling(mtm, &app, &main_url));
+        phase(&mut out, "invisible_window", || {
+            invisible_window(mtm, &app, &main_url)
+        });
+        phase(&mut out, "tiny_window", || {
+            tiny_window(mtm, &app, &main_url)
+        });
+        phase(&mut out, "hover", || hover(mtm, &app, &main_url));
+        phase(&mut out, "isolation", || {
+            isolation(mtm, &app, port, os.majorVersion)
+        });
+        phase(&mut out, "cost", || {
+            cost(mtm, &app, &handler, port, &baseline, os.majorVersion)
+        });
+
+        let _ = std::fs::remove_file(&upload);
+        println!("=== SP7B RESULT BEGIN ===");
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
+        );
+        println!("=== SP7B RESULT END ===");
+        std::process::exit(0);
+    }
+
+    /// Frames reached, worlds, console, cross-frame scripting.
+    fn recorder(app: &NSApplication, p: &Probe, handler: &Handler, url: &str) -> Value {
+        let loaded = load(app, &p.view, url);
+        wait(app, Duration::from_secs(5), || {
             handler.stats().frames.len() >= 3
         });
-        pump(&app, Duration::from_millis(1500));
-        let _ = eval(
-            &app,
-            &p.view,
-            "(console.log('sp7b console from main'),true)",
-        );
-        pump(&app, Duration::from_millis(300));
+        pump(app, Duration::from_millis(1500));
+        let _ = eval(app, &p.view, "(console.log('sp7b console from main'),true)");
+        pump(app, Duration::from_millis(300));
         let cross_eval = {
             let frames = handler.stats().frames.clone();
             let mut v = serde_json::Map::new();
@@ -1355,44 +2498,41 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
                 if let Some(f) = frames.get(kind) {
                     v.insert(
                         kind.into(),
-                        eval_in_frame(&app, &p.view, f, "document.title+' @ '+location.origin"),
+                        eval_in_frame(app, &p.view, f, "document.title+' @ '+location.origin"),
                     );
                 }
             }
             Value::Object(v)
         };
         let worlds = eval(
-            &app,
+            app,
             &p.view,
             "({page_sees_recorder_handler:typeof webkit.messageHandlers.sp7b,page_sees_isolated_handler:typeof webkit.messageHandlers.sp7bIso,\
 main_reads_cross_dom:(()=>{try{return !!cross.contentDocument}catch(e){return 'blocked: '+e.name}})(),\
 main_reads_same_dom:(()=>{try{return !!same.contentDocument.body}catch(e){return 'blocked: '+e.name}})()})",
         );
-        {
-            let st = handler.stats();
-            let kinds: BTreeSet<&str> = st
-                .hellos
-                .iter()
-                .filter_map(|h| h["kind"].as_str())
-                .collect();
-            out.insert(
-                "recorder".into(),
-                json!({
-                    "page_loaded": loaded,
-                    "reached_main": kinds.contains("main"),
-                    "reached_same_origin_iframe": kinds.contains("same"),
-                    "reached_cross_origin_iframe": kinds.contains("cross"),
-                    "hellos": st.hellos,
-                    "mutation_messages": st.muts,
-                    "mutation_origins": st.mut_origins,
-                    "isolated_world_hellos": st.iso,
-                    "console": st.console,
-                    "native_eval_in_frame": cross_eval,
-                    "worlds": worlds,
-                }),
-            );
-        }
+        let st = handler.stats();
+        let kinds: BTreeSet<&str> = st
+            .hellos
+            .iter()
+            .filter_map(|h| h["kind"].as_str())
+            .collect();
+        json!({
+            "page_loaded": loaded,
+            "reached_main": kinds.contains("main"),
+            "reached_same_origin_iframe": kinds.contains("same"),
+            "reached_cross_origin_iframe": kinds.contains("cross"),
+            "hellos": st.hellos,
+            "mutation_messages": st.muts,
+            "mutation_origins": st.mut_origins,
+            "isolated_world_hellos": st.iso,
+            "console": st.console,
+            "native_eval_in_frame": cross_eval,
+            "worlds": worlds,
+        })
+    }
 
+    fn throughput(app: &NSApplication, p: &Probe, handler: &Handler) -> Value {
         let mut bursts = Vec::new();
         for (n, size) in [(20_000u64, 100usize), (2_000, 10_000), (50, 1_000_000)] {
             {
@@ -1401,8 +2541,8 @@ main_reads_same_dom:(()=>{try{return !!same.contentDocument.body}catch(e){return
                 st.burst_bytes = 0;
             }
             let t0 = Instant::now();
-            let js_ms = eval(&app, &p.view, &format!("__sp7bBurst({n},{size})"));
-            wait(&app, Duration::from_secs(60), || {
+            let js_ms = eval(app, &p.view, &format!("__sp7bBurst({n},{size})"));
+            wait(app, Duration::from_secs(60), || {
                 handler.stats().burst_n >= n
             });
             let st = handler.stats();
@@ -1424,7 +2564,7 @@ main_reads_same_dom:(()=>{try{return !!same.contentDocument.body}catch(e){return
             let t0 = Instant::now();
             let src = ns(&format!("m.textContent='needle {i}'"));
             unsafe { p.view.evaluateJavaScript_completionHandler(&src, None) };
-            if wait(&app, Duration::from_secs(2), || {
+            if wait(app, Duration::from_secs(2), || {
                 handler.stats().mut_main > before
             }) {
                 lat.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -1436,346 +2576,176 @@ main_reads_same_dom:(()=>{try{return !!same.contentDocument.body}catch(e){return
                 .copied()
                 .map(round1)
         };
-        out.insert(
-            "throughput".into(),
-            json!({ "bursts": bursts, "eval_to_mutation_message_ms": { "samples": lat.len(), "median": pct(0.5), "p95": pct(0.95) } }),
-        );
+        json!({ "bursts": bursts, "eval_to_mutation_message_ms": { "samples": lat.len(), "median": pct(0.5), "p95": pct(0.95) } })
+    }
 
-        // 2. Native input in each window state, through the window and straight to the view; snapshots too.
+    /// Runs 1-2's input matrix (SP7B_FULL=1 only): native input in each window state, plus editing.
+    fn input(app: &NSApplication, p: &Probe) -> Value {
         let mut input = serde_json::Map::new();
         for state in STATES {
-            let w = window_state(&app, &p, state);
-            let via_window = input_case(&app, &p, Route::Window);
-            let via_view = input_case(&app, &p, Route::View);
+            let w = window_state(app, p, state);
+            let via_window = input_case(app, p, Route::Window);
+            let via_view = input_case(app, p, Route::View);
             input.insert(
                 state.into(),
                 json!({ "window": w, "via_window_send_event": via_window, "via_view_responder": via_view,
-                    "snapshot": snapshot(&app, &p.view) }),
+                    "snapshot": snapshot(app, &p.view) }),
             );
         }
-        window_state(&app, &p, "visible");
-        input.insert("editing_visible".into(), editing(&app, &p));
-        window_state(&app, &p, "hidden");
-        input.insert("editing_hidden".into(), editing(&app, &p));
-        out.insert("input".into(), Value::Object(input));
+        window_state(app, p, "visible");
+        input.insert("editing_visible".into(), guard(|| editing(app, p)));
+        window_state(app, p, "hidden");
+        input.insert("editing_hidden".into(), guard(|| editing(app, p)));
+        window_state(app, p, "visible");
+        Value::Object(input)
+    }
 
-        // 2b. Throttling: the same page and window states with WKPreferences.inactiveSchedulingPolicy = none.
-        let pn = Probe::new(
-            mtm,
-            &config(mtm, None, None, true),
-            "SP7b no throttle",
-            110.0,
-            false,
-        );
-        load(&app, &pn.view, &main_url);
-        let policy = unsafe {
-            pn.view
-                .configuration()
-                .preferences()
-                .inactiveSchedulingPolicy()
-        };
-        let mut throttle = serde_json::Map::new();
-        throttle.insert("policy_read_back".into(), json!(policy.0));
-        for state in STATES {
-            let w = window_state(&app, &pn, state);
-            let s = eval(&app, &pn.view, STATE);
-            throttle.insert(
-                state.into(),
-                json!({ "window": w, "visibility": s["visibility"], "raf_fps": s["raf_fps"],
-                    "interval_10ms_per_s": s["interval_10ms_per_s"] }),
-            );
-        }
-        pn.close(&app);
-        out.insert("no_throttle_policy".into(), Value::Object(throttle));
-
-        // 2c. The agent window (says it is key, never pulled back on screen) with throttling off: hover, drag, speed.
-        let pk = Probe::new(
-            mtm,
-            &config(mtm, None, None, true),
-            "SP7b agent window",
-            140.0,
-            true,
-        );
-        load(&app, &pk.view, &main_url);
-        let mut agent = serde_json::Map::new();
-        for state in STATES {
-            let w = window_state(&app, &pk, state);
-            agent.insert(
-                state.into(),
-                json!({ "window": w, "via_view_responder": input_case(&app, &pk, Route::View),
-                    "snapshot": snapshot(&app, &pk.view) }),
-            );
-        }
-        pk.close(&app);
-        out.insert("agent_window".into(), Value::Object(agent));
-        window_state(&app, &p, "visible");
-
-        // 5. The other agent tools that need a check: dialogs, file upload, find, select_option, back.
+    /// The other agent tools: dialogs, file upload, find, select_option, HTML5 drag and drop, back. Each on its own.
+    fn tools(app: &NSApplication, p: &Probe, ui: &UiDelegate, port: u16) -> Value {
         let mut tools = serde_json::Map::new();
-        eval(
-            &app,
-            &p.view,
-            "(setTimeout(()=>{alert('sp7b alert');S.confirmed=confirm('sp7b confirm?')},0),true)",
-        );
-        pump(&app, Duration::from_millis(500));
-        tools.insert(
-            "dialogs".into(),
-            json!({ "delegate_saw": ui.ivars().log.borrow().dialogs.clone(), "confirm_returned": eval(&app, &p.view, "S.confirmed") }),
-        );
-        let f = center(&app, &p, "f");
-        click(&app, &p, Route::View, f);
-        pump(&app, Duration::from_millis(800));
-        let after_click = eval(&app, &p.view, "S.file");
-        let panels_after_click = ui.ivars().log.borrow().open_panels;
-        eval(&app, &p.view, "(S.file='',f.value='',f.click(),true)");
-        pump(&app, Duration::from_millis(800));
-        tools.insert(
-            "file_upload".into(),
-            json!({ "native_click": { "open_panels": panels_after_click, "files": after_click },
-                "js_click_from_evaluate": { "open_panels": ui.ivars().log.borrow().open_panels, "files": eval(&app, &p.view, "S.file") } }),
-        );
-        let found: Rc<RefCell<Option<bool>>> = Rc::default();
-        let fo = found.clone();
-        let block = RcBlock::new(move |r: NonNull<WKFindResult>| {
-            *fo.borrow_mut() = Some(unsafe { r.as_ref().matchFound() });
-        });
-        unsafe {
-            p.view
-                .findString_withConfiguration_completionHandler(&ns("needle"), None, &block)
-        };
-        wait(&app, Duration::from_secs(5), || found.borrow().is_some());
-        tools.insert(
-            "find_string".into(),
-            json!({ "match_found": *found.borrow() }),
-        );
-        // select_option. Run 1's "three:false" was the value plus the isTrusted of the change event the test dispatched
-        // itself: a JS-made event is always untrusted, so it said nothing about WebKit. Now: (a) the JS route, untrusted
-        // by construction; (b) native keys on the focused <select> (type-ahead "th" picks "three" without opening the
-        // native menu, which a click would open modally); the page logs input and change with isTrusted.
-        let js = eval(
-            &app,
-            &p.view,
-            "(S.selectEv=[],s.value='three',s.dispatchEvent(new Event('input',{bubbles:true})),\
-s.dispatchEvent(new Event('change',{bubbles:true})),S.selectEv)",
-        );
-        eval(
-            &app,
-            &p.view,
-            "(s.value='one',S.selectEv=[],s.focus(),true)",
-        );
-        p.window.makeFirstResponder(Some(&p.view));
-        type_text(&app, &p, Route::View, "th");
-        pump(&app, Duration::from_millis(300));
-        let keys = eval(&app, &p.view, "({value:s.value,events:S.selectEv})");
-        tools.insert(
-            "select_option".into(),
-            json!({ "js_set_value_and_dispatch": js, "native_typeahead_keys": keys,
-                "native_trusted_change": keys["events"].as_array().is_some_and(|e| e.iter().any(|x| x == "change:three:true")) }),
-        );
-        if std::env::var("SP7B_DND").as_deref() != Ok("0") {
-            // HTML5 drag and drop with the same proper mouseDown → mouseDragged… → mouseUp sequence, to the view.
-            eval(&app, &p.view, "(S.dnd=[],true)");
-            let a = center(&app, &p, "src");
-            let b = center(&app, &p, "dst");
-            drag(&app, &p, Route::View, a, (b.0 - a.0, b.1 - a.1));
-            pump(&app, Duration::from_millis(500));
-            let ev = eval(&app, &p.view, "S.dnd");
-            let has = |k: &str| {
-                ev.as_array().is_some_and(|a| {
-                    a.iter()
-                        .any(|e| e.as_str().is_some_and(|e| e.starts_with(k)))
-                })
-            };
-            let verdict = if has("drop:") {
-                "works: drop fired"
-            } else if has("dragstart:") {
-                "drag started (dragstart) but no drop: the native drag session did not follow the synthetic events"
-            } else if has("mousedown:") {
-                "mousedown reached the source but WebKit never started a drag (no dragstart)"
-            } else {
-                "nothing reached the drag source"
-            };
-            // The fallback an agent would use: DragEvents with a DataTransfer made in JS (untrusted by construction).
-            let js_dnd = eval(
-                &app,
+        window_state(app, p, "visible");
+        phase(&mut tools, "tools.dialogs", || {
+            eval(
+                app,
                 &p.view,
-                "(()=>{S.dnd=[];const dt=new DataTransfer();for(const [k,el] of [['dragstart',src],['dragenter',dst],\
+                "(setTimeout(()=>{alert('sp7b alert');S.confirmed=confirm('sp7b confirm?')},0),true)",
+            );
+            pump(app, Duration::from_millis(500));
+            json!({ "delegate_saw": ui.ivars().log.borrow().dialogs.clone(), "confirm_returned": eval(app, &p.view, "S.confirmed") })
+        });
+        phase(&mut tools, "tools.file_upload", || {
+            let f = center(app, p, "f");
+            click(app, p, Route::View, f);
+            pump(app, Duration::from_millis(800));
+            let after_click = eval(app, &p.view, "S.file");
+            let panels_after_click = ui.ivars().log.borrow().open_panels;
+            eval(app, &p.view, "(S.file='',f.value='',f.click(),true)");
+            pump(app, Duration::from_millis(800));
+            json!({ "native_click": { "open_panels": panels_after_click, "files": after_click },
+                "js_click_from_evaluate": { "open_panels": ui.ivars().log.borrow().open_panels, "files": eval(app, &p.view, "S.file") } })
+        });
+        phase(&mut tools, "tools.find_string", || {
+            let found: Rc<RefCell<Option<bool>>> = Rc::default();
+            let fo = found.clone();
+            let block = RcBlock::new(move |r: NonNull<WKFindResult>| {
+                *fo.borrow_mut() = Some(unsafe { r.as_ref().matchFound() });
+            });
+            unsafe {
+                p.view
+                    .findString_withConfiguration_completionHandler(&ns("needle"), None, &block)
+            };
+            wait(app, Duration::from_secs(5), || found.borrow().is_some());
+            let m = *found.borrow();
+            json!({ "match_found": m })
+        });
+        phase(&mut tools, "tools.select_option", || {
+            let js = eval(
+                app,
+                &p.view,
+                "(S.selectEv=[],s.value='three',s.dispatchEvent(new Event('input',{bubbles:true})),\
+s.dispatchEvent(new Event('change',{bubbles:true})),S.selectEv)",
+            );
+            eval(app, &p.view, "(s.value='one',S.selectEv=[],s.focus(),true)");
+            p.window.makeFirstResponder(Some(&p.view));
+            type_text(app, p, Route::View, "th");
+            pump(app, Duration::from_millis(300));
+            let keys = eval(app, &p.view, "({value:s.value,events:S.selectEv})");
+            json!({ "js_set_value_and_dispatch": js, "native_typeahead_keys": keys,
+                "native_trusted_change": keys["events"].as_array().is_some_and(|e| e.iter().any(|x| x == "change:three:true")) })
+        });
+        // Always emits a result: run 2's JSON had no html5_dnd key at all.
+        if std::env::var("SP7B_DND").as_deref() == Ok("0") {
+            tools.insert("html5_dnd".into(), json!({ "skipped": "SP7B_DND=0" }));
+        } else {
+            phase(&mut tools, "tools.html5_dnd", || html5_dnd(app, p));
+        }
+        phase(&mut tools, "tools.go_back", || {
+            let idle_url = format!("http://127.0.0.1:{port}/idle");
+            load(app, &p.view, &idle_url);
+            unsafe { p.view.goBack() };
+            let back = wait(app, Duration::from_secs(5), || {
+                eval(app, &p.view, "location.pathname") == json!("/main")
+            });
+            json!(back)
+        });
+        // phase() keys carry the "tools." prefix; strip it inside the tools object.
+        Value::Object(
+            tools
+                .into_iter()
+                .map(|(k, v)| (k.trim_start_matches("tools.").to_owned(), v))
+                .collect(),
+        )
+    }
+
+    fn html5_dnd(app: &NSApplication, p: &Probe) -> Value {
+        eval(app, &p.view, "(S.dnd=[],true)");
+        let a = center(app, p, "src");
+        let b = center(app, p, "dst");
+        drag(app, p, Route::View, a, (b.0 - a.0, b.1 - a.1));
+        pump(app, Duration::from_millis(500));
+        let ev = eval(app, &p.view, "S.dnd");
+        let has = |k: &str| {
+            ev.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|e| e.as_str().is_some_and(|e| e.starts_with(k)))
+            })
+        };
+        let verdict = if has("drop:") {
+            "works: drop fired"
+        } else if has("dragstart:") {
+            "drag started (dragstart) but no drop: the native drag session did not follow the synthetic events"
+        } else if has("mousedown:") {
+            "mousedown reached the source but WebKit never started a drag (no dragstart)"
+        } else {
+            "nothing reached the drag source"
+        };
+        let js_dnd = eval(
+            app,
+            &p.view,
+            "(()=>{S.dnd=[];const dt=new DataTransfer();for(const [k,el] of [['dragstart',src],['dragenter',dst],\
 ['dragover',dst],['drop',dst],['dragend',src]])el.dispatchEvent(new DragEvent(k,{bubbles:true,cancelable:true,dataTransfer:dt}));\
 return {events:S.dnd,data:dt.getData('text/plain')}})()",
-            );
-            tools.insert(
-                "html5_dnd".into(),
-                json!({ "native_events": ev, "verdict": verdict, "js_fallback": js_dnd }),
-            );
-        }
-        let idle_url = format!("http://127.0.0.1:{port}/idle");
-        load(&app, &p.view, &idle_url);
-        unsafe { p.view.goBack() };
-        let back = wait(&app, Duration::from_secs(5), || {
-            eval(&app, &p.view, "location.pathname") == json!("/main")
-        });
-        tools.insert("go_back".into(), json!(back));
-        out.insert("tools".into(), Value::Object(tools));
-        p.close(&app);
-
-        // 3. Per-agent isolation.
-        out.insert(
-            "isolation".into(),
-            isolation(mtm, &app, port, os.majorVersion),
         );
-
-        // 4. Cost: N hidden web views, each with its own data store and the recorder, idle then busy; then busy visible.
-        let n: usize = std::env::var("SP7B_INSTANCES")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(3);
-        let stores: Vec<Retained<WKWebsiteDataStore>> = (0..n)
-            .map(|_| {
-                if os.majorVersion >= 14 {
-                    unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::new(), mtm) }
-                } else {
-                    unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
-                }
-            })
-            .collect();
-        // The earlier probes are closed by now. Cost views run with throttling off, so the busy page animates.
-        let probes: Vec<Probe> = stores
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                Probe::new(
-                    mtm,
-                    &config(mtm, Some(&handler), Some(s), true),
-                    "SP7b cost",
-                    60.0 + 30.0 * i as f64,
-                    false,
-                )
-            })
-            .collect();
-        let idle_url = format!("http://127.0.0.1:{port}/idle");
-        let busy_url = format!("http://127.0.0.1:{port}/busy");
-        for q in &probes {
-            load(&app, &q.view, &idle_url);
-        }
-        pump(&app, Duration::from_secs(5));
-        let idle_hidden = cost_phase(&app, &probes, &baseline, 5);
-        for q in &probes {
-            load(&app, &q.view, &busy_url);
-        }
-        pump(&app, Duration::from_secs(3));
-        let busy_hidden = cost_phase(&app, &probes, &baseline, 5);
-        for q in &probes {
-            window_state(&app, q, "offscreen");
-        }
-        pump(&app, Duration::from_secs(3));
-        let busy_offscreen = cost_phase(&app, &probes, &baseline, 5);
-        for q in &probes {
-            window_state(&app, q, "visible");
-        }
-        let animating = wait(&app, Duration::from_secs(5), || {
-            probes.iter().all(|q| {
-                eval(&app, &q.view, "typeof S==='undefined'?0:S.fps")
-                    .as_f64()
-                    .is_some_and(|f| f > 0.0)
-            })
-        });
-        let mut busy_visible = cost_phase(&app, &probes, &baseline, 5);
-        busy_visible["all_animating_before_measure"] = json!(animating);
-        for q in probes {
-            q.close(&app);
-        }
-        let cost_ids: Vec<Retained<NSUUID>> = stores
-            .iter()
-            .filter_map(|s| unsafe { s.identifier() })
-            .collect();
-        autoreleasepool(|_| drop(stores));
-        pump(&app, Duration::from_secs(1));
-        let cost_removed: Vec<Value> = cost_ids
-            .iter()
-            .map(|id| remove_store(mtm, &app, id))
-            .collect();
-
-        let chrome = std::env::var("SP7B_CHROME").unwrap_or_else(|_| {
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned()
-        });
-        let chrome_v = if chrome != "none" && std::path::Path::new(&chrome).exists() {
-            json!({
-                "binary": chrome.rsplit('/').next(),
-                "idle": chrome_cost(&app, &chrome, &idle_url, 5),
-                "busy": chrome_cost(&app, &chrome, &busy_url, 5),
-            })
-        } else {
-            json!({ "skipped": true })
-        };
-        out.insert(
-            "cost".into(),
-            json!({
-                "instances": n,
-                "webkit_idle_hidden": idle_hidden,
-                "webkit_busy_hidden": busy_hidden,
-                "webkit_busy_offscreen": busy_offscreen,
-                "webkit_busy_visible": busy_visible,
-                "remove_store": cost_removed,
-                "chrome_one_instance": chrome_v,
-            }),
-        );
-
-        let _ = std::fs::remove_file(&upload);
-        println!("=== SP7B RESULT BEGIN ===");
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
-        );
-        println!("=== SP7B RESULT END ===");
-        std::process::exit(0);
+        json!({ "native_events": ev, "verdict": verdict, "js_fallback": js_dnd })
     }
 
     fn isolation(mtm: MainThreadMarker, app: &NSApplication, port: u16, major: isize) -> Value {
         let url = format!("http://127.0.0.1:{port}/iso");
         let write = "(localStorage.setItem('k','A'),document.cookie='c=A; max-age=3600',true)";
         let read = "({local:localStorage.getItem('k'),cookie:document.cookie})";
-        let run =
-            |a: &WKWebsiteDataStore, b: &WKWebsiteDataStore, a2: &WKWebsiteDataStore| -> Value {
-                let pa = Probe::new(
+        let check = |a: &WKWebsiteDataStore,
+                     b: &WKWebsiteDataStore,
+                     a2: &WKWebsiteDataStore|
+         -> (Value, Vec<Probe>) {
+            let mk = |s: &WKWebsiteDataStore, title: &str, at: f64| {
+                Probe::new(
                     mtm,
-                    &config(mtm, None, Some(a), false),
-                    "SP7b iso A",
-                    100.0,
-                    false,
-                );
-                load(app, &pa.view, &url);
-                eval(app, &pa.view, write);
-                pump(app, Duration::from_secs(1));
-                let pb = Probe::new(
-                    mtm,
-                    &config(mtm, None, Some(b), false),
-                    "SP7b iso B",
-                    140.0,
-                    false,
-                );
-                load(app, &pb.view, &url);
-                let b_sees = eval(app, &pb.view, read);
-                let pa2 = Probe::new(
-                    mtm,
-                    &config(mtm, None, Some(a2), false),
-                    "SP7b iso A again",
-                    180.0,
-                    false,
-                );
-                load(app, &pa2.view, &url);
-                let a2_sees = eval(app, &pa2.view, read);
-                let pids = json!([pa.web_pid(), pb.web_pid(), pa2.web_pid()]);
-                for p in [pa, pb, pa2] {
-                    p.close(app);
-                }
-                json!({
-                    "b_sees": b_sees,
-                    "b_isolated": b_sees["local"].is_null() && b_sees["cookie"] == json!(""),
-                    "a_again_sees": a2_sees,
-                    "a_again_kept_data": a2_sees["local"] == json!("A"),
-                    "web_content_pids_a_b_a2": pids,
-                })
+                    &config(mtm, None, Some(s), false),
+                    title,
+                    at,
+                    Kind::Plain,
+                )
             };
+            let pa = mk(a, "SP7b iso A", 100.0);
+            load(app, &pa.view, &url);
+            eval(app, &pa.view, write);
+            pump(app, Duration::from_secs(1));
+            let pb = mk(b, "SP7b iso B", 140.0);
+            load(app, &pb.view, &url);
+            let b_sees = eval(app, &pb.view, read);
+            let pa2 = mk(a2, "SP7b iso A again", 180.0);
+            load(app, &pa2.view, &url);
+            let a2_sees = eval(app, &pa2.view, read);
+            let pids = json!([pa.web_pid(), pb.web_pid(), pa2.web_pid()]);
+            let v = json!({
+                "b_sees": b_sees,
+                "b_isolated": b_sees["local"].is_null() && b_sees["cookie"] == json!(""),
+                "a_again_sees": a2_sees,
+                "a_again_kept_data": a2_sees["local"] == json!("A"),
+                "web_content_pids_a_b_a2": pids,
+            });
+            (v, vec![pa, pb, pa2])
+        };
         if major >= 14 {
             let (ia, ib) = (NSUUID::new(), NSUUID::new());
             let (a, b, a2) = unsafe {
@@ -1785,16 +2755,19 @@ return {events:S.dnd,data:dt.getData('text/plain')}})()",
                     WKWebsiteDataStore::dataStoreForIdentifier(&ia, mtm),
                 )
             };
-            let mut v = run(&a, &b, &a2);
-            // The views are closed inside run(); drop the stores too before asking WebKit to remove them.
-            autoreleasepool(|_| drop((a, b, a2)));
-            pump(app, Duration::from_secs(1));
-            let removed: Vec<Value> = [&ia, &ib]
-                .iter()
-                .map(|id| remove_store(mtm, app, id))
-                .collect();
+            let (mut v, probes) = check(&a, &b, &a2);
             v["mode"] = json!("dataStoreForIdentifier");
-            v["remove_store"] = json!(removed);
+            v["teardown"] = teardown(
+                mtm,
+                app,
+                Teardown {
+                    probes,
+                    stores: vec![a, b, a2],
+                    ids: vec![ia, ib],
+                    handler: None,
+                    kill_first: false,
+                },
+            );
             v
         } else {
             let (a, b) = unsafe {
@@ -1803,10 +2776,133 @@ return {events:S.dnd,data:dt.getData('text/plain')}})()",
                     WKWebsiteDataStore::nonPersistentDataStore(mtm),
                 )
             };
-            let mut v = run(&a, &b, &a);
+            let (mut v, probes) = check(&a, &b, &a);
+            for q in probes {
+                q.close(app);
+            }
             v["mode"] =
                 json!("nonPersistentDataStore (macOS < 14: no per-identifier persistent store)");
             v
         }
+    }
+
+    /// N web views, each with its own data store and the recorder: idle hidden, busy hidden, offscreen, visible.
+    /// Then the stepwise teardown, then Chrome (one instance per agent, and one Chrome with a context per agent).
+    fn cost(
+        mtm: MainThreadMarker,
+        app: &NSApplication,
+        handler: &Handler,
+        port: u16,
+        baseline: &BTreeMap<i32, String>,
+        major: isize,
+    ) -> Value {
+        let n: usize = std::env::var("SP7B_INSTANCES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3);
+        let mut ids: Vec<Retained<NSUUID>> = Vec::new();
+        let stores: Vec<Retained<WKWebsiteDataStore>> = (0..n)
+            .map(|_| {
+                if major >= 14 {
+                    let id = NSUUID::new();
+                    let s = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) };
+                    ids.push(id);
+                    s
+                } else {
+                    unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+                }
+            })
+            .collect();
+        let probes: Vec<Probe> = stores
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                Probe::new(
+                    mtm,
+                    &config(mtm, Some(handler), Some(s), true),
+                    "SP7b cost",
+                    60.0 + 30.0 * i as f64,
+                    Kind::Plain,
+                )
+            })
+            .collect();
+        let idle_url = format!("http://127.0.0.1:{port}/idle");
+        let busy_url = format!("http://127.0.0.1:{port}/busy");
+        let mut out = serde_json::Map::new();
+        out.insert("instances".into(), json!(n));
+        for q in &probes {
+            load(app, &q.view, &idle_url);
+        }
+        pump(app, Duration::from_secs(5));
+        phase(&mut out, "webkit_idle_hidden", || {
+            cost_phase(app, &probes, baseline, 5)
+        });
+        for q in &probes {
+            load(app, &q.view, &busy_url);
+        }
+        pump(app, Duration::from_secs(3));
+        phase(&mut out, "webkit_busy_hidden", || {
+            cost_phase(app, &probes, baseline, 5)
+        });
+        for q in &probes {
+            window_state(app, q, "offscreen");
+        }
+        pump(app, Duration::from_secs(3));
+        phase(&mut out, "webkit_busy_offscreen", || {
+            cost_phase(app, &probes, baseline, 5)
+        });
+        for q in &probes {
+            window_state(app, q, "visible");
+        }
+        let animating = wait(app, Duration::from_secs(5), || {
+            probes.iter().all(|q| {
+                eval(app, &q.view, "typeof S==='undefined'?0:S.fps")
+                    .as_f64()
+                    .is_some_and(|f| f > 0.0)
+            })
+        });
+        phase(&mut out, "webkit_busy_visible", || {
+            let mut v = cost_phase(app, &probes, baseline, 5);
+            v["all_animating_before_measure"] = json!(animating);
+            v
+        });
+        eprintln!("SP7B step: cost.teardown");
+        let td = guard(|| {
+            teardown(
+                mtm,
+                app,
+                Teardown {
+                    probes,
+                    stores,
+                    ids,
+                    handler: Some(handler),
+                    kill_first: true,
+                },
+            )
+        });
+        out.insert("teardown".into(), td);
+
+        let chrome = std::env::var("SP7B_CHROME").unwrap_or_else(|_| {
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned()
+        });
+        if chrome != "none" && std::path::Path::new(&chrome).exists() {
+            phase(&mut out, "chrome_one_instance", || {
+                json!({
+                    "binary": chrome.rsplit('/').next(),
+                    "idle": chrome_cost(app, &chrome, &idle_url, 5),
+                    "busy": chrome_cost(app, &chrome, &busy_url, 5),
+                })
+            });
+            phase(&mut out, "chrome_contexts", || {
+                json!({
+                    "idle": guard(|| chrome_contexts(app, &chrome, &idle_url, 5)),
+                    "busy": guard(|| chrome_contexts(app, &chrome, &busy_url, 5)),
+                })
+            });
+        } else {
+            out.insert("chrome_one_instance".into(), json!({ "skipped": true }));
+            out.insert("chrome_contexts".into(), json!({ "skipped": true }));
+        }
+        Value::Object(out)
     }
 }
