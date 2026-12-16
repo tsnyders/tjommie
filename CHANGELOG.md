@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Android app now lists the open-source software it includes, each with its licence, under Settings → Third-party notices. It used to show only PDF.js.
+
 ## 0.8.2 — 2026-12-15
 
 - On a Mac, Delete agent in an agent's settings deletes the agent again. It used to wait almost a minute and then fail, so it looked as if nothing happened. Switching an agent's browser off no longer waits either.

@@ -1,6 +1,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildInputHash } from "./build-inputs.ts";
 
@@ -20,7 +21,22 @@ if (release) {
     throw new Error("Release signing requires all four TJOMMIE_ANDROID_* variables and a keystore file.");
   }
 }
-execSync("npm run build", { cwd: repo, stdio: "inherit", windowsHide: true });
+// The third-party notices the phone app shows (Settings → Third-party notices). The UI is built with source maps, the npm packages in the
+// bundle are read from them (scripts/web-bundle-packages.ts), and make-third-party-notices.ts --android writes the notices into the UI's out
+// folder, which the APK's web assets are made from. The maps are then deleted: the APK does not carry them. A package whose licence is not
+// on installer/about.toml's accepted list, or that has no licence text, fails the build.
+execSync("npm run build", { cwd: repo, stdio: "inherit", windowsHide: true, env: { ...process.env, TJOMMIE_UI_SOURCE_MAPS: "1" } });
+const ui = join(repo, "packages/ui/out");
+const version = (JSON.parse(readFileSync(join(repo, "packages/mobile/package.json"), "utf8")) as { version: string }).version;
+const scratch = mkdtempSync(join(tmpdir(), "tjommie-android-notices-"));
+try {
+  const npmList = join(scratch, "web-bundle-packages.json");
+  execFileSync(process.execPath, [join(repo, "scripts/web-bundle-packages.ts"), "--ui-out", ui, "--out", npmList], { cwd: repo, stdio: "inherit", windowsHide: true });
+  execFileSync(process.execPath, [join(repo, "scripts/make-third-party-notices.ts"), "--android", "--version", version, "--npm", npmList, "--out", join(ui, "third-party-notices.txt")], { cwd: repo, stdio: "inherit", windowsHide: true });
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
+for (const file of readdirSync(ui, { recursive: true, withFileTypes: true })) if (file.isFile() && file.name.endsWith(".map")) rmSync(join(file.parentPath, file.name));
 execSync("npm run android:sync -w @tjommie/mobile", { cwd: repo, stdio: "inherit", windowsHide: true });
 const inputsSha256 = buildInputHash(repo);
 const firebaseFile = join(repo, "packages/mobile/android/app/google-services.json");
@@ -59,7 +75,6 @@ for (const entry of entries as unknown[]) {
   hashes.set(entry.path, entry.sha256);
 }
 let assets = 0;
-const ui = join(repo, "packages/ui/out");
 for (const file of readdirSync(ui, { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue;
   const absolute = join(file.parentPath, file.name);
@@ -69,7 +84,6 @@ for (const file of readdirSync(ui, { recursive: true, withFileTypes: true })) {
 }
 if (assets === 0 || buildInputHash(repo) !== inputsSha256 || (existsSync(firebaseFile) ? digest(firebaseFile) : null) !== firebaseConfigSha256) throw new Error("Android inputs changed during packaging. Run npm run package:android again.");
 const out = join(repo, "dist-mobile"); mkdirSync(out, { recursive: true });
-const version = (JSON.parse(readFileSync(join(repo, "packages/mobile/package.json"), "utf8")) as { version: string }).version;
 const artifact = release ? `Tjommie-Android-${version}.apk` : acceptance ? `Tjommie-Phase4-Test-${version}.apk` : `Tjommie Android ${version} debug.apk`;
 cpSync(apk, join(out, artifact));
 const provenance = { version: 1, inputsSha256, firebaseConfigSha256, artifact, applicationId: acceptance ? "dev.tjommie.app.phase4test" : "dev.tjommie.app", sha256: digest(apk), uiAssetsVerified: assets, signing: release ? "Android release signing" : "Android debug signing; local testing only" };
