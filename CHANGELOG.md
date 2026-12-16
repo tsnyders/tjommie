@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The Android app now lists the open-source software it includes, each with its licence, under Settings → Third-party notices. It used to show only PDF.js.
+- The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15
 

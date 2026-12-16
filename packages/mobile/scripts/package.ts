@@ -22,22 +22,27 @@ if (release) {
   }
 }
 // The third-party notices the phone app shows (Settings → Third-party notices). The UI is built with source maps, the npm packages in the
-// bundle are read from them (scripts/web-bundle-packages.ts), and make-third-party-notices.ts --android writes the notices into the UI's out
-// folder, which the APK's web assets are made from. The maps are then deleted: the APK does not carry them. A package whose licence is not
-// on installer/about.toml's accepted list, or that has no licence text, fails the build.
+// bundle are read from them (scripts/web-bundle-packages.ts), and the maps are deleted: the APK does not carry them. After cap sync, the
+// Gradle task tjommieNativeLicences (android/app/native-licences.gradle) lists the native libraries in the release APK with their POMs.
+// make-third-party-notices.ts --android then writes the notices into the UI's out folder and the synced web assets, which the APK is made
+// from. A licence it does not accept, or a package with no licence text, fails the build.
 execSync("npm run build", { cwd: repo, stdio: "inherit", windowsHide: true, env: { ...process.env, TJOMMIE_UI_SOURCE_MAPS: "1" } });
 const ui = join(repo, "packages/ui/out");
 const version = (JSON.parse(readFileSync(join(repo, "packages/mobile/package.json"), "utf8")) as { version: string }).version;
 const scratch = mkdtempSync(join(tmpdir(), "tjommie-android-notices-"));
 try {
   const npmList = join(scratch, "web-bundle-packages.json");
+  const nativeList = join(scratch, "native-libraries.json");
   execFileSync(process.execPath, [join(repo, "scripts/web-bundle-packages.ts"), "--ui-out", ui, "--out", npmList], { cwd: repo, stdio: "inherit", windowsHide: true });
-  execFileSync(process.execPath, [join(repo, "scripts/make-third-party-notices.ts"), "--android", "--version", version, "--npm", npmList, "--out", join(ui, "third-party-notices.txt")], { cwd: repo, stdio: "inherit", windowsHide: true });
+  for (const file of readdirSync(ui, { recursive: true, withFileTypes: true })) if (file.isFile() && file.name.endsWith(".map")) rmSync(join(file.parentPath, file.name));
+  execSync("npm run android:sync -w @tjommie/mobile", { cwd: repo, stdio: "inherit", windowsHide: true });
+  execSync(`"${join(repo, "packages/mobile/android/gradlew.bat")}" :app:tjommieNativeLicences "-PtjommieNativeLicencesOut=${nativeList}"`, { cwd: join(repo, "packages/mobile/android"), stdio: "inherit", windowsHide: true });
+  const notices = join(ui, "third-party-notices.txt");
+  execFileSync(process.execPath, [join(repo, "scripts/make-third-party-notices.ts"), "--android", "--version", version, "--npm", npmList, "--native", nativeList, "--out", notices], { cwd: repo, stdio: "inherit", windowsHide: true });
+  cpSync(notices, join(repo, "packages/mobile/android/app/src/main/assets/public/third-party-notices.txt"));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
-for (const file of readdirSync(ui, { recursive: true, withFileTypes: true })) if (file.isFile() && file.name.endsWith(".map")) rmSync(join(file.parentPath, file.name));
-execSync("npm run android:sync -w @tjommie/mobile", { cwd: repo, stdio: "inherit", windowsHide: true });
 const inputsSha256 = buildInputHash(repo);
 const firebaseFile = join(repo, "packages/mobile/android/app/google-services.json");
 const firebaseConfigSha256 = existsSync(firebaseFile) ? digest(firebaseFile) : null;

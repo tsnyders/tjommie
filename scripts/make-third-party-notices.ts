@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PDF_WORKER_MODIFICATION } from "./pdfjs-worker.ts";
 import { licenceFiles } from "./web-bundle-packages.ts";
@@ -24,8 +24,11 @@ import { licenceFiles } from "./web-bundle-packages.ts";
 // its licence and notice files, and the bundle's font, Newsreader. A package whose licence is not on installer/about.toml's accepted list,
 // or that has no licence text, fails it, as cargo-about --fail does for a crate. packages/mobile/scripts/package.ts runs both before the APK
 // is made and puts the file in the UI's out folder, the APK's web assets, where Settings → Third-party notices reads /third-party-notices.txt.
+// It also lists the native libraries in the APK (--native, what the Gradle task tjommieNativeLicences in packages/mobile/android/app/
+// native-licences.gradle writes): the open-source ones with each licence's text once, and Google's (Play services, ML Kit, some Firebase
+// parts) in their own part, by the terms their POMs name. A POM licence not named below fails it, as an npm licence does.
 //
-//   node scripts/make-third-party-notices.ts --android --version <x.y.z> --npm <list.json> --out <third-party-notices.txt>
+//   node scripts/make-third-party-notices.ts --android --version <x.y.z> --npm <list.json> --native <native.json> --out <third-party-notices.txt>
 //
 // --strict is what a release passes: pdfium's licences are then required (a dry run on a branch that has no pdfium yet may leave them out, and
 // the file says so). Everything else is always required: a part that is missing is an error, never a quietly shorter file. It reads files and
@@ -110,8 +113,20 @@ function read(file: string, what: string): string {
 
 export type NpmPackage = { name: string; version: string; licence: string; texts: { name: string; text: string }[]; note?: string };
 
-export function renderAndroidNotices(parts: { version: string; packages: NpmPackage[]; fonts: string }): string {
+// A Maven library in the APK: group:artifact:version, and its licence (an SPDX id for an open-source one, the POM's name for Google's terms).
+export type NativeLibrary = { id: string; licence: string; url?: string };
+export type NativeLibraries = {
+  // The Gradle projects that are npm packages (Capacitor's Android code), each with its licence texts, as the npm packages are.
+  projects: NpmPackage[];
+  openSource: NativeLibrary[];
+  // Each distinct open-source licence's text, once.
+  texts: { licence: string; text: string }[];
+  google: NativeLibrary[];
+};
+
+export function renderAndroidNotices(parts: { version: string; packages: NpmPackage[]; native: NativeLibraries; fonts: string }): string {
   const heading = (number: number, title: string): string => `${RULE}\n${number}. ${title}\n${RULE}\n\n`;
+  const { native } = parts;
   const entry = (item: NpmPackage): string =>
     [
       `---- ${item.name} ${item.version} (${item.licence}) ----`,
@@ -124,13 +139,129 @@ export function renderAndroidNotices(parts: { version: string; packages: NpmPack
     "Tjommie is made with the software below. Each part is used under its own licence, reproduced here.",
     "",
     `  1. JavaScript packages (the ${parts.packages.length} npm packages built into the app's screens)`,
-    "  2. Fonts (Newsreader)",
+    `  2. Android libraries, open source (the ${native.projects.length + native.openSource.length} native libraries in the app under an open-source licence)`,
+    `  3. Android libraries under Google's terms (the ${native.google.length} native libraries from Google Play services, Firebase and ML Kit that are not open source)`,
+    "  4. Fonts (Newsreader)",
     "",
     heading(1, "JavaScript packages") + parts.packages.map(entry).join("\n\n"),
     "",
-    heading(2, "Fonts (Newsreader)") + lf(parts.fonts),
+    heading(2, "Android libraries, open source") +
+      [
+        "The app's Android code is built with these libraries. Capacitor's Android code comes first, with its licence; then each library, as group:artifact:version, with the licence its Maven POM names; then the full text of each of those licences, once.",
+        ...native.projects.map(entry),
+        native.openSource.map((library) => `${library.id} (${library.licence})`).join("\n"),
+        ...native.texts.map((item) => `---- Licence: ${item.licence} ----\n\n${lf(item.text)}`),
+      ].join("\n\n"),
+    "",
+    heading(3, "Android libraries under Google's terms") +
+      [
+        "These libraries are Google's and are not open source: each is used under the terms its Maven POM names, which can be read at the address given. They are listed as group:artifact:version, then the terms and their address.",
+        native.google.length > 0 ? native.google.map((library) => `${library.id} - ${library.licence}, ${library.url ?? ""}`).join("\n") : "None.",
+      ].join("\n\n"),
+    "",
+    heading(4, "Fonts (Newsreader)") + lf(parts.fonts),
     "",
   ].join("\n");
+}
+
+// The licences a native library's POM may name, by their exact names. An open-source one maps to its SPDX id, which must also be on
+// installer/about.toml's accepted list, and has its text in installer/third-party/android. A name not here fails the notices: someone has to
+// read the licence and add it on purpose, as for the accepted list.
+export const NATIVE_OPEN_SOURCE: Record<string, string> = {
+  "The Apache Software License, Version 2.0": "Apache-2.0",
+  "The Apache License, Version 2.0": "Apache-2.0",
+  "Apache License, Version 2.0": "Apache-2.0",
+  "Apache 2.0": "Apache-2.0",
+  "Apache-2.0": "Apache-2.0",
+  "BSD-3-Clause": "BSD-3-Clause",
+};
+// Each licence's text. A BSD text carries its copyright holder, so it covers only the libraries named; another library under it fails until
+// its own text is added.
+const NATIVE_TEXTS: Record<string, { file: string; only?: string[] }> = {
+  "Apache-2.0": { file: "Apache-2.0.txt" },
+  "BSD-3-Clause": { file: "BSD-3-Clause-protobuf.txt", only: ["androidx.datastore:datastore-preferences-external-protobuf"] },
+};
+// Google's terms, by the exact names the POMs give. The owner approved listing libraries under these (2026-12-16), for the Android app's
+// native libraries only: they are not on installer/about.toml's accepted list, which the Windows and Mac apps keep to.
+export const GOOGLE_TERMS: ReadonlySet<string> = new Set(["Android Software Development Kit License", "ML Kit Terms of Service"]);
+
+const xmlText = (text: string): string =>
+  text.trim().replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&");
+
+// The licences a POM names: each <license>'s <name> and <url>, in the order given. None if it has no <licenses>.
+export function pomLicences(xml: string): { name: string; url: string }[] {
+  const block = /<licenses>([\s\S]*?)<\/licenses>/.exec(xml.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "";
+  return [...block.matchAll(/<license>([\s\S]*?)<\/license>/g)].map((match) => ({
+    name: xmlText(/<name>([\s\S]*?)<\/name>/.exec(match[1])?.[1] ?? ""),
+    url: xmlText(/<url>([\s\S]*?)<\/url>/.exec(match[1])?.[1] ?? ""),
+  }));
+}
+
+type NativeList = { modules: { group: string; name: string; version: string; poms: string[] }[]; projects: string[] };
+
+function nativeList(value: unknown, file: string): NativeList {
+  const isStrings = (list: unknown): list is string[] => Array.isArray(list) && list.every((item) => typeof item === "string");
+  const ok = typeof value === "object" && value !== null && "modules" in value && "projects" in value && Array.isArray(value.modules) && isStrings(value.projects) &&
+    value.modules.length > 0 &&
+    value.modules.every((item: unknown) => typeof item === "object" && item !== null && "group" in item && "name" in item && "version" in item && "poms" in item &&
+      typeof item.group === "string" && typeof item.name === "string" && typeof item.version === "string" && isStrings(item.poms) && item.poms.length > 0);
+  if (!ok) throw new Error(`The native library list is not what tjommieNativeLicences writes: ${file}`);
+  return value as NativeList;
+}
+
+// The native libraries from tjommieNativeLicences' list: each Maven module by the first POM in its chain that names a licence, and each Gradle
+// project that is an npm package (Capacitor's) as that package. A project inside packages/mobile/android is Tjommie's own (the app, and the
+// cordova plugins project cap sync makes). Every problem is reported at once, so one failed build names every licence to read.
+export function readNativeLibraries(repo: string, file: string, accepted: Set<string>): NativeLibraries {
+  const list = nativeList(JSON.parse(read(file, "The native library list")), file);
+  const problems: string[] = [];
+  const projects: NpmPackage[] = [];
+  for (const folder of list.projects) {
+    const path = relative(repo, folder).replaceAll("\\", "/");
+    if (path === "packages/mobile/android" || path.startsWith("packages/mobile/android/")) continue;
+    const at = path.lastIndexOf("node_modules/");
+    const rest = at < 0 ? [] : path.slice(at + "node_modules/".length).split("/");
+    if (at < 0 || path.startsWith("../") || rest.length < (rest[0]?.startsWith("@") ? 2 : 1)) {
+      problems.push(`The Gradle project in ${folder} is neither Tjommie's nor an npm package's.`);
+      continue;
+    }
+    try {
+      projects.push(readNpmPackage(repo, path.slice(0, at + "node_modules/".length) + rest.slice(0, rest[0].startsWith("@") ? 2 : 1).join("/"), accepted));
+    } catch (error: unknown) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const openSource: NativeLibrary[] = [];
+  const google: NativeLibrary[] = [];
+  const used = new Set<string>();
+  for (const module of list.modules) {
+    const id = `${module.group}:${module.name}:${module.version}`;
+    const licences = module.poms.map((pom) => pomLicences(read(pom, `The POM of ${id}`))).find((found) => found.length > 0) ?? [];
+    const open = licences.map((licence) => NATIVE_OPEN_SOURCE[licence.name]).find((spdx) => spdx !== undefined && accepted.has(spdx));
+    if (open) {
+      const only = NATIVE_TEXTS[open]?.only;
+      if (!NATIVE_TEXTS[open] || (only && !only.includes(`${module.group}:${module.name}`))) {
+        problems.push(`${id} is under ${open}, and installer/third-party/android has no ${open} text for it (its copyright holder is part of the text).`);
+        continue;
+      }
+      used.add(open);
+      openSource.push({ id, licence: open });
+    } else if (licences.length > 0 && licences.every((licence) => GOOGLE_TERMS.has(licence.name))) {
+      google.push({ id, licence: licences.map((licence) => licence.name).join(" / "), url: licences.map((licence) => licence.url).join(" , ") });
+    } else {
+      const names = licences.map((licence) => `'${licence.name}'`).join(", ");
+      problems.push(licences.length === 0 ? `${id}'s POM names no licence.` : `${id} is under ${names}, which the Android notices do not know. Read the licence before adding it.`);
+    }
+  }
+  if (problems.length > 0) throw new Error(`The native libraries in the APK cannot all be listed:\n  ${problems.join("\n  ")}`);
+  const byId = (a: { id: string }, b: { id: string }): number => a.id.localeCompare(b.id, "en");
+  const unique = <T extends { id: string }>(items: T[]): T[] => [...new Map(items.map((item) => [item.id, item])).values()].sort(byId);
+  return {
+    projects: [...new Map(projects.map((item) => [`${item.name}@${item.version}`, item])).values()].sort((a, b) => a.name.localeCompare(b.name, "en")),
+    openSource: unique(openSource),
+    texts: [...used].sort().map((licence) => ({ licence, text: read(join(repo, "installer", "third-party", "android", NATIVE_TEXTS[licence].file), `The ${licence} text`) })),
+    google: unique(google),
+  };
 }
 
 // installer/about.toml's `accepted` list: the one list of licences a shipped part may be under, for the npm packages too.
@@ -185,12 +316,14 @@ export function readNpmPackage(repo: string, folder: string, accepted: Set<strin
 function makeAndroidNotices(args: string[], repo: string): string {
   const version = argument(args, "--version");
   const list = argument(args, "--npm");
+  const nativeFile = argument(args, "--native");
   const out = argument(args, "--out");
   for (const other of ["--mac", "--crates", "--speech", "--pdfium-licenses"]) {
     if (args.includes(other)) throw new Error(`The Android app is the web bundle and no Rust app, so --android takes no ${other}.`);
   }
   if (!version) throw new Error("--version is required.");
   if (!list) throw new Error("--npm is required (the list scripts/web-bundle-packages.ts writes).");
+  if (!nativeFile) throw new Error("--native is required (the list the Gradle task tjommieNativeLicences writes).");
   if (!out) throw new Error("--out is required.");
   if (!VERSION.test(version)) throw new Error(`The version must be x.y.z, not '${version}'.`);
   const folders: unknown = JSON.parse(read(list, "The npm package list"));
@@ -210,14 +343,16 @@ function makeAndroidNotices(args: string[], repo: string): string {
       item.note = `${PDF_WORKER_MODIFICATION}\nThe licences of PDF.js's standard fonts are in the app beside them, in pdfjs/standard_fonts.`;
     }
   }
+  const native = readNativeLibraries(repo, nativeFile, accepted);
   const text = renderAndroidNotices({
     version,
     packages,
+    native,
     fonts: read(join(repo, "packages", "ui", "public", "fonts", "Newsreader-OFL.txt"), "Newsreader's licence (Newsreader-OFL.txt)"),
   });
   mkdirSync(dirname(resolve(out)), { recursive: true });
   writeFileSync(out, text);
-  return `Wrote ${out}: ${Buffer.byteLength(text)} bytes, ${packages.length} npm packages`;
+  return `Wrote ${out}: ${Buffer.byteLength(text)} bytes, ${packages.length} npm packages, ${native.projects.length + native.openSource.length} open-source native libraries, ${native.google.length} under Google's terms`;
 }
 
 export function makeThirdPartyNotices(args: string[], repo = resolve(import.meta.dirname, "..")): string {
