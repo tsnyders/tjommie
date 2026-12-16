@@ -876,7 +876,7 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
     /// Where to park a window so no display shows it: beyond the union of every screen's frame, with a margin.
     fn park_origin(mtm: MainThreadMarker) -> (NSPoint, Value) {
         let screens = NSScreen::screens(mtm);
-        let frames: Vec<NSRect> = screens.iter().map(|s| s.frame()).collect();
+        let frames: Vec<NSRect> = screens.to_vec().iter().map(|s| s.frame()).collect();
         let min_x = frames.iter().map(|f| f.origin.x).fold(0.0, f64::min);
         let min_y = frames.iter().map(|f| f.origin.y).fold(0.0, f64::min);
         let info = json!({
@@ -887,7 +887,7 @@ raf_fps:S.fps,interval_10ms_per_s:S.tick})";
     }
 
     fn intersects_a_screen(mtm: MainThreadMarker, r: NSRect) -> bool {
-        NSScreen::screens(mtm).iter().any(|s| {
+        NSScreen::screens(mtm).to_vec().iter().any(|s| {
             let f = s.frame();
             r.origin.x < f.origin.x + f.size.width
                 && f.origin.x < r.origin.x + r.size.width
