@@ -144,6 +144,48 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
   "UNUserNotificationCenter",
 ] }
 
+# Spike B3-0 only (`examples/b3_0_layer_host.rs`, not for merging): WebKit, input events and the wheel's CGEvent.
+# Licences: the objc2 crates are "Zlib OR Apache-2.0 OR MIT".
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKNavigation",
+  "WKPreferences",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSEvent",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSRunningApplication",
+  "NSScreen",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSDate",
+  "NSDictionary",
+  "NSGeometry",
+  "NSObjCRuntime",
+  "NSObject",
+  "NSProcessInfo",
+  "NSRunLoop",
+  "NSURL",
+  "NSURLRequest",
+  "objc2-core-foundation",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
