@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Mac: the first part of the agent browser on the Mac. Agents' pages run in a small background helper (no Dock icon) built on the Mac's own WebKit, which restarts on its own after a crash. It is off by default until the browser panel arrives.
+- Mac: the browser panel shows an agent's page live, sharp and at the panel's size. When you have control you can click, scroll and type in it, and the pointer changes as it does in Safari. "Open in window" moves the page into a window of its own, for logging in or typing with an input method, and "Back to the panel" returns it. On a Mac where the live page can't be shown, the panel shows a picture of the page that refreshes twice a second.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15

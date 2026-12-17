@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; the desktop refuses a helper that answers another version.
-pub const WIRE_VERSION: u32 = 1;
+pub const WIRE_VERSION: u32 = 2;
 
 /// The largest frame either side sends or accepts: 16 MB.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -106,9 +106,68 @@ pub enum ToHelper {
     ClearStore {
         store: String,
     },
+    /// Where the desktop panel shows the page (plan B3): a rectangle in Cocoa's global screen coordinates, in points
+    /// (origin at the bottom left of the main display). The helper moves the page's invisible window there, so the
+    /// page takes that size and the backing scale of that display, then answers with a [`FromHelper::LayerContext`].
+    Place {
+        page: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    /// "Open in window": shows the page's own window as a normal window a person can use (`show`), or makes it
+    /// invisible again.
+    ShowWindow {
+        page: String,
+        show: bool,
+    },
+    /// A person's own mouse, wheel or key on the panel's page (plan B3 "input capture"), given to the page as the
+    /// native event it was. Replies once the page has it.
+    Person {
+        page: String,
+        input: PersonInput,
+    },
     /// The helper's WebContent processes and its memory.
     Stats,
     Shutdown,
+}
+
+/// Which mouse event a person made on the panel's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MouseEvent {
+    Down,
+    Up,
+    Dragged,
+    Moved,
+    RightDown,
+    RightUp,
+}
+
+/// One of a person's own input events on the panel's page, in the page's points from its top left. `mods` is the
+/// `NSEventModifierFlags` bits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PersonInput {
+    Mouse {
+        event: MouseEvent,
+        x: f64,
+        y: f64,
+        clicks: i64,
+        mods: u64,
+    },
+    /// A scroll: the `CGEvent` bytes of the person's own wheel or trackpad event, so its phase and momentum survive.
+    Wheel { x: f64, y: f64, cg: Vec<u8> },
+    /// A key: what it types (`chars`), what it would type without modifiers, its key code and modifiers.
+    Key {
+        down: bool,
+        chars: String,
+        chars_ign: String,
+        code: u16,
+        mods: u64,
+        repeat: bool,
+    },
 }
 
 /// What the start-up check found (plan B1 "SPI check"): each entry is whether that private call works here.
@@ -161,6 +220,15 @@ pub enum FromHelper {
     },
     /// The page's WebContent process died; the helper is reloading it.
     PageCrashed { page: String },
+    /// The id of the CoreAnimation context that carries the page's own layer (plan B3): the desktop hosts it in a
+    /// `CALayerHost`. Sent after each [`ToHelper::Place`], and again whenever the page's layer changes (a reload after
+    /// a WebContent crash).
+    LayerContext { page: String, context_id: u32 },
+    /// The cursor the page shows where a person points: a CSS cursor name (`default`, `pointer`, `text`, ...), with
+    /// `auto` resolved.
+    Cursor { page: String, cursor: String },
+    /// A person closed the page's "Open in window" window; the page is invisible again.
+    WindowClosed { page: String },
 }
 
 /// The reply to [`ToHelper::Stats`], as the JSON text of a [`FromHelper::Reply`].
@@ -328,6 +396,46 @@ mod tests {
                 width: 800,
             },
             ToHelper::ClearStore { store: "S".into() },
+            ToHelper::Place {
+                page: page(),
+                x: 10.5,
+                y: -20.0,
+                width: 640.0,
+                height: 480.0,
+            },
+            ToHelper::ShowWindow {
+                page: page(),
+                show: true,
+            },
+            ToHelper::Person {
+                page: page(),
+                input: PersonInput::Mouse {
+                    event: MouseEvent::RightDown,
+                    x: 1.5,
+                    y: 2.0,
+                    clicks: 2,
+                    mods: 1 << 20,
+                },
+            },
+            ToHelper::Person {
+                page: page(),
+                input: PersonInput::Wheel {
+                    x: 3.0,
+                    y: 4.0,
+                    cg: vec![1, 2, 3],
+                },
+            },
+            ToHelper::Person {
+                page: page(),
+                input: PersonInput::Key {
+                    down: true,
+                    chars: "é".into(),
+                    chars_ign: "e".into(),
+                    code: 14,
+                    mods: 0,
+                    repeat: false,
+                },
+            },
             ToHelper::Stats,
             ToHelper::Shutdown,
         ] {
@@ -370,6 +478,15 @@ mod tests {
                 title: "Example".into(),
             },
             FromHelper::PageCrashed { page: "p".into() },
+            FromHelper::LayerContext {
+                page: "p".into(),
+                context_id: 0xdead_beef,
+            },
+            FromHelper::Cursor {
+                page: "p".into(),
+                cursor: "pointer".into(),
+            },
+            FromHelper::WindowClosed { page: "p".into() },
         ] {
             round_trip(message);
         }

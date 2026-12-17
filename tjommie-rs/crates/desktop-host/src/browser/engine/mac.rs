@@ -30,7 +30,9 @@ use crate::browser::keyboard::Chord;
 use crate::browser::webkit::client::{self, Client, Event, Setup};
 use crate::browser::webkit::spi::{self, Choice};
 use crate::browser::webkit::stores::Stores;
-use crate::browser::webkit::wire::{FromHelper, HelperStats, Nav, PageNeed, ToHelper, Viewport};
+use crate::browser::webkit::wire::{
+    FromHelper, HelperStats, Nav, PageNeed, PersonInput, ToHelper, Viewport,
+};
 use crate::browser::{BotIdentity, ComError};
 use crate::vault::storage::VaultSecret;
 
@@ -126,6 +128,21 @@ struct Bot {
     active: usize,
     /// Tool calls running on this bot.
     tools: usize,
+    /// The panel shows this bot's page (plan B3): it stays awake at full speed.
+    shown: bool,
+    /// Where the panel's page is on screen, in Cocoa global points (x, y, width, height), as last sent to the helper.
+    placed: Option<[f64; 4]>,
+}
+
+/// What the Mac engine tells the panel about its live page (plan B3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MacNotice {
+    /// The page's layer is exported under this context id: the panel's `CALayerHost` shows it.
+    LayerContext(u32),
+    /// The pointer over the page wants this CSS cursor.
+    Cursor(String),
+    /// The person closed the page's "Open in window" window: the page is back in the panel.
+    WindowClosed,
 }
 
 pub struct Engine {
@@ -140,7 +157,18 @@ pub struct Engine {
     last_used: Cell<Instant>,
     choice: Cell<Option<Choice>>,
     _events: async_channel::Sender<HostEvent>,
-    _notify: async_channel::Sender<Notification>,
+    notify: async_channel::Sender<Notification>,
+}
+
+/// What the bot's active page needs from the helper beyond sleeping: a tool's full speed or the panel's.
+fn need_of(bot: &Bot) -> Option<PageNeed> {
+    if bot.tools > 0 {
+        Some(PageNeed::Tool)
+    } else if bot.shown {
+        Some(PageNeed::Shown)
+    } else {
+        None
+    }
 }
 
 fn not_yet() -> EngineError {
@@ -209,7 +237,7 @@ impl Engine {
                 last_used: Cell::new(now),
                 choice: Cell::new(None),
                 _events: events,
-                _notify: notify,
+                notify,
             }
         }))
     }
@@ -257,6 +285,15 @@ impl Engine {
             Event::Helper(FromHelper::PageCrashed { page }) => {
                 log::warn!("a bot's page crashed in the browser helper and is reloading ({page})");
             }
+            Event::Helper(FromHelper::LayerContext { page, context_id }) => {
+                self.tell(&page, MacNotice::LayerContext(context_id));
+            }
+            Event::Helper(FromHelper::Cursor { page, cursor }) => {
+                self.tell(&page, MacNotice::Cursor(cursor));
+            }
+            Event::Helper(FromHelper::WindowClosed { page }) => {
+                self.tell(&page, MacNotice::WindowClosed);
+            }
             Event::Helper(_) => {}
             Event::Restarted => {
                 if let Some(engine) = self.weak.upgrade() {
@@ -264,6 +301,19 @@ impl Engine {
                 }
             }
             Event::Stopped(why) => log::error!("{why}"),
+        }
+    }
+
+    /// Tells the panel about the bot's active page (another tab's layer is not the panel's).
+    fn tell(&self, page: &str, notice: MacNotice) {
+        let Some(bot_id) = self.pages.borrow().get(page).map(|(bot, _)| bot.clone()) else {
+            return;
+        };
+        if self
+            .active_page(&bot_id)
+            .is_some_and(|(active, _)| active == page)
+        {
+            let _ = self.notify.try_send(Notification::Mac { bot_id, notice });
         }
     }
 
@@ -308,28 +358,54 @@ impl Engine {
     /// After a crash or a recycle: every bot's pages again, at their last addresses, in their stores (so still signed
     /// in). A tool that was running got "browser restarted, try again".
     async fn reopen(self: Rc<Self>) {
-        let pages: Vec<(String, String, String, bool)> = self
+        type Reopen = (
+            String,
+            String,
+            String,
+            bool,
+            Option<PageNeed>,
+            Option<[f64; 4]>,
+        );
+        let pages: Vec<Reopen> = self
             .bots
             .borrow()
             .values()
             .flat_map(|bot| {
-                bot.tabs.iter().map(|tab| {
+                bot.tabs.iter().enumerate().map(|(at, tab)| {
+                    let active = at == bot.active;
                     (
                         tab.page.clone(),
                         bot.store.clone(),
                         tab.state.url.borrow().clone(),
-                        bot.tools > 0,
+                        active,
+                        need_of(bot),
+                        bot.placed,
                     )
                 })
             })
             .collect();
-        for (page, store, url, in_tool) in pages {
+        for (page, store, url, active, need, placed) in pages {
             if let Err(error) = self.open_page(&page, &store, &url).await {
                 log::error!("could not reopen a bot's page after the browser restarted: {error}");
                 continue;
             }
-            if in_tool {
-                let _ = self.set_need(&page, PageNeed::Tool).await;
+            if !active {
+                continue;
+            }
+            // The panel's page comes back where it was, with a fresh layer context (its `LayerContext` reaches the panel).
+            if let Some([x, y, width, height]) = placed {
+                let _ = self
+                    .request(ToHelper::Place {
+                        page: page.clone(),
+                        x,
+                        y,
+                        width,
+                        height,
+                    })
+                    .await;
+            }
+            if let Some(need) = need {
+                let _ = self.set_need(&page, need).await;
             }
         }
     }
@@ -389,6 +465,8 @@ impl Engine {
                 }],
                 active: 0,
                 tools: 0,
+                shown: false,
+                placed: None,
             },
         );
         if let Err(error) = self.open_page(&page, &store, &url).await {
@@ -438,11 +516,10 @@ impl Engine {
             (open.tools == 0)
                 .then(|| open.tabs.get(open.active).map(|tab| tab.page.clone()))
                 .flatten()
+                .map(|page| (page, need_of(open).unwrap_or(PageNeed::None)))
         };
-        if let (Some(page), Some(engine)) = (idle_page, self.weak.upgrade()) {
-            (self.spawn)(Box::pin(async move {
-                let _ = engine.set_need(&page, PageNeed::None).await;
-            }));
+        if let Some((page, need)) = idle_page {
+            self.send_need(page, need);
         }
     }
 
@@ -546,12 +623,106 @@ impl Engine {
         Err(not_yet())
     }
 
+    /// Opens the bot's browser for the panel. The panel places and hosts its page itself (`place_page`, `MacNotice`).
+    // ponytail: the state is the tabs only (control stays the bot's); B2 brings control, takeover and private.
     pub async fn mount(
         self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _panel: Option<Panel>,
+        bot: &BotIdentity,
+        panel: Option<Panel>,
     ) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
+        self.ensure_open(bot).await?;
+        self.set_panel(&bot.id, panel)?;
+        self.tabs_state(&bot.id).ok_or(EngineError::NotOpen)
+    }
+
+    fn tabs_state(&self, bot_id: &str) -> Option<BrowserState> {
+        let bots = self.bots.borrow();
+        let bot = bots.get(bot_id)?;
+        let tabs = bot
+            .tabs
+            .iter()
+            .map(|tab| protocol::browser::BrowserTab {
+                id: tab.page.clone(),
+                url: tab.state.url.borrow().clone(),
+                title: tab.state.title.borrow().clone(),
+            })
+            .collect();
+        Some(BrowserState {
+            bot_id: bot_id.to_owned(),
+            generation: bot.store.clone(),
+            control: BrowserControl::Bot,
+            control_epoch: None,
+            private_epoch: None,
+            private_active: None,
+            can_control: None,
+            revision: None,
+            viewport_revision: None,
+            busy: None,
+            active_page_id: bot.tabs.get(bot.active).map(|tab| tab.page.clone()),
+            tabs,
+            dialog: None,
+        })
+    }
+
+    /// Whether the panel shows the page live through a `CALayerHost` (the start-up check passed). Otherwise it shows
+    /// the picture stream, as for another PC's browser.
+    pub fn live_panel(&self) -> bool {
+        self.choice.get() == Some(Choice::WebKit)
+    }
+
+    /// Puts the panel's page at `rect` (Cocoa global points: x, y, width, height): the helper sizes the page to it
+    /// and exports its layer (plan B3). Sent only when it moved or changed size.
+    pub fn place_page(&self, id: &str, rect: [f64; 4]) {
+        let page = {
+            let mut bots = self.bots.borrow_mut();
+            let Some(bot) = bots.get_mut(id) else {
+                return;
+            };
+            if bot.placed == Some(rect) {
+                return;
+            }
+            bot.placed = Some(rect);
+            bot.tabs.get(bot.active).map(|tab| tab.page.clone())
+        };
+        let [x, y, width, height] = rect;
+        if let Some(page) = page {
+            self.send(ToHelper::Place {
+                page,
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    }
+
+    /// The person's own mouse, wheel or key on the panel's page.
+    pub fn person_input(&self, id: &str, input: PersonInput) {
+        if let Some((page, _)) = self.active_page(id) {
+            self.send(ToHelper::Person { page, input });
+        }
+    }
+
+    /// "Open in window": the bot's page in a window of its own (`true`), or back in the panel.
+    pub fn open_in_window(&self, id: &str, show: bool) {
+        if let Some((page, _)) = self.active_page(id) {
+            self.send(ToHelper::ShowWindow { page, show });
+        }
+    }
+
+    /// A request whose answer nobody waits for.
+    fn send(&self, body: ToHelper) {
+        if let Some(engine) = self.weak.upgrade() {
+            (self.spawn)(Box::pin(async move {
+                if let Err(error) = engine.request(body).await {
+                    log::warn!("the browser helper refused a panel request: {error}");
+                }
+            }));
+        }
+    }
+
+    fn send_need(&self, page: String, need: PageNeed) {
+        self.send(ToHelper::SetNeed { page, need });
     }
 
     pub async fn resize(
@@ -564,11 +735,33 @@ impl Engine {
         Err(not_yet())
     }
 
-    pub fn set_panel(&self, _id: &str, _panel: Option<Panel>) -> Result<(), EngineError> {
-        Err(not_yet())
+    /// The panel shows the bot's page (`Some`, even under an overlay: it stays awake) or not. Its place on screen comes
+    /// from `place_page`.
+    pub fn set_panel(&self, id: &str, panel: Option<Panel>) -> Result<(), EngineError> {
+        let change = {
+            let mut bots = self.bots.borrow_mut();
+            let bot = bots.get_mut(id).ok_or(EngineError::NotOpen)?;
+            let shown = panel.is_some();
+            if bot.shown == shown {
+                return Ok(());
+            }
+            bot.shown = shown;
+            if !shown {
+                bot.placed = None;
+            }
+            bot.tabs
+                .get(bot.active)
+                .map(|tab| (tab.page.clone(), need_of(bot).unwrap_or(PageNeed::None)))
+        };
+        if let Some((page, need)) = change {
+            self.send_need(page, need);
+        }
+        Ok(())
     }
 
-    pub async fn hide_bot(self: &Rc<Self>, _id: &str) {}
+    pub async fn hide_bot(self: &Rc<Self>, id: &str) {
+        let _ = self.set_panel(id, None);
+    }
 
     pub fn set_window_visible(&self, _visible: bool) {}
 

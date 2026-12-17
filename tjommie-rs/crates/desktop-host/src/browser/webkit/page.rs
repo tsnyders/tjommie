@@ -12,7 +12,7 @@ use futures::future::{Either, select};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWindow};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSView, NSWindow};
 use objc2_foundation::{
     NSDictionary, NSError, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
     NSURLRequest, NSUUID,
@@ -25,7 +25,7 @@ use objc2_web_kit::{
 use serde::Deserialize;
 
 use super::wire::{FromHelper, Nav, PageNeed, Viewport};
-use super::{rt, spi, window};
+use super::{layer, rt, spi, window};
 
 /// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
 const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
@@ -64,7 +64,20 @@ pub(super) struct Page {
     pub(super) id: String,
     pub(super) view: Retained<WKWebView>,
     window: Retained<NSWindow>,
-    pub(super) viewport: Viewport,
+    /// The window's content view, holding `view`.
+    holder: Retained<NSView>,
+    /// The page's layer as the desktop's panel shows it (B3); made at the first `place`.
+    export: RefCell<Option<layer::Export>>,
+    /// Where the panel last placed the page (Cocoa global points).
+    placed: Cell<Option<NSRect>>,
+    /// "Open in window" is showing the page's window to the person.
+    in_window: Cell<bool>,
+    /// The page's need, kept while "Open in window" overrides it.
+    need: Cell<PageNeed>,
+    /// The CSS cursor last sent to the desktop.
+    pub(super) cursor: RefCell<String>,
+    /// A cursor question is on its way to the page.
+    pub(super) cursor_asking: Cell<bool>,
     pid: Cell<i32>,
     waiters: RefCell<Vec<(usize, futures::channel::oneshot::Sender<bool>)>>,
     /// `Page.addScriptToEvaluateOnNewDocument` scripts, by identifier, in the order they were added.
@@ -108,12 +121,18 @@ impl Page {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view
         };
-        let window = window::make(mtm, &view, viewport);
+        let (window, holder) = window::make(mtm, id, &view, viewport);
         let page = Rc::new(Self {
             id: id.to_owned(),
             view,
             window,
-            viewport,
+            holder,
+            export: RefCell::new(None),
+            placed: Cell::new(None),
+            in_window: Cell::new(false),
+            need: Cell::new(PageNeed::None),
+            cursor: RefCell::new(String::new()),
+            cursor_asking: Cell::new(false),
             pid: Cell::new(0),
             waiters: RefCell::new(Vec::new()),
             scripts: RefCell::new(Vec::new()),
@@ -133,7 +152,66 @@ impl Page {
     }
 
     pub(super) fn set_need(&self, need: PageNeed) {
-        window::apply(&self.window, &self.view, need);
+        self.need.set(need);
+        if !self.in_window.get() {
+            window::apply(&self.window, &self.view, need, self.placed.get().is_some());
+        }
+    }
+
+    /// Puts the invisible window where the panel shows the page (Cocoa global points), so the page takes the panel's
+    /// size and its display's scale, and answers the id of the context that carries the page's layer (`None`: the
+    /// private calls are missing here, and the panel draws pictures instead).
+    pub(super) fn place(&self, rect: NSRect) -> Option<u32> {
+        self.placed.set(Some(rect));
+        if !self.in_window.get() {
+            window::place(&self.window, rect);
+            let local = NSRect::new(NSPoint::new(0.0, 0.0), rect.size);
+            self.holder.setFrame(local);
+            self.view.setFrame(local);
+        }
+        let mut export = self.export.borrow_mut();
+        if export.is_none() {
+            *export = layer::Export::new(&self.view);
+        }
+        export.as_ref().map(|export| export.id)
+    }
+
+    /// Tells the desktop the page's context again after WebKit may have replaced the page's layer (a new document,
+    /// the reload after a WebContent crash).
+    fn relayer(&self) {
+        let export = self.export.borrow();
+        if let Some(export) = export.as_ref() {
+            export.follow(&self.view);
+            rt::emit(&FromHelper::LayerContext {
+                page: self.id.clone(),
+                context_id: export.id,
+            });
+        }
+    }
+
+    /// "Open in window" (`show`), or back to the invisible window where the panel last placed it.
+    pub(super) fn show_window(&self, show: bool) {
+        if show == self.in_window.get() {
+            return;
+        }
+        self.in_window.set(show);
+        if show {
+            spi::occlusion_off(&self.view);
+            window::show(&self.window, &self.title());
+            let _ = self.window.makeFirstResponder(Some(&self.view));
+        } else {
+            window::conceal(&self.window);
+            if let Some(rect) = self.placed.get() {
+                let _ = self.place(rect);
+            }
+            window::apply(
+                &self.window,
+                &self.view,
+                self.need.get(),
+                self.placed.get().is_some(),
+            );
+            self.relayer();
+        }
     }
 
     pub(super) fn url(&self) -> String {
@@ -354,6 +432,7 @@ impl Page {
                 controller.removeAllScriptMessageHandlers();
                 controller.removeAllUserScripts();
             }
+            self.export.borrow_mut().take();
             self.view.removeFromSuperview();
             self.window.setContentView(None);
             self.window.close();
@@ -413,6 +492,14 @@ fn with_page(id: &str, action: impl FnOnce(&Rc<Page>)) {
     }
 }
 
+/// A person closed the "Open in window" window: it turns invisible again, and the desktop hears so.
+pub(super) fn window_closed(id: &str) {
+    with_page(id, |page| page.show_window(false));
+    rt::emit(&FromHelper::WindowClosed {
+        page: id.to_owned(),
+    });
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -428,6 +515,7 @@ define_class!(
             rt::emit(&FromHelper::NewDocument {
                 page: self.ivars().clone(),
             });
+            with_page(self.ivars(), |page| page.relayer());
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]

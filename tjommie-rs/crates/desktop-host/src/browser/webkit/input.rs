@@ -2,18 +2,25 @@
 //! page sees trusted events and the window never has to be key for real. Hover goes through the private
 //! `_simulateMouseMove:`; a drag holds the swizzled `pressedMouseButtons`. Cmd (or Ctrl, as the tools send on Windows)
 //! with A, C, V, X, Z, Y are the editing actions, as a person's menu would send them. A wheel is a script fallback.
+//!
+//! A person's own input on the desktop panel (plan B3, [`person`]) comes as the native event it was and is handed to
+//! the page the same way; their wheel keeps its `CGEvent`, so trackpad phases and momentum survive.
 
 use std::ffi::CStr;
 
+use objc2::MainThreadMarker;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, MessageReceiver as _, Sel};
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSScreen};
+use objc2_core_foundation::{CFData, CGPoint};
+use objc2_core_graphics::{CGEvent, CGEventField};
 use objc2_foundation::{NSNotFound, NSPoint, NSProcessInfo, NSRange, NSString};
 use serde::Deserialize;
 
 use super::page::Page;
 use super::spi;
+use super::wire::{MouseEvent, PersonInput};
 
 const ALT: u32 = 1;
 const CTRL: u32 = 2;
@@ -96,9 +103,10 @@ fn window_number(page: &Page) -> isize {
     page.view.window().map_or(0, |window| window.windowNumber())
 }
 
-/// A page point (CSS pixels from the top left) in the window's coordinates (points from the bottom left).
+/// A page point (CSS pixels from the top left) in the window's coordinates (points from the bottom left). The view's
+/// own height, since the panel sizes the page (B3).
 fn point(page: &Page, x: f64, y: f64) -> NSPoint {
-    NSPoint::new(x, f64::from(page.viewport.height) - y)
+    NSPoint::new(x, page.view.frame().size.height - y)
 }
 
 fn mouse_event(
@@ -455,6 +463,169 @@ pub(super) fn set_composition(page: &Page, params: &str) -> Result<String, Strin
         msg_send![view, setMarkedText: &*text, selectedRange: selected, replacementRange: not_found()]
     };
     Ok("{}".to_owned())
+}
+
+/// A person's own input on the panel's page (plan B3): mouse and keys as `NSEvent`s on the page view, the wheel as
+/// the person's `CGEvent` moved onto the page's window.
+pub(super) fn person(page: &Page, input: &PersonInput) -> Result<String, String> {
+    match input {
+        PersonInput::Mouse {
+            event,
+            x,
+            y,
+            clicks,
+            mods,
+        } => person_mouse(page, *event, point(page, *x, *y), *clicks, *mods),
+        PersonInput::Wheel { x, y, cg } => person_wheel(page, point(page, *x, *y), cg),
+        PersonInput::Key {
+            down,
+            chars,
+            chars_ign,
+            code,
+            mods,
+            repeat,
+        } => person_key(page, *down, chars, chars_ign, *code, *mods, *repeat),
+    }?;
+    Ok("{}".to_owned())
+}
+
+fn native_flags(mods: u64) -> NSEventModifierFlags {
+    NSEventModifierFlags::from_bits_retain(usize::try_from(mods).unwrap_or(0))
+}
+
+fn person_mouse(
+    page: &Page,
+    event: MouseEvent,
+    at: NSPoint,
+    clicks: i64,
+    mods: u64,
+) -> Result<(), String> {
+    let kind = match event {
+        MouseEvent::Down => NSEventType::LeftMouseDown,
+        MouseEvent::Up => NSEventType::LeftMouseUp,
+        MouseEvent::Dragged => NSEventType::LeftMouseDragged,
+        MouseEvent::Moved => NSEventType::MouseMoved,
+        MouseEvent::RightDown => NSEventType::RightMouseDown,
+        MouseEvent::RightUp => NSEventType::RightMouseUp,
+    };
+    let pressure = if matches!(event, MouseEvent::Down | MouseEvent::Dragged) {
+        1.0
+    } else {
+        0.0
+    };
+    let native = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        at,
+        native_flags(mods),
+        uptime(),
+        window_number(page),
+        None,
+        0,
+        isize::try_from(clicks).unwrap_or(1),
+        pressure,
+    )
+    .ok_or("AppKit made no mouse event")?;
+    let view = &page.view;
+    match event {
+        MouseEvent::Down => {
+            spi::set_pressed(1);
+            view.mouseDown(&native);
+        }
+        MouseEvent::Up => {
+            view.mouseUp(&native);
+            spi::set_pressed(0);
+        }
+        MouseEvent::Dragged => view.mouseDragged(&native),
+        MouseEvent::RightDown => view.rightMouseDown(&native),
+        MouseEvent::RightUp => view.rightMouseUp(&native),
+        MouseEvent::Moved => {
+            let object: &AnyObject = view;
+            if spi::responds(object, spi::HOVER) {
+                // SAFETY: `-_simulateMouseMove:(NSEvent *)`, checked to exist.
+                let _: () = unsafe { msg_send![object, _simulateMouseMove: &*native] };
+            } else {
+                view.mouseMoved(&native);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Cocoa global points (origin at the bottom left of the main display) to Quartz's (origin at its top left).
+fn to_quartz(mtm: MainThreadMarker, at: NSPoint) -> CGPoint {
+    let height = NSScreen::screens(mtm)
+        .firstObject()
+        .map_or(0.0, |screen| screen.frame().size.height);
+    CGPoint::new(at.x, height - at.y)
+}
+
+fn person_wheel(page: &Page, at: NSPoint, cg: &[u8]) -> Result<(), String> {
+    let window = page.view.window().ok_or("the page has no window")?;
+    let mtm = MainThreadMarker::from(&*window);
+    let data = CFData::from_buffer(cg);
+    let event = CGEvent::from_data(None, Some(&data)).ok_or("not a wheel event")?;
+    CGEvent::set_location(
+        Some(&event),
+        to_quartz(mtm, window.convertPointToScreen(at)),
+    );
+    let number = i64::try_from(window.windowNumber()).unwrap_or(0);
+    for field in [
+        CGEventField::MouseEventWindowUnderMousePointer,
+        CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+    ] {
+        CGEvent::set_integer_value_field(Some(&event), field, number);
+    }
+    let native = NSEvent::eventWithCGEvent(&event).ok_or("AppKit made no wheel event")?;
+    page.view.scrollWheel(&native);
+    Ok(())
+}
+
+fn person_key(
+    page: &Page,
+    down: bool,
+    chars: &str,
+    chars_ign: &str,
+    code: u16,
+    mods: u64,
+    repeat: bool,
+) -> Result<(), String> {
+    let flags = native_flags(mods);
+    let view = &page.view;
+    // Cmd+C, Cmd+V ... are the page's editing actions, as the helper has no menu to turn them into actions.
+    if down && flags.contains(NSEventModifierFlags::Command) {
+        let shift = if flags.contains(NSEventModifierFlags::Shift) {
+            SHIFT
+        } else {
+            0
+        };
+        if let Some(action) = shortcut(META | shift, chars_ign) {
+            return send_action(view, action);
+        }
+    }
+    let kind = if down {
+        NSEventType::KeyDown
+    } else {
+        NSEventType::KeyUp
+    };
+    let native = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        kind,
+        NSPoint::new(0.0, 0.0),
+        flags,
+        uptime(),
+        window_number(page),
+        None,
+        &NSString::from_str(chars),
+        &NSString::from_str(chars_ign),
+        repeat,
+        code,
+    )
+    .ok_or("AppKit made no key event")?;
+    if down {
+        view.keyDown(&native);
+    } else {
+        view.keyUp(&native);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

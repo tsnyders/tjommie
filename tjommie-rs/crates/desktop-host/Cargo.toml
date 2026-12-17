@@ -126,7 +126,15 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSWindow",
   "NSWorkspace",
   "objc2-core-foundation",
+  # B3: a person's wheel event as the `CGEvent` it came in as (`NSEvent::eventWithCGEvent`); the panel's page view
+  # follows the pointer and shows the page's cursor.
+  "objc2-core-graphics",
+  "NSCursor",
+  "NSTrackingArea",
 ] }
+# B3: a person's wheel event moved onto the page's window, phases and momentum intact. Zlib OR Apache-2.0 OR MIT.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
 # Kiln (plan Track K): the observer of Reduce transparency (`NSNotification`, `NSOperation`, `block2`).
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",

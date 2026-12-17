@@ -23,6 +23,10 @@ use protocol::native_browser::NativeBrowserUiCommand;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
+#[cfg(target_os = "macos")]
+use super::chrome;
+#[cfg(target_os = "macos")]
+use super::mac_layer_host::{MacPanel, Shown};
 use super::{BrowserCommand, BrowserView};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap;
@@ -43,6 +47,9 @@ pub struct LocalBrowser {
     chords: Vec<(Chord, Keystroke)>,
     /// Where the keyboard goes when it leaves a page: set by the panel as it draws its controls.
     pub focus_return: Option<FocusReturn>,
+    /// macOS: the panel's live page (plan B3).
+    #[cfg(target_os = "macos")]
+    mac: MacPanel,
 }
 
 /// Puts the keyboard where it goes when it leaves a page, by the direction it left in.
@@ -182,6 +189,8 @@ impl LocalBrowser {
             errors: HashMap::new(),
             chords,
             focus_return: None,
+            #[cfg(target_os = "macos")]
+            mac: MacPanel::default(),
         });
         let applying = engine.clone();
         cx.spawn(async move |_| {
@@ -271,6 +280,8 @@ impl LocalBrowser {
 
     /// Puts the open page where the panel's page area is this frame. Win32 work, so after the draw.
     pub fn place(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        place_live(bot_id, panel, window, cx);
         let Some(engine) = Self::engine(cx) else {
             return;
         };
@@ -286,6 +297,10 @@ impl LocalBrowser {
     /// The panel left the bot's page: a page dialog the person left open is dismissed, the page goes, and the browser
     /// goes back to the bot (`native-browser-session.ts` `#handBack`).
     pub fn hide(bot_id: &str, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(local) = local_mut(cx) {
+            local.mac.hide(bot_id);
+        }
         let Some(local) = cx.try_global::<LocalBrowser>() else {
             return;
         };
@@ -422,6 +437,10 @@ impl LocalBrowser {
 
     /// The keyboard belongs to the app: a click landed outside the page.
     pub fn focus_app(window: &Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(local) = cx.try_global::<LocalBrowser>() {
+            local.mac.focus_app();
+        }
         let Some(engine) = Self::engine(cx) else {
             return;
         };
@@ -439,6 +458,52 @@ impl LocalBrowser {
             guarded("place the pages again", || engine.dpi_changed());
         });
     }
+}
+
+/// macOS: whether the panel shows this PC's pages live (the start-up check passed); otherwise it shows their pictures.
+#[cfg(target_os = "macos")]
+impl LocalBrowser {
+    pub fn live_panel(cx: &App) -> bool {
+        Self::engine(cx).is_some_and(|engine| engine.live_panel())
+    }
+
+    /// Whether the bot's page is in a window of its own.
+    pub fn in_window(bot_id: &str, cx: &App) -> bool {
+        cx.try_global::<LocalBrowser>()
+            .is_some_and(|local| local.mac.in_window(bot_id))
+    }
+
+    /// "Open in window" (`true`), or the page back in the panel.
+    pub fn open_in_window(bot_id: &str, show: bool, cx: &mut App) {
+        if let Some(local) = local_mut(cx) {
+            let engine = local.engine.clone();
+            local.mac.open_in_window(&engine, bot_id, show);
+            cx.refresh_windows();
+        }
+    }
+}
+
+/// macOS: the panel's live page follows the page area, after the draw (AppKit work).
+#[cfg(target_os = "macos")]
+fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
+    let Some(panel) = panel else {
+        return;
+    };
+    let bot_id = bot_id.to_owned();
+    window.defer(cx, move |window, cx| {
+        guarded("place the panel's live page", || {
+            let Some(local) = local_mut(cx).filter(|local| local.engine.live_panel()) else {
+                return;
+            };
+            let state = local.states.get(&bot_id);
+            let shown = Shown {
+                human: chrome::human(state),
+                private: chrome::private(state),
+            };
+            let engine = local.engine.clone();
+            local.mac.place(&engine, &bot_id, &panel, shown, window);
+        });
+    });
 }
 
 fn local_mut(cx: &mut App) -> Option<&mut LocalBrowser> {
@@ -504,6 +569,14 @@ fn hear(notification: Notification, handle: AnyWindowHandle, cx: &mut App) {
             });
             if let Some(keystroke) = keystroke {
                 let _ = handle.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Notification::Mac { bot_id, notice } => {
+            if let Some(local) = local_mut(cx)
+                && local.mac.heard(&bot_id, notice)
+            {
+                cx.refresh_windows();
             }
         }
     }

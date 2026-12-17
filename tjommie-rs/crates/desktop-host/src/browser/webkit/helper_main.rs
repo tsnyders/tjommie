@@ -14,14 +14,16 @@ use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
 use objc2_foundation::{
-    NSArray, NSDate, NSDefaultRunLoopMode, NSError, NSProcessInfo, NSString, NSUUID,
+    NSArray, NSDate, NSDefaultRunLoopMode, NSError, NSPoint, NSProcessInfo, NSRect, NSSize,
+    NSString, NSUUID,
 };
 use objc2_web_kit::WKWebsiteDataStore;
 
 use super::wire::{
-    self, Frame, FromHelper, HelperStats, Nav, PagePid, Request, ToHelper, WIRE_VERSION,
+    self, Frame, FromHelper, HelperStats, MouseEvent, Nav, PagePid, PersonInput, Request, ToHelper,
+    WIRE_VERSION,
 };
-use super::{page, probe, rt, shim, spi};
+use super::{input, page, probe, rt, shim, spi};
 
 /// The socket the desktop hands over.
 const DESKTOP_FD: i32 = 3;
@@ -197,6 +199,55 @@ async fn handle(mtm: MainThreadMarker, request: Request) {
             }
         }
         ToHelper::ClearStore { store } => clear_store(mtm, &store).await,
+        ToHelper::Place {
+            page: page_id,
+            x,
+            y,
+            width,
+            height,
+        } => match page::get(&page_id) {
+            Some(open) => {
+                let rect = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+                let context = open.place(rect);
+                if let Some(context_id) = context {
+                    rt::emit(&FromHelper::LayerContext {
+                        page: page_id,
+                        context_id,
+                    });
+                }
+                Ok(serde_json::json!({ "contextId": context }).to_string())
+            }
+            None => Err(no_page(&page_id)),
+        },
+        ToHelper::ShowWindow {
+            page: page_id,
+            show,
+        } => page::get(&page_id)
+            .map(|open| {
+                open.show_window(show);
+                "{}".to_owned()
+            })
+            .ok_or_else(|| no_page(&page_id)),
+        ToHelper::Person {
+            page: page_id,
+            input: person,
+        } => {
+            let Some(open) = page::get(&page_id) else {
+                rt::reply(id, Err(no_page(&page_id)));
+                return;
+            };
+            rt::reply(id, input::person(&open, &person));
+            if let PersonInput::Mouse {
+                event: MouseEvent::Moved,
+                x,
+                y,
+                ..
+            } = person
+            {
+                follow_cursor(&open, x, y).await;
+            }
+            return;
+        }
         ToHelper::Stats => serde_json::to_string(&stats()).map_err(|error| error.to_string()),
         ToHelper::Shutdown => {
             rt::reply(id, Ok("{}".to_owned()));
@@ -205,6 +256,32 @@ async fn handle(mtm: MainThreadMarker, request: Request) {
         }
     };
     rt::reply(id, result);
+}
+
+/// The cursor the page shows at a person's pointer, as CSS names it, with `auto` worked out the way a browser does.
+const CURSOR_JS: &str = "const e=document.elementFromPoint(Number(x),Number(y));if(!e)return 'default';\
+let c=getComputedStyle(e).cursor;if(c&&c!=='auto')return c.split(',').pop().trim();\
+if(e.closest('a[href],button,[role=button],select,summary,label'))return 'pointer';\
+if(e.isContentEditable||/^(INPUT|TEXTAREA)$/.test(e.tagName))return 'text';return 'default';";
+
+/// Tells the desktop when the cursor under a person's pointer changes; one question at a time per page.
+async fn follow_cursor(open: &page::Page, x: f64, y: f64) {
+    if open.cursor_asking.replace(true) {
+        return;
+    }
+    let (x, y) = (x.to_string(), y.to_string());
+    let asked = open.call_js(CURSOR_JS, &[("x", &x), ("y", &y)]).await;
+    open.cursor_asking.set(false);
+    let Ok(Some(cursor)) = asked else {
+        return;
+    };
+    if *open.cursor.borrow() != cursor {
+        open.cursor.replace(cursor.clone());
+        rt::emit(&FromHelper::Cursor {
+            page: open.id.clone(),
+            cursor,
+        });
+    }
 }
 
 async fn hello(mtm: MainThreadMarker, wire_version: u32, live_stores: &[String]) {
