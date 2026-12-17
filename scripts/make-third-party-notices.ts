@@ -281,6 +281,16 @@ export function licenceAccepted(expression: string, accepted: Set<string>): bool
 
 const MIT_GRANT = /Permission is hereby granted, free of charge, to any person obtaining a copy/;
 
+// npm packages that publish no licence file, with their repository's licence text, kept in installer/third-party/android. Used only for this
+// exact name and only when the package.json names the same licence. rrweb's packages (the phone's page copy) are MIT, from one repository.
+const NPM_TEXTS: Record<string, { licence: string; file: string }> = {
+  rrweb: { licence: "MIT", file: "MIT-rrweb.txt" },
+  rrdom: { licence: "MIT", file: "MIT-rrweb.txt" },
+  "rrweb-snapshot": { licence: "MIT", file: "MIT-rrweb.txt" },
+  "@rrweb/types": { licence: "MIT", file: "MIT-rrweb.txt" },
+  "@rrweb/utils": { licence: "MIT", file: "MIT-rrweb.txt" },
+};
+
 // One package folder from the --npm list: its name, version and licence from its package.json, and its licence and notice files. A package
 // next vendors (next/dist/compiled/react) has a renamed package.json with no version or licence, so it is named by its folder, versioned as
 // the copy inside the package that holds it, and its licence is MIT only if its licence text is MIT's grant; anything else fails.
@@ -292,6 +302,10 @@ export function readNpmPackage(repo: string, folder: string, accepted: Set<strin
   const rest = folder.slice(at + "node_modules/".length).split("/");
   const rootLength = rest[0].startsWith("@") ? 2 : 1;
   const texts = licenceFiles(absolute).map((name) => ({ name, text: read(join(absolute, name), `${folder}/${name}`) }));
+  const kept = typeof manifest.name === "string" ? NPM_TEXTS[manifest.name] : undefined;
+  if (texts.length === 0 && kept && manifest.license === kept.licence && folder.endsWith(`node_modules/${manifest.name}`)) {
+    texts.push({ name: "LICENSE (from the package's repository)", text: read(join(repo, "installer", "third-party", "android", kept.file), `The ${kept.file} text`) });
+  }
   if (texts.length === 0) throw new Error(`${folder} has no licence text (LICENSE, LICENCE, COPYING or NOTICE).`);
   let name: string, version: string, licence: string;
   if (rest.length === rootLength) {

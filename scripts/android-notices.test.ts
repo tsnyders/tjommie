@@ -24,7 +24,7 @@ function fixture(): { root: string; out: string } {
   folders.push(root);
   write(root, "installer/about.toml", "");
   copyFileSync(join(repo, "installer", "about.toml"), join(root, "installer", "about.toml"));
-  for (const name of ["Apache-2.0.txt", "BSD-3-Clause-protobuf.txt"]) write(root, `installer/third-party/android/${name}`, readFileSync(join(repo, "installer", "third-party", "android", name), "utf8"));
+  for (const name of ["Apache-2.0.txt", "BSD-3-Clause-protobuf.txt", "MIT-rrweb.txt"]) write(root, `installer/third-party/android/${name}`, readFileSync(join(repo, "installer", "third-party", "android", name), "utf8"));
   write(root, "packages/ui/public/fonts/Newsreader-OFL.txt", "SIL Open Font License, Version 1.1 (stand-in)\n");
   write(root, "packages/ui/app/page.tsx", "export {};\n");
   const pkg = (folder: string, manifest: object, files: Record<string, string>): void => {
@@ -128,6 +128,13 @@ describe("the Android third-party notices", () => {
     expect(text.indexOf("---- @scope/beta")).toBeLessThan(text.indexOf("---- alpha"));
   });
 
+  it("give rrweb's packages, which publish no licence file, their repository's MIT text", () => {
+    const { root } = fixture();
+    write(root, "node_modules/@rrweb/types/package.json", JSON.stringify({ name: "@rrweb/types", version: "2.4.0", license: "MIT" }));
+    const { text } = generate(root, ["node_modules/@rrweb/types"]);
+    expect(text).toMatch(/---- @rrweb\/types 2\.4\.0 \(MIT\) ----\n\nMIT License\n\nCopyright \(c\) 2018 Contributors/);
+  });
+
   it("fail on a licence that is not on the accepted list, a package with no licence text, and a vendored copy whose licence is not MIT", () => {
     const { root } = fixture();
     write(root, "node_modules/copyleft/package.json", JSON.stringify({ name: "copyleft", version: "1.0.0", license: "GPL-3.0-only" }));
@@ -135,6 +142,8 @@ describe("the Android third-party notices", () => {
     expect(() => generate(root, ["node_modules/copyleft"])).toThrow(/'GPL-3\.0-only', which is not on the accepted list/);
     write(root, "node_modules/bare/package.json", JSON.stringify({ name: "bare", version: "1.0.0", license: "MIT" }));
     expect(() => generate(root, ["node_modules/bare"])).toThrow(/has no licence text/);
+    write(root, "node_modules/rrweb/package.json", JSON.stringify({ name: "rrweb", version: "2.4.0", license: "Apache-2.0" }));
+    expect(() => generate(root, ["node_modules/rrweb"])).toThrow(/has no licence text/); // the kept text is only for the licence it names
     write(root, "node_modules/next/dist/compiled/odd/package.json", JSON.stringify({ name: "odd-builtin" }));
     write(root, "node_modules/next/dist/compiled/odd/LICENSE", "Some other licence");
     expect(() => generate(root, ["node_modules/next/dist/compiled/odd"])).toThrow(/is not MIT's/);

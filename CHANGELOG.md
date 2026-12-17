@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a phone, the agent's browser on a Mac can show a live copy of the page instead of pictures: it scrolls, zooms and fits the phone's width right on the phone, with a switch to the desktop layout, and taps and typing go to the real page. Phones on an older Tjommie, or a Windows PC, keep the pictures. The copy uses rrweb (MIT), listed in the Android app's third-party notices.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15

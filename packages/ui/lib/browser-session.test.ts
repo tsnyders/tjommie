@@ -587,6 +587,25 @@ describe("BrowserSession live stream", () => {
     expect(t.listening()).toBe(0);
   });
 
+  it("hands over to the page's live copy: no pictures, state-only polls, frameless input, stream calls in order", async () => {
+    const t = streamed(); t.session.open(); await flush();
+    t.session.setPictures(false);
+    const order: string[] = [];
+    void t.session.inStreamOrder(async () => { order.push(`dom after ${streams(t.log).join(",")}`); });
+    await flush();
+    expect(order).toEqual(["dom after true,false"]); // the pictures stop before the copy's stream starts
+    expect(t.session.view.frame).toBeNull();
+    t.log.length = 0;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(methods(t.log)).not.toContain("browser.frame");
+    expect(methods(t.log)).not.toContain("browser.stream");
+    t.session.input({ kind: "text", text: "hi" }); await flush();
+    expect(calls(t.log, "browser.input")).toHaveLength(1);
+    t.session.setPictures(true); await vi.advanceTimersByTimeAsync(300);
+    expect(methods(t.log)).toContain("browser.frame");
+    expect(streams(t.log)).toEqual([true]);
+  });
+
   it("acknowledges each streamed frame once, in order, as it is drawn, replaced or dropped", async () => {
     const t = streamed(); t.session.open(); await flush();
     t.push(live(1)); t.push(live(2)); // the first is replaced before it is drawn

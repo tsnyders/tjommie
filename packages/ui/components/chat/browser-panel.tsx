@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ArrowRight, CornerDownLeft, Loader, Maximize2, Minimize2, Plus, RotateCw, X } from "lucide-react";
-import type { Bot, BrowserFrame, BrowserInput } from "@tjommie/protocol";
+import { events, methods, type Bot, type BrowserFrame, type BrowserInput } from "@tjommie/protocol";
 import { BrowserSession, type BrowserListen, type BrowserView } from "@/lib/browser-session";
+import { DomSession, type DomEventBatch, type DomLayout, type DomPorts, type DomResource, type DomView } from "@/lib/dom-session";
 import { daemon, request } from "@/lib/connection";
 import { useApp } from "@/lib/store";
 import { desktop, type NativeBrowserApi } from "@/lib/desktop";
@@ -57,21 +58,92 @@ const streamFrames: BrowserListen = (listener) => {
   }
 };
 
+// The page's live copy (B5) needs the DOM lane in this app's protocol; until then, and with a daemon that hasn't got it (an older one,
+// or a Windows PC, which answers unknown_method), the pane shows today's pictures.
+const DOM_LANE = Object.hasOwn(methods, "browser.domSnapshot") && Object.hasOwn(methods, "browser.resource") && Object.hasOwn(events, "browser.domEvent");
+// The DOM lane's calls and event, typed by dom-session.ts until its protocol types are in @tjommie/protocol.
+const laneCall = request as unknown as (method: string, params: Record<string, unknown>) => Promise<unknown>;
+const domEvents = (listener: (batch: DomEventBatch) => void): (() => void) => {
+  try {
+    return daemon().subscribe((event) => {
+      if ((event.event as string) === "browser.domEvent") listener(event.data as unknown as DomEventBatch);
+    });
+  } catch {
+    return () => {};
+  }
+};
+const isResource = (value: unknown): value is DomResource => typeof value === "object" && value !== null
+  && typeof (value as DomResource).contentType === "string" && typeof (value as DomResource).data === "string";
+
+// The live copy for the remote pane: on while the pane is shown and the page isn't private; the pictures stop once the daemon has
+// answered that it can send the copy, and come back when the copy ends or can't be shown.
+function useDomMirror(botId: string, session: BrowserSession, view: BrowserView, shown: boolean): { dom: DomSession | null; domView: DomView | null; stage: RefObject<HTMLDivElement | null> } {
+  const stage = useRef<HTMLDivElement>(null);
+  const [domView, setDomView] = useState<DomView | null>(null);
+  const [dom] = useState(() => {
+    if (!DOM_LANE) return null;
+    const ports: DomPorts = {
+      stream: async (on) => {
+        if (!on) return session.inStreamOrder(() => laneCall("browser.stream", { botId, on: false, kind: "dom" }));
+        await laneCall("browser.domSnapshot", { botId }); // an older daemon or a Windows PC answers unknown_method: pictures stay
+        session.setPictures(false);
+        return session.inStreamOrder(() => laneCall("browser.stream", { botId, on: true, kind: "dom" }));
+      },
+      snapshot: () => laneCall("browser.domSnapshot", { botId }),
+      // tap and scroll are BrowserInput kinds in the DOM lane's protocol; key and text already are.
+      input: async (input) => session.input(input as unknown as BrowserInput),
+      resource: async (url) => {
+        const result = await laneCall("browser.resource", { botId, url });
+        if (!isResource(result)) throw new Error("Invalid resource");
+        return result;
+      },
+      listen: domEvents,
+      canAct: () => { const state = session.view.state; return !!state && state.control === "human" && state.canControl !== false && !state.privateActive; },
+    };
+    return new DomSession(botId, ports, setDomView);
+  });
+  const privateActive = view.state?.privateActive === true;
+  const url = view.state?.tabs.find((tab) => tab.id === view.state?.activePageId)?.url;
+  const loaded = view.state !== null;
+  useEffect(() => {
+    if (!dom || dom.unsupported) return;
+    // A page that couldn't be copied stays pictures until another page opens; a lane that ended is asked again once the page is
+    // back from a private interaction or another page opens, never in a loop.
+    if (!privateActive && (dom.view.mode === "pictures" || dom.view.reason === "ended")) dom.stop("off");
+  }, [dom, url, privateActive]);
+  const mode = domView?.mode;
+  const ended = domView?.reason === "ended";
+  useEffect(() => {
+    if (!dom) return;
+    if (shown && loaded && !privateActive && mode !== "pictures" && !ended && stage.current) void dom.start(stage.current);
+    else if (mode === "waiting" || mode === "live") dom.stop();
+  }, [dom, shown, loaded, privateActive, mode, ended]);
+  useEffect(() => {
+    if (dom && mode !== "waiting" && mode !== "live") session.setPictures(true);
+  }, [dom, mode, session]);
+  useEffect(() => () => dom?.stop(), [dom]);
+  return { dom, domView, stage };
+}
+
 function RemotePane({ bot, active, expanded, canExpand, onToggleExpanded }: { bot: Bot; active: boolean; expanded: boolean; canExpand: boolean; onToggleExpanded: () => void }) {
   const ready = useApp((state) => state.connection.status === "ready");
   const [view, setView] = useState<BrowserView>({ state: null, frame: null, error: null });
   const [text, setText] = useState("");
+  const [visible, setVisible] = useState(true);
   const [session] = useState(() => new BrowserSession(bot.id, request, setView, streamFrames));
+  const mirror = useDomMirror(bot.id, session, view, active && ready && visible);
   useEffect(() => { if (ready) session.open(); return () => { void session.close(); }; }, [session, ready]);
   useEffect(() => {
-    const visibility = (): void => session.setVisible(active && ready && document.visibilityState !== "hidden");
+    const visibility = (): void => { const shown = document.visibilityState !== "hidden"; setVisible(shown); session.setVisible(active && ready && shown); };
     visibility(); document.addEventListener("visibilitychange", visibility);
     return () => { document.removeEventListener("visibilitychange", visibility); session.setVisible(false); };
   }, [active, ready, session]);
   if (!ready) return <p role="status" className="px-4 text-[13px] leading-[18px] text-secondary">The browser host is offline. Reconnect to watch or take control.</p>;
-  const canType = view.state?.canControl === true && !view.state.privateActive && !!view.frame && !view.busy;
+  const copying = mirror.domView?.mode === "live";
+  const canType = view.state?.canControl === true && !view.state.privateActive && (!!view.frame || copying) && !view.busy;
+  const viewport = mirror.dom ? <MirrorViewport view={view} controls={session} dom={mirror.dom} domView={mirror.domView} stage={mirror.stage} /> : undefined;
   return <div className="flex min-h-0 flex-1 flex-col">
-    <BrowserChrome view={view} botName={bot.name} controls={session} active={active} expanded={expanded} canExpand={canExpand} onToggleExpanded={onToggleExpanded} onRetry={() => session.open()} />
+    <BrowserChrome view={view} botName={bot.name} controls={session} active={active} expanded={expanded} canExpand={canExpand} onToggleExpanded={onToggleExpanded} onRetry={() => session.open()} viewport={viewport} />
     {active && !view.state?.privateActive && <form className="flex items-center gap-2 px-4 pb-4" onSubmit={(event) => { event.preventDefault(); if (canType && text) session.input({ kind: "text", text }); }}>
       <input aria-label="Text to type into the focused browser field" value={text} onChange={(event) => setText(event.target.value)} disabled={!canType} autoComplete="off" className={cn(FIELD, "h-11 min-w-0 flex-1 disabled:opacity-50")} />
       <Pill type="submit" disabled={!canType || !text} className="max-sm:min-h-11">Type</Pill>
@@ -317,6 +389,40 @@ function useAfter(on: boolean, ms: number): boolean {
 
 // The page as a picture, as large as the pane allows, letterboxed rather than stretched. With the user in control it takes
 // the mouse, wheel, keys and paste; otherwise it only shows. A pointer over the letterbox does nothing.
+// The live copy's place: rrweb's sandboxed iframe in `stage` (always mounted, so the copy can start), today's pictures until the copy is
+// live, the layout switch, and an empty layer above the copy for B6's region pictures (canvas, video, cross-origin frames).
+function MirrorViewport({ view, controls, dom, domView, stage }: { view: BrowserView; controls: BrowserControls; dom: DomSession; domView: DomView | null; stage: RefObject<HTMLDivElement | null> }) {
+  const state = view.state;
+  const human = state?.control === "human" && state.canControl !== false && !state.privateActive;
+  const mode = domView?.mode ?? "off";
+  const layout: DomLayout = domView?.layout ?? "reflow";
+  const copying = mode === "live" && !state?.privateActive;
+  useEffect(() => {
+    const element = stage.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => dom.resize(Math.round(entry.contentRect.width), Math.round(entry.contentRect.height)));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [dom, stage]);
+  return <>
+    {(mode === "live" || mode === "waiting") && <div className="flex items-center justify-end gap-2 text-[12px] leading-[18px] text-secondary">
+      <span>Layout</span>
+      <div role="radiogroup" aria-label="Page layout" className="flex gap-1">
+        {(["reflow", "desktop"] as const).map((each) => <Pill key={each} role="radio" aria-checked={layout === each} onClick={() => dom.setLayout(each)} className={cn("text-[13px] max-sm:min-h-11", layout === each && "bg-selected")}>
+          {each === "reflow" ? "Phone" : "Desktop"}
+        </Pill>)}
+      </div>
+    </div>}
+    <div className={cn("relative min-h-[240px] w-full flex-1 overflow-hidden rounded-[12px] bg-card ring-1 ring-divider", !copying && "hidden")} aria-label="Browser viewport" role="application" data-dom-mirror={layout}>
+      <div ref={stage} className="absolute inset-0 overflow-hidden" />
+      {/* B6: one picture per region the copy can't show, placed over its node. */}
+      <div data-region-overlay aria-hidden className="pointer-events-none absolute inset-0" />
+      {state && !human && <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-popover px-3 py-1 text-[12px] text-text">Take control to interact</span>}
+    </div>
+    {!copying && <Viewport view={view} human={human} controls={controls} />}
+  </>;
+}
+
 function Viewport({ view, human, controls }: { view: BrowserView; human: boolean; controls: BrowserControls }) {
   const { state } = view;
   const frame = state?.privateActive ? null : view.frame;

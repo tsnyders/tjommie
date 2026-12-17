@@ -52,6 +52,7 @@ export class BrowserSession {
   #streamCalls: Promise<unknown> = Promise.resolve(); // on and off reach the daemon in the order they were asked
   #awaiting: StreamedBrowserFrame | null = null; // the streamed frame handed to the view, acknowledged once drawn
   #behind = false; // a streamed frame was dropped, so a pulled one brings the picture up to date
+  #pictures = true; // off while the page's live copy (DomSession) is shown: polls read only the state and input needs no picture
 
   constructor(private readonly botId: string, private readonly call: BrowserCall, private readonly onChange: (view: BrowserView) => void, private readonly listen?: BrowserListen) {}
 
@@ -163,7 +164,7 @@ export class BrowserSession {
     const pageId = state?.activePageId;
     if (!state || !pageId || state.control !== "human" || state.canControl === false || state.privateActive || this.#closing) return;
     const release = (input.kind === "key" || input.kind === "mouse") && input.action === "up";
-    if (!release && (!this.view.frame || this.view.busy || this.#suspended)) return;
+    if (!release && ((this.#pictures && !this.view.frame) || this.view.busy || this.#suspended)) return;
     if (!release && this.view.frame && (this.view.frame.controlEpoch !== undefined && this.view.frame.controlEpoch !== state.controlEpoch || this.view.frame.privateEpoch !== undefined && this.view.frame.privateEpoch !== state.privateEpoch)) return;
     let target: InputTarget = { generation: state.generation, pageId, viewportRevision: state.viewportRevision, controlEpoch: state.controlEpoch };
     if (input.kind === "key") {
@@ -187,6 +188,16 @@ export class BrowserSession {
       last.input = { ...input, deltaX: last.input.deltaX + input.deltaX, deltaY: last.input.deltaY + input.deltaY };
     } else this.#push(task);
     this.#wake();
+  }
+
+  // The page's live copy takes over from the pictures (off), or hands back to them (on). The stream calls keep their order.
+  setPictures(on: boolean): void {
+    if (on === this.#pictures) return;
+    this.#pictures = on;
+    if (on) { this.#wake(); return; }
+    this.#stopStream();
+    this.#cursor = undefined;
+    this.#set({ frame: null });
   }
 
   setControl(control: BrowserState["control"]): void {
@@ -264,13 +275,13 @@ export class BrowserSession {
         if (epoch === this.#epoch) this.#set({ error: errorText(error) });
       }).finally(() => {
         this.#framePending = null;
-        this.#poll(retry ? RETRY_MS : !this.#unlisten && (Date.now() < this.#activeUntil || this.view.busy) ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+        this.#poll(retry ? RETRY_MS : !this.#unlisten && this.#pictures && (Date.now() < this.#activeUntil || this.view.busy) ? ACTIVE_POLL_MS : IDLE_POLL_MS);
       });
       this.#framePending = pending;
     }, delay);
   }
   async #pull(epoch: number): Promise<void> {
-    if (this.#current()) { // the tabs, address, dialog and control; the pictures come with the stream
+    if (!this.#pictures || this.#current()) { // the tabs, address, dialog and control; the pictures come with the stream
       const state = await this.call("browser.open", { botId: this.botId });
       if (!this.#closing && this.#visible && epoch === this.#epoch && this.#fences === 0) this.#apply(state);
       return;
@@ -299,7 +310,7 @@ export class BrowserSession {
     return !!this.#unlisten && !this.#behind && !!frame && !!state && fits(frame, state);
   }
   #startStream(): void {
-    if (!this.listen || this.#unlisten || this.#unsupported) return;
+    if (!this.listen || this.#unlisten || this.#unsupported || !this.#pictures) return;
     const off = this.listen((data) => this.#streamed(data)); // before asking, so no frame is missed
     this.#unlisten = off;
     void this.#streamCall(true).then((state) => { if (this.#unlisten === off) this.#apply(state); }, (error: unknown) => {
@@ -320,7 +331,11 @@ export class BrowserSession {
     this.#ack();
   }
   #streamCall(on: boolean): Promise<BrowserState> {
-    const answer = this.#streamCalls.then(() => this.call("browser.stream", { botId: this.botId, on }));
+    return this.inStreamOrder(() => this.call("browser.stream", { botId: this.botId, on }));
+  }
+  // Runs a stream call (the pictures' or the live copy's) after every one asked before it, so the daemon gets them in order.
+  inStreamOrder<T>(run: () => Promise<T>): Promise<T> {
+    const answer = this.#streamCalls.then(run);
     this.#streamCalls = answer.catch(() => {});
     return answer;
   }
