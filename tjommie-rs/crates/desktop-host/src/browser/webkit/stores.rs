@@ -91,6 +91,16 @@ impl Stores {
         Ok(Some(store))
     }
 
+    /// The bots that have a live store.
+    pub fn bots(&self) -> Vec<String> {
+        self.file
+            .bots
+            .iter()
+            .filter(|(_, entry)| entry.live)
+            .map(|(bot, _)| bot.clone())
+            .collect()
+    }
+
     /// Every store still in use.
     pub fn live(&self) -> Vec<String> {
         self.file
@@ -146,6 +156,7 @@ mod tests {
 
         let again = Stores::load(folder.path());
         assert_eq!(again.live(), vec![first]);
+        assert_eq!(again.bots(), vec!["bot-a".to_owned()]);
     }
 
     #[test]

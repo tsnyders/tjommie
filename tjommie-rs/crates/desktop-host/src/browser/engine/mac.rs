@@ -1,14 +1,17 @@
-//! macOS has no local bot browser yet (the macOS plan's M3): the Mac watches and drives a Windows PC's bot browsers
-//! through their stream. What it needs from here is the engine's shape, so the code that would drive a local browser
-//! compiles and `Engine::new` says why nothing opens.
+//! The Mac engine (plan B1): each bot's pages live in the WebKit browser helper, driven through
+//! [`webkit::client::Client`]. B1 gives the tool path: opening a bot's browser, a tool's tab with DevTools-shaped calls
+//! (`TabHandle::call` and `cdp`, the same shape as on Windows), navigation, closing and deleting, plus the helper's crash
+//! restart and recycle. The panel (B3), the live stream (B5), the person's own browsing commands, private interactions
+//! and vault fills (B2) answer [`NOT_YET`] until their slices land.
 //!
-//! None of these types can be made: each holds an `Infallible`. So every method past `Engine::new` is unreachable by
-//! construction (`match self.never {}`), not by a check that could be wrong at run time.
+//! The engine starts only when `TJOMMIE_BROWSER_ENGINE=webkit` is set, so a Mac build keeps the refusal it had until the
+//! panel can show these pages.
 
-use std::convert::Infallible;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::LocalBoxFuture;
@@ -20,69 +23,461 @@ use protocol::vault::{LoginOrigin, VaultFillTarget};
 
 use super::{
     Actor, BotEvent, BotSnapshot, Check, DeleteOutcome, EngineConfig, EngineError, HostEvent,
-    Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish,
+    Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish, png_size,
 };
-use crate::browser::cdp::{CdpError, Method};
+use crate::browser::cdp::{self, CdpError, Method};
 use crate::browser::keyboard::Chord;
+use crate::browser::webkit::client::{self, Client, Event, Setup};
+use crate::browser::webkit::spi::{self, Choice};
+use crate::browser::webkit::stores::Stores;
+use crate::browser::webkit::wire::{FromHelper, HelperStats, Nav, PageNeed, ToHelper, Viewport};
 use crate::browser::{BotIdentity, ComError};
 use crate::vault::storage::VaultSecret;
 
-/// What a Mac says when something asks it for a local bot browser.
-pub const REFUSAL: &str = "Local browser on macOS is coming in Milestone M3.";
+/// What a Mac says when the engine is not switched on.
+pub const REFUSAL: &str = "The local browser on this Mac is not switched on yet (TJOMMIE_BROWSER_ENGINE=webkit starts it).";
+/// What a part of the engine that later slices bring answers meanwhile.
+pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
+/// Picks the engine: `webkit` starts the WebKit helper. B4 adds `chrome`.
+pub const ENGINE_ENV: &str = "TJOMMIE_BROWSER_ENGINE";
+/// With no open bot for this long, the helper is shut down (it costs about 50 MB of shared WebKit processes).
+const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
+/// More stray WebContent processes than this, and no tool running: the helper is replaced (plan B1 recycle rule).
+const STRAY_LIMIT: usize = 8;
+/// The width of a preview picture, in points.
+const PREVIEW_WIDTH: u32 = 640;
+
+/// The engine behind the bots' pages. B4 adds `Chrome`, for Macs whose WebKit fails the start-up SPI check.
+enum Backend {
+    WebKit(Rc<Client>),
+}
+
+impl Backend {
+    fn client(&self) -> &Rc<Client> {
+        match self {
+            Self::WebKit(client) => client,
+        }
+    }
+}
+
+type Sink = Rc<dyn Fn(&'static str, String)>;
+
+/// What the desktop knows of one page: its address (to reopen it after a restart) and who listens to it.
+struct TabState {
+    url: RefCell<String>,
+    title: RefCell<String>,
+    loading: Cell<bool>,
+    file_chooser: Cell<bool>,
+    sinks: RefCell<Vec<(Vec<&'static str>, Sink)>>,
+    new_document: RefCell<Vec<Box<dyn FnMut()>>>,
+}
+
+impl TabState {
+    fn new(url: &str) -> Rc<Self> {
+        Rc::new(Self {
+            url: RefCell::new(url.to_owned()),
+            title: RefCell::new(String::new()),
+            loading: Cell::new(true),
+            file_chooser: Cell::new(false),
+            sinks: RefCell::new(Vec::new()),
+            new_document: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn heard(&self, method: &str, params: String) {
+        let sinks: Vec<(&'static str, Sink)> = self
+            .sinks
+            .borrow()
+            .iter()
+            .filter_map(|(names, sink)| {
+                names
+                    .iter()
+                    .find(|name| **name == method)
+                    .map(|name| (*name, sink.clone()))
+            })
+            .collect();
+        for (name, sink) in sinks {
+            sink(name, params.clone());
+        }
+    }
+
+    fn new_document(&self) {
+        self.loading.set(true);
+        let mut callbacks = std::mem::take(&mut *self.new_document.borrow_mut());
+        for callback in &mut callbacks {
+            callback();
+        }
+        let mut kept = self.new_document.borrow_mut();
+        callbacks.append(&mut kept);
+        *kept = callbacks;
+    }
+}
+
+struct Tab {
+    page: String,
+    state: Rc<TabState>,
+}
+
+struct Bot {
+    store: String,
+    tabs: Vec<Tab>,
+    active: usize,
+    /// Tool calls running on this bot.
+    tools: usize,
+}
 
 pub struct Engine {
-    never: Infallible,
+    weak: Weak<Self>,
+    config: EngineConfig,
+    backend: Backend,
+    spawn: Rc<dyn Fn(LocalBoxFuture<'static, ()>)>,
+    stores: RefCell<Stores>,
+    bots: RefCell<HashMap<String, Bot>>,
+    /// Page id → (bot id, page state), for the helper's events.
+    pages: RefCell<HashMap<String, (String, Rc<TabState>)>>,
+    last_used: Cell<Instant>,
+    choice: Cell<Option<Choice>>,
+    _events: async_channel::Sender<HostEvent>,
+    _notify: async_channel::Sender<Notification>,
+}
+
+fn not_yet() -> EngineError {
+    EngineError::refused(NOT_YET)
+}
+
+fn kept(error: std::io::Error) -> EngineError {
+    EngineError::Window(format!("Could not keep the bot's browser data: {error}"))
 }
 
 impl Engine {
-    /// Always refused: there is no WebView2 on macOS.
+    /// Starts the engine (not the helper: that starts with the first page). Refused unless `TJOMMIE_BROWSER_ENGINE` is
+    /// `webkit`, for a root the build may not use, and without a UI task runner.
     pub fn new(
-        _config: EngineConfig,
-        _events: async_channel::Sender<HostEvent>,
-        _notify: async_channel::Sender<Notification>,
+        config: EngineConfig,
+        events: async_channel::Sender<HostEvent>,
+        notify: async_channel::Sender<Notification>,
     ) -> Result<Rc<Self>, EngineError> {
-        Err(EngineError::refused(REFUSAL))
+        match std::env::var(ENGINE_ENV).as_deref() {
+            Ok("webkit") => {}
+            Ok(other) => {
+                return Err(EngineError::Refused(format!(
+                    "{ENGINE_ENV}={other} is not an engine this Mac build has (it has webkit)."
+                )));
+            }
+            Err(_) => return Err(EngineError::refused(REFUSAL)),
+        }
+        crate::owner_safety::assert_root_allowed(&config.user_data_folder, &config.identity)
+            .map_err(|refused| EngineError::Refused(refused.0))?;
+        let spawn = config
+            .spawn
+            .clone()
+            .ok_or_else(|| EngineError::refused("The Mac browser needs the app's task runner."))?;
+        let exe = client::default_exe().map_err(|error| {
+            EngineError::Window(format!("Could not find the browser helper: {error}"))
+        })?;
+        let stores = Stores::load(&stores_folder(&config));
+        let now = (config.clock)();
+        Ok(Rc::new_cyclic(|weak: &Weak<Self>| {
+            let live = weak.clone();
+            let client = Client::new(Setup {
+                exe,
+                sleep: config.sleep.clone(),
+                clock: config.clock.clone(),
+                spawn: spawn.clone(),
+                live_stores: Rc::new(move || {
+                    live.upgrade()
+                        .map(|engine| engine.stores.borrow().live())
+                        .unwrap_or_default()
+                }),
+            });
+            let listener = weak.clone();
+            client.listen(Rc::new(move |event| {
+                if let Some(engine) = listener.upgrade() {
+                    engine.heard(event);
+                }
+            }));
+            Self {
+                weak: weak.clone(),
+                config,
+                backend: Backend::WebKit(client),
+                spawn,
+                stores: RefCell::new(stores),
+                bots: RefCell::new(HashMap::new()),
+                pages: RefCell::new(HashMap::new()),
+                last_used: Cell::new(now),
+                choice: Cell::new(None),
+                _events: events,
+                _notify: notify,
+            }
+        }))
+    }
+
+    fn client(&self) -> &Rc<Client> {
+        self.backend.client()
+    }
+
+    fn now(&self) -> Instant {
+        (self.config.clock)()
+    }
+
+    fn touch(&self) {
+        self.last_used.set(self.now());
+    }
+
+    /// The engine the helper's start-up check picked (plan B1 "Engine switch"), once the helper has started.
+    pub fn choice(&self) -> Option<Choice> {
+        self.choice.get()
+    }
+
+    fn heard(&self, event: Event) {
+        match event {
+            Event::Helper(FromHelper::CdpEvent {
+                page,
+                method,
+                params,
+            }) => {
+                if let Some(state) = self.state_of(&page) {
+                    state.heard(&method, params);
+                }
+            }
+            Event::Helper(FromHelper::NewDocument { page }) => {
+                if let Some(state) = self.state_of(&page) {
+                    state.new_document();
+                }
+            }
+            Event::Helper(FromHelper::Navigated { page, url, title }) => {
+                if let Some(state) = self.state_of(&page) {
+                    *state.url.borrow_mut() = url;
+                    *state.title.borrow_mut() = title;
+                    state.loading.set(false);
+                }
+            }
+            Event::Helper(FromHelper::PageCrashed { page }) => {
+                log::warn!("a bot's page crashed in the browser helper and is reloading ({page})");
+            }
+            Event::Helper(_) => {}
+            Event::Restarted => {
+                if let Some(engine) = self.weak.upgrade() {
+                    (self.spawn)(Box::pin(async move { engine.reopen().await }));
+                }
+            }
+            Event::Stopped(why) => log::error!("{why}"),
+        }
+    }
+
+    fn state_of(&self, page: &str) -> Option<Rc<TabState>> {
+        self.pages
+            .borrow()
+            .get(page)
+            .map(|(_, state)| state.clone())
+    }
+
+    async fn request(&self, body: ToHelper) -> Result<client::Answer, ComError> {
+        self.touch();
+        let answer = self.client().request(body).await.map_err(ComError);
+        if self.choice.get().is_none()
+            && let Some(report) = self.client().spi()
+        {
+            let choice = spi::choose(&report);
+            log::info!("browser engine: {choice:?} (start-up check {report:?})");
+            self.choice.set(Some(choice));
+        }
+        answer
+    }
+
+    async fn open_page(&self, page: &str, store: &str, url: &str) -> Result<(), ComError> {
+        let bot = self
+            .pages
+            .borrow()
+            .get(page)
+            .map(|(bot, _)| bot.clone())
+            .unwrap_or_default();
+        self.request(ToHelper::OpenPage {
+            page: page.to_owned(),
+            bot,
+            store: store.to_owned(),
+            viewport: Viewport::default(),
+            url: url.to_owned(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// After a crash or a recycle: every bot's pages again, at their last addresses, in their stores (so still signed
+    /// in). A tool that was running got "browser restarted, try again".
+    async fn reopen(self: Rc<Self>) {
+        let pages: Vec<(String, String, String, bool)> = self
+            .bots
+            .borrow()
+            .values()
+            .flat_map(|bot| {
+                bot.tabs.iter().map(|tab| {
+                    (
+                        tab.page.clone(),
+                        bot.store.clone(),
+                        tab.state.url.borrow().clone(),
+                        bot.tools > 0,
+                    )
+                })
+            })
+            .collect();
+        for (page, store, url, in_tool) in pages {
+            if let Err(error) = self.open_page(&page, &store, &url).await {
+                log::error!("could not reopen a bot's page after the browser restarted: {error}");
+                continue;
+            }
+            if in_tool {
+                let _ = self.set_need(&page, PageNeed::Tool).await;
+            }
+        }
+    }
+
+    async fn set_need(&self, page: &str, need: PageNeed) -> Result<(), ComError> {
+        self.request(ToHelper::SetNeed {
+            page: page.to_owned(),
+            need,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    fn active_page(&self, bot: &str) -> Option<(String, Rc<TabState>)> {
+        let bots = self.bots.borrow();
+        let bot = bots.get(bot)?;
+        let tab = bot.tabs.get(bot.active)?;
+        Some((tab.page.clone(), tab.state.clone()))
+    }
+
+    fn handle(&self, page: String, state: Rc<TabState>) -> TabHandle {
+        TabHandle {
+            client: self.client().clone(),
+            page,
+            state,
+        }
+    }
+
+    fn tab_of(&self, bot: &str, id: &str) -> Result<TabHandle, EngineError> {
+        let bots = self.bots.borrow();
+        let tab = bots
+            .get(bot)
+            .and_then(|bot| bot.tabs.iter().find(|tab| tab.page == id))
+            .ok_or(EngineError::NotOpen)?;
+        Ok(self.handle(tab.page.clone(), tab.state.clone()))
+    }
+
+    /// The bot's active page, opening its browser at the start address first if it is not open.
+    async fn ensure_open(&self, bot: &BotIdentity) -> Result<String, EngineError> {
+        if let Some((page, _)) = self.active_page(&bot.id) {
+            return Ok(page);
+        }
+        let store = self.stores.borrow_mut().store_for(&bot.id).map_err(kept)?;
+        let page = uuid::Uuid::new_v4().to_string();
+        let url = self.config.start_url.clone();
+        let state = TabState::new(&url);
+        self.pages
+            .borrow_mut()
+            .insert(page.clone(), (bot.id.clone(), state.clone()));
+        self.bots.borrow_mut().insert(
+            bot.id.clone(),
+            Bot {
+                store: store.clone(),
+                tabs: vec![Tab {
+                    page: page.clone(),
+                    state,
+                }],
+                active: 0,
+                tools: 0,
+            },
+        );
+        if let Err(error) = self.open_page(&page, &store, &url).await {
+            self.bots.borrow_mut().remove(&bot.id);
+            self.pages.borrow_mut().remove(&page);
+            return Err(EngineError::Com(error));
+        }
+        Ok(page)
     }
 
     pub fn profile_root(&self) -> PathBuf {
-        match self.never {}
+        stores_folder(&self.config)
     }
 
+    /// The bots that have a data store.
     pub fn profile_folders(&self) -> Result<Vec<String>, EngineError> {
-        match self.never {}
+        Ok(self.stores.borrow().bots())
     }
 
-    pub async fn open(self: &Rc<Self>, _bot: &BotIdentity) -> Result<(), EngineError> {
-        match self.never {}
+    pub async fn open(self: &Rc<Self>, bot: &BotIdentity) -> Result<(), EngineError> {
+        self.ensure_open(bot).await.map(|_| ())
     }
 
-    pub async fn begin_tool(self: &Rc<Self>, _bot: &BotIdentity) -> Result<ToolGuard, EngineError> {
-        match self.never {}
+    /// Opens the bot's browser if need be and keeps its page awake at full speed until the guard ends.
+    pub async fn begin_tool(self: &Rc<Self>, bot: &BotIdentity) -> Result<ToolGuard, EngineError> {
+        let page = self.ensure_open(bot).await?;
+        if let Some(open) = self.bots.borrow_mut().get_mut(&bot.id) {
+            open.tools += 1;
+        }
+        let guard = ToolGuard {
+            engine: self.clone(),
+            bot: bot.id.clone(),
+        };
+        self.set_need(&page, PageNeed::Tool)
+            .await
+            .map_err(EngineError::Com)?;
+        Ok(guard)
+    }
+
+    fn end_tool(&self, bot: &str) {
+        let idle_page = {
+            let mut bots = self.bots.borrow_mut();
+            let Some(open) = bots.get_mut(bot) else {
+                return;
+            };
+            open.tools = open.tools.saturating_sub(1);
+            (open.tools == 0)
+                .then(|| open.tabs.get(open.active).map(|tab| tab.page.clone()))
+                .flatten()
+        };
+        if let (Some(page), Some(engine)) = (idle_page, self.weak.upgrade()) {
+            (self.spawn)(Box::pin(async move {
+                let _ = engine.set_need(&page, PageNeed::None).await;
+            }));
+        }
     }
 
     pub fn set_streaming(&self, _id: &str, _on: bool) -> Result<(), EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
+    /// When the idle helper is due to shut down.
     pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
-        match self.never {}
+        (self.bots.borrow().is_empty() && self.client().running())
+            .then(|| self.last_used.get() + IDLE_SHUTDOWN)
     }
 
-    pub async fn delete_profile(self: &Rc<Self>, _id: &str) -> Result<DeleteOutcome, EngineError> {
-        match self.never {}
+    /// Closes the bot's browser and clears every kind of website data from its store.
+    pub async fn delete_profile(self: &Rc<Self>, id: &str) -> Result<DeleteOutcome, EngineError> {
+        self.close_bot(id).await?;
+        let Some(store) = self.stores.borrow_mut().kill(id).map_err(kept)? else {
+            return Ok(DeleteOutcome::Removed);
+        };
+        match self.request(ToHelper::ClearStore { store }).await {
+            Ok(_) => Ok(DeleteOutcome::Removed),
+            Err(error) => {
+                log::error!("could not clear a deleted bot's browser data: {error}");
+                Ok(DeleteOutcome::Remains)
+            }
+        }
     }
 
     pub fn snapshot(&self, _id: &str) -> Option<BotSnapshot> {
-        match self.never {}
+        None
     }
 
     pub fn clock(&self) -> Instant {
-        match self.never {}
+        self.now()
     }
 
-    pub fn allow_bot(&self, _id: &str) {
-        match self.never {}
-    }
+    pub fn allow_bot(&self, _id: &str) {}
 
     pub async fn control(
         self: &Rc<Self>,
@@ -92,7 +487,7 @@ impl Engine {
         _explicit: bool,
         _check: Option<Check<'_>>,
     ) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn remote(
@@ -100,16 +495,12 @@ impl Engine {
         _bot: &BotIdentity,
         _command: &NativeBrowserRemoteCommand,
     ) -> Result<Reply, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
-    pub fn occlude_bot(&self, _id: &str) {
-        match self.never {}
-    }
+    pub fn occlude_bot(&self, _id: &str) {}
 
-    pub fn set_occluded(&self, _value: bool) {
-        match self.never {}
-    }
+    pub fn set_occluded(&self, _value: bool) {}
 
     pub async fn begin_private(
         self: &Rc<Self>,
@@ -117,7 +508,7 @@ impl Engine {
         _owner: &str,
         _control_epoch: u64,
     ) -> Result<u64, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn end_private(
@@ -127,11 +518,11 @@ impl Engine {
         _private_epoch: u64,
         _safe_to_resume: impl Future<Output = Result<(), EngineError>>,
     ) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub fn state(&self, _bot_id: &str, _owner: &str) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn execute(
@@ -139,7 +530,7 @@ impl Engine {
         _bot: &BotIdentity,
         _command: NativeBrowserCommand,
     ) -> Result<Reply, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn act(
@@ -150,7 +541,7 @@ impl Engine {
         _check: Option<Check<'_>>,
         _owner: &str,
     ) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn mount(
@@ -158,7 +549,7 @@ impl Engine {
         _bot: &BotIdentity,
         _panel: Option<Panel>,
     ) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn resize(
@@ -168,101 +559,168 @@ impl Engine {
         _height: u32,
         _check: Option<Check<'_>>,
     ) -> Result<BrowserState, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub fn set_panel(&self, _id: &str, _panel: Option<Panel>) -> Result<(), EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
-    pub async fn hide_bot(self: &Rc<Self>, _id: &str) {
-        match self.never {}
+    pub async fn hide_bot(self: &Rc<Self>, _id: &str) {}
+
+    pub fn set_window_visible(&self, _visible: bool) {}
+
+    pub async fn apply_event(self: &Rc<Self>, _event: HostEvent) {}
+
+    /// Shuts the helper down once no bot has been open for [`IDLE_SHUTDOWN`].
+    pub async fn tick(&self, now: Instant) {
+        if self.bots.borrow().is_empty()
+            && self.client().running()
+            && now >= self.last_used.get() + IDLE_SHUTDOWN
+        {
+            self.client().shutdown().await;
+        }
     }
 
-    pub fn set_window_visible(&self, _visible: bool) {
-        match self.never {}
+    /// A picture of the page as it was, for the app to draw over it.
+    pub async fn raise_shield(self: &Rc<Self>, id: &str) -> Shield {
+        let png = self.capture_preview(id).await.unwrap_or_default();
+        let (width, height) = png_size(&png).unwrap_or((0, 0));
+        Shield { png, width, height }
     }
 
-    pub async fn apply_event(self: &Rc<Self>, _event: HostEvent) {
-        match self.never {}
+    pub fn lower_shield(&self, _id: &str) {}
+
+    /// A PNG of the bot's active page, 640 points wide.
+    pub async fn capture_preview(&self, id: &str) -> Result<Vec<u8>, EngineError> {
+        let (page, _) = self.active_page(id).ok_or(EngineError::NotOpen)?;
+        self.request(ToHelper::Snapshot {
+            page,
+            width: PREVIEW_WIDTH,
+        })
+        .await
+        .and_then(|answer| answer.bytes().map_err(ComError))
+        .map_err(EngineError::Com)
     }
 
-    pub async fn tick(&self, _now: Instant) {
-        match self.never {}
-    }
+    pub fn focus_app(&self) {}
 
-    pub async fn raise_shield(self: &Rc<Self>, _id: &str) -> Shield {
-        match self.never {}
-    }
+    pub fn set_forwarded_chords(&self, _chords: Vec<Chord>) {}
 
-    pub fn lower_shield(&self, _id: &str) {
-        match self.never {}
-    }
-
-    pub async fn capture_preview(&self, _id: &str) -> Result<Vec<u8>, EngineError> {
-        match self.never {}
-    }
-
-    pub fn focus_app(&self) {
-        match self.never {}
-    }
-
-    pub fn set_forwarded_chords(&self, _chords: Vec<Chord>) {
-        match self.never {}
-    }
-
-    pub fn dpi_changed(&self) {
-        match self.never {}
-    }
+    pub fn dpi_changed(&self) {}
 
     pub fn bot_is_off(&self, _id: &str) -> bool {
-        match self.never {}
+        false
     }
 
-    pub async fn on_bot_event(self: &Rc<Self>, _event: BotEvent) {
-        match self.never {}
+    pub async fn on_bot_event(self: &Rc<Self>, _event: BotEvent) {}
+
+    pub async fn on_bot_list(self: &Rc<Self>, _listed: &[(String, bool)]) {}
+
+    pub async fn daemon_restarted(self: &Rc<Self>) {}
+
+    /// Closes every page of the bot. If closed pages leave their WebContent processes behind, the helper is
+    /// recycled (plan B1 "Process check").
+    pub async fn close_bot(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
+        let Some(bot) = self.bots.borrow_mut().remove(id) else {
+            return Ok(());
+        };
+        for tab in bot.tabs {
+            self.pages.borrow_mut().remove(&tab.page);
+            if self.client().running() {
+                let closed = self.request(ToHelper::ClosePage { page: tab.page }).await;
+                if let Err(error) = closed {
+                    log::warn!("could not close a bot's page: {error}");
+                }
+            }
+        }
+        self.recycle_if_strays().await;
+        Ok(())
     }
 
-    pub async fn on_bot_list(self: &Rc<Self>, _listed: &[(String, bool)]) {
-        match self.never {}
+    /// The helper's processes and memory.
+    pub async fn helper_stats(&self) -> Result<HelperStats, EngineError> {
+        let text = self
+            .request(ToHelper::Stats)
+            .await
+            .and_then(|answer| answer.text().map_err(ComError))
+            .map_err(EngineError::Com)?;
+        serde_json::from_str(&text).map_err(|error| {
+            EngineError::Window(format!("The browser's stats are unreadable: {error}"))
+        })
     }
 
-    pub async fn daemon_restarted(self: &Rc<Self>) {
-        match self.never {}
-    }
-
-    pub async fn close_bot(self: &Rc<Self>, _id: &str) -> Result<(), EngineError> {
-        match self.never {}
+    async fn recycle_if_strays(&self) {
+        let busy = self.bots.borrow().values().any(|bot| bot.tools > 0);
+        if busy || !self.client().running() {
+            return;
+        }
+        let Ok(stats) = self.helper_stats().await else {
+            return;
+        };
+        if stats.strays.len() > STRAY_LIMIT {
+            log::info!(
+                "{} closed pages left their processes behind; restarting the browser helper",
+                stats.strays.len()
+            );
+            if let Err(error) = self.client().recycle().await {
+                log::error!("could not restart the browser helper: {error}");
+            }
+        }
     }
 
     pub async fn close_all(self: &Rc<Self>) -> Result<(), EngineError> {
-        match self.never {}
+        let ids: Vec<String> = self.bots.borrow().keys().cloned().collect();
+        for id in ids {
+            self.close_bot(&id).await?;
+        }
+        Ok(())
     }
 
+    /// Deletes the data of every bot not in `valid_ids`.
     pub async fn prune_profiles(
         self: &Rc<Self>,
-        _valid_ids: &[String],
+        valid_ids: &[String],
     ) -> Result<PruneReport, EngineError> {
-        match self.never {}
+        let mut report = PruneReport::default();
+        let gone: Vec<String> = self
+            .stores
+            .borrow()
+            .bots()
+            .into_iter()
+            .filter(|bot| !valid_ids.contains(bot))
+            .collect();
+        for bot in gone {
+            match self.delete_profile(&bot).await? {
+                DeleteOutcome::Removed => report.removed.push(bot),
+                DeleteOutcome::ClearedButLocked => report.locked.push(bot),
+                DeleteOutcome::Remains => report.remains.push(bot),
+            }
+        }
+        Ok(report)
     }
 
     pub fn tool_view(&self, _bot_id: &str) -> Result<ToolView, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
-    pub fn tab_ids(&self, _bot_id: &str) -> Vec<String> {
-        match self.never {}
+    pub fn tab_ids(&self, bot_id: &str) -> Vec<String> {
+        self.bots
+            .borrow()
+            .get(bot_id)
+            .map(|bot| bot.tabs.iter().map(|tab| tab.page.clone()).collect())
+            .unwrap_or_default()
     }
 
-    pub fn sleep(&self, _duration: Duration) -> LocalBoxFuture<'static, ()> {
-        match self.never {}
+    pub fn sleep(&self, duration: Duration) -> LocalBoxFuture<'static, ()> {
+        (self.config.sleep)(duration)
     }
 
     pub async fn automation(
         self: &Rc<Self>,
         _bot: &BotIdentity,
     ) -> Result<AutomationSession, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub fn vault_destination(
@@ -271,7 +729,7 @@ impl Engine {
         _target: &VaultFillTarget,
         _owner: &str,
     ) -> Result<LoginOrigin, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn begin_vault(
@@ -282,7 +740,7 @@ impl Engine {
         _origin: &LoginOrigin,
         _check: Check<'_>,
     ) -> Result<u64, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn write_vault(
@@ -292,7 +750,7 @@ impl Engine {
         _secret: &VaultSecret,
         _check: Check<'_>,
     ) -> Result<(), EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub async fn finish_vault(
@@ -303,98 +761,166 @@ impl Engine {
         _mode: VaultFinish,
         _check: Check<'_>,
     ) -> Result<(), EngineError> {
-        match self.never {}
+        Err(not_yet())
+    }
+
+    /// The helper's process id while it runs (the crash check kills it).
+    pub fn helper_pid(&self) -> Option<u32> {
+        self.client().pid()
     }
 }
 
+/// `<root>/data`: the data store map sits beside the Windows engine's `webview2` folder.
+fn stores_folder(config: &EngineConfig) -> PathBuf {
+    config
+        .user_data_folder
+        .parent()
+        .map_or_else(|| config.user_data_folder.clone(), PathBuf::from)
+}
+
+/// One page, for a tool: DevTools-shaped calls go to the helper's shim (plan B1).
 #[derive(Clone)]
 pub struct TabHandle {
-    never: Infallible,
+    client: Rc<Client>,
+    page: String,
+    state: Rc<TabState>,
 }
 
 impl TabHandle {
     pub fn id(&self) -> &str {
-        match self.never {}
+        &self.page
     }
 
-    pub async fn call(&self, _method: &str, _params: &str) -> Result<String, ComError> {
-        match self.never {}
+    /// One DevTools-shaped call, `params` and the reply as JSON text, as `ICoreWebView2::CallDevToolsProtocolMethod`.
+    pub async fn call(&self, method: &str, params: &str) -> Result<String, ComError> {
+        self.client
+            .request(ToHelper::Cdp {
+                page: self.page.clone(),
+                method: method.to_owned(),
+                params: params.to_owned(),
+            })
+            .await
+            .and_then(client::Answer::text)
+            .map_err(ComError)
     }
 
-    pub async fn navigate(&self, _url: &str) -> Result<bool, ComError> {
-        match self.never {}
+    pub async fn navigate(&self, url: &str) -> Result<bool, ComError> {
+        let answer = self
+            .client
+            .request(ToHelper::Ui {
+                page: self.page.clone(),
+                nav: Nav::Navigate {
+                    url: url.to_owned(),
+                },
+            })
+            .await
+            .and_then(client::Answer::text)
+            .map_err(ComError)?;
+        Ok(answer.trim() == "true")
     }
 
+    /// The page's address, as of its last finished navigation.
     pub fn source(&self) -> Result<String, ComError> {
-        match self.never {}
+        Ok(self.state.url.borrow().clone())
     }
 
     pub fn title(&self) -> Result<String, ComError> {
-        match self.never {}
+        Ok(self.state.title.borrow().clone())
     }
 
-    pub async fn cdp<M: Method>(&self, _params: &M::Params) -> Result<M::Reply, CdpError> {
-        match self.never {}
+    /// A typed DevTools call, decoded the way the Windows engine's `cdp::call` does.
+    pub async fn cdp<M: Method>(&self, params: &M::Params) -> Result<M::Reply, CdpError> {
+        let encoded = cdp::encode(params)
+            .map_err(|error| CdpError::Shape(format!("{}: {error}", M::NAME)))?;
+        let encoded = std::str::from_utf8(&encoded)
+            .map_err(|error| CdpError::Shape(format!("{}: {error}", M::NAME)))?;
+        let reply = self.call(M::NAME, encoded).await?;
+        let reply = if reply.trim().is_empty() {
+            "{}"
+        } else {
+            reply.as_str()
+        };
+        serde_json::from_str(reply).map_err(|error| {
+            CdpError::Shape(format!("{} returned an unexpected reply: {error}", M::NAME))
+        })
     }
 
     pub fn is_loading(&self) -> bool {
-        match self.never {}
+        self.state.loading.get()
     }
 
     pub fn intercepts_file_chooser(&self) -> bool {
-        match self.never {}
+        self.state.file_chooser.get()
     }
 
-    pub fn note_file_chooser_interception(&self, _on: bool) {
-        match self.never {}
+    pub fn note_file_chooser_interception(&self, on: bool) {
+        self.state.file_chooser.set(on);
     }
 
+    /// Hands every event named in `events` that the page raises to `sink`.
     pub fn subscribe(
         &self,
-        _events: &[&'static str],
-        _sink: Rc<dyn Fn(&'static str, String)>,
+        events: &[&'static str],
+        sink: Rc<dyn Fn(&'static str, String)>,
     ) -> Result<(), ComError> {
-        match self.never {}
+        self.state.sinks.borrow_mut().push((events.to_vec(), sink));
+        Ok(())
     }
 
-    pub fn on_new_document(&self, _on_content: impl FnMut() + 'static) -> Result<(), ComError> {
-        match self.never {}
+    /// Calls `on_content` each time a main-frame document begins loading.
+    pub fn on_new_document(&self, on_content: impl FnMut() + 'static) -> Result<(), ComError> {
+        self.state
+            .new_document
+            .borrow_mut()
+            .push(Box::new(on_content));
+        Ok(())
     }
 }
 
+/// A tool call's hold on a bot's browser: its page stays awake at full speed until the guard ends or drops.
 pub struct ToolGuard {
-    never: Infallible,
+    engine: Rc<Engine>,
+    bot: String,
 }
 
 impl ToolGuard {
     pub fn tab(&self) -> Result<TabHandle, EngineError> {
-        match self.never {}
+        let (page, state) = self
+            .engine
+            .active_page(&self.bot)
+            .ok_or(EngineError::NotOpen)?;
+        Ok(self.engine.handle(page, state))
     }
 
-    pub fn tab_by_id(&self, _id: &str) -> Result<TabHandle, EngineError> {
-        match self.never {}
+    pub fn tab_by_id(&self, id: &str) -> Result<TabHandle, EngineError> {
+        self.engine.tab_of(&self.bot, id)
     }
 
-    pub fn end(self) {
-        match self.never {}
+    pub fn end(self) {}
+}
+
+impl Drop for ToolGuard {
+    fn drop(&mut self) {
+        self.engine.end_tool(&self.bot);
     }
 }
 
+/// A person's automation session (B2 brings it to the Mac); [`Engine::automation`] refuses until then.
 pub struct AutomationSession {
-    never: Infallible,
+    tab: TabHandle,
 }
 
 impl AutomationSession {
     pub fn tab(&self) -> &TabHandle {
-        match self.never {}
+        &self.tab
     }
 
     pub fn tab_by_id(&self, _id: &str) -> Result<TabHandle, EngineError> {
-        match self.never {}
+        Err(not_yet())
     }
 
     pub fn finish(self) -> Result<(), EngineError> {
-        match self.never {}
+        Ok(())
     }
 }
 
@@ -404,7 +930,10 @@ mod tests {
     use crate::browser::ParentWindow;
 
     #[test]
-    fn a_mac_engine_refuses_to_start_and_says_when_it_comes() {
+    fn a_mac_engine_refuses_to_start_unless_webkit_is_switched_on() {
+        if std::env::var_os(ENGINE_ENV).is_some() {
+            return;
+        }
         let root = std::env::temp_dir().join("tjommie-engine-refusal");
         let config = EngineConfig::new(ParentWindow, root, crate::identity::E2E);
         let (events, _) = async_channel::unbounded();
@@ -413,5 +942,43 @@ mod tests {
             .err()
             .map(|error| error.to_string());
         assert_eq!(refused.as_deref(), Some(REFUSAL));
+    }
+
+    #[test]
+    fn the_store_map_sits_beside_the_webview2_folder() {
+        let root = std::env::temp_dir().join("tjommie-stores-folder");
+        let config = EngineConfig::new(
+            ParentWindow,
+            root.join("data").join("webview2"),
+            crate::identity::E2E,
+        );
+        assert_eq!(stores_folder(&config), root.join("data"));
+    }
+
+    #[test]
+    fn a_page_tells_only_the_sinks_that_asked_for_the_event() {
+        let state = TabState::new("about:blank");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let into = heard.clone();
+        state.sinks.borrow_mut().push((
+            vec!["Runtime.bindingCalled"],
+            Rc::new(move |name, params| into.borrow_mut().push((name, params))),
+        ));
+        state.heard("Page.frameNavigated", "{}".into());
+        state.heard("Runtime.bindingCalled", "{\"name\":\"x\"}".into());
+        assert_eq!(
+            *heard.borrow(),
+            vec![("Runtime.bindingCalled", "{\"name\":\"x\"}".to_owned())]
+        );
+        let documents = Rc::new(Cell::new(0));
+        let count = documents.clone();
+        state
+            .new_document
+            .borrow_mut()
+            .push(Box::new(move || count.set(count.get() + 1)));
+        state.new_document();
+        state.new_document();
+        assert_eq!(documents.get(), 2);
+        assert!(state.loading.get());
     }
 }

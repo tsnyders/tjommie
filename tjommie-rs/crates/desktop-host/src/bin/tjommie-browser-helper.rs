@@ -1,4 +1,4 @@
-//! The Mac agent browser's helper process (plan B1); the desktop starts it. It does nothing on other systems.
+//! The Mac agent browser's helper process (plan B1); the desktop starts it. On other systems it says so and exits with code 2.
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
@@ -6,4 +6,7 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn main() {}
+fn main() -> std::process::ExitCode {
+    eprintln!("macOS only");
+    std::process::ExitCode::from(2)
+}
