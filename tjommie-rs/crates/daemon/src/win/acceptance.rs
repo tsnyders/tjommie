@@ -566,6 +566,13 @@ impl CliProbe for InstalledClis {
             let (name, home) = match cli {
                 Provider::Claude => ("claude", "CLAUDE_CONFIG_DIR"),
                 Provider::Codex => ("codex", "CODEX_HOME"),
+                // Antigravity and OpenCode use their own command's sign-in, not an isolated worker account: this
+                // acceptance check covers only the CLIs that run in the worker identities.
+                Provider::Antigravity | Provider::OpenCode => {
+                    return Err(check(
+                        "Antigravity and OpenCode are not part of the worker identity check.",
+                    ));
+                }
             };
             let command = system
                 .resolve_cli(cli, &process_env(), Runtime::current())
