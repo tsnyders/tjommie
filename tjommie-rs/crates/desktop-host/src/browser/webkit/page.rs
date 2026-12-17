@@ -89,9 +89,8 @@ impl Page {
             .ok_or_else(|| format!("{store} is not a data store id"))?;
         let delegate = NavDelegate::new(mtm, id);
         let handler = BindingHandler::new(mtm, id);
-        let mut mirror = None;
         // SAFETY: main-thread WebKit set-up, each object fully initialised before it is passed on.
-        let view = unsafe {
+        let (view, mirror) = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
             config
                 .preferences()
@@ -104,20 +103,14 @@ impl Page {
                     &WKContentWorld::pageWorld(mtm),
                     &NSString::from_str(BINDING_HANDLER),
                 );
-            mirror = Some(recorder::attach(
-                mtm,
-                &config.userContentController(),
-                id,
-                store,
-            ));
+            let mirror = recorder::attach(mtm, &config.userContentController(), id, store);
             let size = NSSize::new(f64::from(viewport.width), f64::from(viewport.height));
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
             let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view
+            (view, mirror)
         };
         let window = window::make(mtm, &view, viewport);
-        let mirror = mirror.ok_or("the recorder was not attached")?;
         let page = Rc::new(Self {
             id: id.to_owned(),
             view,

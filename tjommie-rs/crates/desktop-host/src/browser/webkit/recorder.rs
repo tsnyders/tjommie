@@ -263,14 +263,14 @@ fn heard(page: &str, text: String, frame: Retained<WKFrameInfo>, main: bool) {
     match message {
         Message::Hello => hello(page, frame, main),
         Message::Batch { events } if main => batch(page, events),
-        Message::Fallback { reason } if main => {
-            if with_state(page, |state| state.on) == Some(true) {
-                rt::emit(&FromHelper::Recorder {
-                    page: page.to_owned(),
-                    snapshot: false,
-                    events: vec![fallback_event(&reason, now_ms())],
-                });
-            }
+        Message::Fallback { reason }
+            if main && with_state(page, |state| state.on) == Some(true) =>
+        {
+            rt::emit(&FromHelper::Recorder {
+                page: page.to_owned(),
+                snapshot: false,
+                events: vec![fallback_event(&reason, now_ms())],
+            });
         }
         _ => {}
     }
@@ -376,9 +376,12 @@ fn join_part(parts: &mut Option<Parts>, rest: &str) -> Option<String> {
         .map(|done| done.got.into_iter().flatten().collect())
 }
 
+/// A checked batch: whether it starts with a snapshot, and its events.
+type CheckedBatch = (bool, Vec<Map<String, Value>>);
+
 /// Checks a batch: 1 to 10 000 objects, each with a known rrweb `type` and a numeric `timestamp`. Answers whether it
 /// starts with a snapshot (a Meta or full snapshot event) and the events.
-fn validate_batch(events: Vec<Value>) -> Result<(bool, Vec<Map<String, Value>>), &'static str> {
+fn validate_batch(events: Vec<Value>) -> Result<CheckedBatch, &'static str> {
     if events.is_empty() || events.len() > MAX_EVENTS {
         return Err("a batch holds 1 to 10 000 events");
     }
