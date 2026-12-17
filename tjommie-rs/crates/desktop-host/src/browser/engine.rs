@@ -87,17 +87,21 @@ mod commands;
 mod events;
 #[cfg(windows)]
 mod input;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod stream;
 mod timer;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod unsupported;
 #[cfg(windows)]
 mod vault;
 
 #[cfg(windows)]
 pub use automation::AutomationSession;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use mac::{AutomationSession, Engine, TabHandle, ToolGuard};
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub use unsupported::{AutomationSession, Engine, TabHandle, ToolGuard};
 
 /// Where a page that a tool or a stream keeps awake sits while no panel shows it: outside the window's client

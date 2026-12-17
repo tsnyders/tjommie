@@ -28,6 +28,8 @@ pub mod policy;
 pub mod profiles;
 pub mod stream;
 pub mod tools;
+#[cfg(target_os = "macos")]
+pub mod webkit;
 
 /// The bot a browser belongs to, as the daemon names it in a `/browser-host` job (`native-browser-host.ts:6`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

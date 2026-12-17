@@ -1,0 +1,15 @@
+//! The Mac agent browser's WebKit side (plan B1): a helper process that owns every agent page in a `WKWebView`,
+//! the wire format the desktop uses to drive it, and the desktop's record of each bot's data store.
+
+mod helper_main;
+mod input;
+mod page;
+mod probe;
+mod rt;
+mod shim;
+pub mod spi;
+pub mod stores;
+mod window;
+pub mod wire;
+
+pub use helper_main::run as helper_main;

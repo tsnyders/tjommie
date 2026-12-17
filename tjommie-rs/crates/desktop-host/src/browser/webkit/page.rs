@@ -1,0 +1,527 @@
+//! One agent page in the helper: a `WKWebView` in its own invisible window, in its bot's data store (plan B1). Pages
+//! live in a main-thread registry keyed by the desktop's page id; a caller clones the `Rc` out before calling WebKit,
+//! so a delegate callback that runs inside that call can look the page up again.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use block2::RcBlock;
+use futures::future::{Either, select};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWindow};
+use objc2_foundation::{
+    NSDictionary, NSError, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSURLRequest, NSUUID,
+};
+use objc2_web_kit::{
+    WKContentWorld, WKInactiveSchedulingPolicy, WKNavigation, WKNavigationDelegate,
+    WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+};
+use serde::Deserialize;
+
+use super::wire::{FromHelper, Nav, PageNeed, Viewport};
+use super::{rt, spi, window};
+
+/// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
+const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
+/// The script message handler every binding posts to.
+const BINDING_HANDLER: &str = "tjBinding";
+
+thread_local! {
+    static PAGES: RefCell<HashMap<String, Rc<Page>>> = RefCell::new(HashMap::new());
+    /// WebContent processes of pages that closed: the process check (plan B1) watches them die.
+    static CLOSED_PIDS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn get(id: &str) -> Option<Rc<Page>> {
+    PAGES.with_borrow(|pages| pages.get(id).cloned())
+}
+
+pub(super) fn all() -> Vec<Rc<Page>> {
+    PAGES.with_borrow(|pages| pages.values().cloned().collect())
+}
+
+pub(super) fn remove(id: &str) -> Option<Rc<Page>> {
+    PAGES.with_borrow_mut(|pages| pages.remove(id))
+}
+
+/// Closed pages' WebContent processes that are still alive (each is checked with `kill(pid, 0)`).
+pub(super) fn strays() -> Vec<i32> {
+    let open: Vec<i32> = all().iter().filter_map(|page| page.pid()).collect();
+    CLOSED_PIDS.with_borrow_mut(|closed| {
+        // SAFETY: signal 0 only checks that the process exists.
+        closed.retain(|pid| !open.contains(pid) && unsafe { libc::kill(*pid, 0) } == 0);
+        closed.clone()
+    })
+}
+
+pub(super) struct Page {
+    pub(super) id: String,
+    pub(super) view: Retained<WKWebView>,
+    window: Retained<NSWindow>,
+    pub(super) viewport: Viewport,
+    pid: Cell<i32>,
+    waiters: RefCell<Vec<(usize, futures::channel::oneshot::Sender<bool>)>>,
+    /// `Page.addScriptToEvaluateOnNewDocument` scripts, by identifier, in the order they were added.
+    scripts: RefCell<Vec<(String, String)>>,
+    next_script: Cell<u64>,
+    /// The synthetic mouse's last position and held buttons, for moves and drags.
+    pub(super) mouse: Cell<(f64, f64, usize)>,
+    _delegate: Retained<NavDelegate>,
+    _handler: Retained<BindingHandler>,
+}
+
+impl Page {
+    /// Makes the page and registers it; it shows nothing until a need is set.
+    pub(super) fn open(
+        mtm: MainThreadMarker,
+        id: &str,
+        store: &str,
+        viewport: Viewport,
+    ) -> Result<Rc<Self>, String> {
+        let uuid = NSUUID::from_string(&NSString::from_str(store))
+            .ok_or_else(|| format!("{store} is not a data store id"))?;
+        let delegate = NavDelegate::new(mtm, id);
+        let handler = BindingHandler::new(mtm, id);
+        // SAFETY: main-thread WebKit set-up, each object fully initialised before it is passed on.
+        let view = unsafe {
+            let config = WKWebViewConfiguration::new(mtm);
+            config
+                .preferences()
+                .setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm));
+            config
+                .userContentController()
+                .addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*handler),
+                    &WKContentWorld::pageWorld(mtm),
+                    &NSString::from_str(BINDING_HANDLER),
+                );
+            let size = NSSize::new(f64::from(viewport.width), f64::from(viewport.height));
+            let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
+            let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
+            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view
+        };
+        let window = window::make(mtm, &view, viewport);
+        let page = Rc::new(Self {
+            id: id.to_owned(),
+            view,
+            window,
+            viewport,
+            pid: Cell::new(0),
+            waiters: RefCell::new(Vec::new()),
+            scripts: RefCell::new(Vec::new()),
+            next_script: Cell::new(1),
+            mouse: Cell::new((0.0, 0.0, 0)),
+            _delegate: delegate,
+            _handler: handler,
+        });
+        PAGES.with_borrow_mut(|pages| pages.insert(id.to_owned(), page.clone()));
+        Ok(page)
+    }
+
+    pub(super) fn pid(&self) -> Option<i32> {
+        let pid = spi::web_pid(&self.view).unwrap_or(self.pid.get());
+        self.pid.set(pid);
+        (pid > 0).then_some(pid)
+    }
+
+    pub(super) fn set_need(&self, need: PageNeed) {
+        window::apply(&self.window, &self.view, need);
+    }
+
+    pub(super) fn url(&self) -> String {
+        // SAFETY: main-thread getters.
+        unsafe { self.view.URL() }
+            .and_then(|url| url.absoluteString())
+            .map(|url| url.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn title(&self) -> String {
+        // SAFETY: main-thread getter.
+        unsafe { self.view.title() }
+            .map(|title| title.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn is_loading(&self) -> bool {
+        // SAFETY: main-thread getter.
+        unsafe { self.view.isLoading() }
+    }
+
+    /// Runs a navigation and waits for it: `true` when it finished, `false` when it failed or there was nowhere to go.
+    pub(super) async fn navigate(&self, nav: &Nav) -> Result<bool, String> {
+        // SAFETY: main-thread WebKit calls; each returns the navigation it started, if any.
+        let started = unsafe {
+            match nav {
+                Nav::Navigate { url } => {
+                    let url = NSURL::URLWithString(&NSString::from_str(url))
+                        .ok_or_else(|| format!("{url} is not a URL"))?;
+                    self.view.loadRequest(&NSURLRequest::requestWithURL(&url))
+                }
+                Nav::Back => self.view.goBack(),
+                Nav::Forward => self.view.goForward(),
+                Nav::Reload => self.view.reload(),
+                Nav::Stop => {
+                    self.view.stopLoading();
+                    return Ok(true);
+                }
+            }
+        };
+        let Some(navigation) = started else {
+            return Ok(false);
+        };
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        self.waiters
+            .borrow_mut()
+            .push((Retained::as_ptr(&navigation) as usize, sender));
+        match select(receiver, rt::sleep(NAVIGATION_WAIT)).await {
+            Either::Left((settled, _)) => Ok(settled.unwrap_or(false)),
+            Either::Right(_) => Ok(!self.is_loading()),
+        }
+    }
+
+    fn settle(&self, navigation: Option<&WKNavigation>, ok: bool) {
+        let Some(navigation) = navigation else {
+            return;
+        };
+        let key = std::ptr::from_ref(navigation) as usize;
+        let mut waiters = self.waiters.borrow_mut();
+        let (done, rest): (Vec<_>, Vec<_>) = waiters.drain(..).partition(|(at, _)| *at == key);
+        *waiters = rest;
+        drop(waiters);
+        for (_, sender) in done {
+            let _ = sender.send(ok);
+        }
+    }
+
+    /// Runs `body` as an async function in the page world with `arguments` as its named locals; resolves to the
+    /// JSON text of what it returned, or the error WebKit gave.
+    pub(super) async fn call_js(
+        &self,
+        body: &str,
+        arguments: &[(&str, &str)],
+    ) -> Result<Option<String>, JsError> {
+        let mtm = MainThreadMarker::from(&*self.view);
+        let keys: Vec<Retained<NSString>> = arguments
+            .iter()
+            .map(|(key, _)| NSString::from_str(key))
+            .collect();
+        let values: Vec<Retained<NSString>> = arguments
+            .iter()
+            .map(|(_, value)| NSString::from_str(value))
+            .collect();
+        let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+        let values: Vec<&AnyObject> = values
+            .iter()
+            .map(|value| {
+                let object: &AnyObject = value;
+                object
+            })
+            .collect();
+        let arguments: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_slices(&keys, &values);
+        let (done, receiver) = rt::completion::<Result<Option<String>, JsError>>();
+        let block = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            // SAFETY: WebKit passes a valid NSError or nil.
+            if let Some(error) = unsafe { error.as_ref() } {
+                done(Err(JsError::from_ns(error)));
+                return;
+            }
+            // SAFETY: WebKit passes a valid object or nil; the body returns a string (JSON) or nothing.
+            let text = unsafe { value.as_ref() }
+                .and_then(|value| value.downcast_ref::<NSString>())
+                .map(|text| text.to_string());
+            done(Ok(text));
+        });
+        // SAFETY: the dictionary holds NSStrings only; the block lives until WebKit drops it.
+        unsafe {
+            self.view
+                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(body),
+                    Some(&arguments),
+                    None,
+                    &WKContentWorld::pageWorld(mtm),
+                    Some(&block),
+                );
+        }
+        receiver
+            .await
+            .unwrap_or_else(|_| Err(JsError::message("the page went away")))
+    }
+
+    /// A PNG (or JPEG) of what the page shows, `width` points wide (0: the viewport's width).
+    pub(super) async fn picture(&self, width: u32, jpeg: bool) -> Result<Vec<u8>, String> {
+        let mtm = MainThreadMarker::from(&*self.view);
+        // SAFETY: main-thread WebKit set-up of a fresh configuration.
+        let config = unsafe {
+            let config = WKSnapshotConfiguration::new(mtm);
+            if width > 0 {
+                config.setSnapshotWidth(Some(&NSNumber::new_f64(f64::from(width))));
+            }
+            config
+        };
+        let (done, receiver) = rt::completion::<Result<Vec<u8>, String>>();
+        let block = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+            // SAFETY: WebKit passes a valid NSError or nil.
+            if let Some(error) = unsafe { error.as_ref() } {
+                done(Err(error.localizedDescription().to_string()));
+                return;
+            }
+            // SAFETY: WebKit passes a valid image or nil.
+            let Some(image) = (unsafe { image.as_ref() }) else {
+                done(Err("WebKit made no picture".to_owned()));
+                return;
+            };
+            done(encode(image, jpeg));
+        });
+        // SAFETY: the block lives until WebKit drops it.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
+        }
+        receiver
+            .await
+            .unwrap_or_else(|_| Err("the page went away".to_owned()))
+    }
+
+    /// Adds a script that runs at the start of every document, in every frame; answers its identifier.
+    pub(super) fn add_script(&self, source: &str) -> String {
+        let id = self.next_script.get();
+        self.next_script.set(id + 1);
+        let id = id.to_string();
+        self.scripts
+            .borrow_mut()
+            .push((id.clone(), source.to_owned()));
+        self.install_script(source);
+        id
+    }
+
+    pub(super) fn remove_script(&self, id: &str) {
+        self.scripts.borrow_mut().retain(|(at, _)| at != id);
+        // SAFETY: main-thread WebKit call.
+        unsafe {
+            self.view
+                .configuration()
+                .userContentController()
+                .removeAllUserScripts();
+        }
+        let scripts = self.scripts.borrow().clone();
+        for (_, source) in scripts {
+            self.install_script(&source);
+        }
+    }
+
+    fn install_script(&self, source: &str) {
+        let mtm = MainThreadMarker::from(&*self.view);
+        // SAFETY: main-thread WebKit set-up.
+        unsafe {
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(source),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            self.view
+                .configuration()
+                .userContentController()
+                .addUserScript(&script);
+        }
+    }
+
+    /// Takes the page down and leaves its window and view to be freed; the WebContent process is watched until it
+    /// exits (plan B1 "Process check").
+    pub(super) fn close(&self) {
+        if let Some(pid) = self.pid() {
+            CLOSED_PIDS.with_borrow_mut(|closed| closed.push(pid));
+        }
+        for (_, sender) in self.waiters.borrow_mut().drain(..) {
+            let _ = sender.send(false);
+        }
+        autoreleasepool(|_| {
+            // SAFETY: main-thread WebKit and AppKit tear-down of objects this page owns.
+            unsafe {
+                self.view.setNavigationDelegate(None);
+                self.view.stopLoading();
+                let controller = self.view.configuration().userContentController();
+                controller.removeAllScriptMessageHandlers();
+                controller.removeAllUserScripts();
+            }
+            self.view.removeFromSuperview();
+            self.window.setContentView(None);
+            self.window.close();
+        });
+    }
+}
+
+fn encode(image: &NSImage, jpeg: bool) -> Result<Vec<u8>, String> {
+    let tiff = image
+        .TIFFRepresentation()
+        .ok_or("the picture has no bitmap")?;
+    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the picture has no bitmap")?;
+    let kind = if jpeg {
+        NSBitmapImageFileType::JPEG
+    } else {
+        NSBitmapImageFileType::PNG
+    };
+    // SAFETY: an empty property dictionary is valid for every file type.
+    let data = unsafe { bitmap.representationUsingType_properties(kind, &NSDictionary::new()) }
+        .ok_or("the picture could not be encoded")?;
+    Ok(data.to_vec())
+}
+
+/// An error from a script WebKit ran.
+#[derive(Debug, Clone)]
+pub(super) struct JsError {
+    pub(super) message: String,
+    /// WebKit could not parse the body (`WKErrorJavaScriptExceptionOccurred` has a line; a syntax error has none).
+    pub(super) syntax: bool,
+}
+
+impl JsError {
+    fn message(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            syntax: false,
+        }
+    }
+
+    fn from_ns(error: &NSError) -> Self {
+        let info = error.userInfo();
+        let detail = info
+            .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string());
+        let message = detail.unwrap_or_else(|| error.localizedDescription().to_string());
+        Self {
+            syntax: message.contains("SyntaxError"),
+            message,
+        }
+    }
+}
+
+fn with_page(id: &str, action: impl FnOnce(&Rc<Page>)) {
+    if let Some(page) = get(id) {
+        action(&page);
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TjommieNavDelegate"]
+    #[ivars = String]
+    struct NavDelegate;
+
+    unsafe impl NSObjectProtocol for NavDelegate {}
+
+    unsafe impl WKNavigationDelegate for NavDelegate {
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            rt::emit(&FromHelper::NewDocument {
+                page: self.ivars().clone(),
+            });
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
+            with_page(self.ivars(), |page| {
+                let _ = page.pid();
+                page.settle(navigation, true);
+                rt::emit(&FromHelper::Navigated {
+                    page: page.id.clone(),
+                    url: page.url(),
+                    title: page.title(),
+                });
+            });
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, _error: &NSError) {
+            with_page(self.ivars(), |page| page.settle(navigation, false));
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            _view: &WKWebView,
+            navigation: Option<&WKNavigation>,
+            _error: &NSError,
+        ) {
+            with_page(self.ivars(), |page| page.settle(navigation, false));
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn content_died(&self, view: &WKWebView) {
+            rt::emit(&FromHelper::PageCrashed {
+                page: self.ivars().clone(),
+            });
+            // SAFETY: main-thread WebKit call; the reload starts a fresh WebContent process.
+            let _ = unsafe { view.reload() };
+        }
+    }
+);
+
+impl NavDelegate {
+    fn new(mtm: MainThreadMarker, page: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(page.to_owned());
+        // SAFETY: NSObject's `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// What a binding posts: `{"name": ..., "payload": ...}` (the script in `shim.rs` builds it).
+#[derive(Deserialize)]
+struct BindingMessage {
+    name: String,
+    payload: String,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TjommieBindingHandler"]
+    #[ivars = String]
+    struct BindingHandler;
+
+    unsafe impl NSObjectProtocol for BindingHandler {}
+
+    unsafe impl WKScriptMessageHandler for BindingHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: main-thread getter.
+            let body = unsafe { message.body() };
+            let Some(text) = body.downcast_ref::<NSString>().map(|text| text.to_string()) else {
+                return;
+            };
+            let Ok(message) = serde_json::from_str::<BindingMessage>(&text) else {
+                return;
+            };
+            let params = serde_json::json!({
+                "name": message.name,
+                "payload": message.payload,
+                "executionContextId": 1,
+            });
+            rt::emit(&FromHelper::CdpEvent {
+                page: self.ivars().clone(),
+                method: "Runtime.bindingCalled".to_owned(),
+                params: params.to_string(),
+            });
+        }
+    }
+);
+
+impl BindingHandler {
+    fn new(mtm: MainThreadMarker, page: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(page.to_owned());
+        // SAFETY: NSObject's `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
