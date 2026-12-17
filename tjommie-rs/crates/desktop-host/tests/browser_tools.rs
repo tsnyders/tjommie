@@ -1206,3 +1206,63 @@ fn an_unknown_tool_or_bad_arguments_are_refused_in_words() {
             .contains("Invalid arguments")
     );
 }
+
+/// The Duet run's end-to-end session on real sites (plan B2): the Duet agent plays the model. Each tool call is one JSON
+/// line (`{"name": "browser_snapshot", "args": {}}`) appended to `<dir>/steps.jsonl`; its answer goes to `<dir>/<n>.txt`
+/// with how long it took. A line `"done"` ends the session (so does 30 minutes). Only with `TJOMMIE_WEBKIT_DRIVE=<dir>`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_session_driven_step_by_step_for_the_duet_run() {
+    let Some(dir) = std::env::var_os("TJOMMIE_WEBKIT_DRIVE").map(std::path::PathBuf::from) else {
+        return;
+    };
+    if common::skip() {
+        return;
+    }
+    let mut tools = Tools::new();
+    tools.rig.open("alpha");
+    let steps = dir.join("steps.jsonl");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30 * 60);
+    let mut done = 0usize;
+    while std::time::Instant::now() < deadline {
+        let text = std::fs::read_to_string(&steps).unwrap_or_default();
+        let Some(line) = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .nth(done)
+        else {
+            tools.rig.ui.settle(Duration::from_millis(200));
+            continue;
+        };
+        if line.trim().trim_matches('"') == "done" {
+            return;
+        }
+        done += 1;
+        let started = std::time::Instant::now();
+        let (error, words) = match serde_json::from_str::<NativeBrowserToolCommand>(line) {
+            Ok(command) => {
+                let (automation, bot) = (tools.automation.clone(), tools.rig.bot("alpha"));
+                let reply = tools
+                    .rig
+                    .ui
+                    .run(async move { automation.run(&bot, &command).await });
+                let images = reply
+                    .content
+                    .iter()
+                    .filter(|item| matches!(item, ToolContent::Image { .. }))
+                    .count();
+                (
+                    reply.is_error,
+                    format!("images: {images}\n\n{}", reply.words()),
+                )
+            }
+            Err(error) => (true, format!("not a tool call: {error}")),
+        };
+        let took = started.elapsed().as_millis();
+        std::fs::write(
+            dir.join(format!("{done}.txt")),
+            format!("ms: {took}\nerror: {error}\n{words}\n"),
+        )
+        .expect("write the answer");
+    }
+}
