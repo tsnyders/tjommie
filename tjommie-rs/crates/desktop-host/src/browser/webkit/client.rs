@@ -119,6 +119,9 @@ struct Conn {
     leaving: Cell<bool>,
 }
 
+/// The engine's handler for the helper's events.
+type Listener = Rc<dyn Fn(Event)>;
+
 pub struct Client {
     setup: Setup,
     conn: RefCell<Option<Rc<Conn>>>,
@@ -127,7 +130,7 @@ pub struct Client {
     crashes: RefCell<Vec<Instant>>,
     stopped: RefCell<Option<String>>,
     spi: Cell<Option<SpiReport>>,
-    listener: RefCell<Option<Rc<dyn Fn(Event)>>>,
+    listener: RefCell<Option<Listener>>,
 }
 
 impl Client {
@@ -145,7 +148,7 @@ impl Client {
     }
 
     /// The one listener for the helper's events (the engine).
-    pub fn listen(&self, listener: Rc<dyn Fn(Event)>) {
+    pub fn listen(&self, listener: Listener) {
         *self.listener.borrow_mut() = Some(listener);
     }
 

@@ -339,10 +339,9 @@ fn a_killed_helper_comes_back_with_the_page_and_its_cookie() {
         );
 
         let pid = engine.helper_pid().unwrap();
-        let slow = tab.call(
-            "Runtime.evaluate",
-            &json!({ "expression": "new Promise((done) => setTimeout(done, 5000))", "awaitPromise": true }).to_string(),
-        );
+        let slow_params =
+            json!({ "expression": "new Promise((done) => setTimeout(done, 5000))", "awaitPromise": true }).to_string();
+        let slow = tab.call("Runtime.evaluate", &slow_params);
         let kill = async {
             pause(&engine, 300).await;
             let status = desktop_host::spawn::command("kill")
