@@ -1,5 +1,5 @@
 import { ClientRpcError } from "@tjommie/client";
-import type { BrowserFrame, BrowserInput, BrowserState, BrowserStreamFrame, MethodName, ParamsIn, Result, StreamedBrowserFrame } from "@tjommie/protocol";
+import type { BrowserFrame, BrowserMirrorInput, BrowserState, BrowserStreamFrame, MethodName, ParamsIn, Result, StreamedBrowserFrame } from "@tjommie/protocol";
 import { errorText } from "./labels";
 export { addressToUrl, keyRoute, mouseButton, wheelPixels } from "./browser-geometry";
 
@@ -11,7 +11,7 @@ const closes = new Map<string, Promise<void>>();
 const ACTIVE_POLL_MS = 33;
 const IDLE_POLL_MS = 250;
 const RETRY_MS = 1000;
-type Task = { kind?: "move" | "wheel" | "resize"; key?: string; input?: BrowserInput; release?: boolean; cancel?: () => void; run: () => Promise<void> };
+type Task = { kind?: "move" | "wheel" | "resize"; key?: string; input?: BrowserMirrorInput; release?: boolean; cancel?: () => void; run: () => Promise<void> };
 type Button = "left" | "middle" | "right";
 type InputTarget = { generation: string; pageId: string; viewportRevision?: number; controlEpoch?: number };
 type HeldPointer = InputTarget & { x: number; y: number };
@@ -159,7 +159,7 @@ export class BrowserSession {
     for (const key of [...this.#keys.keys()]) this.input({ kind: "key", action: "up", key });
   }
 
-  input(input: BrowserInput): void {
+  input(input: BrowserMirrorInput): void {
     const state = this.view.state;
     const pageId = state?.activePageId;
     if (!state || !pageId || state.control !== "human" || state.canControl === false || state.privateActive || this.#closing) return;
@@ -236,7 +236,7 @@ export class BrowserSession {
     else this.#push(task);
   }
 
-  async #send(generation: string, pageId: string, input: BrowserInput, viewportRevision?: number, controlEpoch?: number): Promise<void> {
+  async #send(generation: string, pageId: string, input: BrowserMirrorInput, viewportRevision?: number, controlEpoch?: number): Promise<void> {
     await this.call("browser.input", { botId: this.botId, generation, pageId, input, viewportRevision, controlEpoch });
     if (input.kind === "key") { if (input.action === "down") this.#heldKeys.set(input.key, { generation, pageId, viewportRevision, controlEpoch }); else this.#heldKeys.delete(input.key); }
     else if (input.kind === "mouse" && input.button) {

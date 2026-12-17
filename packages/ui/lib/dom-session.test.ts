@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeBatch, DomSession, rewriteValue, SNAPSHOT_LIMIT, textEdit, type DomEventBatch, type DomInput, type DomPorts, type RecordedEvent, type ReplicaPlayer } from "./dom-session";
+import type { BrowserDomEvent, BrowserMirrorInput } from "@tjommie/protocol";
+import { DomSession, rewriteValue, SNAPSHOT_LIMIT, textEdit, type DomPorts, type RecordedEvent, type ReplicaPlayer } from "./dom-session";
 
 // A stand-in for rrweb's Replayer: the copy is the test's own document, and the events it was given are kept in order.
 type FakePlayer = ReplicaPlayer & { events: RecordedEvent[]; destroyed: boolean };
@@ -40,14 +41,16 @@ afterEach(() => { for (const session of sessions) session.stop(); sessions = [];
 function setup(options: { streamError?: unknown; nodes?: Map<number, Node> } = {}) {
   const nodes = options.nodes ?? new Map<number, Node>([[1, document]]);
   const players: FakePlayer[] = [];
-  const inputs: DomInput[] = [];
+  const inputs: BrowserMirrorInput[] = [];
+  const acks: number[] = [];
   const calls: string[] = [];
   const resources: { url: string; resolve: (data: string) => void }[] = [];
-  let listener: ((batch: DomEventBatch) => void) | undefined;
+  let listener: ((batch: BrowserDomEvent) => void) | undefined;
   let clock = 1000;
   const ports: DomPorts = {
     stream: async (on) => { calls.push(`stream:${on}`); if (on && options.streamError) throw options.streamError; },
     snapshot: async () => { calls.push("snapshot"); },
+    ack: async (seq) => { acks.push(seq); },
     input: async (input) => { inputs.push(input); },
     resource: (url) => new Promise((resolve) => resources.push({ url, resolve: (data) => resolve({ contentType: "image/png", data }) })),
     listen: (fn) => { listener = fn; return () => { listener = undefined; }; },
@@ -59,11 +62,12 @@ function setup(options: { streamError?: unknown; nodes?: Map<number, Node> } = {
     now: () => clock,
   });
   sessions.push(session);
-  const send = async (seq: number, events: RecordedEvent[] | string | null, extra: Partial<DomEventBatch> = {}) => {
-    listener?.({ botId: "b1", streamId: "s1", seq, events, ...extra });
+  const send = async (seq: number, events: RecordedEvent[], extra: Partial<BrowserDomEvent> = {}) => {
+    const snapshot = events.some((event) => event.type === 2);
+    listener?.({ botId: "b1", streamId: "s1", seq, snapshot, events, ...extra });
     await session.idle();
   };
-  return { session, players, inputs, calls, resources, views, send, nodes, tick: (ms: number) => { clock += ms; } };
+  return { session, players, inputs, acks, calls, resources, views, send, nodes, tick: (ms: number) => { clock += ms; } };
 }
 
 describe("ordering by seq", () => {
@@ -87,12 +91,13 @@ describe("ordering by seq", () => {
     expect(t.players).toHaveLength(0);
   });
 
-  it("decodes gzip+base64 batches", async () => {
-    const json = JSON.stringify([meta()]);
-    const compressed = new Uint8Array(await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-    const base64 = btoa(String.fromCharCode(...compressed));
-    expect((await decodeBatch(base64)).events).toEqual([meta()]);
-    expect((await decodeBatch(json)).raw).toBe(json.length);
+  it("acknowledges every batch, applied or not", async () => {
+    const t = setup();
+    await t.session.start(document.body);
+    await t.send(1, [meta(), snapshot()]);
+    await t.send(1, [mutation("repeat")]);
+    await t.send(5, [mutation("gap")]);
+    expect(t.acks).toEqual([1, 1, 5]);
   });
 });
 
@@ -159,6 +164,16 @@ describe("no site requests", () => {
 });
 
 describe("scroll ownership by seq", () => {
+  it("sends the phone layout's scroll as a fraction of the range", async () => {
+    const t = setup();
+    await t.session.start(document.body);
+    await t.send(1, [meta(), snapshot()]);
+    document.dispatchEvent(new Event("touchstart"));
+    window.dispatchEvent(new Event("scroll"));
+    expect(t.inputs[0]).toMatchObject({ kind: "scroll", x: 0, y: 0, seq: 1 });
+    expect(typeof (t.inputs[0] as { frac?: number }).frac).toBe("number");
+  });
+
   it("holds the page's scrolls until the Mac acknowledges the phone's last scroll", async () => {
     const t = setup();
     const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -167,7 +182,7 @@ describe("scroll ownership by seq", () => {
     await t.send(1, [meta(), snapshot()]);
     document.dispatchEvent(new Event("touchstart"));
     window.dispatchEvent(new Event("scroll"));
-    expect(t.inputs).toEqual([{ kind: "scroll", nodeId: undefined, x: 0, y: 0, seq: 1 }]);
+    expect(t.inputs).toEqual([{ kind: "scroll", nodeId: undefined, frac: undefined, x: 0, y: 0, seq: 1 }]);
     await t.send(2, [custom("anchor", { x: 0, y: 900 })]);
     expect(scrollTo).not.toHaveBeenCalled(); // the phone owns scrolling
     t.tick(600); // the gesture is over, but the Mac hasn't caught up with seq 1 yet
@@ -238,15 +253,14 @@ describe("fallback to pictures", () => {
     expect(t.players[0].destroyed).toBe(true);
   });
 
-  it("falls back when the lane ends with a fallback reason, and just stops otherwise", async () => {
+  it("stops when the lane ends, but not on the pictures' own end while waiting for the copy", async () => {
     const t = setup();
     await t.session.start(document.body);
-    await t.send(1, null, { reason: "fallback" });
-    expect(t.session.view.mode).toBe("pictures");
-    const u = setup();
-    await u.session.start(document.body);
-    await u.send(1, null);
-    expect(u.session.view).toMatchObject({ mode: "off", reason: "ended" });
+    t.session.ended();
+    expect(t.session.view.mode).toBe("waiting");
+    await t.send(1, [meta(), snapshot()]);
+    t.session.ended();
+    expect(t.session.view).toMatchObject({ mode: "off", reason: "ended" });
   });
 
   it("keeps pictures for a daemon without the DOM lane", async () => {

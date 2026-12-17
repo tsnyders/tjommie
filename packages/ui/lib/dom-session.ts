@@ -1,3 +1,4 @@
+import type { BrowserDomEvent, BrowserMirrorInput } from "@tjommie/protocol";
 import type { Replayer } from "rrweb";
 
 // The phone's live copy of the agent's page (B5c): the Mac's recorder (rrweb, B5a) sends the page as a full snapshot and then its
@@ -7,15 +8,7 @@ import type { Replayer } from "rrweb";
 // rrweb sees it, fetched through the daemon (`browser.resource`) and put in as a blob URL. When the copy can't work (an old daemon, a
 // Windows PC, the recorder failed, a snapshot over 8 MB) the panel keeps today's picture stream.
 
-// ---- The DOM lane's wire shapes (B5b), kept here until its protocol commit lands in @tjommie/protocol. ----
-// `events`: the recorder's batch as JSON or gzip+base64 JSON; null means the lane ended (`reason` "fallback" when the page can't be copied).
-export type DomEventBatch = { botId: string; streamId: string; seq: number; events: string | RecordedEvent[] | null; reason?: string };
-export type DomInput =
-  | { kind: "tap"; nodeId: number; fx: number; fy: number }
-  | { kind: "scroll"; nodeId?: number; frac?: number; x: number; y: number; seq: number }
-  | { kind: "key"; action: "down" | "up"; key: string }
-  | { kind: "text"; text: string };
-export type DomResource = { contentType: string; data: string }; // base64
+export type DomResource = { contentType: string; data: string }; // browser.resource's result, base64
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 export type JsonObject = { [key: string]: Json };
@@ -36,9 +29,10 @@ const RESOURCE_PARALLEL = 4;
 export type DomPorts = {
   stream: (on: boolean) => Promise<unknown>; // browser.stream {kind: "dom"}
   snapshot: () => Promise<unknown>; // browser.domSnapshot: a fresh snapshot, sent as the next batch
-  input: (input: DomInput) => Promise<unknown>; // browser.input on the current page; refused unless the user is in control
+  ack: (seq: number) => Promise<unknown>; // browser.streamAck {kind: "dom"}: every batch up to seq arrived
+  input: (input: BrowserMirrorInput) => Promise<unknown>; // browser.input on the current page; refused unless the user is in control
   resource: (url: string) => Promise<DomResource>; // browser.resource
-  listen: (listener: (batch: DomEventBatch) => void) => () => void; // browser.domEvent
+  listen: (listener: (batch: BrowserDomEvent) => void) => () => void; // browser.domEvent
   canAct: () => boolean; // the user is in control of the page
 };
 
@@ -63,19 +57,7 @@ export type DomLayout = "reflow" | "desktop";
 export type DomMode = "off" | "waiting" | "live" | "pictures";
 export type DomView = { mode: DomMode; layout: DomLayout; reason?: string };
 
-// Decodes a batch: JSON, or gzip+base64 JSON. The raw size is what the 8 MB limit is about.
-export async function decodeBatch(events: string | RecordedEvent[]): Promise<{ events: RecordedEvent[]; raw: number }> {
-  if (Array.isArray(events)) return { events: events.filter(isEvent), raw: JSON.stringify(events).length };
-  const text = events.trimStart().startsWith("[") ? events : await gunzip(events);
-  const parsed: unknown = JSON.parse(text);
-  if (!Array.isArray(parsed)) throw new Error("A DOM batch is not a list of events.");
-  return { events: parsed.filter(isEvent), raw: text.length };
-}
-async function gunzip(base64: string): Promise<string> {
-  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).text();
-}
+// rrweb's events, untrusted page data: only those with an object `data` reach the replayer.
 function isEvent(value: unknown): value is RecordedEvent {
   return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "number"
     && typeof (value as { data?: unknown }).data === "object" && (value as { data?: unknown }).data !== null;
@@ -193,27 +175,30 @@ export class DomSession {
     this.#fit();
   }
 
-  receive(batch: DomEventBatch): void {
+  receive(batch: BrowserDomEvent): void {
     if (batch.botId !== this.botId || !this.#unlisten) return;
+    // Acknowledged on arrival, applied or not, so the daemon keeps sending (a phone that falls behind gets the page over again).
+    void this.#ports.ack(batch.seq).catch(() => {});
     this.#queue = this.#queue.then(() => this.#apply(batch)).catch(() => this.#resync());
+  }
+
+  // The lane ended (browser.streamFrame {frame: null}: a private interaction, the page closed). The panel asks again once the
+  // page is back, never in a loop.
+  // The null carries no lane, so one that comes while waiting is the pictures' own stream stopping for the copy: ignored.
+  ended(): void {
+    if (this.#unlisten && this.view.mode === "live") this.stop("off", "ended");
   }
 
   // Settles once every batch received so far is applied (tests).
   idle(): Promise<void> { return this.#queue; }
   player(): ReplicaPlayer | null { return this.#player; }
 
-  async #apply(batch: DomEventBatch): Promise<void> {
+  async #apply(batch: BrowserDomEvent): Promise<void> {
     if (!this.#unlisten) return;
-    if (batch.events === null) { // the lane ended
-      // A private interaction or a closed page ends it: started again once the panel sees the page is back (not "ended").
-      this.stop(batch.reason === "fallback" ? "pictures" : "off", batch.reason === "fallback" ? "fallback" : "ended");
-      return;
-    }
-    const { events, raw } = await decodeBatch(batch.events);
-    if (!this.#unlisten) return;
+    const events = (batch.events as unknown[]).filter(isEvent);
     const snapshotAt = events.findIndex((event) => event.type === FULL_SNAPSHOT);
-    if (snapshotAt >= 0) {
-      if (raw > SNAPSHOT_LIMIT) { this.#fallback("too-large"); return; }
+    if (batch.snapshot && snapshotAt >= 0) {
+      if (JSON.stringify(batch.events).length > SNAPSHOT_LIMIT) { this.#fallback("too-large"); return; }
       // A fresh player per snapshot, so a long session doesn't keep every event since the first page (rrweb keeps them all).
       const metaAt = events.findLastIndex((event, index) => event.type === META && index < snapshotAt);
       await this.#restart();
@@ -533,11 +518,11 @@ export class DomSession {
     this.#lastLocal = this.#now();
     const top = doc === player.iframe.contentDocument;
     const frameId = top ? undefined : player.getMirror().getId(win.frameElement);
-    if (this.view.layout === "reflow") { // positions differ between layouts: the page scrolls to the same element, at the same fraction
-      const anchor = anchorOf(doc);
-      if (anchor) { const nodeId = player.getMirror().getId(anchor.element); if (nodeId >= 0) { this.#send({ kind: "scroll", nodeId, frac: anchor.frac, x: 0, y: 0, seq }); return; } }
-    }
-    this.#send({ kind: "scroll", nodeId: frameId, x: Math.max(0, Math.round(win.scrollX)), y: Math.max(0, Math.round(win.scrollY)), seq });
+    const x = Math.max(0, Math.round(win.scrollX)), y = Math.max(0, Math.round(win.scrollY));
+    // Pixel positions differ between layouts: in reflow the page goes to the same fraction of its scroll range.
+    const range = doc.documentElement.scrollHeight - win.innerHeight;
+    const frac = this.view.layout === "reflow" ? (range > 0 ? Math.min(1, y / range) : 0) : undefined;
+    this.#send({ kind: "scroll", nodeId: frameId, frac, x, y, seq });
   }
 
   #phoneOwnsScroll(): boolean {
@@ -568,7 +553,7 @@ export class DomSession {
     win.scrollTo(0, win.scrollY + box.top + (num(anchor.frac) ?? 0) * box.height);
   }
 
-  #send(input: DomInput): void {
+  #send(input: BrowserMirrorInput): void {
     if (!this.#ports.canAct()) return;
     void this.#ports.input(input).catch(() => {});
   }
@@ -592,21 +577,6 @@ export function textEdit(before: string, after: string): { deleted: number; text
 
 // A masked field comes back as one * per character (B5a masks before the event is built).
 const isMaskEcho = (text: Json | undefined, value: string): boolean => typeof text === "string" && text.length === value.length && /^\*+$/.test(text);
-
-// The element at the top of the view, skipping fixed and sticky bars, and how far down it the view starts.
-function anchorOf(doc: Document): { element: Element; frac: number } | null {
-  const win = doc.defaultView;
-  if (!win) return null;
-  let element = doc.elementFromPoint(Math.round(win.innerWidth / 3), 4);
-  for (let guard = 0; element && guard < 20; guard++) {
-    const position = win.getComputedStyle(element).position;
-    if (position !== "fixed" && position !== "sticky") break;
-    element = element.parentElement;
-  }
-  if (!element) return null;
-  const box = element.getBoundingClientRect();
-  return { element, frac: box.height > 0 ? -box.top / box.height : 0 };
-}
 
 function isUnknownMethod(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "unknown_method";

@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ArrowRight, CornerDownLeft, Loader, Maximize2, Minimize2, Plus, RotateCw, X } from "lucide-react";
-import { events, methods, type Bot, type BrowserFrame, type BrowserInput } from "@tjommie/protocol";
+import type { Bot, BrowserDomEvent, BrowserFrame, BrowserInput } from "@tjommie/protocol";
 import { BrowserSession, type BrowserListen, type BrowserView } from "@/lib/browser-session";
-import { DomSession, type DomEventBatch, type DomLayout, type DomPorts, type DomResource, type DomView } from "@/lib/dom-session";
+import { DomSession, type DomLayout, type DomPorts, type DomView } from "@/lib/dom-session";
 import { daemon, request } from "@/lib/connection";
 import { useApp } from "@/lib/store";
 import { desktop, type NativeBrowserApi } from "@/lib/desktop";
@@ -58,22 +58,16 @@ const streamFrames: BrowserListen = (listener) => {
   }
 };
 
-// The page's live copy (B5) needs the DOM lane in this app's protocol; until then, and with a daemon that hasn't got it (an older one,
-// or a Windows PC, which answers unknown_method), the pane shows today's pictures.
-const DOM_LANE = Object.hasOwn(methods, "browser.domSnapshot") && Object.hasOwn(methods, "browser.resource") && Object.hasOwn(events, "browser.domEvent");
-// The DOM lane's calls and event, typed by dom-session.ts until its protocol types are in @tjommie/protocol.
-const laneCall = request as unknown as (method: string, params: Record<string, unknown>) => Promise<unknown>;
-const domEvents = (listener: (batch: DomEventBatch) => void): (() => void) => {
+// The page's live copy (B5): a Mac daemon sends it; an older daemon or a Windows PC answers unknown_method and the pane keeps today's pictures.
+const domEvents = (listener: (batch: BrowserDomEvent) => void): (() => void) => {
   try {
     return daemon().subscribe((event) => {
-      if ((event.event as string) === "browser.domEvent") listener(event.data as unknown as DomEventBatch);
+      if (event.event === "browser.domEvent") listener(event.data);
     });
   } catch {
     return () => {};
   }
 };
-const isResource = (value: unknown): value is DomResource => typeof value === "object" && value !== null
-  && typeof (value as DomResource).contentType === "string" && typeof (value as DomResource).data === "string";
 
 // The live copy for the remote pane: on while the pane is shown and the page isn't private; the pictures stop once the daemon has
 // answered that it can send the copy, and come back when the copy ends or can't be shown.
@@ -81,26 +75,26 @@ function useDomMirror(botId: string, session: BrowserSession, view: BrowserView,
   const stage = useRef<HTMLDivElement>(null);
   const [domView, setDomView] = useState<DomView | null>(null);
   const [dom] = useState(() => {
-    if (!DOM_LANE) return null;
     const ports: DomPorts = {
       stream: async (on) => {
-        if (!on) return session.inStreamOrder(() => laneCall("browser.stream", { botId, on: false, kind: "dom" }));
-        await laneCall("browser.domSnapshot", { botId }); // an older daemon or a Windows PC answers unknown_method: pictures stay
+        if (!on) return session.inStreamOrder(() => request("browser.stream", { botId, on: false, kind: "dom" }));
+        await request("browser.domSnapshot", { botId }); // an older daemon or a Windows PC answers unknown_method: pictures stay
         session.setPictures(false);
-        return session.inStreamOrder(() => laneCall("browser.stream", { botId, on: true, kind: "dom" }));
+        return session.inStreamOrder(() => request("browser.stream", { botId, on: true, kind: "dom" }));
       },
-      snapshot: () => laneCall("browser.domSnapshot", { botId }),
-      // tap and scroll are BrowserInput kinds in the DOM lane's protocol; key and text already are.
-      input: async (input) => session.input(input as unknown as BrowserInput),
-      resource: async (url) => {
-        const result = await laneCall("browser.resource", { botId, url });
-        if (!isResource(result)) throw new Error("Invalid resource");
-        return result;
+      snapshot: () => request("browser.domSnapshot", { botId }),
+      ack: (sequence) => request("browser.streamAck", { botId, sequence, kind: "dom" }),
+      input: async (input) => session.input(input),
+      resource: (url) => request("browser.resource", { botId, url }),
+      listen: (listener) => {
+        const unlistenEnd = streamFrames((frame) => { if (frame.botId === botId && frame.frame === null) mirror.ended(); });
+        const unlisten = domEvents(listener);
+        return () => { unlisten(); unlistenEnd(); };
       },
-      listen: domEvents,
       canAct: () => { const state = session.view.state; return !!state && state.control === "human" && state.canControl !== false && !state.privateActive; },
     };
-    return new DomSession(botId, ports, setDomView);
+    const mirror = new DomSession(botId, ports, setDomView);
+    return mirror;
   });
   const privateActive = view.state?.privateActive === true;
   const url = view.state?.tabs.find((tab) => tab.id === view.state?.activePageId)?.url;
