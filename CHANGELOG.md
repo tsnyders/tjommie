@@ -4,6 +4,7 @@
 
 - Mac: the first part of the agent browser on the Mac. Agents' pages run in a small background helper (no Dock icon) built on the Mac's own WebKit, which restarts on its own after a crash. It is off by default until the browser panel arrives.
 - Mac: the Mac app now carries the browser helper inside it, as its own hidden app, and its third-party notices list the browser's parts (rrweb, dom-accessibility-api and the WebKit bindings) with their licences.
+- Mac: the agent browser now picks its engine once each time the app starts: the Mac's own WebKit when it has everything the browser needs, otherwise an installed Google Chrome (never downloaded), otherwise WebKit with a notice that hidden pages slow down and hover does not work. Running agents on Chrome comes in a later update.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15

@@ -16,8 +16,10 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use desktop_host::browser::engine::{Engine, EngineConfig, TabHandle};
+use desktop_host::browser::engine_select::{self, Forced, Selected};
 use desktop_host::browser::webkit::client::{EXE_ENV, RESTARTED};
 use desktop_host::browser::webkit::spi::HIDE_ENV;
+use desktop_host::browser::webkit::wire::SpiReport;
 use desktop_host::browser::{BotIdentity, ParentWindow};
 use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt as _;
@@ -134,6 +136,9 @@ fn a_tool_page_opens_navigates_evaluates_takes_trusted_input_and_a_snapshot() {
         let guard = engine.begin_tool(&bot("it-input")).await.unwrap();
         let tab = guard.tab().unwrap();
         assert!(tab.navigate("about:blank").await.unwrap());
+        // The helper said hello, so the run's engine is picked (B4) and full WebKit has no panel notice.
+        assert_eq!(engine.choice(), Some(Selected::WebKit));
+        assert_eq!(engine.notice(), None);
         assert_eq!(evaluate(&tab, "1 + 1").await, json!(2));
         assert_eq!(evaluate(&tab, FIXTURE).await, json!(true));
 
@@ -406,6 +411,37 @@ fn the_spi_check_picks_webkit_and_a_hidden_call_degrades_it() {
     let hidden = probe(Some("_simulateMouseMove:"));
     assert_eq!(hidden["spi"]["hover"], json!(false));
     assert_eq!(hidden["choice"], json!("Degraded"));
+}
+
+/// The engine choice (B4) on this Mac's real start-up check and real Chrome lookup: a passing check keeps WebKit even
+/// with Chrome installed; a failing one falls back to Chrome when it is installed, else degraded WebKit; forcing
+/// WebKit never falls back. Prints where Chrome was found.
+#[test]
+fn the_engine_choice_falls_back_to_an_installed_chrome_only_when_the_check_fails() {
+    if !enabled() {
+        return;
+    }
+    let passing: SpiReport = serde_json::from_value(probe(None)["spi"].clone()).unwrap();
+    let failing: SpiReport =
+        serde_json::from_value(probe(Some("_simulateMouseMove:"))["spi"].clone()).unwrap();
+    let chrome = engine_select::installed_chrome();
+    eprintln!("Chrome: {chrome:?}");
+    assert_eq!(
+        engine_select::select(None, &passing, chrome.clone()),
+        Selected::WebKit
+    );
+    let fallback = engine_select::select(None, &failing, chrome.clone());
+    match &chrome {
+        Some(path) => {
+            assert!(path.is_file(), "{path:?}");
+            assert_eq!(fallback, Selected::Chrome(path.clone()));
+        }
+        None => assert_eq!(fallback, Selected::Degraded),
+    }
+    assert_eq!(
+        engine_select::select(Some(Forced::WebKit), &failing, chrome),
+        Selected::Degraded
+    );
 }
 
 /// The app in front, as Launch Services says (no permission needed).

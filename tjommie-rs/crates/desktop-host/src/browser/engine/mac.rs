@@ -26,9 +26,9 @@ use super::{
     Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish, png_size,
 };
 use crate::browser::cdp::{self, CdpError, Method};
+use crate::browser::engine_select::{self, Forced, Selected};
 use crate::browser::keyboard::Chord;
 use crate::browser::webkit::client::{self, Client, Event, Setup};
-use crate::browser::webkit::spi::{self, Choice};
 use crate::browser::webkit::stores::Stores;
 use crate::browser::webkit::wire::{FromHelper, HelperStats, Nav, PageNeed, ToHelper, Viewport};
 use crate::browser::{BotIdentity, ComError};
@@ -38,8 +38,10 @@ use crate::vault::storage::VaultSecret;
 pub const REFUSAL: &str = "The local browser on this Mac is not switched on yet (TJOMMIE_BROWSER_ENGINE=webkit starts it).";
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
-/// Picks the engine: `webkit` starts the WebKit helper. B4 adds `chrome`.
-pub const ENGINE_ENV: &str = "TJOMMIE_BROWSER_ENGINE";
+/// Picks the engine: `webkit` starts the WebKit helper; `chrome` is refused until the Chrome tool backend lands.
+pub use crate::browser::engine_select::ENGINE_ENV;
+/// What forcing Chrome says until the Chrome tool backend (after B2) lands.
+pub const CHROME_NOT_YET: &str = "The agent browser cannot run on Google Chrome on this Mac yet.";
 /// With no open bot for this long, the helper is shut down (it costs about 50 MB of shared WebKit processes).
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
 /// More stray WebContent processes than this, and no tool running: the helper is replaced (plan B1 recycle rule).
@@ -138,7 +140,7 @@ pub struct Engine {
     /// Page id → (bot id, page state), for the helper's events.
     pages: RefCell<HashMap<String, (String, Rc<TabState>)>>,
     last_used: Cell<Instant>,
-    choice: Cell<Option<Choice>>,
+    choice: RefCell<Option<Selected>>,
     _events: async_channel::Sender<HostEvent>,
     _notify: async_channel::Sender<Notification>,
 }
@@ -159,13 +161,21 @@ impl Engine {
         events: async_channel::Sender<HostEvent>,
         notify: async_channel::Sender<Notification>,
     ) -> Result<Rc<Self>, EngineError> {
-        match std::env::var(ENGINE_ENV).as_deref() {
-            Ok("webkit") => {}
-            Ok(other) => {
-                return Err(EngineError::Refused(format!(
-                    "{ENGINE_ENV}={other} is not an engine this Mac build has (it has webkit)."
-                )));
+        match std::env::var(ENGINE_ENV).map(|value| Forced::parse(&value)) {
+            Ok(Ok(Forced::WebKit)) => {}
+            Ok(Ok(Forced::Chrome)) => {
+                let chrome = engine_select::installed_chrome();
+                log::info!(
+                    "browser engine: Chrome forced (Chrome: {chrome:?}), refused until its tool backend lands"
+                );
+                return Err(EngineError::Refused(match chrome {
+                    Some(_) => CHROME_NOT_YET.to_owned(),
+                    None => format!(
+                        "{CHROME_NOT_YET} Google Chrome is not installed either, and Tjommie never downloads it."
+                    ),
+                }));
             }
+            Ok(Err(refused)) => return Err(EngineError::Refused(refused)),
             Err(_) => return Err(EngineError::refused(REFUSAL)),
         }
         crate::owner_safety::assert_root_allowed(&config.user_data_folder, &config.identity)
@@ -207,7 +217,7 @@ impl Engine {
                 bots: RefCell::new(HashMap::new()),
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
-                choice: Cell::new(None),
+                choice: RefCell::new(None),
                 _events: events,
                 _notify: notify,
             }
@@ -226,9 +236,14 @@ impl Engine {
         self.last_used.set(self.now());
     }
 
-    /// The engine the helper's start-up check picked (plan B1 "Engine switch"), once the helper has started.
-    pub fn choice(&self) -> Option<Choice> {
-        self.choice.get()
+    /// The engine picked for this run (plan "Engine switch", B4), once the helper has started.
+    pub fn choice(&self) -> Option<Selected> {
+        self.choice.borrow().clone()
+    }
+
+    /// The panel's notice for this run's engine: degraded WebKit has one (owner Q2).
+    pub fn notice(&self) -> Option<&'static str> {
+        self.choice.borrow().as_ref().and_then(Selected::notice)
     }
 
     fn heard(&self, event: Event) {
@@ -277,12 +292,18 @@ impl Engine {
     async fn request(&self, body: ToHelper) -> Result<client::Answer, ComError> {
         self.touch();
         let answer = self.client().request(body).await.map_err(ComError);
-        if self.choice.get().is_none()
+        if self.choice.borrow().is_none()
             && let Some(report) = self.client().spi()
         {
-            let choice = spi::choose(&report);
-            log::info!("browser engine: {choice:?} (start-up check {report:?})");
-            self.choice.set(Some(choice));
+            // The engine only runs with `webkit` forced (`new`), so Chrome is looked up for the log alone.
+            let forced = Some(Forced::WebKit);
+            let chrome = engine_select::installed_chrome();
+            let selected = engine_select::select(forced, &report, chrome.clone());
+            log::info!(
+                "{}",
+                engine_select::log_line(&selected, forced, &report, chrome.as_deref())
+            );
+            *self.choice.borrow_mut() = Some(selected);
         }
         answer
     }
