@@ -122,6 +122,10 @@ impl Browser {
             .ok_or_else(|| RpcError::new(ErrorCode::UnknownMethod, "Unknown method"))?;
         let context = Self::live(context)?;
         let bot = params.bot_id;
+        #[cfg(target_os = "macos")]
+        if params.kind == Some(protocol::browser::mirror::BrowserStreamKind::Dom) {
+            return self.dom_stream(&streams, bot, params.on, context).await;
+        }
         if params.on {
             // Watching starts first, so a frame that arrives at once is not lost.
             streams.watch(&bot, &context)?;
@@ -367,6 +371,8 @@ fn build(
                         .viewport_revision
                         .ok_or_else(|| bad_state("Use the current browser viewport revision."))?;
                     let page = params.page;
+                    #[cfg(target_os = "macos")]
+                    browser.check_mirror_input(&page.bot_id, &params.input)?;
                     let action = Action::Input {
                         control_epoch: epoch(page.control_epoch)?,
                         generation: page.generation,
@@ -381,6 +387,11 @@ fn build(
                 }
             }
         });
+    #[cfg(target_os = "macos")]
+    let handlers = match &streams {
+        Some(streams) => mirror_handlers(handlers, b(), streams.clone()),
+        None => handlers,
+    };
     let Some(streams) = streams else {
         return handlers;
     };
@@ -392,8 +403,156 @@ fn build(
         .on::<method::BrowserStreamAck, _>(move |params, context| {
             // An acknowledgement needs no desktop round trip: it frees a slot for the next frame.
             std::future::ready(Browser::live(context).map(|context| {
+                #[cfg(target_os = "macos")]
+                if streams.ack_mirror(&params, &context.connection_id) {
+                    return Empty {};
+                }
                 streams.ack(&params.bot_id, &context.connection_id, params.sequence);
                 Empty {}
             }))
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn mirror_job(action: Value) -> Value {
+    json!({ "kind": "mirror", "action": action })
+}
+
+/// The phone page mirror (a Mac daemon): the DOM lane of `browser.stream`, `browser.domSnapshot`, `browser.resource`,
+/// and the replica-node inputs. Mirror jobs carry no controller: the lane is shared by every watcher of a bot.
+#[cfg(target_os = "macos")]
+impl Browser {
+    /// Sends a mirror job, discarding the result if the connection ended meanwhile.
+    async fn mirror(
+        &self,
+        bot: String,
+        action: Value,
+        context: &RequestContext,
+    ) -> Result<Value, RpcError> {
+        let live = context.signal.clone();
+        let value = (self.0.request)(
+            bot,
+            mirror_job(action),
+            Some(Arc::new(move || !live.is_cancelled())),
+        )
+        .await?;
+        if context.signal.is_cancelled() {
+            return Err(bad_state(
+                "This browser connection ended; the result was discarded.",
+            ));
+        }
+        Ok(value)
+    }
+
+    /// `browser.stream` with `kind: "dom"`: watching starts first, so the first batch is not lost; a refusal or a private
+    /// interaction ends it again. The last watcher to leave turns the desktop's DOM lane off.
+    async fn dom_stream(
+        self,
+        streams: &Arc<BrowserStreams>,
+        bot: String,
+        on: bool,
+        context: RequestContext,
+    ) -> Result<BrowserState, RpcError> {
+        if !on {
+            if streams.unwatch_dom(&bot, &context.connection_id) {
+                let _ = (self.0.request)(
+                    bot.clone(),
+                    mirror_job(json!({ "kind": "dom", "on": false })),
+                    None,
+                )
+                .await;
+            }
+            return self.state(bot, Action::State, Some(context)).await;
+        }
+        streams.watch_dom(&bot, &context)?;
+        let outcome = async {
+            let state = self
+                .clone()
+                .state(bot.clone(), Action::State, Some(context.clone()))
+                .await?;
+            if state.private_active != Some(true) {
+                self.mirror(bot.clone(), json!({ "kind": "dom", "on": true }), &context)
+                    .await?;
+            }
+            Ok(state)
+        }
+        .await;
+        if !matches!(&outcome, Ok(state) if state.private_active != Some(true)) {
+            streams.unwatch_dom(&bot, &context.connection_id);
+        }
+        outcome
+    }
+
+    /// A tap, drag or scroll on a replica node needs a node the page mirror named.
+    fn check_mirror_input(
+        &self,
+        bot: &str,
+        input: &protocol::browser::BrowserInput,
+    ) -> Result<(), RpcError> {
+        use protocol::browser::BrowserInput;
+        let node = match input {
+            BrowserInput::Tap { node_id, .. } | BrowserInput::Pointer { node_id, .. } => {
+                Some(*node_id)
+            }
+            BrowserInput::Scroll { node_id, .. } => *node_id,
+            _ => return Ok(()),
+        };
+        let known = |node| {
+            self.0
+                .streams
+                .as_ref()
+                .is_some_and(|streams| streams.knows_node(bot, node))
+        };
+        match node {
+            Some(node) if !known(node) => Err(bad_state("That element is not on the page mirror.")),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mirror_handlers(handlers: Handlers, browser: Browser, streams: Arc<BrowserStreams>) -> Handlers {
+    use protocol::browser::mirror::BrowserResource;
+    let watching = |streams: &BrowserStreams, bot: &str, context: &RequestContext| {
+        if streams.watching_dom(bot, &context.connection_id) {
+            Ok(())
+        } else {
+            Err(bad_state("Turn the page mirror on first."))
+        }
+    };
+    handlers
+        .on::<method::BrowserDomSnapshot, _>({
+            let (browser, streams) = (browser.clone(), streams.clone());
+            move |target, context| {
+                let (browser, streams) = (browser.clone(), streams.clone());
+                async move {
+                    let context = Browser::live(context)?;
+                    watching(&streams, &target.bot_id, &context)?;
+                    browser
+                        .mirror(target.bot_id, json!({ "kind": "snapshot" }), &context)
+                        .await?;
+                    Ok(Empty {})
+                }
+            }
+        })
+        .on::<method::BrowserResource, _>(move |params, context| {
+            let (browser, streams) = (browser.clone(), streams.clone());
+            async move {
+                let context = Browser::live(context)?;
+                watching(&streams, &params.bot_id, &context)?;
+                if !streams.allows(&params.bot_id, &params.url) {
+                    return Err(bad_state("The page mirror does not use that address."));
+                }
+                let value = browser
+                    .mirror(
+                        params.bot_id,
+                        json!({ "kind": "resource", "url": params.url }),
+                        &context,
+                    )
+                    .await?;
+                let invalid = || bad_state("The desktop returned an invalid resource.");
+                protocol::validate("browser.resource", &value).map_err(|_| invalid())?;
+                serde_json::from_value::<BrowserResource>(value).map_err(|_| invalid())
+            }
         })
 }
