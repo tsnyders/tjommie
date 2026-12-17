@@ -140,6 +140,59 @@ pub(super) fn swap_buttons() -> bool {
     read_back == 5
 }
 
+/// Native drag sessions WebKit asked AppKit for since [`block_native_drags`] ran.
+static DRAG_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static DRAGS_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Stands in for `-[NSView beginDraggingSessionWithItems:event:source:]` on `WKWebView`: counts the request and starts
+/// nothing. A real session would follow the person's own cursor until they click.
+extern "C-unwind" fn begin_dragging_session(
+    _view: *mut AnyObject,
+    _selector: Sel,
+    _items: *mut AnyObject,
+    _event: *mut AnyObject,
+    _source: *mut AnyObject,
+) -> *mut AnyObject {
+    DRAG_SESSIONS.fetch_add(1, Ordering::Relaxed);
+    std::ptr::null_mut()
+}
+
+/// Gives `WKWebView` its own `beginDraggingSessionWithItems:event:source:` that starts no AppKit drag session, once per
+/// process. An HTML5 drag a page starts from synthetic mouse events then fires a trusted `dragstart` and no `drop`;
+/// the tools use the script fallback for drag and drop (plan B1 drag verdict).
+pub(super) fn block_native_drags() -> bool {
+    if DRAGS_BLOCKED.swap(true, Ordering::Relaxed) {
+        return true;
+    }
+    // SAFETY: the replacement has the method's C signature, `-(NSDraggingSession *)beginDraggingSessionWithItems:
+    // (NSArray *)items event:(NSEvent *)event source:(id)source`, and returns nil, which AppKit callers accept.
+    let added = unsafe {
+        let imp = std::mem::transmute::<
+            extern "C-unwind" fn(
+                *mut AnyObject,
+                Sel,
+                *mut AnyObject,
+                *mut AnyObject,
+                *mut AnyObject,
+            ) -> *mut AnyObject,
+            Imp,
+        >(begin_dragging_session);
+        let class = std::ptr::from_ref::<AnyClass>(WKWebView::class()).cast_mut();
+        objc2::ffi::class_addMethod(
+            class,
+            sel!(beginDraggingSessionWithItems:event:source:),
+            imp,
+            c"@@:@@@".as_ptr(),
+        )
+    };
+    added.as_bool()
+}
+
+/// How many native drag sessions WebKit asked for (and [`block_native_drags`] refused).
+pub(super) fn native_drag_requests() -> usize {
+    DRAG_SESSIONS.load(Ordering::Relaxed)
+}
+
 /// The start-up check, before any page opens. `drag` stays false: the private drag call is only tried by the
 /// `--probe` run (an exception there must not take the helper down), and is not adopted in B1.
 pub(super) fn report() -> SpiReport {

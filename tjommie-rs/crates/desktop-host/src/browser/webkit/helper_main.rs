@@ -64,6 +64,7 @@ pub fn run() -> u8 {
     let app = NSApplication::sharedApplication(mtm);
     let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
+    spi::block_native_drags();
     let mut pool = LocalPool::new();
     rt::set_spawner(pool.spawner());
 
@@ -94,7 +95,7 @@ pub fn run() -> u8 {
 }
 
 /// Hands AppKit every event that is waiting, sleeping at most `wait` seconds for the first.
-fn pump(app: &NSApplication, wait: f64) {
+pub(super) fn pump(app: &NSApplication, wait: f64) {
     let mut until = NSDate::dateWithTimeIntervalSinceNow(wait);
     // SAFETY: NSDefaultRunLoopMode is an immutable AppKit constant.
     let mode = unsafe { NSDefaultRunLoopMode };

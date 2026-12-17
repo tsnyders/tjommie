@@ -44,6 +44,8 @@ pub const ENGINE_ENV: &str = "TJOMMIE_BROWSER_ENGINE";
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
 /// More stray WebContent processes than this, and no tool running: the helper is replaced (plan B1 recycle rule).
 const STRAY_LIMIT: usize = 8;
+/// How long a closed page's WebContent process gets to exit before it counts as a stray.
+const STRAY_SETTLE: Duration = Duration::from_secs(10);
 /// The width of a preview picture, in points.
 const PREVIEW_WIDTH: u32 = 640;
 
@@ -620,7 +622,7 @@ impl Engine {
     pub async fn daemon_restarted(self: &Rc<Self>) {}
 
     /// Closes every page of the bot. If closed pages leave their WebContent processes behind, the helper is
-    /// recycled (plan B1 "Process check").
+    /// recycled once they have had [`STRAY_SETTLE`] to exit (plan B1 "Process check").
     pub async fn close_bot(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
         let Some(bot) = self.bots.borrow_mut().remove(id) else {
             return Ok(());
@@ -634,7 +636,11 @@ impl Engine {
                 }
             }
         }
-        self.recycle_if_strays().await;
+        let engine = self.clone();
+        (self.spawn)(Box::pin(async move {
+            engine.sleep(STRAY_SETTLE).await;
+            engine.recycle_if_strays().await;
+        }));
         Ok(())
     }
 
