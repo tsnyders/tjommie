@@ -40,6 +40,11 @@ uuid = { version = "1.26.0", features = ["v4"] }
 # Secrets of the login vault are wiped from memory after they are written or filled.
 zeroize = { version = "1.8", features = ["serde"] }
 
+# The Mac's browser helper (B1): one process that holds every bot's WKWebView. Off macOS it only says so and exits.
+[[bin]]
+name = "tjommie-browser-helper"
+path = "src/bin/tjommie-browser-helper.rs"
+
 [dev-dependencies]
 client = { path = "../client" }
 # The real broker and server the bridge is tested against (the daemon's own, in-process, on loopback).
@@ -101,7 +106,16 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSCell",
   "NSControl",
   "NSDockTile",
+  # B1: the browser helper's windows, input events, snapshots and screens.
+  "NSBitmapImageRep",
+  "NSEvent",
+  "NSGraphicsContext",
+  "NSGraphics",
   "NSImage",
+  "NSImageRep",
+  "NSRunningApplication",
+  "NSScreen",
+  "NSTextInputClient",
   "NSMenu",
   "NSMenuItem",
   "NSResponder",
@@ -111,16 +125,56 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSView",
   "NSWindow",
   "NSWorkspace",
+  "objc2-core-foundation",
 ] }
 # Kiln (plan Track K): the observer of Reduce transparency (`NSNotification`, `NSOperation`, `block2`).
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
   "block2",
+  "NSArray",
   "NSBundle",
+  "NSData",
+  "NSDate",
+  "NSDictionary",
   "NSError",
+  "NSGeometry",
   "NSNotification",
+  "NSObjCRuntime",
+  "NSObject",
   "NSOperation",
+  "NSProcessInfo",
+  "NSRange",
+  "NSRunLoop",
+  "NSSet",
   "NSString",
+  "NSURL",
+  "NSURLRequest",
+  "NSUUID",
+  "NSValue",
+  "objc2-core-foundation",
+] }
+# B1: the agent browser's engine (WKWebView) in the browser helper. Zlib OR Apache-2.0 OR MIT.
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKContentWorld",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKNavigationDelegate",
+  "WKOpenPanelParameters",
+  "WKPreferences",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
+  "WKSecurityOrigin",
+  "WKSnapshotConfiguration",
+  "WKUIDelegate",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebsiteDataStore",
 ] }
 # 0.7.L1: start at login through `SMAppService.mainApp`.
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
