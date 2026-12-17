@@ -19,6 +19,12 @@ Duet rounds), SP8 (`docs/superpowers/spikes/2026-12-16-sp8-page-mirror.md`, bran
   B1 checks WebKit's private drag call and adopts it if it works.
 - Stores: a stable `dataStoreForIdentifier:` store per agent; clearing an agent clears its data; unused stores are
   deleted at the next helper launch (removal never works in-process: SP7b r2, r3).
+- **Mac panel: the live page, inside the panel** (owner Q1, 2026-12-17), like a Windows PC's WebView2 child window.
+  The helper shares its web view's layer tree through a remote layer context (`CAContext`, private QuartzCore) and
+  sends the context id over the socket; Tjommie draws it with a `CALayerHost` in a native view placed over the panel's
+  rectangle. The window server composites it: live, no copies, same frame rate as the page. This is how WebKit shows
+  its own WebContent process and how Chrome shows its GPU process on macOS. Mouse, wheel and keys on that view go to
+  the helper over the socket. "Open in window" stays as an escape hatch (input methods, passkeys, file drags).
 - **Chrome over CDP is the backup engine**, used only when the private calls are missing. Installed Chrome preferred.
 - Phone: a live DOM copy (rrweb), the Mac browser is the only real one; phone taps, typing and scroll run on the Mac.
   Layout: reflow to phone width by default, with a desktop-layout switch. Pictures only for regions rrweb cannot copy.
@@ -209,27 +215,44 @@ Tests: unit tests for the JS-to-`AxNode` mapping and the network log shape (Rust
 Duet: one real end-to-end agent run: "open a news site, search, open an article, fill a contact form (do not submit)";
 record tool timings and any error text.
 
-### B3 — The Mac desktop panel
+### B3 — The Mac desktop panel (live page)
 
-Goal: the person watches an agent's page in Tjommie's Browser panel and can take over.
+Goal: the person sees the agent's live page inside Tjommie's Browser panel, as on Windows, and can take over.
 
-Files: `desktop/src/ui/browser/local.rs` (macOS branch: frames from the helper's picture stream drawn like
-`remote.rs`, input forwarded as `Actor::Person` through the engine), `desktop/src/ui/browser/panel.rs` (an "Open in
-window" button on macOS), `desktop/src/ui/browser/stream.rs` (reuse), helper `webkit/window.rs` (show mode: alpha 1,
-normal level, accepts mouse, helper activated for this window only; back to invisible when closed).
+**B3-0 spike first (1 day, wave 1, lane 4 before the B4 pipe):** a throwaway helper exports one WKWebView through
+`+[CAContext contextWithCGSConnection:options:]` (or `remoteContextWithOptions:`), a plain AppKit host app shows it
+with `CALayerHost.contextId`. Go if, on the Duet Mac: the page is live while it scrolls and plays video, it still runs
+at full speed with its own helper window at alpha 0, it follows a window resize and a Retina/non-Retina display move,
+and it survives the host window going full screen and changing Space. No-go → stop and ask the owner (the other
+choice is a helper window that tracks the panel's rectangle: lag and z-order problems, the reason it was not picked).
 
-Behaviour: shown → snapshot JPEGs at up to 30 fps (only when the page changed), drawn in the panel; the person's mouse,
-wheel and keys go to the view (hover via the SPI). "Open in window" puts the real page in a normal helper window for
-hands-on use (the helper activates; that is the person's choice). A private interaction (vault fill) ends every stream
-exactly as on Windows.
+Files: `desktop/src/ui/browser/local.rs` (macOS branch: a `LayerHostView` NSView added to the GPUI window's content
+view, kept at the panel's rectangle on every layout, hidden when the panel is hidden or covered by a GPUI overlay),
+`desktop/src/ui/browser/mac_layer_host.rs` (new: `CALayerHost` + input capture; mouse, wheel, keys and committed text
+sent as `Actor::Person` input through the engine; cursor changes come back from the helper),
+`desktop/src/ui/browser/panel.rs` ("Open in window" button on macOS), helper `webkit/layer.rs` (new: one `CAContext`
+per page, context id in a `LayerContext{page, context_id}` message, re-sent after a WebContent crash or a resize) and
+`webkit/window.rs` (show mode for "Open in window": alpha 1, normal level, accepts mouse, helper activated for this
+window only; back to invisible when closed). The view's size and backing scale go to the helper so the page lays out
+at the panel's size.
 
-Acceptance: panel frame rate ≥ 25 fps on a scrolling page; typing in the panel reaches the page with no lost keys;
-"Open in window" and back keeps the page state; the agent and the person cannot both drive (existing control rules).
+Behaviour: panel shown → Tjommie hosts the page's layer; panel hidden → the host view is removed and the page keeps
+running in the helper at full speed. The person's mouse, wheel and keys reach the page (hover via the SPI). Input
+methods (marked text) are not forwarded in 0.9.0: committed text only; "Open in window" is the way to type with an
+input method. GPUI popovers that overlap the panel hide the host view while open (a native view always draws above
+GPUI content). A private interaction (vault fill) hides the page exactly as on Windows.
+
+Acceptance: the page in the panel is live (video plays smoothly, scrolling follows the trackpad); typing in the panel
+reaches the page with no lost keys; panel resize re-lays the page out within one frame; "Open in window" and back
+keeps the page state; the agent and the person cannot both drive (existing control rules); with no SPI (degraded or
+Chrome engine) the panel falls back to the picture stream (`Page.startScreencast`, as `remote.rs` draws it).
 
 Tests: `desktop/src/ui/browser/panel_tests.rs` additions that build on all platforms only where they are pure (no new
 Windows code paths); the rest gated macOS.
 
-Duet: watch an agent work in the panel for 2 minutes; take over, log in to a test site in "Open in window", hand back.
+Duet: watch an agent work in the panel for 2 minutes with a video page and a scrolling page; resize the panel; move
+the window to another display and to full screen; take over in the panel and type; log in to a test site in "Open in
+window", hand back.
 
 ### B4 — Chrome backup engine
 
@@ -368,7 +391,7 @@ B4 pipe (independent) ── B4 select (needs B1 Hello)
 
 | Wave | Lane 1 | Lane 2 | Lane 3 | Lane 4 |
 |---|---|---|---|---|
-| 1 | B1 helper + engine core | B5b protocol, then daemon lane | B5c phone UI (against SP8 fixtures) | B4 Chrome pipe + launch |
+| 1 | B1 helper + engine core | B5b protocol, then daemon lane | B5c phone UI (against SP8 fixtures) | B3-0 layer-host spike, then B4 Chrome pipe + launch |
 | 2 | B2 tools | B5a recorder + `/res` | B3 Mac panel | CI-10 packaging, then B4 engine select |
 | 3 | B6 regions (helper + daemon) | B6 phone overlay | B7 hardening | — |
 
@@ -380,7 +403,7 @@ Owner gates between waves: a Duet run on the wave's branch; merge to `dev` only 
 |---|---|---|---|
 | B1 helper + engine core | 6 | 9 | 14 |
 | B2 tools on WebKit | 7 | 10 | 15 |
-| B3 Mac panel | 4 | 6 | 9 |
+| B3 Mac panel, live page (incl. 1-day spike) | 7 | 10 | 15 |
 | B4 Chrome backup | 4 | 6 | 9 |
 | B5a recorder + `/res` | 4 | 5 | 7 |
 | B5b daemon lane + protocol | 4 | 5 | 7 |
@@ -388,7 +411,7 @@ Owner gates between waves: a Duet run on the wave's branch; merge to `dev` only 
 | B6 picture regions | 3 | 5 | 7 |
 | B7 hardening | 3 | 4 | 6 |
 | CI-10 packaging | 1 | 2 | 3 |
-| **Total** | **41** | **58** | **86** |
+| **Total** | **44** | **62** | **92** |
 
 Critical path B1 → B5a → B6 → B7: about 23 likely days; with four lanes, **5–6 weeks** calendar including Duet rounds.
 
@@ -405,16 +428,13 @@ Critical path B1 → B5a → B6 → B7: about 23 likely days; with four lanes, *
 | Hostile pages call the recorder handler | fake events | batches validated as untrusted; never turned into input; tools in an isolated world |
 | rrweb on real phones (touch in a sandboxed iframe on iOS WKWebView / Android WebView, big snapshots) | janky phone view | B5c Duet early; B7 stylesheet cache; per-page picture fallback |
 | Nested helper app and ad-hoc signing (new TCC prompts for Downloads/Documents under the helper's id) | extra prompts | downloads into the bot's folder only; CI-10 Duet on a clean account |
+| Remote layer hosting (`CAContext`/`CALayerHost`, private) breaks or misbehaves (full screen, Spaces, display moves) | no live page in the panel | B3-0 spike in wave 1; picture stream as the fallback in the panel; Chrome has relied on it for years |
 | Windows changes by accident | Windows regressions | all new Rust under `cfg(target_os = "macos")`; Windows CI unchanged; review checks `git diff` for un-gated lines |
 
-## 9. Owner questions
+## 9. Owner decisions (2026-12-17)
 
-1. **Mac panel view.** The panel shows the helper's live picture (up to 30 fps, like a Windows PC's bots today) and an
-   "Open in window" button puts the real page in a normal window for hands-on use. A live page embedded in the panel
-   would need cross-process window tracking (high risk). *Recommended: pictures in the panel + "Open in window".*
-2. **No private calls and no Chrome installed.** Run WebKit degraded (slow when not shown, no hover) with a notice, or
-   download a pinned Chrome for Testing (original CI-9)? *Recommended: degraded WebKit with a notice; no download in
-   0.9.0.*
-3. **Network tools on WebKit** see only the main document and `fetch`/XHR, not images, CSS or workers, and no
-   subresource bodies. Accept for 0.9.0? *Recommended: accept; Chrome remains for anyone who needs full network
-   inspection via `TJOMMIE_BROWSER_ENGINE=chrome`.*
+1. **Mac panel view: the live page inside the panel**, like Windows (not pictures). Built with remote layer hosting
+   (§1, B3); B3-0 spike in wave 1 decides go/no-go. "Open in window" stays as an escape hatch.
+2. **No private calls and no Chrome installed: degraded WebKit with a notice.** No Chrome download in 0.9.0.
+3. **Network tools on WebKit: the gap is accepted for 0.9.0** (main document and `fetch`/XHR only). Full network
+   inspection stays available with `TJOMMIE_BROWSER_ENGINE=chrome`.
