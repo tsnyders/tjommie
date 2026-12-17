@@ -11,6 +11,9 @@ use serde_json::Value;
 use crate::wire::DecodeError;
 
 const MANIFEST: &str = include_str!("../../../protocol/manifest.json");
+/// A Mac daemon's additions (the phone page mirror): each entry replaces the one of its name, or adds it.
+#[cfg(target_os = "macos")]
+const MANIFEST_MACOS: &str = include_str!("../../../protocol/manifest-macos.json");
 
 /// A value that broke the protocol contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +161,9 @@ fn contract() -> &'static Contract {
             events: Vec<EventEntry>,
             types: Vec<TypeEntry>,
         }
+        #[cfg(target_os = "macos")]
+        let macos: Manifest =
+            serde_json::from_str(MANIFEST_MACOS).expect("manifest-macos.json parses");
         #[derive(Deserialize)]
         struct MethodEntry {
             name: String,
@@ -178,8 +184,16 @@ fn contract() -> &'static Contract {
             json,
             validator: OnceLock::new(),
         };
-        let manifest: Manifest = serde_json::from_str(MANIFEST).expect("manifest.json parses");
+        #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+        let mut manifest: Manifest = serde_json::from_str(MANIFEST).expect("manifest.json parses");
+        #[cfg(target_os = "macos")]
+        {
+            manifest.methods.extend(macos.methods);
+            manifest.events.extend(macos.events);
+            manifest.types.extend(macos.types);
+        }
         let mut contract = Contract::default();
+        // A later entry of the same name replaces an earlier one.
         for method in manifest.methods {
             contract
                 .params

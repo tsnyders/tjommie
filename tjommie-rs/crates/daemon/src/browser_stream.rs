@@ -208,6 +208,9 @@ impl BrowserStreams {
                 self.ended(&bot_id);
                 true
             }
+            #[cfg(target_os = "macos")]
+            NativeBrowserStreamMessage::DomBatch { .. }
+            | NativeBrowserStreamMessage::RegionFrame { .. } => false,
         }
     }
 }

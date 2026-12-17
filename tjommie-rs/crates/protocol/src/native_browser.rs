@@ -195,15 +195,42 @@ pub enum StreamEnd {
 }
 
 /// What the desktop host posts to `/browser-host` on its own, outside any job. A frame's `stream_id` is required.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// A region's rect is fractional CSS px on a Mac.
+#[cfg_attr(not(target_os = "macos"), derive(Eq))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
 pub enum NativeBrowserStreamMessage {
-    StreamFrame { bot_id: String, frame: BrowserFrame },
-    StreamEnd { bot_id: String, reason: StreamEnd },
+    StreamFrame {
+        bot_id: String,
+        frame: BrowserFrame,
+    },
+    StreamEnd {
+        bot_id: String,
+        reason: StreamEnd,
+    },
+    /// A batch of the page mirror's rrweb events; `snapshot` when it starts with a full snapshot.
+    #[cfg(target_os = "macos")]
+    DomBatch {
+        bot_id: String,
+        snapshot: bool,
+        events: Vec<crate::browser::mirror::DomEvent>,
+    },
+    /// The newest picture of a region rrweb cannot copy; `jpeg: None` removes the region. `seq` counts per region.
+    #[cfg(target_os = "macos")]
+    RegionFrame {
+        bot_id: String,
+        region_id: String,
+        node_id: u32,
+        seq: u64,
+        rect: crate::browser::mirror::RegionRect,
+        width: u32,
+        height: u32,
+        jpeg: Option<String>,
+    },
 }
 
 impl Wire for NativeBrowserStreamMessage {
@@ -219,6 +246,8 @@ pub enum NativeBrowserHostCommand {
     Close,
     DeleteProfile,
     CancelTools,
+    #[cfg(target_os = "macos")]
+    Mirror(mirror::NativeBrowserMirrorCommand),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -230,4 +259,25 @@ pub enum NativeBrowserCommand {
 
 impl Wire for NativeBrowserCommand {
     const NAME: &'static str = "NativeBrowserCommand";
+}
+
+/// The phone page mirror's jobs for the Mac (`manifest-macos.json` widens `NativeBrowserCommand` with them).
+#[cfg(target_os = "macos")]
+pub mod mirror {
+    use serde::{Deserialize, Serialize};
+
+    /// The DOM stream on or off, a fresh snapshot, or a subresource the page named.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum NativeBrowserMirrorAction {
+        Dom { on: bool },
+        Snapshot,
+        Resource { url: String },
+    }
+
+    /// `{kind: "mirror", action}`; the `kind` tag is [`super::NativeBrowserHostCommand`]'s.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeBrowserMirrorCommand {
+        pub action: NativeBrowserMirrorAction,
+    }
 }
