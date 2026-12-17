@@ -219,8 +219,10 @@ jobs:
           key: mac-dev-webkit-helper
           # Only dev and main write the cache; other branches restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+      # --nocapture shows each failure as it happens (a cancelled run prints no summary); the step limit stops a hung test.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1
+        timeout-minutes: 20
+        run: cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1 --nocapture
         env:
           TJOMMIE_WEBKIT_IT: '1'
 

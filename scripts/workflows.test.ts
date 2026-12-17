@@ -407,7 +407,7 @@ describe("the GitHub workflows", () => {
         expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
         if (step.if !== undefined) expect(step.if, `${label}: if`).toBe(reportsFailure);
       }
-      const run = job.steps.filter((step) => step.run === "cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1");
+      const run = job.steps.filter((step) => step.run === "cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1 --nocapture");
       expect(run).toHaveLength(1);
       expect(run[0].env?.TJOMMIE_WEBKIT_IT).toBe("1");
       const test = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "tests", "webkit_helper.rs"), "utf8");
