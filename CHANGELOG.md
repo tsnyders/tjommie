@@ -4,6 +4,7 @@
 
 - Mac: the first part of the agent browser on the Mac. Agents' pages run in a small background helper (no Dock icon) built on the Mac's own WebKit, which restarts on its own after a crash. It is off by default until the browser panel arrives.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
+- On a Mac, the daemon can send the phone a live copy of the agent's browser page (its content, kept up to date as it changes) instead of pictures, ready for the phone app to show. Nothing changes on Windows.
 
 ## 0.8.2 — 2026-12-15
 

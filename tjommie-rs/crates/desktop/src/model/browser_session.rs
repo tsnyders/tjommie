@@ -1144,6 +1144,10 @@ impl BrowserSession {
                     let params = BrowserStreamAckParams {
                         bot_id: self.bot_id.clone(),
                         sequence,
+                        #[cfg(target_os = "macos")]
+                        kind: None,
+                        #[cfg(target_os = "macos")]
+                        region_id: None,
                     };
                     let _ = rpc.call::<method::BrowserStreamAck>(params).await;
                 }
@@ -1172,6 +1176,8 @@ impl BrowserSession {
             bot_id: self.bot_id.clone(),
             on,
             max_fps: None,
+            #[cfg(target_os = "macos")]
+            kind: None,
         };
         rpc.call::<method::BrowserStream>(params).await
     }
