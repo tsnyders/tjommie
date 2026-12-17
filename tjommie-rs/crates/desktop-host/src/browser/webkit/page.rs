@@ -25,7 +25,7 @@ use objc2_web_kit::{
 use serde::Deserialize;
 
 use super::wire::{FromHelper, Nav, PageNeed, Viewport};
-use super::{rt, spi, window};
+use super::{recorder, rt, spi, window};
 
 /// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
 const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
@@ -74,6 +74,7 @@ pub(super) struct Page {
     pub(super) mouse: Cell<(f64, f64, usize)>,
     _delegate: Retained<NavDelegate>,
     _handler: Retained<BindingHandler>,
+    _mirror: Retained<recorder::MirrorHandler>,
 }
 
 impl Page {
@@ -88,6 +89,7 @@ impl Page {
             .ok_or_else(|| format!("{store} is not a data store id"))?;
         let delegate = NavDelegate::new(mtm, id);
         let handler = BindingHandler::new(mtm, id);
+        let mut mirror = None;
         // SAFETY: main-thread WebKit set-up, each object fully initialised before it is passed on.
         let view = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
@@ -102,6 +104,12 @@ impl Page {
                     &WKContentWorld::pageWorld(mtm),
                     &NSString::from_str(BINDING_HANDLER),
                 );
+            mirror = Some(recorder::attach(
+                mtm,
+                &config.userContentController(),
+                id,
+                store,
+            ));
             let size = NSSize::new(f64::from(viewport.width), f64::from(viewport.height));
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
             let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
@@ -109,6 +117,7 @@ impl Page {
             view
         };
         let window = window::make(mtm, &view, viewport);
+        let mirror = mirror.ok_or("the recorder was not attached")?;
         let page = Rc::new(Self {
             id: id.to_owned(),
             view,
@@ -121,6 +130,7 @@ impl Page {
             mouse: Cell::new((0.0, 0.0, 0)),
             _delegate: delegate,
             _handler: handler,
+            _mirror: mirror,
         });
         PAGES.with_borrow_mut(|pages| pages.insert(id.to_owned(), page.clone()));
         Ok(page)
@@ -313,6 +323,9 @@ impl Page {
                 .userContentController()
                 .removeAllUserScripts();
         }
+        // SAFETY: main-thread WebKit call.
+        let controller = unsafe { self.view.configuration().userContentController() };
+        recorder::install(MainThreadMarker::from(&*self.view), &controller);
         let scripts = self.scripts.borrow().clone();
         for (_, source) in scripts {
             self.install_script(&source);
@@ -339,6 +352,7 @@ impl Page {
     /// Takes the page down and leaves its window and view to be freed; the WebContent process is watched until it
     /// exits (plan B1 "Process check").
     pub(super) fn close(&self) {
+        recorder::forget(&self.id);
         if let Some(pid) = self.pid() {
             CLOSED_PIDS.with_borrow_mut(|closed| closed.push(pid));
         }
@@ -425,6 +439,7 @@ define_class!(
     unsafe impl WKNavigationDelegate for NavDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            recorder::committed(self.ivars());
             rt::emit(&FromHelper::NewDocument {
                 page: self.ivars().clone(),
             });

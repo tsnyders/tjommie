@@ -6,6 +6,7 @@ mod helper_main;
 mod input;
 mod page;
 mod probe;
+mod recorder;
 mod rt;
 mod shim;
 pub mod spi;

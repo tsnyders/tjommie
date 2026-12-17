@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; the desktop refuses a helper that answers another version.
-pub const WIRE_VERSION: u32 = 1;
+pub const WIRE_VERSION: u32 = 2;
 
 /// The largest frame either side sends or accepts: 16 MB.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -109,6 +109,26 @@ pub enum ToHelper {
     /// The helper's WebContent processes and its memory.
     Stats,
     Shutdown,
+    /// Starts, stops or re-snapshots the page's DOM recorder (plan B5a); replies `true`.
+    Mirror {
+        page: String,
+        op: MirrorOp,
+    },
+    /// Fetches one resource the page's recorded events referenced, with the page's cookies, User-Agent and Referer.
+    /// The reply is the JSON of `{contentType, data}` (`data` base64).
+    Resource {
+        page: String,
+        url: String,
+    },
+}
+
+/// What [`ToHelper::Mirror`] asks of a page's recorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorOp {
+    Start,
+    Stop,
+    Snapshot,
 }
 
 /// What the start-up check found (plan B1 "SPI check"): each entry is whether that private call works here.
@@ -161,6 +181,12 @@ pub enum FromHelper {
     },
     /// The page's WebContent process died; the helper is reloading it.
     PageCrashed { page: String },
+    /// A checked batch of rrweb events from the page's recorder; `snapshot` when it starts with a full snapshot.
+    Recorder {
+        page: String,
+        snapshot: bool,
+        events: Vec<serde_json::Map<String, serde_json::Value>>,
+    },
 }
 
 /// The reply to [`ToHelper::Stats`], as the JSON text of a [`FromHelper::Reply`].
@@ -330,6 +356,14 @@ mod tests {
             ToHelper::ClearStore { store: "S".into() },
             ToHelper::Stats,
             ToHelper::Shutdown,
+            ToHelper::Mirror {
+                page: page(),
+                op: MirrorOp::Snapshot,
+            },
+            ToHelper::Resource {
+                page: page(),
+                url: "https://example.com/a.css".into(),
+            },
         ] {
             round_trip(Request { id: 7, body });
         }
@@ -370,6 +404,16 @@ mod tests {
                 title: "Example".into(),
             },
             FromHelper::PageCrashed { page: "p".into() },
+            FromHelper::Recorder {
+                page: "p".into(),
+                snapshot: true,
+                events: vec![
+                    serde_json::json!({"type": 4, "timestamp": 1, "data": {"href": "https://example.com/"}})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                ],
+            },
         ] {
             round_trip(message);
         }

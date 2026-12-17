@@ -307,6 +307,9 @@ pub enum Reply {
     Tool(Box<ToolReply>),
     /// A picture of the page, with the state it was taken in.
     Frame(Box<BrowserFrameResult>),
+    /// A subresource of the phone page mirror (a Mac only).
+    #[cfg(target_os = "macos")]
+    Resource(Box<protocol::browser::mirror::BrowserResource>),
     Empty(Empty),
 }
 
