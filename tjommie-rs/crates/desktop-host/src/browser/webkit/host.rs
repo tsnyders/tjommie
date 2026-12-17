@@ -10,7 +10,9 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+};
 use objc2_app_kit::{
     NSCursor, NSEvent, NSEventModifierFlags, NSResponder, NSTrackingArea, NSTrackingAreaOptions,
     NSView,
@@ -128,11 +130,11 @@ define_class!(
             let shortcut = event
                 .charactersIgnoringModifiers()
                 .is_some_and(|chars| matches!(chars.to_string().as_str(), "a" | "c" | "v" | "x" | "z"));
-            if mine && shortcut && event.modifierFlags().contains(NSEventModifierFlags::Command) {
+            let take = mine && shortcut && event.modifierFlags().contains(NSEventModifierFlags::Command);
+            if take {
                 self.key(event, true);
-                return true;
             }
-            false
+            take
         }
 
         #[unsafe(method(resetCursorRects))]
@@ -301,7 +303,8 @@ impl LayerHost {
         let [cut_left, cut_top, right, bottom] = clip.unwrap_or([0.0, 0.0, width, height]);
         let (shown_width, shown_height) =
             ((right - cut_left).max(0.0), (bottom - cut_top).max(0.0));
-        let parent = self.view.superview()?;
+        // SAFETY: reading the view's own superview on the main thread.
+        let parent = unsafe { self.view.superview() }?;
         let flipped = parent.isFlipped();
         let parent_height = parent.bounds().size.height;
         let y = |top: f64, height: f64| {
@@ -362,7 +365,9 @@ impl LayerHost {
 
     /// The keyboard leaves the page for the app's own view.
     pub fn give_keyboard_back(&self) {
-        let (Some(window), Some(parent)) = (self.view.window(), self.view.superview()) else {
+        // SAFETY: reading the view's own superview on the main thread.
+        let (Some(window), Some(parent)) = (self.view.window(), unsafe { self.view.superview() })
+        else {
             return;
         };
         let me: &NSResponder = &self.view;
@@ -403,7 +408,9 @@ impl Drop for LayerHost {
     }
 }
 
-/// The AppKit cursor for a CSS cursor name; anything AppKit has no cursor for is the arrow.
+/// The AppKit cursor for a CSS cursor name; anything AppKit has no cursor for is the arrow. The resize cursors' new
+/// names need macOS 15, so the old ones stay.
+#[allow(deprecated)]
 fn cursor_for(css: &str) -> Retained<NSCursor> {
     match css {
         "pointer" => NSCursor::pointingHandCursor(),

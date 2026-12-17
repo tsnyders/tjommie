@@ -562,7 +562,7 @@ fn to_quartz(mtm: MainThreadMarker, at: NSPoint) -> CGPoint {
 fn person_wheel(page: &Page, at: NSPoint, cg: &[u8]) -> Result<(), String> {
     let window = page.view.window().ok_or("the page has no window")?;
     let mtm = MainThreadMarker::from(&*window);
-    let data = CFData::from_buffer(cg);
+    let data = CFData::from_bytes(cg);
     let event = CGEvent::from_data(None, Some(&data)).ok_or("not a wheel event")?;
     CGEvent::set_location(
         Some(&event),
