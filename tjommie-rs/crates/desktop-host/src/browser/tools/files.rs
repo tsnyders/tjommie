@@ -11,6 +11,7 @@ use crate::browser::downloads;
 const UPLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 
 /// Whether `path` is `root` or inside it, as Windows compares paths (components, case-insensitive). Both are canonical.
+#[cfg(not(target_os = "macos"))]
 fn inside(root: &Path, path: &Path) -> bool {
     let parts = |p: &Path| -> Vec<String> {
         p.components()
@@ -18,6 +19,13 @@ fn inside(root: &Path, path: &Path) -> bool {
             .collect()
     };
     parts(path).starts_with(&parts(root))
+}
+
+/// Whether `path` is `root` or inside it, component by component. Both are canonical, so on a Mac each carries the case it
+/// has on disk (a case-insensitive volume answers with its stored spelling) and an exact compare is the right one.
+#[cfg(target_os = "macos")]
+fn inside(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
 }
 
 /// The real, plain paths of the files to upload: absolute, regular files inside the bot's home or project folder, at
@@ -58,6 +66,7 @@ pub fn uploads(
 /// Whether Windows reads `name` as a device, not a file: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9` and
 /// `LPT1`-`LPT9` (the superscript digits too), in any case, with any extension (`nul.txt`), and with spaces before the dot.
 /// Opening one writes to the device and says it saved a file.
+#[cfg(not(target_os = "macos"))]
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
     let upper = stem.to_uppercase();
@@ -79,13 +88,17 @@ fn is_device(name: &str) -> bool {
 }
 
 /// A file name the model chose for saved output: one plain name, nothing that is a path or that Windows forbids (a device
-/// name, or a name ending in a dot or a space, which Windows drops).
+/// name, or a name ending in a dot or a space, which Windows drops). A Mac has no device names and keeps a trailing dot or
+/// space, so there only the path and control characters are refused (`:` too: Finder shows it as `/`).
 fn plain_filename(name: &str) -> Result<&str, ToolError> {
+    #[cfg(not(target_os = "macos"))]
+    let windows_only = !name.ends_with(['.', ' ']) && !is_device(name);
+    #[cfg(target_os = "macos")]
+    let windows_only = true;
     let plain = !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.ends_with(['.', ' '])
-        && !is_device(name)
+        && windows_only
         && !name
             .chars()
             .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\') || c < ' ')
@@ -256,6 +269,7 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), b"synthetic-image");
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn output_is_never_named_for_a_windows_device() {
         let home = root();
@@ -299,5 +313,26 @@ mod tests {
         ] {
             assert!(write_output(home.path(), fine, b"x").is_ok(), "{fine:?}");
         }
+    }
+
+    /// A Mac has no device names and keeps a trailing dot or space, so those names save as given.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_saves_names_windows_would_refuse() {
+        let home = root();
+        for fine in ["NUL", "con.txt", "COM1", "report.", "report "] {
+            let saved = write_output(home.path(), fine, b"x").unwrap();
+            assert_eq!(saved.file_name().unwrap(), fine, "{fine:?}");
+        }
+        assert!(write_output(home.path(), "a:b.png", b"x").is_err());
+    }
+
+    /// A Mac's canonical paths keep the case on disk, and a folder whose name differs only in case is a different folder.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_compares_canonical_paths_exactly() {
+        assert!(inside(Path::new("/a/Home"), Path::new("/a/Home/x.txt")));
+        assert!(!inside(Path::new("/a/Home"), Path::new("/a/HomeX/x.txt")));
+        assert!(!inside(Path::new("/a/Home"), Path::new("/a/home/x.txt")));
     }
 }

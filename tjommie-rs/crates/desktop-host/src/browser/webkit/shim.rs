@@ -1,4 +1,4 @@
-//! The DevTools methods B1 answers on WebKit (plan §2 table, B1 list). Each is a [`ShimMethod`]; the desktop sends
+//! The DevTools methods B1 answers on WebKit (plan §2 table, B1 list; B2's are in `dom_shim.rs`). Each is a [`ShimMethod`]; the desktop sends
 //! the same method names and JSON as to WebView2 and gets the same shapes back. Anything else answers
 //! "not supported on this Mac yet".
 //!
@@ -12,7 +12,7 @@ use base64::Engine as _;
 use futures::future::{Either, LocalBoxFuture, select};
 use serde::Deserialize;
 
-use super::page::{JsError, Page};
+use super::page::{JsError, LARGEST, Page};
 use super::{input, rt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub(super) trait ShimMethod {
 macro_rules! shim {
     ($(#[$doc:meta])* $name:ident, $wire:literal, |$page:pat_param, $params:pat_param| $body:block) => {
         $(#[$doc])*
-        struct $name;
+        pub(super) struct $name;
         impl ShimMethod for $name {
             const NAME: &'static str = $wire;
             fn run<'a>(
@@ -74,6 +74,9 @@ macro_rules! route {
         Err(ShimError::Unsupported($method.to_owned()).to_string())
     }};
 }
+
+#[path = "dom_shim.rs"]
+mod dom_shim;
 
 /// Runs one DevTools method on a page.
 pub(super) async fn dispatch(page: &Page, method: &str, params: &str) -> Result<String, String> {
@@ -98,6 +101,30 @@ pub(super) async fn dispatch(page: &Page, method: &str, params: &str) -> Result<
             InputDispatchKeyEvent,
             InputInsertText,
             InputImeSetComposition,
+            dom_shim::DomEnable,
+            dom_shim::DomDisable,
+            dom_shim::AccessibilityEnable,
+            dom_shim::AccessibilityDisable,
+            dom_shim::DomResolveNode,
+            dom_shim::DomDescribeNode,
+            dom_shim::DomGetBoxModel,
+            dom_shim::DomGetNodeForLocation,
+            dom_shim::DomSetFileInputFiles,
+            dom_shim::AccessibilityGetFullAxTree,
+            dom_shim::NetworkEnable,
+            dom_shim::NetworkDisable,
+            dom_shim::NetworkGetResponseBody,
+            dom_shim::RuntimeDiscardConsoleEntries,
+            dom_shim::RuntimeTerminateExecution,
+            dom_shim::PageSetInterceptFileChooser,
+            dom_shim::PageHandleJavaScriptDialog,
+            dom_shim::PageGetFrameTree,
+            dom_shim::PageCreateIsolatedWorld,
+            dom_shim::EmulationSetEmulatedMedia,
+            dom_shim::EmulationSetDeviceMetricsOverride,
+            dom_shim::EmulationClearDeviceMetricsOverride,
+            dom_shim::InputDispatchDragEvent,
+            dom_shim::TjSetDownloadFolder,
         ]
     )
 }
@@ -112,12 +139,19 @@ fn parse<T: for<'de> Deserialize<'de>>(params: &str) -> Result<T, ShimError> {
         .map_err(|error| ShimError::Failed(format!("bad parameters: {error}")))
 }
 
+/// [`parse`] that never repeats the parameters in its error: they may hold a login's secret.
+fn parse_quiet<T: for<'de> Deserialize<'de>>(params: &str) -> Result<T, ShimError> {
+    parse(params).map_err(|_| ShimError::Failed("bad parameters".to_owned()))
+}
+
 const EMPTY: &str = "{}";
 
-shim!(RuntimeEnable, "Runtime.enable", |_page, _params| {
+shim!(RuntimeEnable, "Runtime.enable", |page, _params| {
+    page.runtime_on.set(true);
     Ok(EMPTY.to_owned())
 });
-shim!(RuntimeDisable, "Runtime.disable", |_page, _params| {
+shim!(RuntimeDisable, "Runtime.disable", |page, _params| {
+    page.runtime_on.set(false);
     Ok(EMPTY.to_owned())
 });
 shim!(PageEnable, "Page.enable", |_page, _params| {
@@ -201,6 +235,20 @@ const __tjA = JSON.parse(__tjArgs);
 
 const ARGS: &str = "__tjArgs";
 
+/// The runtime for a world: the private login world's handles start `tjp.`, so a call on one goes back to that world.
+fn prelude(private: bool) -> String {
+    if private {
+        PRELUDE.replace("'tj.' + next++", "'tjp.' + next++")
+    } else {
+        PRELUDE.to_owned()
+    }
+}
+
+/// Whether an `objectId` was handed out in the private login world.
+fn is_private(object_id: Option<&str>) -> bool {
+    object_id.is_some_and(|id| id.starts_with("tjp."))
+}
+
 /// The end of an evaluation: wait for a promise if asked, and answer the result or what was thrown.
 const FINISH: &str = r#"
   if (__tjA.awaitPromise) __tjV = await __tjV;
@@ -217,10 +265,13 @@ async fn run_body(
     fallback: String,
     args: &str,
     timeout: Option<f64>,
+    private: bool,
 ) -> Result<String, ShimError> {
     let run = async {
-        match page.call_js(&body, &[(ARGS, args)]).await {
-            Err(error) if error.syntax => page.call_js(&fallback, &[(ARGS, args)]).await,
+        match page.call_js_in(&body, &[(ARGS, args)], private).await {
+            Err(error) if error.syntax => {
+                page.call_js_in(&fallback, &[(ARGS, args)], private).await
+            }
             other => other,
         }
     };
@@ -249,20 +300,25 @@ struct EvaluateParams {
     expression: String,
     #[serde(default)]
     timeout: Option<f64>,
+    #[serde(default)]
+    context_id: Option<i64>,
 }
 
 shim!(
-    /// `Runtime.evaluate`: the expression runs at global scope, as in Chrome's console.
+    /// `Runtime.evaluate`: the expression runs at global scope, as in Chrome's console; with the private login world's
+    /// context id it runs there.
     RuntimeEvaluate,
     "Runtime.evaluate",
     |page, params| {
-        let parsed: EvaluateParams = parse(params)?;
+        let parsed: EvaluateParams = parse_quiet(params)?;
+        let private = parsed.context_id == Some(dom_shim::PRIVATE_CONTEXT);
+        let prelude = prelude(private);
         let body = format!(
-            "{PRELUDE}let __tjV;\ntry {{\n  __tjV = (\n{}\n);\n{FINISH}",
+            "{prelude}let __tjV;\ntry {{\n  __tjV = (\n{}\n);\n{FINISH}",
             parsed.expression
         );
-        let fallback = format!("{PRELUDE}let __tjV;\ntry {{\n  __tjV = (0, eval)(__tjA.expression);\n{FINISH}");
-        run_body(page, body, fallback, params, parsed.timeout).await
+        let fallback = format!("{prelude}let __tjV;\ntry {{\n  __tjV = (0, eval)(__tjA.expression);\n{FINISH}");
+        run_body(page, body, fallback, params, parsed.timeout, private).await
     }
 );
 
@@ -270,6 +326,8 @@ shim!(
 #[serde(rename_all = "camelCase")]
 struct CallFunctionParams {
     function_declaration: String,
+    #[serde(default)]
+    object_id: Option<String>,
 }
 
 shim!(
@@ -278,16 +336,18 @@ shim!(
     RuntimeCallFunctionOn,
     "Runtime.callFunctionOn",
     |page, params| {
-        let parsed: CallFunctionParams = parse(params)?;
+        let parsed: CallFunctionParams = parse_quiet(params)?;
+        let private = is_private(parsed.object_id.as_deref());
+        let prelude = prelude(private);
         let call = "  const __tjThis = __tjA.objectId ? __tj.get(__tjA.objectId) : undefined;\n  __tjV = __tjF.apply(__tjThis, (__tjA.arguments || []).map(__tj.arg));\n";
         let body = format!(
-            "{PRELUDE}let __tjV;\ntry {{\n  const __tjF = (\n{}\n);\n{call}{FINISH}",
+            "{prelude}let __tjV;\ntry {{\n  const __tjF = (\n{}\n);\n{call}{FINISH}",
             parsed.function_declaration
         );
         let fallback = format!(
-            "{PRELUDE}let __tjV;\ntry {{\n  const __tjF = (0, eval)('(' + __tjA.functionDeclaration + '\\n)');\n{call}{FINISH}"
+            "{prelude}let __tjV;\ntry {{\n  const __tjF = (0, eval)('(' + __tjA.functionDeclaration + '\\n)');\n{call}{FINISH}"
         );
-        run_body(page, body, fallback, params, None).await
+        run_body(page, body, fallback, params, None, private).await
     }
 );
 
@@ -305,8 +365,18 @@ shim!(
     RuntimeReleaseObject,
     "Runtime.releaseObject",
     |page, params| {
-        let body = format!("{PRELUDE}__tj.drop(__tjA.objectId);\nreturn '{{}}';");
-        page.call_js(&body, &[(ARGS, params)]).await?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ReleaseParams {
+            object_id: String,
+        }
+        let parsed: ReleaseParams = parse(params)?;
+        let private = is_private(Some(&parsed.object_id));
+        let body = format!(
+            "{}__tj.drop(__tjA.objectId);\nreturn '{{}}';",
+            prelude(private)
+        );
+        page.call_js_in(&body, &[(ARGS, params)], private).await?;
         Ok(EMPTY.to_owned())
     }
 );
@@ -376,21 +446,100 @@ shim!(
     }
 );
 
+#[derive(Deserialize, Clone, Copy)]
+struct ClipParams {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    #[serde(default = "one")]
+    scale: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ScreenshotParams {
     #[serde(default)]
     format: Option<String>,
+    #[serde(default)]
+    clip: Option<ClipParams>,
+    #[serde(default)]
+    capture_beyond_viewport: bool,
+}
+
+/// The page's scroll position and full size, in points.
+const SCROLL: &str = "const d = document.documentElement, b = document.body;\nreturn JSON.stringify([scrollX, scrollY, Math.max(d.scrollHeight, b ? b.scrollHeight : 0)]);";
+
+async fn scroll(page: &Page) -> Result<(f64, f64, f64), ShimError> {
+    let text = page.call_js(SCROLL, &[]).await?;
+    serde_json::from_str(text.as_deref().unwrap_or("null"))
+        .map_err(|_| ShimError::Failed("The page gave an unreadable size".to_owned()))
+}
+
+/// The view rectangle and picture width for a clip in page coordinates, with the page scrolled to `x`, `y`.
+fn clip_rect(clip: ClipParams, scroll_x: f64, scroll_y: f64) -> ((f64, f64, f64, f64), u32) {
+    let scale = if clip.scale.is_finite() && clip.scale > 0.0 {
+        clip.scale.min(4.0)
+    } else {
+        1.0
+    };
+    let width = (clip.width * scale).round().clamp(1.0, f64::from(LARGEST)) as u32;
+    (
+        (
+            clip.x - scroll_x,
+            clip.y - scroll_y,
+            clip.width,
+            clip.height,
+        ),
+        width,
+    )
 }
 
 shim!(
-    /// `Page.captureScreenshot` of the viewport (B1 has no `clip`).
+    /// `Page.captureScreenshot`: the viewport, a clip of the page, or (`captureBeyondViewport`) the whole page, made by
+    /// growing the page's window for the picture. PNG or JPEG; WebP is refused.
     PageCaptureScreenshot,
     "Page.captureScreenshot",
     |page, params| {
         let parsed: ScreenshotParams = parse(params)?;
-        let jpeg = parsed.format.as_deref() == Some("jpeg");
-        let bytes = page.picture(0, jpeg).await?;
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let jpeg = match parsed.format.as_deref() {
+            None | Some("png") => false,
+            Some("jpeg") => true,
+            Some(_) => {
+                return Err(ShimError::Failed(
+                    "WebP screenshots are not available on this Mac; use png or jpeg".to_owned(),
+                ));
+            }
+        };
+        let before = page.viewport.get();
+        if parsed.capture_beyond_viewport {
+            let (_, _, height) = scroll(page).await?;
+            let wanted = parsed.clip.map_or(height, |clip| clip.y + clip.height);
+            let height = wanted.ceil().clamp(f64::from(before.height), f64::from(LARGEST)) as u32;
+            if height > before.height {
+                page.resize(super::wire::Viewport { width: before.width, height });
+                rt::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        let shot = async {
+            match parsed.clip {
+                Some(clip) => {
+                    let (x, y, _) = scroll(page).await?;
+                    let (rect, width) = clip_rect(clip, x, y);
+                    Ok::<_, ShimError>(page.picture_of(width, jpeg, Some(rect)).await?)
+                }
+                None => Ok(page.picture(0, jpeg).await?),
+            }
+        };
+        let bytes = shot.await;
+        if page.viewport.get() != before {
+            page.resize(before);
+        }
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes?);
         Ok(serde_json::json!({ "data": data }).to_string())
     }
 );
@@ -456,6 +605,45 @@ mod tests {
             ShimError::Unsupported("Network.enable".into()).to_string(),
             "Network.enable is not supported on this Mac yet"
         );
+    }
+
+    #[test]
+    fn a_clip_is_moved_by_the_scroll_and_scaled() {
+        let clip = ClipParams {
+            x: 10.0,
+            y: 500.0,
+            width: 200.0,
+            height: 100.0,
+            scale: 2.0,
+        };
+        assert_eq!(
+            clip_rect(clip, 0.0, 400.0),
+            ((10.0, 100.0, 200.0, 100.0), 400)
+        );
+        let wild = ClipParams {
+            scale: f64::NAN,
+            ..clip
+        };
+        assert_eq!(clip_rect(wild, 0.0, 0.0).1, 200);
+    }
+
+    #[test]
+    fn private_handles_go_back_to_their_world() {
+        assert!(is_private(Some("tjp.4")));
+        assert!(!is_private(Some("tj.4")));
+        assert!(!is_private(None));
+        assert!(prelude(true).contains("'tjp.' + next++"));
+        assert!(!prelude(false).contains("tjp."));
+    }
+
+    #[test]
+    fn a_bad_call_never_repeats_its_parameters() {
+        let error = parse_quiet::<CallFunctionParams>(
+            r#"{"functionDeclaration":7,"arguments":[{"value":"hunter2"}]}"#,
+        )
+        .err()
+        .unwrap();
+        assert!(!error.to_string().contains("hunter2"));
     }
 
     #[test]

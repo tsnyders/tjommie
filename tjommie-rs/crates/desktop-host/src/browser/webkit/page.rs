@@ -4,33 +4,50 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use futures::future::{Either, select};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWindow};
+use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
+use objc2::{
+    DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send,
+};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWindow,
+};
 use objc2_foundation::{
-    NSDictionary, NSError, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
-    NSURLRequest, NSUUID,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSObjectProtocol, NSPoint,
+    NSRect, NSSize, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKInactiveSchedulingPolicy, WKNavigation, WKNavigationDelegate,
-    WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUserContentController,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKDownload, WKDownloadDelegate, WKFrameInfo, WKInactiveSchedulingPolicy,
+    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters,
+    WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin,
+    WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWindowFeatures,
 };
 use serde::Deserialize;
 
 use super::wire::{FromHelper, Nav, PageNeed, Viewport};
 use super::{rt, spi, window};
+use crate::browser::{downloads, policy};
 
 /// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
 const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
 /// The script message handler every binding posts to.
 const BINDING_HANDLER: &str = "tjBinding";
+/// The page side of the DOM shim (plan B2), installed at document start in every frame before any other script.
+pub(super) const DOM_JS: &str = include_str!("dom.js");
+/// The isolated world a private login's script runs in: the page's own scripts cannot see into it.
+const PRIVATE_WORLD: &str = "Tjommie private login";
+/// The largest window a full-page capture or a device-metrics override may ask for, in points.
+pub(super) const LARGEST: u32 = 16000;
 
 thread_local! {
     static PAGES: RefCell<HashMap<String, Rc<Page>>> = RefCell::new(HashMap::new());
@@ -60,11 +77,31 @@ pub(super) fn strays() -> Vec<i32> {
     })
 }
 
+/// A JavaScript dialog the page is blocked on, held until the bot or the person answers it.
+enum Held {
+    Alert(RcBlock<dyn Fn()>),
+    Confirm(RcBlock<dyn Fn(Bool)>),
+    Prompt(RcBlock<dyn Fn(*mut NSString)>),
+}
+
 pub(super) struct Page {
     pub(super) id: String,
     pub(super) view: Retained<WKWebView>,
     window: Retained<NSWindow>,
-    pub(super) viewport: Viewport,
+    pub(super) viewport: Cell<Viewport>,
+    /// The size before `Emulation.setDeviceMetricsOverride`, restored when the override is cleared.
+    saved: Cell<Option<Viewport>>,
+    /// Main-frame documents committed so far: the frame id of `Page.getFrameTree`.
+    documents: Cell<u64>,
+    /// `Runtime.enable` and `Network.enable` are on: the page's console and network events are passed on.
+    pub(super) runtime_on: Cell<bool>,
+    pub(super) network_on: Cell<bool>,
+    /// `Page.setInterceptFileChooserDialog`: a file chooser is held for the tools instead of cancelled.
+    pub(super) intercept: Cell<bool>,
+    chooser: RefCell<Option<RcBlock<dyn Fn(*mut NSArray<NSURL>)>>>,
+    dialog: RefCell<Option<Held>>,
+    /// The bot's home folder: downloads are saved in its `browser-files` folder (`downloads::target`).
+    pub(super) home: RefCell<Option<PathBuf>>,
     pid: Cell<i32>,
     waiters: RefCell<Vec<(usize, futures::channel::oneshot::Sender<bool>)>>,
     /// `Page.addScriptToEvaluateOnNewDocument` scripts, by identifier, in the order they were added.
@@ -74,6 +111,8 @@ pub(super) struct Page {
     pub(super) mouse: Cell<(f64, f64, usize)>,
     _delegate: Retained<NavDelegate>,
     _handler: Retained<BindingHandler>,
+    _ui: Retained<UiDelegate>,
+    downloads: Retained<DownloadDelegate>,
 }
 
 impl Page {
@@ -88,6 +127,8 @@ impl Page {
             .ok_or_else(|| format!("{store} is not a data store id"))?;
         let delegate = NavDelegate::new(mtm, id);
         let handler = BindingHandler::new(mtm, id);
+        let ui = UiDelegate::new(mtm, id);
+        let downloads = DownloadDelegate::new(mtm, id);
         // SAFETY: main-thread WebKit set-up, each object fully initialised before it is passed on.
         let view = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
@@ -106,6 +147,7 @@ impl Page {
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
             let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
             view
         };
         let window = window::make(mtm, &view, viewport);
@@ -113,7 +155,15 @@ impl Page {
             id: id.to_owned(),
             view,
             window,
-            viewport,
+            viewport: Cell::new(viewport),
+            saved: Cell::new(None),
+            documents: Cell::new(1),
+            runtime_on: Cell::new(false),
+            network_on: Cell::new(false),
+            intercept: Cell::new(false),
+            chooser: RefCell::new(None),
+            dialog: RefCell::new(None),
+            home: RefCell::new(None),
             pid: Cell::new(0),
             waiters: RefCell::new(Vec::new()),
             scripts: RefCell::new(Vec::new()),
@@ -121,9 +171,110 @@ impl Page {
             mouse: Cell::new((0.0, 0.0, 0)),
             _delegate: delegate,
             _handler: handler,
+            _ui: ui,
+            downloads,
         });
+        page.install_script(DOM_JS);
         PAGES.with_borrow_mut(|pages| pages.insert(id.to_owned(), page.clone()));
         Ok(page)
+    }
+
+    /// The main frame's id: it changes with each committed document.
+    pub(super) fn frame_id(&self) -> String {
+        format!("frame-{}", self.documents.get())
+    }
+
+    /// Gives the page a new size (an emulated device or a full-page capture), keeping its window's origin.
+    pub(super) fn resize(&self, viewport: Viewport) {
+        self.viewport.set(viewport);
+        self.window.setContentSize(NSSize::new(
+            f64::from(viewport.width),
+            f64::from(viewport.height),
+        ));
+    }
+
+    /// An emulated device size; the first override keeps the size to go back to.
+    pub(super) fn override_size(&self, viewport: Viewport) {
+        if self.saved.get().is_none() {
+            self.saved.set(Some(self.viewport.get()));
+        }
+        self.resize(viewport);
+    }
+
+    /// Ends a device size override.
+    pub(super) fn clear_size(&self) {
+        if let Some(viewport) = self.saved.take() {
+            self.resize(viewport);
+        }
+    }
+
+    /// `print`, `screen` or the default (`""`) media type, and a `light`, `dark` or the system's (`""`) colour scheme.
+    pub(super) fn emulate_media(&self, media: &str, scheme: &str) {
+        let media = (!media.is_empty()).then(|| NSString::from_str(media));
+        // SAFETY: main-thread WebKit call.
+        unsafe { self.view.setMediaType(media.as_deref()) };
+        // SAFETY: the appearance names are AppKit's own constants.
+        let name = unsafe {
+            match scheme {
+                "dark" => Some(NSAppearanceNameDarkAqua),
+                "light" => Some(NSAppearanceNameAqua),
+                _ => None,
+            }
+        };
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        self.view.setAppearance(appearance.as_deref());
+    }
+
+    /// Whether a JavaScript dialog is waiting for an answer.
+    pub(super) fn has_dialog(&self) -> bool {
+        self.dialog.borrow().is_some()
+    }
+
+    fn hold_dialog(&self, held: Held) {
+        // A second dialog cannot open while one is held; if one did, the older one is dismissed so WebKit is answered.
+        if let Some(older) = self.dialog.replace(Some(held)) {
+            answer(older, false, None);
+        }
+    }
+
+    /// Answers the held dialog: accept or dismiss, with the prompt's text when accepted.
+    pub(super) fn answer_dialog(&self, accept: bool, text: Option<&str>) -> Result<(), String> {
+        let held = self
+            .dialog
+            .borrow_mut()
+            .take()
+            .ok_or("No dialog is showing")?;
+        answer(held, accept, text);
+        Ok(())
+    }
+
+    /// Hands a navigation that turned into a download to this page's download delegate.
+    fn adopt(&self, download: &WKDownload) {
+        // SAFETY: main-thread WebKit call; the page keeps the delegate alive.
+        unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*self.downloads))) };
+    }
+
+    /// Whether a file chooser is held for the tools.
+    pub(super) fn has_chooser(&self) -> bool {
+        self.chooser.borrow().is_some()
+    }
+
+    /// Completes the held file chooser with `paths` (absolute, already checked by the desktop); none cancels it.
+    pub(super) fn choose_files(&self, paths: &[String]) -> bool {
+        let Some(chooser) = self.chooser.borrow_mut().take() else {
+            return false;
+        };
+        if paths.is_empty() {
+            chooser.call((std::ptr::null_mut(),));
+            return true;
+        }
+        let urls: Vec<Retained<NSURL>> = paths
+            .iter()
+            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)))
+            .collect();
+        let array = NSArray::from_retained_slice(&urls);
+        chooser.call((Retained::as_ptr(&array).cast_mut(),));
+        true
     }
 
     pub(super) fn pid(&self) -> Option<i32> {
@@ -209,7 +360,25 @@ impl Page {
         body: &str,
         arguments: &[(&str, &str)],
     ) -> Result<Option<String>, JsError> {
+        self.call_js_in(body, arguments, false).await
+    }
+
+    /// [`Self::call_js`] in the page world, or in the private login world, which the page's scripts cannot reach.
+    pub(super) async fn call_js_in(
+        &self,
+        body: &str,
+        arguments: &[(&str, &str)],
+        private: bool,
+    ) -> Result<Option<String>, JsError> {
         let mtm = MainThreadMarker::from(&*self.view);
+        // SAFETY: main-thread WebKit getters.
+        let world = unsafe {
+            if private {
+                WKContentWorld::worldWithName(&NSString::from_str(PRIVATE_WORLD), mtm)
+            } else {
+                WKContentWorld::pageWorld(mtm)
+            }
+        };
         let keys: Vec<Retained<NSString>> = arguments
             .iter()
             .map(|(key, _)| NSString::from_str(key))
@@ -248,7 +417,7 @@ impl Page {
                     &NSString::from_str(body),
                     Some(&arguments),
                     None,
-                    &WKContentWorld::pageWorld(mtm),
+                    &world,
                     Some(&block),
                 );
         }
@@ -259,12 +428,25 @@ impl Page {
 
     /// A PNG (or JPEG) of what the page shows, `width` points wide (0: the viewport's width).
     pub(super) async fn picture(&self, width: u32, jpeg: bool) -> Result<Vec<u8>, String> {
+        self.picture_of(width, jpeg, None).await
+    }
+
+    /// [`Self::picture`] of a rectangle of the view (`x`, `y`, `width`, `height` in points from its top left).
+    pub(super) async fn picture_of(
+        &self,
+        width: u32,
+        jpeg: bool,
+        rect: Option<(f64, f64, f64, f64)>,
+    ) -> Result<Vec<u8>, String> {
         let mtm = MainThreadMarker::from(&*self.view);
         // SAFETY: main-thread WebKit set-up of a fresh configuration.
         let config = unsafe {
             let config = WKSnapshotConfiguration::new(mtm);
             if width > 0 {
                 config.setSnapshotWidth(Some(&NSNumber::new_f64(f64::from(width))));
+            }
+            if let Some((x, y, w, h)) = rect {
+                config.setRect(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
             }
             config
         };
@@ -313,6 +495,7 @@ impl Page {
                 .userContentController()
                 .removeAllUserScripts();
         }
+        self.install_script(DOM_JS);
         let scripts = self.scripts.borrow().clone();
         for (_, source) in scripts {
             self.install_script(&source);
@@ -345,10 +528,17 @@ impl Page {
         for (_, sender) in self.waiters.borrow_mut().drain(..) {
             let _ = sender.send(false);
         }
+        // WebKit must hear back from every completion handler it gave out.
+        if let Some(held) = self.dialog.borrow_mut().take() {
+            answer(held, false, None);
+        }
+        self.choose_files(&[]);
+        self.downloads.stop_all();
         autoreleasepool(|_| {
             // SAFETY: main-thread WebKit and AppKit tear-down of objects this page owns.
             unsafe {
                 self.view.setNavigationDelegate(None);
+                self.view.setUIDelegate(None);
                 self.view.stopLoading();
                 let controller = self.view.configuration().userContentController();
                 controller.removeAllScriptMessageHandlers();
@@ -359,6 +549,30 @@ impl Page {
             self.window.close();
         });
     }
+}
+
+fn answer(held: Held, accept: bool, text: Option<&str>) {
+    match held {
+        Held::Alert(block) => block.call(()),
+        Held::Confirm(block) => block.call((Bool::new(accept),)),
+        Held::Prompt(block) => {
+            if accept {
+                let text = NSString::from_str(text.unwrap_or_default());
+                block.call((Retained::as_ptr(&text).cast_mut(),));
+            } else {
+                block.call((std::ptr::null_mut(),));
+            }
+        }
+    }
+}
+
+/// Raises a DevTools-shaped event for the desktop.
+pub(super) fn event(page: &str, method: &str, params: serde_json::Value) {
+    rt::emit(&FromHelper::CdpEvent {
+        page: page.to_owned(),
+        method: method.to_owned(),
+        params: params.to_string(),
+    });
 }
 
 fn encode(image: &NSImage, jpeg: bool) -> Result<Vec<u8>, String> {
@@ -407,6 +621,24 @@ impl JsError {
     }
 }
 
+/// A navigation that did not finish still ends: its waiters hear `false` and the desktop learns where the page is.
+fn failed(page: &Page, navigation: Option<&WKNavigation>) {
+    page.settle(navigation, false);
+    rt::emit(&FromHelper::Navigated {
+        page: page.id.clone(),
+        url: page.url(),
+        title: page.title(),
+    });
+}
+
+/// Whether a `Content-Disposition` header asks for the response to be saved rather than shown.
+fn is_attachment(disposition: &str) -> bool {
+    disposition
+        .split(';')
+        .next()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+}
+
 fn with_page(id: &str, action: impl FnOnce(&Rc<Page>)) {
     if let Some(page) = get(id) {
         action(&page);
@@ -425,6 +657,9 @@ define_class!(
     unsafe impl WKNavigationDelegate for NavDelegate {
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            with_page(self.ivars(), |page| {
+                page.documents.set(page.documents.get() + 1)
+            });
             rt::emit(&FromHelper::NewDocument {
                 page: self.ivars().clone(),
             });
@@ -445,7 +680,7 @@ define_class!(
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, _error: &NSError) {
-            with_page(self.ivars(), |page| page.settle(navigation, false));
+            with_page(self.ivars(), |page| failed(page, navigation));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -455,7 +690,93 @@ define_class!(
             navigation: Option<&WKNavigation>,
             _error: &NSError,
         ) {
-            with_page(self.ivars(), |page| page.settle(navigation, false));
+            with_page(self.ivars(), |page| failed(page, navigation));
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_action(
+            &self,
+            _view: &WKWebView,
+            action: &WKNavigationAction,
+            decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            // SAFETY: main-thread getters.
+            let (url, main) = unsafe {
+                (
+                    action
+                        .request()
+                        .URL()
+                        .and_then(|url| url.absoluteString())
+                        .map(|url| url.to_string())
+                        .unwrap_or_default(),
+                    action.targetFrame().is_none_or(|frame| frame.isMainFrame()),
+                )
+            };
+            // As on Windows: refused addresses (another app's link, a file) are cancelled on the spot.
+            if policy::native_browser_frame_url(&url, main).is_err() {
+                decide.call((WKNavigationActionPolicy::Cancel,));
+                event(
+                    self.ivars(),
+                    "Tj.notice",
+                    serde_json::json!({ "message": "That page tried to open an unsupported browser address." }),
+                );
+                return;
+            }
+            // SAFETY: main-thread getter.
+            let download = unsafe { action.shouldPerformDownload() };
+            decide.call((if download {
+                WKNavigationActionPolicy::Download
+            } else {
+                WKNavigationActionPolicy::Allow
+            },));
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _view: &WKWebView,
+            response: &WKNavigationResponse,
+            decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            // SAFETY: main-thread getters.
+            let (shown, main, inner) = unsafe {
+                (
+                    response.canShowMIMEType(),
+                    response.isForMainFrame(),
+                    response.response(),
+                )
+            };
+            let attachment = inner
+                .downcast_ref::<NSHTTPURLResponse>()
+                .and_then(|http| {
+                    http.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition"))
+                })
+                .is_some_and(|value| is_attachment(&value.to_string()));
+            decide.call((if !shown || (main && attachment) {
+                WKNavigationResponsePolicy::Download
+            } else {
+                WKNavigationResponsePolicy::Allow
+            },));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_download(
+            &self,
+            _view: &WKWebView,
+            _action: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            with_page(self.ivars(), |page| page.adopt(download));
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_download(
+            &self,
+            _view: &WKWebView,
+            _response: &WKNavigationResponse,
+            download: &WKDownload,
+        ) {
+            with_page(self.ivars(), |page| page.adopt(download));
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
@@ -484,6 +805,23 @@ struct BindingMessage {
     payload: String,
 }
 
+/// What `dom.js` posts: a DevTools-shaped console or network event.
+#[derive(Deserialize)]
+struct PageEvent {
+    event: String,
+    params: serde_json::Value,
+}
+
+/// Whether the page's `event` may go up: console and errors only after `Runtime.enable`, network only after
+/// `Network.enable`, and nothing else the page could make up.
+fn passes(event: &str, runtime_on: bool, network_on: bool) -> bool {
+    match event {
+        "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" => runtime_on,
+        "Network.requestWillBeSent" | "Network.responseReceived" => network_on,
+        _ => false,
+    }
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -501,6 +839,15 @@ define_class!(
             let Some(text) = body.downcast_ref::<NSString>().map(|text| text.to_string()) else {
                 return;
             };
+            if let Ok(page_event) = serde_json::from_str::<PageEvent>(&text) {
+                let on = get(self.ivars())
+                    .map(|page| (page.runtime_on.get(), page.network_on.get()))
+                    .unwrap_or_default();
+                if passes(&page_event.event, on.0, on.1) {
+                    event(self.ivars(), &page_event.event, page_event.params);
+                }
+                return;
+            }
             let Ok(message) = serde_json::from_str::<BindingMessage>(&text) else {
                 return;
             };
@@ -523,5 +870,365 @@ impl BindingHandler {
         let this = Self::alloc(mtm).set_ivars(page.to_owned());
         // SAFETY: NSObject's `init`.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TjommieUiDelegate"]
+    #[ivars = String]
+    struct UiDelegate;
+
+    unsafe impl NSObjectProtocol for UiDelegate {}
+
+    unsafe impl WKUIDelegate for UiDelegate {
+        /// `window.open` and `target=_blank`: the desktop opens the address as a new agent tab; WebKit gets no view.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_view(
+            &self,
+            _view: &WKWebView,
+            _config: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            // SAFETY: main-thread getters.
+            let url = unsafe { action.request().URL() }
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_default();
+            event(
+                self.ivars(),
+                "Tj.windowOpen",
+                serde_json::json!({ "url": url }),
+            );
+            None
+        }
+
+        /// Camera and microphone: always refused (a hidden page must never raise a prompt), and the person is told.
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_permission(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            decide: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decide.call((WKPermissionDecision::Deny,));
+            let name = match kind {
+                WKMediaCaptureType::Camera => "camera",
+                WKMediaCaptureType::Microphone => "microphone",
+                _ => "media",
+            };
+            event(
+                self.ivars(),
+                "Tj.notice",
+                serde_json::json!({ "message": format!("Browser permission '{name}' is unavailable in Tjommie.") }),
+            );
+        }
+
+        #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn motion_permission(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            decide: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decide.call((WKPermissionDecision::Deny,));
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, _view: &WKWebView) {
+            event(self.ivars(), "Tj.windowClose", serde_json::json!({}));
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn()>,
+        ) {
+            self.dialog(Held::Alert(done.copy()), "alert", message, None);
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            self.dialog(Held::Confirm(done.copy()), "confirm", message, None);
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _view: &WKWebView,
+            message: &NSString,
+            default_text: Option<&NSString>,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            self.dialog(Held::Prompt(done.copy()), "prompt", message, default_text);
+        }
+
+        /// A file chooser: held for the tools when they asked for it (`Page.setInterceptFileChooserDialog`),
+        /// cancelled otherwise; the helper never shows a panel.
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(
+            &self,
+            _view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            let Some(page) = get(self.ivars()).filter(|page| page.intercept.get()) else {
+                done.call((std::ptr::null_mut(),));
+                return;
+            };
+            // SAFETY: main-thread getter.
+            let multiple = unsafe { parameters.allowsMultipleSelection() };
+            page.choose_files(&[]);
+            page.chooser.replace(Some(done.copy()));
+            rt::spawn(async move {
+                let node = page
+                    .call_js(
+                        "const dom = globalThis[Symbol.for('tjommie.dom')]; \
+                         return JSON.stringify(dom ? dom.fileInput() : null);",
+                        &[],
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|text| serde_json::from_str::<Option<u64>>(&text).ok())
+                    .flatten();
+                let mut params = serde_json::json!({
+                    "frameId": page.frame_id(),
+                    "mode": if multiple { "selectMultiple" } else { "selectSingle" },
+                });
+                if let Some(node) = node {
+                    params["backendNodeId"] = node.into();
+                }
+                event(&page.id, "Page.fileChooserOpened", params);
+            });
+        }
+    }
+);
+
+impl UiDelegate {
+    fn new(mtm: MainThreadMarker, page: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(page.to_owned());
+        // SAFETY: NSObject's `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn dialog(&self, held: Held, kind: &str, message: &NSString, default_text: Option<&NSString>) {
+        let Some(page) = get(self.ivars()) else {
+            answer(held, false, None);
+            return;
+        };
+        page.hold_dialog(held);
+        event(
+            &page.id,
+            "Page.javascriptDialogOpening",
+            serde_json::json!({
+                "url": page.url(),
+                "type": kind,
+                "message": message.to_string(),
+                "defaultPrompt": default_text.map(|text| text.to_string()).unwrap_or_default(),
+                "hasBrowserHandler": false,
+            }),
+        );
+    }
+}
+
+/// A download in flight: what the page called it, where it is saved, and whether it was stopped for its size.
+struct Saving {
+    name: String,
+    path: PathBuf,
+    download: Retained<WKDownload>,
+    too_big: Cell<bool>,
+}
+
+struct Downloads {
+    page: String,
+    saving: RefCell<HashMap<usize, Rc<Saving>>>,
+}
+
+fn key(download: &WKDownload) -> usize {
+    std::ptr::from_ref(download) as usize
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TjommieDownloadDelegate"]
+    #[ivars = Downloads]
+    struct DownloadDelegate;
+
+    unsafe impl NSObjectProtocol for DownloadDelegate {}
+
+    unsafe impl WKDownloadDelegate for DownloadDelegate {
+        /// Saves into the bot's `browser-files` folder under a unique safe name; refuses anything over the limit.
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn destination(
+            &self,
+            download: &WKDownload,
+            response: &NSURLResponse,
+            suggested: &NSString,
+            done: &DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            let name = downloads::safe_name(&suggested.to_string());
+            if response.expectedContentLength() > downloads::LIMIT_BYTES {
+                done.call((std::ptr::null_mut(),));
+                self.notice("Downloads are limited to 100 MB.".to_owned());
+                return;
+            }
+            let home = get(&self.ivars().page).and_then(|page| page.home.borrow().clone());
+            let path = match home.map(|home| downloads::target(&home, &name)) {
+                Some(Ok(path)) => path,
+                Some(Err(error)) => {
+                    done.call((std::ptr::null_mut(),));
+                    self.notice(format!("Download failed: {error}"));
+                    return;
+                }
+                None => {
+                    done.call((std::ptr::null_mut(),));
+                    self.notice("Download failed: this browser has no folder for files".to_owned());
+                    return;
+                }
+            };
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            let saving = Rc::new(Saving {
+                name,
+                path,
+                download: download.retain(),
+                too_big: Cell::new(false),
+            });
+            self.ivars()
+                .saving
+                .borrow_mut()
+                .insert(key(download), saving.clone());
+            done.call((Retained::as_ptr(&url).cast_mut(),));
+            // The size may be unknown up front: watch the file and stop it past the limit.
+            let this = self.retain();
+            rt::spawn(async move {
+                loop {
+                    rt::sleep(Duration::from_secs(1)).await;
+                    if !this
+                        .ivars()
+                        .saving
+                        .borrow()
+                        .contains_key(&key(&saving.download))
+                    {
+                        return;
+                    }
+                    let size = std::fs::metadata(&saving.path)
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
+                    if size > downloads::LIMIT_BYTES as u64 {
+                        saving.too_big.set(true);
+                        // SAFETY: main-thread WebKit call; no resume data is wanted.
+                        unsafe { saving.download.cancel(None) };
+                        return;
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        fn finished(&self, download: &WKDownload) {
+            if let Some(saving) = self.take(download) {
+                self.notice(format!(
+                    "Downloaded {} to the agent's browser-files folder.",
+                    saving.name
+                ));
+            }
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn failed(&self, download: &WKDownload, error: &NSError, _resume: Option<&NSData>) {
+            let message = match self.take(download) {
+                Some(saving) => {
+                    let _ = std::fs::remove_file(&saving.path);
+                    if saving.too_big.get() {
+                        "Downloads are limited to 100 MB.".to_owned()
+                    } else {
+                        format!("Download interrupted: {}", saving.name)
+                    }
+                }
+                None => format!("Download failed: {}", error.localizedDescription()),
+            };
+            self.notice(message);
+        }
+    }
+);
+
+impl DownloadDelegate {
+    fn new(mtm: MainThreadMarker, page: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Downloads {
+            page: page.to_owned(),
+            saving: RefCell::new(HashMap::new()),
+        });
+        // SAFETY: NSObject's `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn take(&self, download: &WKDownload) -> Option<Rc<Saving>> {
+        self.ivars().saving.borrow_mut().remove(&key(download))
+    }
+
+    fn notice(&self, message: String) {
+        event(
+            &self.ivars().page,
+            "Tj.notice",
+            serde_json::json!({ "message": message }),
+        );
+    }
+
+    /// Stops every download still running (the page is closing).
+    fn stop_all(&self) {
+        let saving: Vec<Rc<Saving>> = self
+            .ivars()
+            .saving
+            .borrow_mut()
+            .drain()
+            .map(|(_, saving)| saving)
+            .collect();
+        for saving in saving {
+            // SAFETY: main-thread WebKit call.
+            unsafe { saving.download.cancel(None) };
+            let _ = std::fs::remove_file(&saving.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_attachment_disposition_is_a_download() {
+        assert!(is_attachment("attachment; filename=\"report.pdf\""));
+        assert!(is_attachment(" Attachment "));
+        assert!(!is_attachment("inline; filename=\"report.pdf\""));
+        assert!(!is_attachment(""));
+    }
+
+    #[test]
+    fn page_events_pass_only_once_their_domain_is_enabled() {
+        assert!(!passes("Runtime.consoleAPICalled", false, true));
+        assert!(passes("Runtime.consoleAPICalled", true, false));
+        assert!(passes("Runtime.exceptionThrown", true, false));
+        assert!(!passes("Network.responseReceived", true, false));
+        assert!(passes("Network.requestWillBeSent", false, true));
+        assert!(!passes("Runtime.bindingCalled", true, true));
+        assert!(!passes("Page.javascriptDialogOpening", true, true));
     }
 }

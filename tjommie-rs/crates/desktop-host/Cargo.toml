@@ -101,6 +101,7 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "NSAccessibility",
+  "NSAppearance",
   "NSApplication",
   "NSButton",
   "NSCell",
@@ -149,6 +150,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSString",
   "NSURL",
   "NSURLRequest",
+  "NSURLResponse",
   "NSUUID",
   "NSValue",
   "objc2-core-foundation",
@@ -160,9 +162,13 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "objc2-app-kit",
   "objc2-core-foundation",
   "WKContentWorld",
+  "WKDownload",
+  "WKDownloadDelegate",
   "WKFrameInfo",
   "WKNavigation",
+  "WKNavigationAction",
   "WKNavigationDelegate",
+  "WKNavigationResponse",
   "WKOpenPanelParameters",
   "WKPreferences",
   "WKScriptMessage",
@@ -175,6 +181,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "WKWebView",
   "WKWebViewConfiguration",
   "WKWebsiteDataStore",
+  "WKWindowFeatures",
 ] }
 # 0.7.L1: start at login through `SMAppService.mainApp`.
 objc2-service-management = { version = "0.3.2", default-features = false, features = [

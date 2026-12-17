@@ -3,8 +3,8 @@
 //! flag). The cases are those of `native-browser-automation.test.ts` and of `native-browser.real.test.ts` that are about
 //! the tools.
 
-// WebView2 is Windows-only; freed by the macOS plan's M3.5 (embedded browser on Mac).
-#![cfg(windows)]
+// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+#![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
@@ -13,6 +13,7 @@
     clippy::indexing_slicing
 )]
 
+#[cfg_attr(target_os = "macos", path = "common_mac/mod.rs")]
 mod common;
 
 use std::cell::RefCell;
@@ -139,6 +140,9 @@ impl Tools {
 
 #[test]
 fn a_snapshot_lists_the_page_with_stable_refs_and_never_a_protected_value() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let first = tools.ok("browser_snapshot", json!({}));
     assert!(
@@ -184,6 +188,9 @@ fn a_snapshot_lists_the_page_with_stable_refs_and_never_a_protected_value() {
 
 #[test]
 fn a_click_by_ref_or_css_target_acts_and_a_ref_goes_stale_after_navigation() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let save = tools.ref_of("Save");
     let answer = tools.ok("browser_click", json!({ "ref": save }));
@@ -232,6 +239,9 @@ fn a_click_by_ref_or_css_target_acts_and_a_ref_goes_stale_after_navigation() {
 
 #[test]
 fn a_click_scrolls_a_far_element_into_view_and_lands_on_it() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     assert_eq!(tools.page("scrollY"), "0");
     tools.ok("browser_click", json!({ "target": "#far" }));
@@ -251,6 +261,9 @@ fn a_click_scrolls_a_far_element_into_view_and_lands_on_it() {
 
 #[test]
 fn a_tool_refuses_while_the_person_holds_the_browser_and_sends_nothing() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools
         .rig
@@ -265,6 +278,9 @@ fn a_tool_refuses_while_the_person_holds_the_browser_and_sends_nothing() {
 
 #[test]
 fn typing_fills_clears_types_slowly_and_submits() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok(
         "browser_type",
@@ -306,6 +322,9 @@ fn typing_fills_clears_types_slowly_and_submits() {
 
 #[test]
 fn pressing_keys_sends_chords_including_a_plus_and_releases_them() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok("browser_click", json!({ "target": "#notes" }));
     tools.ok("browser_press_key", json!({ "key": "a" }));
@@ -331,6 +350,9 @@ fn pressing_keys_sends_chords_including_a_plus_and_releases_them() {
 
 #[test]
 fn select_fill_form_and_hover_work_on_native_controls() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok(
         "browser_select_option",
@@ -386,6 +408,9 @@ fn select_fill_form_and_hover_work_on_native_controls() {
 
 #[test]
 fn drag_moves_a_held_button_between_elements_and_drop_delivers_data_and_files() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok(
         "browser_drag",
@@ -429,6 +454,9 @@ fn drag_moves_a_held_button_between_elements_and_drop_delivers_data_and_files() 
 
 #[test]
 fn evaluate_runs_page_javascript_with_or_without_an_element_and_can_save_its_output() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     assert_eq!(
         tools.ok("browser_evaluate", json!({ "function": "() => 6 * 7" })),
@@ -496,6 +524,12 @@ fn evaluate_runs_page_javascript_with_or_without_an_element_and_can_save_its_out
 
 #[test]
 fn a_hung_evaluation_times_out_and_is_ended_and_a_dialog_interrupts_one() {
+    if common::skip()
+        || cfg!(target_os = "macos")
+            && common::gap("WebKit has no Runtime.terminateExecution: a hung script holds its page")
+    {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let started = std::time::Instant::now();
     let words = tools.refused(
@@ -533,6 +567,9 @@ fn a_hung_evaluation_times_out_and_is_ended_and_a_dialog_interrupts_one() {
 
 #[test]
 fn navigation_tools_load_go_back_and_forward_reload_and_manage_tabs() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let second = tools.rig.server.url("tools2.html");
     let loaded = tools.ok("browser_navigate", json!({ "url": second }));
@@ -595,6 +632,9 @@ fn navigation_tools_load_go_back_and_forward_reload_and_manage_tabs() {
 
 #[test]
 fn a_dialog_is_reported_in_snapshots_and_handled_by_browser_handle_dialog() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok("browser_click", json!({ "target": "#alert" }));
     tools.rig.ui.settle(Duration::from_millis(500));
@@ -619,6 +659,9 @@ fn a_dialog_is_reported_in_snapshots_and_handled_by_browser_handle_dialog() {
 
 #[test]
 fn the_person_gets_the_native_file_picker_back_when_they_take_control() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let intercepting = |tools: &mut Tools| {
         let guard = tools.rig.begin("alpha");
@@ -654,6 +697,9 @@ fn the_person_gets_the_native_file_picker_back_when_they_take_control() {
 
 #[test]
 fn a_dialog_that_opens_while_the_answering_snapshot_waits_is_reported_not_a_failure() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     // The page is busy for 300 ms and then opens a dialog: the snapshot that answers the click is already waiting on it.
     let words = tools.ok("browser_click", json!({ "target": "#busyalert" }));
@@ -667,6 +713,9 @@ fn a_dialog_that_opens_while_the_answering_snapshot_waits_is_reported_not_a_fail
 
 #[test]
 fn a_click_that_blocks_the_page_on_a_dialog_still_succeeds_and_reports_it() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     // The handler opens the dialog while the click is still being delivered: the page answers nothing until it is closed.
     let words = tools.ok("browser_click", json!({ "target": "#alertnow" }));
@@ -688,6 +737,9 @@ fn a_click_that_blocks_the_page_on_a_dialog_still_succeeds_and_reports_it() {
 
 #[test]
 fn console_and_network_observations_are_bounded_redacted_and_only_from_the_bots_turn() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok("browser_snapshot", json!({})); // the first tool turns observation on
     tools.ok("browser_click", json!({ "target": "#log" }));
@@ -729,6 +781,7 @@ fn console_and_network_observations_are_bounded_redacted_and_only_from_the_bots_
         "browser_network_request",
         json!({ "index": index, "part": "response-body" }),
     );
+    // A fetch's body is kept on the Mac too; only other subresources' bodies are not (WebKit gap, plan §2).
     assert!(body.contains("Second page"), "{body}");
     assert!(
         tools
@@ -770,6 +823,9 @@ fn console_and_network_observations_are_bounded_redacted_and_only_from_the_bots_
 
 #[test]
 fn a_file_chooser_the_bot_opened_takes_files_from_its_own_folders_only() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let home = tools.rig.root.path().join("bots").join("alpha");
     std::fs::create_dir_all(&home).unwrap();
@@ -820,6 +876,9 @@ fn a_file_chooser_the_bot_opened_takes_files_from_its_own_folders_only() {
 
 #[test]
 fn waiting_and_finding_use_the_page_and_its_snapshot() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok("browser_click", json!({ "target": "#later" }));
     tools.ok("browser_wait_for", json!({ "text": "later-arrived" }));
@@ -864,11 +923,25 @@ fn image_of(reply: &ToolReply) -> String {
 
 #[test]
 fn screenshots_are_bounded_typed_and_saved_only_as_new_plain_files() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let reply = tools.call("browser_take_screenshot", json!({}));
     assert!(!reply.is_error, "{}", reply.words());
     assert!(image_of(&reply).starts_with("iVBOR"), "a PNG by default");
-    for (kind, magic) in [("jpeg", "/9j/"), ("webp", "UklGR")] {
+    let kinds: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        // WebKit takes PNG or JPEG pictures only; WebP is refused in words.
+        assert!(
+            tools
+                .refused("browser_take_screenshot", json!({ "type": "webp" }))
+                .contains("WebP")
+        );
+        &[("jpeg", "/9j/")]
+    } else {
+        &[("jpeg", "/9j/"), ("webp", "UklGR")]
+    };
+    for &(kind, magic) in kinds {
         let reply = tools.call("browser_take_screenshot", json!({ "type": kind }));
         assert!(!reply.is_error, "{kind}: {}", reply.words());
         let data = image_of(&reply);
@@ -919,6 +992,9 @@ fn screenshots_are_bounded_typed_and_saved_only_as_new_plain_files() {
 
 #[test]
 fn an_element_screenshot_is_taken_where_the_element_is_after_it_scrolls_into_view() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.page("scrollTo(0, 0); 'top'");
     // The element is far below the fold: taking it scrolls it into view first.
@@ -934,6 +1010,9 @@ fn an_element_screenshot_is_taken_where_the_element_is_after_it_scrolls_into_vie
 
 #[test]
 fn resize_and_emulated_media_hold_across_calls_and_reset_with_null() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let words = tools.ok("browser_resize", json!({ "width": 800, "height": 600 }));
     assert!(
@@ -941,6 +1020,9 @@ fn resize_and_emulated_media_hold_across_calls_and_reset_with_null() {
         "{words}"
     );
     assert_eq!(tools.page("innerWidth + 'x' + innerHeight"), "800x600");
+    if cfg!(target_os = "macos") && common::gap("WebKit cannot emulate reduced motion") {
+        return;
+    }
     let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
     let both = "matchMedia('(prefers-color-scheme: dark)').matches + '|' + matchMedia('(prefers-reduced-motion: reduce)').matches";
     // What the PC itself prefers is the baseline a reset goes back to (it may well be dark).
@@ -970,6 +1052,9 @@ fn resize_and_emulated_media_hold_across_calls_and_reset_with_null() {
 
 #[test]
 fn an_element_that_is_covered_is_refused_instead_of_clicked_through() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.page("cover(true); 'covered'");
     let words = tools.refused("browser_click", json!({ "target": "#save" }));
@@ -986,6 +1071,9 @@ fn an_element_that_is_covered_is_refused_instead_of_clicked_through() {
 
 #[test]
 fn cancelling_a_running_tool_stops_it_before_its_next_step() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let waiting = tools.start("browser_wait_for", json!({ "time": 15 }));
     tools.rig.ui.settle(Duration::from_millis(600));
@@ -1003,6 +1091,9 @@ fn cancelling_a_running_tool_stops_it_before_its_next_step() {
 
 #[test]
 fn cancelling_leaves_an_open_dialog_for_handle_dialog() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     tools.ok("browser_click", json!({ "target": "#alert" }));
     tools.rig.ui.settle(Duration::from_millis(500));
@@ -1021,6 +1112,9 @@ fn cancelling_leaves_an_open_dialog_for_handle_dialog() {
 
 #[test]
 fn a_queued_navigation_is_cancelled_before_it_runs() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let other = tools.rig.server.url("tools2.html");
     // The first tool holds the bot's turn; the navigation waits behind it.
@@ -1046,6 +1140,9 @@ fn a_queued_navigation_is_cancelled_before_it_runs() {
 
 #[test]
 fn a_drag_in_progress_releases_the_button_when_the_person_takes_control() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let drag = tools.start(
         "browser_drag",
@@ -1074,6 +1171,9 @@ fn a_drag_in_progress_releases_the_button_when_the_person_takes_control() {
 
 #[test]
 fn a_person_taking_control_discards_what_the_bot_knew_of_the_page() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     let save = tools.ref_of("Save");
     tools
@@ -1091,6 +1191,9 @@ fn a_person_taking_control_discards_what_the_bot_knew_of_the_page() {
 
 #[test]
 fn an_unknown_tool_or_bad_arguments_are_refused_in_words() {
+    if common::skip() {
+        return;
+    }
     let mut tools = Tools::on_tools_page();
     assert!(
         tools

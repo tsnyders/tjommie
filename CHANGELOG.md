@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Mac: the first part of the agent browser on the Mac. Agents' pages run in a small background helper (no Dock icon) built on the Mac's own WebKit, which restarts on its own after a crash. It is off by default until the browser panel arrives.
+- Mac: agents can use all their browser tools in the Mac's helper: reading and clicking pages, typing, forms, uploads, page dialogs, tabs a page opens, downloads into the agent's folder, drag and drop, and signing in from the vault. Passwords never show in what the agent reads. Still off by default until the browser panel arrives.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15

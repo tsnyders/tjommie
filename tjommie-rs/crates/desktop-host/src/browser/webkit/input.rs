@@ -98,7 +98,7 @@ fn window_number(page: &Page) -> isize {
 
 /// A page point (CSS pixels from the top left) in the window's coordinates (points from the bottom left).
 fn point(page: &Page, x: f64, y: f64) -> NSPoint {
-    NSPoint::new(x, f64::from(page.viewport.height) - y)
+    NSPoint::new(x, f64::from(page.viewport.get().height) - y)
 }
 
 fn mouse_event(
@@ -147,6 +147,7 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
                 let event =
                     mouse_event(page, NSEventType::LeftMouseDragged, at, params.modifiers, 1)?;
                 view.mouseDragged(&event);
+                pointer_drag(page, "move", params.x, params.y).await;
             } else {
                 let event = mouse_event(page, NSEventType::MouseMoved, at, params.modifiers, 0)?;
                 let object: &AnyObject = view;
@@ -193,6 +194,7 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
                         clicks,
                     )?;
                     view.mouseDown(&event);
+                    pointer_drag(page, "down", params.x, params.y).await;
                 }
             }
         }
@@ -223,6 +225,7 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
                     let event =
                         mouse_event(page, NSEventType::LeftMouseUp, at, params.modifiers, clicks)?;
                     view.mouseUp(&event);
+                    pointer_drag(page, "up", params.x, params.y).await;
                 }
             }
             spi::set_pressed(buttons);
@@ -240,6 +243,22 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
     }
     Ok("{}".to_owned())
 }
+
+/// HTML5 drag and drop for a left-button drag: WebKit's own drag session is blocked in the helper, so `dom.js` fires
+/// the drag events (untrusted) along the pointer's path. A page that only listens to mouse or pointer events is
+/// unaffected; a page without the script (it failed to load) just sees no drag events.
+async fn pointer_drag(page: &Page, phase: &str, x: f64, y: f64) {
+    let args = serde_json::json!({ "phase": phase, "x": x, "y": y });
+    let _ = page
+        .call_js(POINTER_DRAG, &[("args", &args.to_string())])
+        .await;
+}
+
+const POINTER_DRAG: &str = r#"
+const {phase, x, y} = JSON.parse(args);
+const dom = globalThis[Symbol.for('tjommie.dom')];
+return JSON.stringify(dom ? dom.pointerDrag(phase, x, y) : false);
+"#;
 
 /// A synthetic wheel: the page's listeners see an (untrusted) `wheel`, and the nearest scroller moves unless one of
 /// them cancelled it.

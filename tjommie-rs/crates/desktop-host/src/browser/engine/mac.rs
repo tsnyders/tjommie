@@ -1,8 +1,9 @@
 //! The Mac engine (plan B1): each bot's pages live in the WebKit browser helper, driven through
 //! [`webkit::client::Client`]. B1 gives the tool path: opening a bot's browser, a tool's tab with DevTools-shaped calls
 //! (`TabHandle::call` and `cdp`, the same shape as on Windows), navigation, closing and deleting, plus the helper's crash
-//! restart and recycle. The panel (B3), the live stream (B5), the person's own browsing commands, private interactions
-//! and vault fills (B2) answer [`NOT_YET`] until their slices land.
+//! restart and recycle. B2 adds who controls the browser, the bot's and the person's page commands (navigation, history,
+//! tabs, dialogs), the automation session the tools run in, private interactions and vault fills. The panel (B3) and the
+//! live stream (B5) answer [`NOT_YET`] until their slices land.
 //!
 //! The engine starts only when `TJOMMIE_BROWSER_ENGINE=webkit` is set, so a Mac build keeps the refusal it had until the
 //! panel can show these pages.
@@ -12,26 +13,35 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::future::LocalBoxFuture;
-use protocol::browser::{BrowserControl, BrowserState};
+use futures::future::{Either, LocalBoxFuture};
+use protocol::browser::{
+    BrowserControl, BrowserDialog, BrowserState, BrowserTab, HistoryAction, TabAction,
+};
 use protocol::native_browser::{
-    NativeBrowserCommand, NativeBrowserRemoteCommand, NativeBrowserUiCommand,
+    NativeBrowserCommand, NativeBrowserHostCommand, NativeBrowserRemoteCommand,
+    NativeBrowserUiCommand,
 };
 use protocol::vault::{LoginOrigin, VaultFillTarget};
+use serde::Deserialize;
+use tokio::sync::{Mutex as QueueMutex, OwnedMutexGuard};
 
 use super::{
     Actor, BotEvent, BotSnapshot, Check, DeleteOutcome, EngineConfig, EngineError, HostEvent,
-    Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish, png_size,
+    LOCAL, Notification, Panel, PruneReport, Reply, Shield, ToolView, VaultFinish, png_size,
 };
+use crate::browser::access::{Access, Ticket};
 use crate::browser::cdp::{self, CdpError, Method};
 use crate::browser::keyboard::Chord;
+use crate::browser::policy;
 use crate::browser::webkit::client::{self, Client, Event, Setup};
 use crate::browser::webkit::spi::{self, Choice};
 use crate::browser::webkit::stores::Stores;
 use crate::browser::webkit::wire::{FromHelper, HelperStats, Nav, PageNeed, ToHelper, Viewport};
 use crate::browser::{BotIdentity, ComError};
+use crate::vault::fill::{self, FillError, LoginFields};
 use crate::vault::storage::VaultSecret;
 
 /// What a Mac says when the engine is not switched on.
@@ -48,6 +58,15 @@ const STRAY_LIMIT: usize = 8;
 const STRAY_SETTLE: Duration = Duration::from_secs(10);
 /// The width of a preview picture, in points.
 const PREVIEW_WIDTH: u32 = 640;
+/// A browser may have this many tabs open at once.
+const TAB_LIMIT: usize = 30;
+/// The state's addresses and titles are cut to these lengths, as on Windows.
+const URL_CHARS: usize = 8192;
+const TITLE_CHARS: usize = 1024;
+/// A dialog's message and default text are cut to this length.
+const DIALOG_CHARS: usize = 10_000;
+/// Each step of entering a private interaction must answer within this.
+const PRIVATE_LIMIT: Duration = Duration::from_secs(1);
 
 /// The engine behind the bots' pages. B4 adds `Chrome`, for Macs whose WebKit fails the start-up SPI check.
 enum Backend {
@@ -122,10 +141,34 @@ struct Tab {
 
 struct Bot {
     store: String,
+    /// The bot's home folder: its downloads go to `browser-files` there.
+    home: String,
     tabs: Vec<Tab>,
     active: usize,
     /// Tool calls running on this bot.
     tools: usize,
+    /// A new id each time the bot's browser opens: commands aimed at an older one are refused.
+    generation: String,
+    access: Access,
+    revision: u64,
+    viewport_revision: u64,
+    /// Commands running or queued (`busy` in the state).
+    busy: u32,
+    /// A hand-over of control is in progress.
+    handover: u32,
+    dialog: Option<BrowserDialog>,
+    /// The private login interaction in progress, if any (the vault's fill).
+    login: Option<LoginState>,
+    /// A bot's commands run one at a time, in the order they arrived.
+    queue: Arc<QueueMutex<()>>,
+}
+
+/// What a private login interaction holds between its steps.
+struct LoginState {
+    fields: LoginFields,
+    private_epoch: u64,
+    control_epoch: u64,
+    page_id: String,
 }
 
 pub struct Engine {
@@ -140,7 +183,7 @@ pub struct Engine {
     last_used: Cell<Instant>,
     choice: Cell<Option<Choice>>,
     _events: async_channel::Sender<HostEvent>,
-    _notify: async_channel::Sender<Notification>,
+    notify: async_channel::Sender<Notification>,
 }
 
 fn not_yet() -> EngineError {
@@ -149,6 +192,47 @@ fn not_yet() -> EngineError {
 
 fn kept(error: std::io::Error) -> EngineError {
     EngineError::Window(format!("Could not keep the bot's browser data: {error}"))
+}
+
+fn run_check(check: Option<Check<'_>>) -> Result<(), EngineError> {
+    check.map_or(Ok(()), |check| check())
+}
+
+fn closed_tab() -> EngineError {
+    EngineError::refused("That browser tab is closed.")
+}
+
+fn fill_refused(error: FillError) -> EngineError {
+    EngineError::Refused(error.to_string())
+}
+
+fn fill_changed(error: EngineError) -> FillError {
+    FillError::Changed(error.to_string())
+}
+
+fn cut(text: &str, chars: usize) -> String {
+    text.chars().take(chars).collect()
+}
+
+/// What the helper says when a page opens a JavaScript dialog.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DialogOpening {
+    #[serde(rename = "type")]
+    kind: String,
+    message: String,
+    #[serde(default)]
+    default_prompt: String,
+}
+
+#[derive(Deserialize)]
+struct WindowOpen {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct PageNotice {
+    message: String,
 }
 
 impl Engine {
@@ -209,7 +293,7 @@ impl Engine {
                 last_used: Cell::new(now),
                 choice: Cell::new(None),
                 _events: events,
-                _notify: notify,
+                notify,
             }
         }))
     }
@@ -238,6 +322,7 @@ impl Engine {
                 method,
                 params,
             }) => {
+                self.page_event(&page, &method, &params);
                 if let Some(state) = self.state_of(&page) {
                     state.heard(&method, params);
                 }
@@ -253,6 +338,9 @@ impl Engine {
                     *state.title.borrow_mut() = title;
                     state.loading.set(false);
                 }
+                if let Some(bot) = self.bot_of_page(&page) {
+                    self.changed(&bot);
+                }
             }
             Event::Helper(FromHelper::PageCrashed { page }) => {
                 log::warn!("a bot's page crashed in the browser helper and is reloading ({page})");
@@ -264,6 +352,85 @@ impl Engine {
                 }
             }
             Event::Stopped(why) => log::error!("{why}"),
+        }
+    }
+
+    fn bot_of_page(&self, page: &str) -> Option<String> {
+        self.pages.borrow().get(page).map(|(bot, _)| bot.clone())
+    }
+
+    /// The helper's own page events: a dialog, a notice, a page that opens or closes a window.
+    fn page_event(&self, page: &str, method: &str, params: &str) {
+        let Some(bot) = self.bot_of_page(page) else {
+            return;
+        };
+        match method {
+            "Page.javascriptDialogOpening" => {
+                let Ok(opening) = serde_json::from_str::<DialogOpening>(params) else {
+                    return;
+                };
+                if let Some(open) = self.bots.borrow_mut().get_mut(&bot) {
+                    open.dialog = Some(BrowserDialog {
+                        page_id: page.to_owned(),
+                        kind: opening.kind,
+                        message: cut(&opening.message, DIALOG_CHARS),
+                        default_value: cut(&opening.default_prompt, DIALOG_CHARS),
+                    });
+                }
+                self.changed(&bot);
+            }
+            "Tj.notice" => {
+                if let Ok(notice) = serde_json::from_str::<PageNotice>(params) {
+                    self.notice(&bot, &notice.message);
+                }
+            }
+            "Tj.windowOpen" => {
+                let Ok(open) = serde_json::from_str::<WindowOpen>(params) else {
+                    return;
+                };
+                if let Some(engine) = self.weak.upgrade() {
+                    (self.spawn)(Box::pin(async move {
+                        engine.window_open(&bot, &open.url).await
+                    }));
+                }
+            }
+            "Tj.windowClose" => {
+                if let Some(engine) = self.weak.upgrade() {
+                    let page = page.to_owned();
+                    (self.spawn)(Box::pin(async move {
+                        engine.destroy_tab(&bot, &page).await;
+                        engine.changed(&bot);
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `window.open` or a `target=_blank` link: the address opens in a new tab of the bot.
+    async fn window_open(&self, bot: &str, url: &str) {
+        // Nothing opens on its own while the person is in a private interaction.
+        if self
+            .bots
+            .borrow()
+            .get(bot)
+            .is_none_or(|open| open.access.private_active())
+        {
+            return;
+        }
+        let url = match policy::native_browser_url(url) {
+            Ok(url) => url,
+            Err(error) => {
+                self.notice(bot, &error.to_string());
+                return;
+            }
+        };
+        match self.add_tab(bot, &url).await {
+            Ok(_) => self.changed(bot),
+            Err(error) => self.notice(
+                bot,
+                &format!("The browser could not open a new tab: {error}"),
+            ),
         }
     }
 
@@ -287,12 +454,14 @@ impl Engine {
         answer
     }
 
+    /// Opens a page in the helper and tells it the bot's download folder.
     async fn open_page(&self, page: &str, store: &str, url: &str) -> Result<(), ComError> {
-        let bot = self
-            .pages
+        let bot = self.bot_of_page(page).unwrap_or_default();
+        let home = self
+            .bots
             .borrow()
-            .get(page)
-            .map(|(bot, _)| bot.clone())
+            .get(&bot)
+            .map(|open| open.home.clone())
             .unwrap_or_default();
         self.request(ToHelper::OpenPage {
             page: page.to_owned(),
@@ -300,6 +469,15 @@ impl Engine {
             store: store.to_owned(),
             viewport: Viewport::default(),
             url: url.to_owned(),
+        })
+        .await?;
+        if home.is_empty() {
+            return Ok(());
+        }
+        self.request(ToHelper::Cdp {
+            page: page.to_owned(),
+            method: "Tj.setDownloadFolder".to_owned(),
+            params: serde_json::json!({ "home": home }).to_string(),
         })
         .await
         .map(|_| ())
@@ -372,6 +550,11 @@ impl Engine {
         if let Some((page, _)) = self.active_page(&bot.id) {
             return Ok(page);
         }
+        if self.bots.borrow().contains_key(&bot.id) {
+            // Its last tab was closed: a new one at the start address.
+            let url = self.config.start_url.clone();
+            return self.add_tab(&bot.id, &url).await;
+        }
         let store = self.stores.borrow_mut().store_for(&bot.id).map_err(kept)?;
         let page = uuid::Uuid::new_v4().to_string();
         let url = self.config.start_url.clone();
@@ -383,12 +566,22 @@ impl Engine {
             bot.id.clone(),
             Bot {
                 store: store.clone(),
+                home: bot.home_folder.clone(),
                 tabs: vec![Tab {
                     page: page.clone(),
                     state,
                 }],
                 active: 0,
                 tools: 0,
+                generation: uuid::Uuid::new_v4().to_string(),
+                access: Access::default(),
+                revision: 0,
+                viewport_revision: 0,
+                busy: 0,
+                handover: 0,
+                dialog: None,
+                login: None,
+                queue: Arc::new(QueueMutex::new(())),
             },
         );
         if let Err(error) = self.open_page(&page, &store, &url).await {
@@ -481,17 +674,6 @@ impl Engine {
 
     pub fn allow_bot(&self, _id: &str) {}
 
-    pub async fn control(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _control: BrowserControl,
-        _owner: &str,
-        _explicit: bool,
-        _check: Option<Check<'_>>,
-    ) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
-    }
-
     pub async fn remote(
         self: &Rc<Self>,
         _bot: &BotIdentity,
@@ -504,62 +686,10 @@ impl Engine {
 
     pub fn set_occluded(&self, _value: bool) {}
 
-    pub async fn begin_private(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _owner: &str,
-        _control_epoch: u64,
-    ) -> Result<u64, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn end_private(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _owner: &str,
-        _private_epoch: u64,
-        _safe_to_resume: impl Future<Output = Result<(), EngineError>>,
-    ) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
-    }
-
-    pub fn state(&self, _bot_id: &str, _owner: &str) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn execute(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _command: NativeBrowserCommand,
-    ) -> Result<Reply, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn act(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _command: &NativeBrowserUiCommand,
-        _actor: Actor,
-        _check: Option<Check<'_>>,
-        _owner: &str,
-    ) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
-    }
-
     pub async fn mount(
         self: &Rc<Self>,
         _bot: &BotIdentity,
         _panel: Option<Panel>,
-    ) -> Result<BrowserState, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn resize(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _width: u32,
-        _height: u32,
-        _check: Option<Check<'_>>,
     ) -> Result<BrowserState, EngineError> {
         Err(not_yet())
     }
@@ -706,10 +836,6 @@ impl Engine {
         Ok(report)
     }
 
-    pub fn tool_view(&self, _bot_id: &str) -> Result<ToolView, EngineError> {
-        Err(not_yet())
-    }
-
     pub fn tab_ids(&self, bot_id: &str) -> Vec<String> {
         self.bots
             .borrow()
@@ -722,57 +848,867 @@ impl Engine {
         (self.config.sleep)(duration)
     }
 
-    pub async fn automation(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-    ) -> Result<AutomationSession, EngineError> {
-        Err(not_yet())
-    }
-
-    pub fn vault_destination(
-        &self,
-        _bot: &BotIdentity,
-        _target: &VaultFillTarget,
-        _owner: &str,
-    ) -> Result<LoginOrigin, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn begin_vault(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _target: &VaultFillTarget,
-        _owner: &str,
-        _origin: &LoginOrigin,
-        _check: Check<'_>,
-    ) -> Result<u64, EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn write_vault(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _epoch: u64,
-        _secret: &VaultSecret,
-        _check: Check<'_>,
-    ) -> Result<(), EngineError> {
-        Err(not_yet())
-    }
-
-    pub async fn finish_vault(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _generation: &str,
-        _epoch: u64,
-        _mode: VaultFinish,
-        _check: Check<'_>,
-    ) -> Result<(), EngineError> {
-        Err(not_yet())
-    }
-
     /// The helper's process id while it runs (the crash check kills it).
     pub fn helper_pid(&self) -> Option<u32> {
         self.client().pid()
+    }
+}
+
+// ---- control, commands and private interactions (plan B2) ----------------------------------------------------------
+
+impl Engine {
+    /// The browser's state as `owner` sees it (`can_control` is about them). During a private interaction nothing of
+    /// the page shows: every tab is `about:blank`, and no dialog.
+    fn browser_state(&self, id: &str, owner: &str) -> Result<BrowserState, EngineError> {
+        let bots = self.bots.borrow();
+        let bot = bots.get(id).ok_or(EngineError::NotOpen)?;
+        let private = bot.access.private_active();
+        let tabs = bot
+            .tabs
+            .iter()
+            .map(|tab| BrowserTab {
+                id: tab.page.clone(),
+                url: {
+                    let url = tab.state.url.borrow();
+                    if private || url.is_empty() {
+                        "about:blank".to_owned()
+                    } else {
+                        cut(&url, URL_CHARS)
+                    }
+                },
+                title: if private {
+                    "Private interaction".to_owned()
+                } else {
+                    cut(&tab.state.title.borrow(), TITLE_CHARS)
+                },
+            })
+            .collect();
+        Ok(BrowserState {
+            bot_id: id.to_owned(),
+            generation: bot.generation.clone(),
+            control: bot.access.control(),
+            control_epoch: Some(bot.access.control_epoch()),
+            private_epoch: Some(bot.access.private_epoch()),
+            private_active: Some(private),
+            can_control: Some(bot.access.owner() == Some(owner)),
+            revision: Some(bot.revision),
+            viewport_revision: Some(bot.viewport_revision),
+            busy: Some(bot.busy > 0 || bot.handover > 0),
+            active_page_id: bot.tabs.get(bot.active).map(|tab| tab.page.clone()),
+            tabs,
+            dialog: if private { None } else { bot.dialog.clone() },
+        })
+    }
+
+    /// Something about the browser changed: a new revision, and a state for the host.
+    fn changed(&self, id: &str) {
+        if let Some(bot) = self.bots.borrow_mut().get_mut(id) {
+            bot.revision += 1;
+        }
+        if let Ok(state) = self.browser_state(id, LOCAL) {
+            let _ = self.notify.try_send(Notification::State(Box::new(state)));
+        }
+    }
+
+    /// A notice for the person, unless a private interaction is on (nothing leaks out of it).
+    fn notice(&self, id: &str, message: &str) {
+        let private = self
+            .bots
+            .borrow()
+            .get(id)
+            .is_some_and(|bot| bot.access.private_active());
+        if private {
+            return;
+        }
+        let _ = self.notify.try_send(Notification::Notice {
+            bot_id: id.to_owned(),
+            message: cut(message, 2000),
+        });
+    }
+
+    fn with_bot<T>(&self, id: &str, work: impl FnOnce(&mut Bot) -> T) -> Result<T, EngineError> {
+        self.bots
+            .borrow_mut()
+            .get_mut(id)
+            .map(work)
+            .ok_or(EngineError::NotOpen)
+    }
+
+    fn check_generation(&self, id: &str, generation: &str) -> Result<(), EngineError> {
+        if self.with_bot(id, |bot| bot.generation == generation)? {
+            Ok(())
+        } else {
+            Err(EngineError::refused(
+                "The browser session changed; refresh its state.",
+            ))
+        }
+    }
+
+    fn require_control(&self, id: &str, actor: Actor) -> Result<(), EngineError> {
+        let wrong = self.with_bot(id, |bot| match actor {
+            Actor::Bot => {
+                bot.access.control() != BrowserControl::Bot
+                    || bot.handover > 0
+                    || bot.access.private_active()
+            }
+            Actor::Human => bot.access.control() != BrowserControl::Human || bot.handover > 0,
+        })?;
+        if !wrong {
+            return Ok(());
+        }
+        Err(EngineError::refused(match actor {
+            Actor::Bot => "The person is controlling this browser. Wait until they return control.",
+            Actor::Human => "Take control of the browser first.",
+        }))
+    }
+
+    /// The bot's tab `page`, or its active one.
+    fn page_of(&self, id: &str, page: Option<&str>) -> Result<TabHandle, EngineError> {
+        let bots = self.bots.borrow();
+        let bot = bots.get(id).ok_or(EngineError::NotOpen)?;
+        let tab = match page {
+            Some(page) => bot.tabs.iter().find(|tab| tab.page == page),
+            None => bot.tabs.get(bot.active),
+        }
+        .ok_or_else(closed_tab)?;
+        Ok(self.handle(tab.page.clone(), tab.state.clone()))
+    }
+
+    fn handles(&self, id: &str) -> Vec<TabHandle> {
+        self.bots
+            .borrow()
+            .get(id)
+            .map(|bot| {
+                bot.tabs
+                    .iter()
+                    .map(|tab| self.handle(tab.page.clone(), tab.state.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `work`, or `None` if it takes longer than `limit`.
+    async fn within<T>(&self, limit: Duration, work: impl Future<Output = T>) -> Option<T> {
+        let timer = self.sleep(limit);
+        futures::pin_mut!(work);
+        match futures::future::select(work, timer).await {
+            Either::Left((value, _)) => Some(value),
+            Either::Right(_) => None,
+        }
+    }
+
+    /// Opens another tab for the bot at `url` and makes it the active one.
+    async fn add_tab(&self, id: &str, url: &str) -> Result<String, EngineError> {
+        let page = uuid::Uuid::new_v4().to_string();
+        let state = TabState::new(url);
+        let store = self.with_bot(id, |bot| {
+            if bot.tabs.len() >= TAB_LIMIT {
+                return Err(EngineError::refused("The browser tab limit is 30."));
+            }
+            bot.tabs.push(Tab {
+                page: page.clone(),
+                state: state.clone(),
+            });
+            Ok(bot.store.clone())
+        })??;
+        self.pages
+            .borrow_mut()
+            .insert(page.clone(), (id.to_owned(), state));
+        if let Err(error) = self.open_page(&page, &store, url).await {
+            self.pages.borrow_mut().remove(&page);
+            let _ = self.with_bot(id, |bot| bot.tabs.retain(|tab| tab.page != page));
+            return Err(EngineError::Com(error));
+        }
+        self.with_bot(id, |bot| {
+            if let Some(index) = bot.tabs.iter().position(|tab| tab.page == page) {
+                bot.active = index;
+            }
+        })?;
+        Ok(page)
+    }
+
+    /// Closes one tab: a dialog it holds is declined first.
+    async fn destroy_tab(&self, id: &str, page: &str) {
+        let had_dialog = self
+            .with_bot(id, |bot| {
+                bot.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.page_id == page)
+            })
+            .unwrap_or(false);
+        if had_dialog {
+            self.dismiss(id).await;
+        }
+        let Some((_, state)) = self.pages.borrow_mut().remove(page) else {
+            return;
+        };
+        drop(state);
+        let _ = self.with_bot(id, |bot| {
+            let active = bot.tabs.get(bot.active).map(|tab| tab.page.clone());
+            bot.tabs.retain(|tab| tab.page != page);
+            bot.active = active
+                .and_then(|active| bot.tabs.iter().position(|tab| tab.page == active))
+                .unwrap_or_else(|| bot.tabs.len().saturating_sub(1));
+        });
+        if self.client().running()
+            && let Err(error) = self
+                .request(ToHelper::ClosePage {
+                    page: page.to_owned(),
+                })
+                .await
+        {
+            log::warn!("could not close a bot's page: {error}");
+        }
+    }
+
+    /// Declines the dialog a bot's page is blocked on, if any.
+    async fn dismiss(&self, id: &str) {
+        let page = self
+            .with_bot(id, |bot| bot.dialog.take().map(|dialog| dialog.page_id))
+            .ok()
+            .flatten();
+        if let Some(page) = page
+            && let Ok(tab) = self.page_of(id, Some(&page))
+        {
+            let _ = tab
+                .call("Page.handleJavaScriptDialog", r#"{"accept":false}"#)
+                .await;
+        }
+    }
+
+    /// The browser's state as `owner` sees it.
+    pub fn state(&self, bot_id: &str, owner: &str) -> Result<BrowserState, EngineError> {
+        self.browser_state(bot_id, owner)
+    }
+
+    /// A bot's control state, read without touching the page.
+    pub fn tool_view(&self, bot_id: &str) -> Result<ToolView, EngineError> {
+        self.with_bot(bot_id, |bot| ToolView {
+            control: bot.access.control(),
+            control_epoch: bot.access.control_epoch(),
+            private_epoch: bot.access.private_epoch(),
+            private_active: bot.access.private_active(),
+            viewport_revision: bot.viewport_revision,
+            dialog: bot.dialog.clone(),
+        })
+    }
+
+    /// What `/browser-host` hands the desktop for a bot, except tools and the live view.
+    pub async fn execute(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        command: NativeBrowserCommand,
+    ) -> Result<Reply, EngineError> {
+        match command {
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::Close) => {
+                self.close_bot(&bot.id).await?;
+                Ok(Reply::empty())
+            }
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::DeleteProfile) => {
+                match self.delete_profile(&bot.id).await? {
+                    DeleteOutcome::Removed | DeleteOutcome::ClearedButLocked => Ok(Reply::empty()),
+                    DeleteOutcome::Remains => Err(EngineError::refused(
+                        "This agent's browser profile could not be cleared, so its sign-in and storage remain.",
+                    )),
+                }
+            }
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::CancelTools) => {
+                Err(EngineError::refused(
+                    "Tool cancellation belongs to the private desktop host bridge.",
+                ))
+            }
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::Tool(_)) => Err(
+                EngineError::refused("Native browser automation is unavailable."),
+            ),
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::Remote(remote)) => {
+                self.remote(bot, &remote).await
+            }
+            NativeBrowserCommand::Ui(ui) => Ok(Reply::state(
+                self.act(bot, &ui, Actor::Human, None, LOCAL).await?,
+            )),
+        }
+    }
+
+    /// A page action for the person's click or the bot's tool. `check` is run before every step and fails the command
+    /// the moment its caller's authority goes.
+    pub async fn act(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        command: &NativeBrowserUiCommand,
+        actor: Actor,
+        check: Option<Check<'_>>,
+        owner: &str,
+    ) -> Result<BrowserState, EngineError> {
+        run_check(check)?;
+        if matches!(
+            command,
+            NativeBrowserUiCommand::Open | NativeBrowserUiCommand::State
+        ) {
+            self.open(bot).await?;
+            run_check(check)?;
+            return self.state(&bot.id, owner);
+        }
+        let guard = self.begin_tool(bot).await?;
+        let result = self.act_open(&bot.id, command, actor, check, owner).await;
+        guard.end();
+        result
+    }
+
+    async fn act_open(
+        self: &Rc<Self>,
+        id: &str,
+        command: &NativeBrowserUiCommand,
+        actor: Actor,
+        check: Option<Check<'_>>,
+        owner: &str,
+    ) -> Result<BrowserState, EngineError> {
+        run_check(check)?;
+        if let NativeBrowserUiCommand::Control { control } = command {
+            return self.control_open(id, *control, owner, true, check).await;
+        }
+        let ticket = self.with_bot(id, |bot| bot.access.ticket())?;
+        let authorized = || -> Result<(), EngineError> {
+            run_check(check)?;
+            self.with_bot(id, |bot| match actor {
+                Actor::Human => bot.access.require(owner, ticket.control_epoch),
+                Actor::Bot => bot.access.check(ticket, true),
+            })??;
+            Ok(())
+        };
+        authorized()?;
+        let generation = match command {
+            NativeBrowserUiCommand::Navigate { generation, .. }
+            | NativeBrowserUiCommand::History { generation, .. }
+            | NativeBrowserUiCommand::Tab { generation, .. }
+            | NativeBrowserUiCommand::Dialog { generation, .. } => generation,
+            _ => return self.state(id, owner),
+        };
+        self.check_generation(id, generation)?;
+        // Answering a dialog unblocks the page, so it never waits behind a command stuck on that same dialog.
+        if let NativeBrowserUiCommand::Dialog {
+            page_id,
+            accept,
+            prompt_text,
+            ..
+        } = command
+        {
+            authorized()?;
+            let tab = self.page_of(id, Some(page_id))?;
+            let open = self.with_bot(id, |bot| {
+                bot.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.page_id == tab.page)
+            })?;
+            let none = || EngineError::refused("There is no dialog in that tab.");
+            if !open {
+                return Err(none());
+            }
+            let answer = serde_json::json!({ "accept": accept, "promptText": prompt_text });
+            tab.call("Page.handleJavaScriptDialog", &answer.to_string())
+                .await
+                .map_err(|_| none())?;
+            self.with_bot(id, |bot| bot.dialog = None)?;
+            self.changed(id);
+            authorized()?;
+            return self.browser_state(id, owner);
+        }
+        let queue = self.with_bot(id, |bot| bot.queue.clone())?;
+        let _turn = queue.lock_owned().await;
+        self.with_bot(id, |bot| bot.busy += 1)?;
+        self.changed(id);
+        let result = self
+            .run_command(id, command, actor, check, owner, &authorized, generation)
+            .await;
+        if self
+            .with_bot(id, |bot| bot.busy = bot.busy.saturating_sub(1))
+            .is_ok()
+        {
+            self.changed(id);
+        }
+        result?;
+        self.browser_state(id, owner)
+    }
+
+    /// One queued page command: tabs, navigation or history.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_command(
+        &self,
+        id: &str,
+        command: &NativeBrowserUiCommand,
+        actor: Actor,
+        check: Option<Check<'_>>,
+        owner: &str,
+        authorized: &dyn Fn() -> Result<(), EngineError>,
+        generation: &str,
+    ) -> Result<(), EngineError> {
+        authorized()?;
+        self.require_control(id, actor)?;
+        self.check_generation(id, generation)?;
+        match command {
+            NativeBrowserUiCommand::Tab {
+                action, page_id, ..
+            } => {
+                match action {
+                    TabAction::New => {
+                        let url = self.config.start_url.clone();
+                        self.add_tab(id, &url).await?;
+                        if actor == Actor::Bot {
+                            run_check(check)?;
+                        } else {
+                            let still = self.with_bot(id, |bot| {
+                                bot.access.owner() == Some(owner) && !bot.access.private_active()
+                            })?;
+                            if !still {
+                                return Err(EngineError::refused(
+                                    "Browser control changed while opening the tab.",
+                                ));
+                            }
+                        }
+                    }
+                    TabAction::Close => {
+                        let tab = self.page_of(id, page_id.as_deref())?;
+                        self.destroy_tab(id, &tab.page).await;
+                    }
+                    TabAction::Select => {
+                        let tab = self.page_of(id, page_id.as_deref())?;
+                        self.with_bot(id, |bot| {
+                            if let Some(index) = bot.tabs.iter().position(|t| t.page == tab.page) {
+                                bot.active = index;
+                            }
+                        })?;
+                    }
+                }
+                self.with_bot(id, |bot| {
+                    if bot.access.owner().is_some() {
+                        bot.access.changed_page();
+                    }
+                })?;
+                self.changed(id);
+            }
+            NativeBrowserUiCommand::Navigate { page_id, url, .. } => {
+                let tab = self.page_of(id, Some(page_id))?;
+                run_check(check)?;
+                let url = policy::native_browser_url(url)?;
+                tab.state.loading.set(true);
+                if let Err(error) = tab.navigate(&url).await {
+                    tab.state.loading.set(false);
+                    self.notice(id, &error.to_string());
+                }
+                self.changed(id);
+            }
+            NativeBrowserUiCommand::History {
+                page_id, action, ..
+            } => {
+                let tab = self.page_of(id, Some(page_id))?;
+                run_check(check)?;
+                let nav = match action {
+                    HistoryAction::Back => Nav::Back,
+                    HistoryAction::Forward => Nav::Forward,
+                    HistoryAction::Reload => Nav::Reload,
+                };
+                if let Err(error) = self
+                    .request(ToHelper::Ui {
+                        page: tab.page.clone(),
+                        nav,
+                    })
+                    .await
+                {
+                    self.notice(id, &error.to_string());
+                }
+                self.changed(id);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The person takes the browser, or hands it back to the bot. `explicit` is a request from the person, not a side
+    /// effect of closing the panel; it is refused where a side effect would just be skipped.
+    pub async fn control(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        control: BrowserControl,
+        owner: &str,
+        explicit: bool,
+        check: Option<Check<'_>>,
+    ) -> Result<BrowserState, EngineError> {
+        let guard = self.begin_tool(bot).await?;
+        let result = self
+            .control_open(&bot.id, control, owner, explicit, check)
+            .await;
+        guard.end();
+        result
+    }
+
+    async fn control_open(
+        self: &Rc<Self>,
+        id: &str,
+        control: BrowserControl,
+        owner: &str,
+        explicit: bool,
+        check: Option<Check<'_>>,
+    ) -> Result<BrowserState, EngineError> {
+        run_check(check)?;
+        let handover = self.with_bot(id, |bot| -> Result<Option<u32>, EngineError> {
+            match control {
+                BrowserControl::Human => bot.access.take(owner)?,
+                BrowserControl::Bot => {
+                    if bot.access.private_active() && explicit {
+                        return Err(EngineError::refused(
+                            "Finish the private interaction before explicitly resuming the agent.",
+                        ));
+                    }
+                    if !bot.access.release(owner) {
+                        if explicit && bot.access.owner().is_some() {
+                            return Err(EngineError::refused(
+                                "Another device is controlling this browser.",
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            bot.handover += 1;
+            Ok(Some(bot.handover))
+        })??;
+        let Some(handover) = handover else {
+            return self.browser_state(id, owner);
+        };
+        self.changed(id);
+        if control == BrowserControl::Bot {
+            self.dismiss(id).await;
+        } else {
+            // The tools had file choosers report to them; the person's click opens the native picker.
+            for tab in self.handles(id) {
+                if tab.state.file_chooser.replace(false) {
+                    let off =
+                        tab.call("Page.setInterceptFileChooserDialog", r#"{"enabled":false}"#);
+                    let _ = self.within(Duration::from_millis(500), off).await;
+                }
+            }
+        }
+        self.with_bot(id, |bot| {
+            if bot.handover == handover {
+                bot.handover = 0;
+            }
+        })?;
+        self.changed(id);
+        self.browser_state(id, owner)
+    }
+
+    /// Fixes the bot's page at `width` by `height` CSS pixels. No panel shows a Mac page yet (B3), so the size always
+    /// applies.
+    pub async fn resize(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        width: u32,
+        height: u32,
+        check: Option<Check<'_>>,
+    ) -> Result<BrowserState, EngineError> {
+        run_check(check)?;
+        if !(240..=2560).contains(&width) || !(180..=1600).contains(&height) {
+            return Err(EngineError::refused(
+                "Browser dimensions must be 240\u{2013}2560 by 180\u{2013}1600.",
+            ));
+        }
+        let guard = self.begin_tool(bot).await?;
+        let queue = self.with_bot(&bot.id, |open| open.queue.clone())?;
+        let _turn = queue.lock_owned().await;
+        run_check(check)?;
+        self.require_control(&bot.id, Actor::Bot)?;
+        let tab = guard.tab()?;
+        let size = serde_json::json!({
+            "width": width,
+            "height": height,
+            "deviceScaleFactor": 0,
+            "mobile": false,
+        });
+        tab.call("Emulation.setDeviceMetricsOverride", &size.to_string())
+            .await?;
+        run_check(check)?;
+        self.with_bot(&bot.id, |open| open.viewport_revision += 1)?;
+        self.changed(&bot.id);
+        self.browser_state(&bot.id, LOCAL)
+    }
+
+    /// Starts a tool on a bot's page: the bot must be under its own control, the tool takes the bot's turn (one command
+    /// at a time), and the page is kept awake first.
+    pub async fn automation(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+    ) -> Result<AutomationSession, EngineError> {
+        let guard = self.begin_tool(bot).await?;
+        self.require_control(&bot.id, Actor::Bot)?;
+        let (ticket, queue) =
+            self.with_bot(&bot.id, |open| (open.access.ticket(), open.queue.clone()))?;
+        let turn = queue.lock_owned().await;
+        self.with_bot(&bot.id, |open| open.access.check(ticket, true))??;
+        self.require_control(&bot.id, Actor::Bot)?;
+        let tab = guard.tab()?;
+        self.with_bot(&bot.id, |open| open.busy += 1)?;
+        self.changed(&bot.id);
+        Ok(AutomationSession {
+            engine: self.clone(),
+            bot: bot.id.clone(),
+            guard: Some(guard),
+            turn: Some(turn),
+            ticket,
+            tab,
+        })
+    }
+
+    /// The person begins a private interaction: the bot loses the page, scripts the page runs for the tools stop, and
+    /// nothing of the page is reported until it ends.
+    pub async fn begin_private(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        owner: &str,
+        control_epoch: u64,
+    ) -> Result<u64, EngineError> {
+        let guard = self.begin_tool(bot).await?;
+        let epoch = self.with_bot(&bot.id, |open| {
+            open.access.begin_private(owner, control_epoch)
+        })??;
+        let unsafe_to_enter =
+            || EngineError::refused("The browser could not enter private mode safely.");
+        for tab in self.handles(&bot.id) {
+            for method in [
+                "Runtime.terminateExecution",
+                "Network.disable",
+                "Runtime.disable",
+            ] {
+                self.within(PRIVATE_LIMIT, tab.call(method, "{}"))
+                    .await
+                    .ok_or_else(unsafe_to_enter)??;
+            }
+        }
+        self.changed(&bot.id);
+        guard.end();
+        Ok(epoch)
+    }
+
+    /// A private interaction ends. `safe_to_resume` first verifies, in the page, that the fields were cleared; the bot
+    /// gets the browser back only if it says so.
+    pub async fn end_private(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        owner: &str,
+        private_epoch: u64,
+        safe_to_resume: impl Future<Output = Result<(), EngineError>>,
+    ) -> Result<BrowserState, EngineError> {
+        self.with_bot(&bot.id, |_| ())?;
+        safe_to_resume.await?;
+        self.with_bot(&bot.id, |open| {
+            open.access.end_private(owner, private_epoch)
+        })??;
+        self.changed(&bot.id);
+        self.browser_state(&bot.id, owner)
+    }
+
+    /// The HTTPS origin of the page a fill is aimed at, if the aim is still true: the target's generation and control
+    /// epoch are current, no private interaction is on, the page is the active one, and its address is an ordinary
+    /// HTTPS one.
+    pub fn vault_destination(
+        &self,
+        bot: &BotIdentity,
+        target: &VaultFillTarget,
+        owner: &str,
+    ) -> Result<LoginOrigin, EngineError> {
+        self.check_generation(&bot.id, &target.generation)?;
+        let aimed = self.with_bot(&bot.id, |open| -> Result<bool, EngineError> {
+            open.access.require(owner, target.control_epoch)?;
+            let active = open.tabs.get(open.active).map(|tab| tab.page.as_str());
+            Ok(!open.access.private_active()
+                && active == Some(target.page_id.as_str())
+                && target.bot_id == bot.id)
+        })??;
+        if !aimed {
+            return Err(EngineError::refused(
+                "The login destination changed. Refresh the browser before filling.",
+            ));
+        }
+        let url = self.page_of(&bot.id, Some(&target.page_id))?.source()?;
+        let origin = url::Url::parse(&url)
+            .ok()
+            .filter(|url| {
+                url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+            })
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        LoginOrigin::new(origin).map_err(|error| EngineError::Refused(error.to_string()))
+    }
+
+    /// Begins a private fill of the page `target` names, for a login that belongs to `origin`: the person at the host
+    /// takes the browser, the private interaction starts, and the form's fields are found in the page's private world.
+    /// Returns the private epoch the following steps must name.
+    pub async fn begin_vault(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        target: &VaultFillTarget,
+        owner: &str,
+        origin: &LoginOrigin,
+        check: Check<'_>,
+    ) -> Result<u64, EngineError> {
+        check()?;
+        if self.vault_destination(bot, target, owner)?.as_str() != origin.as_str() {
+            return Err(EngineError::refused(
+                "This login belongs to a different HTTPS origin.",
+            ));
+        }
+        if owner != LOCAL {
+            // A host-native confirmation transfers remote control to the person at the host.
+            self.with_bot(&bot.id, |open| {
+                open.access.release(owner);
+                open.access.take(LOCAL)
+            })??;
+        }
+        let control_epoch = self.with_bot(&bot.id, |open| open.access.control_epoch())?;
+        let epoch = self.begin_private(bot, LOCAL, control_epoch).await?;
+        let control_epoch = self.with_bot(&bot.id, |open| open.access.control_epoch())?;
+        let page_id = target.page_id.clone();
+        let current = || -> Result<(), EngineError> {
+            check()?;
+            let same = self.with_bot(&bot.id, |open| {
+                open.access.private_epoch() == epoch
+                    && open.access.private_active()
+                    && open.access.owner() == Some(LOCAL)
+                    && open.access.control_epoch() == control_epoch
+                    && open.tabs.get(open.active).map(|tab| tab.page.as_str())
+                        == Some(page_id.as_str())
+            });
+            if same.unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(EngineError::refused(
+                    "The private login destination changed.",
+                ))
+            }
+        };
+        let tab = self.page_of(&bot.id, Some(&target.page_id))?;
+        current()?;
+        let fields = fill::prepare(&tab, origin.as_str(), &|| current().map_err(fill_changed))
+            .await
+            .map_err(fill_refused)?;
+        current()?;
+        self.with_bot(&bot.id, |open| {
+            open.login = Some(LoginState {
+                fields,
+                private_epoch: epoch,
+                control_epoch,
+                page_id: target.page_id.clone(),
+            });
+        })?;
+        Ok(epoch)
+    }
+
+    /// Types `secret` into the form that `begin_vault` found, if the interaction is still the one that began.
+    pub async fn write_vault(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        epoch: u64,
+        secret: &VaultSecret,
+        check: Check<'_>,
+    ) -> Result<(), EngineError> {
+        let login = self.with_bot(&bot.id, |open| {
+            open.login
+                .as_ref()
+                .filter(|login| login.private_epoch == epoch)
+                .map(|login| {
+                    (
+                        login.fields.clone(),
+                        login.control_epoch,
+                        login.page_id.clone(),
+                    )
+                })
+        })?;
+        let Some((fields, control_epoch, page_id)) = login else {
+            return Err(EngineError::refused(
+                "The private login interaction changed.",
+            ));
+        };
+        let current = || -> Result<(), EngineError> {
+            check()?;
+            let same = self.with_bot(&bot.id, |open| {
+                open.access.private_active()
+                    && open.access.private_epoch() == epoch
+                    && open.access.owner() == Some(LOCAL)
+                    && open.access.control_epoch() == control_epoch
+                    && open.tabs.get(open.active).map(|tab| tab.page.as_str())
+                        == Some(page_id.as_str())
+            });
+            if same.unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(EngineError::refused(
+                    "The private login destination changed.",
+                ))
+            }
+        };
+        current()?;
+        let tab = self.page_of(&bot.id, Some(&page_id))?;
+        fill::fill(&tab, &fields, secret, &|| current().map_err(fill_changed))
+            .await
+            .map_err(fill_refused)?;
+        current()
+    }
+
+    /// Ends a private login: the fields are cleared and verified so the person may resume, or the browser is closed.
+    pub async fn finish_vault(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        generation: &str,
+        epoch: u64,
+        mode: VaultFinish,
+        check: Check<'_>,
+    ) -> Result<(), EngineError> {
+        self.check_generation(&bot.id, generation)?;
+        check()?;
+        let same = self.with_bot(&bot.id, |open| {
+            open.access.private_active() && open.access.private_epoch() == epoch
+        })?;
+        if !same {
+            return Err(EngineError::refused(
+                "The private login interaction changed.",
+            ));
+        }
+        if mode == VaultFinish::Close {
+            return self.close_bot(&bot.id).await;
+        }
+        let login = self.with_bot(&bot.id, |open| {
+            open.login
+                .as_ref()
+                .filter(|login| login.private_epoch == epoch)
+                .map(|login| (login.fields.clone(), login.page_id.clone()))
+        })?;
+        let Some((fields, page_id)) = login else {
+            return Err(EngineError::refused(
+                "Close this private browser before resuming; its fields cannot be verified.",
+            ));
+        };
+        self.with_bot(&bot.id, |open| open.access.take(LOCAL))??;
+        let current = || -> Result<(), EngineError> {
+            check()?;
+            let same = self.with_bot(&bot.id, |open| {
+                open.access.private_active() && open.access.private_epoch() == epoch
+            });
+            if same.unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(EngineError::refused(
+                    "The private login interaction changed.",
+                ))
+            }
+        };
+        let tab = self.page_of(&bot.id, Some(&page_id))?;
+        self.end_private(bot, LOCAL, epoch, async {
+            fill::clear(&tab, &fields, &|| current().map_err(fill_changed))
+                .await
+                .map_err(fill_refused)
+        })
+        .await?;
+        self.with_bot(&bot.id, |open| open.login = None)?;
+        // The person still explicitly returns browser control after reviewing the cleared page.
+        Ok(())
     }
 }
 
@@ -911,8 +1847,15 @@ impl Drop for ToolGuard {
     }
 }
 
-/// A person's automation session (B2 brings it to the Mac); [`Engine::automation`] refuses until then.
+/// A tool at work on a bot's active page. While it lives the page is awake, no other command of the bot runs, and the
+/// engine reports the bot busy. End it with [`finish`](Self::finish) to check that nothing changed under it; dropping it
+/// only lets go.
 pub struct AutomationSession {
+    engine: Rc<Engine>,
+    bot: String,
+    guard: Option<ToolGuard>,
+    turn: Option<OwnedMutexGuard<()>>,
+    ticket: Ticket,
     tab: TabHandle,
 }
 
@@ -921,12 +1864,52 @@ impl AutomationSession {
         &self.tab
     }
 
-    pub fn tab_by_id(&self, _id: &str) -> Result<TabHandle, EngineError> {
-        Err(not_yet())
+    /// A tab of the bot by id (a tool's target), for the rest of this session.
+    pub fn tab_by_id(&self, id: &str) -> Result<TabHandle, EngineError> {
+        self.guard
+            .as_ref()
+            .ok_or_else(|| EngineError::refused("The agent browser is closing."))?
+            .tab_by_id(id)
     }
 
-    pub fn finish(self) -> Result<(), EngineError> {
-        Ok(())
+    /// Ends the session: refused if control or privacy changed while it ran, so its result is discarded.
+    pub fn finish(mut self) -> Result<(), EngineError> {
+        let checked = self
+            .engine
+            .with_bot(&self.bot, |open| open.access.check(self.ticket, true))
+            .map_err(|_| EngineError::refused("The agent browser is closing."));
+        self.release();
+        checked?.map_err(EngineError::from)
+    }
+
+    fn release(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            if self
+                .engine
+                .with_bot(&self.bot, |open| open.busy = open.busy.saturating_sub(1))
+                .is_ok()
+            {
+                self.engine.changed(&self.bot);
+            }
+            drop(turn);
+        }
+        if let Some(guard) = self.guard.take() {
+            guard.end();
+        }
+    }
+}
+
+impl Drop for AutomationSession {
+    fn drop(&mut self) {
+        if self.turn.is_none() {
+            return;
+        }
+        // Dropped without `finish` (a cancelled task): let go without waiting on anything.
+        if let Ok(mut bots) = self.engine.bots.try_borrow_mut()
+            && let Some(open) = bots.get_mut(&self.bot)
+        {
+            open.busy = open.busy.saturating_sub(1);
+        }
     }
 }
 
