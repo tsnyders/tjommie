@@ -248,6 +248,7 @@ fn closed_pages_leave_no_web_content_process_behind() {
         return;
     }
     with_engine(|engine| async move {
+        let before = web_content_count();
         for index in 0..20 {
             let id = format!("it-pages-{index}");
             engine.open(&bot(&id)).await.unwrap();
@@ -256,13 +257,25 @@ fn closed_pages_leave_no_web_content_process_behind() {
         pause(&engine, 12_000).await;
         engine.open(&bot("it-pages-check")).await.unwrap();
         let stats = engine.helper_stats().await.unwrap();
-        eprintln!("after 20 closed pages: {stats:?}");
+        eprintln!(
+            "after 20 closed pages: {stats:?}; WebContent processes on the Mac: {before} before, {} now (one open page)",
+            web_content_count()
+        );
         assert!(
             stats.strays.is_empty(),
             "stray WebContent processes: {:?}",
             stats.strays
         );
     });
+}
+
+/// Every `com.apple.WebKit.WebContent` process on the Mac, as Activity Monitor would count them.
+fn web_content_count() -> usize {
+    let output = desktop_host::spawn::command("pgrep")
+        .args(["-f", "com.apple.WebKit.WebContent"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).lines().count()
 }
 
 /// A tiny HTTP server: `/set` sets a cookie, `/check` shows the cookies it was sent.
@@ -394,4 +407,97 @@ fn the_spi_check_picks_webkit_and_a_hidden_call_degrades_it() {
     let hidden = probe(Some("_simulateMouseMove:"));
     assert_eq!(hidden["spi"]["hover"], json!(false));
     assert_eq!(hidden["choice"], json!("Degraded"));
+}
+
+/// The app in front, as Launch Services says (no permission needed).
+fn frontmost() -> String {
+    let output = desktop_host::spawn::command("sh")
+        .args(["-c", "lsappinfo info -only name \"$(lsappinfo front)\""])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Plan B1 focus check: 30 s of clicks, typing and hover in a tool page never bring the helper to the front. During
+/// these 30 s the Duet run also types into another app and lists the helper's Launch Services entry.
+#[test]
+fn a_working_tool_page_never_takes_the_focus() {
+    if !enabled() {
+        return;
+    }
+    with_engine(|engine| async move {
+        let guard = engine.begin_tool(&bot("it-focus")).await.unwrap();
+        let tab = guard.tab().unwrap();
+        assert!(tab.navigate("about:blank").await.unwrap());
+        assert_eq!(evaluate(&tab, FIXTURE).await, json!(true));
+        eprintln!(
+            "focus check: 30 s of input; the helper pid is {:?}",
+            engine.helper_pid()
+        );
+        let before = frontmost();
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut samples = 0;
+        while Instant::now() < until {
+            mouse(&tab, "mousePressed", 50.0, 25.0, 1).await;
+            mouse(&tab, "mouseReleased", 50.0, 25.0, 0).await;
+            input(&tab, "Input.insertText", json!({ "text": "x" })).await;
+            mouse(&tab, "mouseMoved", 60.0, 135.0, 0).await;
+            let front = frontmost();
+            assert!(
+                !front.contains("tjommie-browser-helper"),
+                "the helper came to the front: {front}"
+            );
+            samples += 1;
+            pause(&engine, 250).await;
+        }
+        eprintln!("focus check: front before {before}; {samples} samples, never the helper");
+        guard.end();
+    });
+}
+
+/// Hover on a real site's menu (`TJOMMIE_WEBKIT_SITE`, a URL; `TJOMMIE_WEBKIT_MENU`, a CSS selector, default
+/// `nav a`): writes `site-before.png` and `site-after.png` to `TJOMMIE_WEBKIT_OUT` (default the temp folder) for a
+/// person to compare, and prints whether the element matches `:hover`.
+#[test]
+fn a_real_site_menu_opens_on_hover() {
+    if !enabled() {
+        return;
+    }
+    let Ok(site) = std::env::var("TJOMMIE_WEBKIT_SITE") else {
+        eprintln!("skipped: set TJOMMIE_WEBKIT_SITE to a URL with a hover menu");
+        return;
+    };
+    let menu = std::env::var("TJOMMIE_WEBKIT_MENU").unwrap_or_else(|_| "nav a".to_owned());
+    let out = std::env::var_os("TJOMMIE_WEBKIT_OUT").map_or_else(std::env::temp_dir, Into::into);
+    with_engine(|engine| async move {
+        let guard = engine.begin_tool(&bot("it-site")).await.unwrap();
+        let tab = guard.tab().unwrap();
+        tab.navigate(&site).await.unwrap();
+        pause(&engine, 3000).await;
+        let before = engine.capture_preview("it-site").await.unwrap();
+        std::fs::write(out.join("site-before.png"), before).unwrap();
+        let selector = serde_json::to_string(&menu).unwrap();
+        let rect = evaluate(
+            &tab,
+            &format!("(() => {{ const r = document.querySelector({selector}).getBoundingClientRect(); return {{ x: r.x + r.width / 2, y: r.y + r.height / 2 }}; }})()"),
+        )
+        .await;
+        let (x, y) = (rect["x"].as_f64().unwrap(), rect["y"].as_f64().unwrap());
+        mouse(&tab, "mouseMoved", x - 40.0, y + 40.0, 0).await;
+        mouse(&tab, "mouseMoved", x, y, 0).await;
+        pause(&engine, 1500).await;
+        let hovered = evaluate(
+            &tab,
+            &format!("document.querySelector({selector}).matches(':hover')"),
+        )
+        .await;
+        let after = engine.capture_preview("it-site").await.unwrap();
+        std::fs::write(out.join("site-after.png"), after).unwrap();
+        eprintln!(
+            "site hover: {menu} at ({x}, {y}) matches :hover = {hovered}; pictures in {}",
+            out.display()
+        );
+        assert_eq!(hovered, json!(true));
+        guard.end();
+    });
 }
