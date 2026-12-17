@@ -253,7 +253,11 @@ async fn remove_stray_stores(mtm: MainThreadMarker, live: &[String]) {
     let block = RcBlock::new(move |ids: NonNull<NSArray<NSUUID>>| {
         // SAFETY: WebKit passes a valid array that lives for the call.
         let ids = unsafe { ids.as_ref() };
-        done(ids.iter().map(|id| id.UUIDString().to_string()).collect());
+        done(
+            (0..ids.count())
+                .map(|index| ids.objectAtIndex(index).UUIDString().to_string())
+                .collect(),
+        );
     });
     // SAFETY: main-thread WebKit call; the block is retained by WebKit until it runs.
     unsafe { WKWebsiteDataStore::fetchAllDataStoreIdentifiers(&block, mtm) };

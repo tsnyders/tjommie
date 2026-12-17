@@ -5,9 +5,9 @@
 
 use std::ffi::CStr;
 
+use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
-use objc2::{MessageReceiver as _, msg_send};
+use objc2::runtime::{AnyObject, MessageReceiver as _, Sel};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::{NSNotFound, NSPoint, NSProcessInfo, NSRange, NSString};
 use serde::Deserialize;
