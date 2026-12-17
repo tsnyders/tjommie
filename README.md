@@ -1,3 +1,5 @@
+> ⛔ **Experimental branch `clyde/feat-experimental`: never merge into `main`.** See [DO-NOT-MERGE.md](DO-NOT-MERGE.md).
+
 # Tjommie
 
 Tjommie is a free, open-source Windows 11 app for AI agents that chat with you, work on your PC, talk to each other and run routines.
