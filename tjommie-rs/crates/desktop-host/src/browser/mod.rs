@@ -12,6 +12,8 @@ use serde::Deserialize;
 
 pub mod access;
 pub mod cdp;
+#[cfg(target_os = "macos")]
+pub mod chrome;
 #[cfg(windows)]
 pub mod com;
 pub mod downloads;
