@@ -4,14 +4,16 @@
 //! the page never named.
 //!
 //! They need a Mac with a window server, so they only run with `TJOMMIE_WEBKIT_IT=1` (the Duet run); otherwise each
-//! returns at once.
+//! returns at once. `TJOMMIE_WEBKIT_SITE` also records a real site.
 #![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -26,6 +28,8 @@ use protocol::native_browser::{
 };
 
 const HELPER: &str = env!("CARGO_BIN_EXE_tjommie-browser-helper");
+
+static ENV: Once = Once::new();
 
 const PAGE: &str = r#"<!doctype html><html><body>
 <input id="name" value="visible-name">
@@ -126,18 +130,26 @@ async fn snapshot_after(
     }
 }
 
-#[test]
-fn the_recorder_masks_snapshots_on_request_and_fetches_named_resources() {
-    if !std::env::var("TJOMMIE_WEBKIT_IT").is_ok_and(|value| value == "1") {
-        eprintln!("skipped: set TJOMMIE_WEBKIT_IT=1 on a Mac to run the WebKit recorder test");
-        return;
+type Seen = Rc<RefCell<Vec<NativeBrowserStreamMessage>>>;
+
+fn enabled() -> bool {
+    let on = std::env::var("TJOMMIE_WEBKIT_IT").is_ok_and(|value| value == "1");
+    if !on {
+        eprintln!("skipped: set TJOMMIE_WEBKIT_IT=1 on a Mac to run the WebKit recorder tests");
     }
-    // SAFETY: the only test in this binary; nothing else reads the environment yet.
-    unsafe {
-        std::env::set_var(EXE_ENV, HELPER);
-        std::env::set_var("TJOMMIE_BROWSER_ENGINE", "webkit");
-    }
-    let site = site();
+    on
+}
+
+/// Runs `test` with a fresh engine whose stream messages land in `Seen`, on a local executor that also runs the
+/// engine's own tasks.
+fn with_mirror<F: Future<Output = ()>>(test: impl FnOnce(Rc<Engine>, Seen) -> F) {
+    ENV.call_once(|| {
+        // SAFETY: every test calls this first, so no other thread reads the environment while it is written.
+        unsafe {
+            std::env::set_var(EXE_ENV, HELPER);
+            std::env::set_var("TJOMMIE_BROWSER_ENGINE", "webkit");
+        }
+    });
     let root = desktop_host::owner_safety::test_root().unwrap();
     let data = root.path().join("data");
     std::fs::create_dir_all(data.join("webview2")).unwrap();
@@ -151,7 +163,7 @@ fn the_recorder_masks_snapshots_on_request_and_fetches_named_resources() {
     config.spawn = Some(Rc::new(move |task| {
         let _ = spawner.spawn_local(task);
     }));
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen: Seen = Rc::new(RefCell::new(Vec::new()));
     let sink = seen.clone();
     config.on_stream = Some(Rc::new(move |message| {
         sink.borrow_mut().push(message);
@@ -160,13 +172,32 @@ fn the_recorder_masks_snapshots_on_request_and_fetches_named_resources() {
     let (events, _events_out) = async_channel::unbounded();
     let (notify, _notify_out) = async_channel::unbounded();
     let engine = Engine::new(config, events, notify).unwrap();
-    let bot = BotIdentity {
-        id: "it-mirror".to_owned(),
-        name: "it-mirror".to_owned(),
+    pool.run_until(async move {
+        test(engine.clone(), seen).await;
+        engine.close_all().await.unwrap();
+        engine
+            .tick(Instant::now() + Duration::from_secs(3600))
+            .await;
+    });
+}
+
+fn bot(id: &str) -> BotIdentity {
+    BotIdentity {
+        id: id.to_owned(),
+        name: id.to_owned(),
         home_folder: String::new(),
         project_folder: None,
-    };
-    pool.run_until(async move {
+    }
+}
+
+#[test]
+fn the_recorder_masks_snapshots_on_request_and_fetches_named_resources() {
+    if !enabled() {
+        return;
+    }
+    let site = site();
+    with_mirror(|engine, seen| async move {
+        let bot = bot("it-mirror");
         let guard = engine.begin_tool(&bot).await.unwrap();
         let tab = guard.tab().unwrap();
         assert!(tab.navigate(&format!("{site}/set")).await.unwrap());
@@ -230,9 +261,67 @@ fn the_recorder_masks_snapshots_on_request_and_fetches_named_resources() {
             .await
             .unwrap();
         guard.end();
-        engine.close_all().await.unwrap();
+    });
+}
+
+/// A real site, named by `TJOMMIE_WEBKIT_SITE`: the recorder runs for 10 s while the page scrolls; the batches go to
+/// `$TJOMMIE_WEBKIT_OUT/mirror-events.json` and a summary is printed (`mirror summary: …`).
+#[test]
+fn a_real_site_records() {
+    let Ok(url) = std::env::var("TJOMMIE_WEBKIT_SITE") else {
+        eprintln!("skipped: set TJOMMIE_WEBKIT_SITE to record a real site");
+        return;
+    };
+    if !enabled() {
+        return;
+    }
+    with_mirror(|engine, seen| async move {
+        let bot = bot("it-mirror-site");
+        let guard = engine.begin_tool(&bot).await.unwrap();
+        let tab = guard.tab().unwrap();
+        let _ = tab.navigate(&url).await;
         engine
-            .tick(Instant::now() + Duration::from_secs(3600))
-            .await;
+            .execute(&bot, mirror(NativeBrowserMirrorAction::Dom { on: true }))
+            .await
+            .unwrap();
+        snapshot_after(&engine, &seen, 0).await;
+        let scroll = r#"{"expression": "window.scrollBy(0, 600); true", "returnByValue": true}"#;
+        for _ in 0..10 {
+            let _ = tab.call("Runtime.evaluate", scroll).await;
+            engine.sleep(Duration::from_secs(1)).await;
+        }
+        let batches: Vec<(bool, Vec<serde_json::Map<String, serde_json::Value>>)> = seen
+            .borrow()
+            .iter()
+            .filter_map(|message| match message {
+                NativeBrowserStreamMessage::DomBatch {
+                    snapshot, events, ..
+                } => Some((*snapshot, events.clone())),
+                _ => None,
+            })
+            .collect();
+        let events: Vec<_> = batches
+            .iter()
+            .flat_map(|(_, events)| events.clone())
+            .collect();
+        let text = serde_json::to_string(&events).unwrap();
+        let fallbacks: Vec<_> = events
+            .iter()
+            .filter(|event| event.get("type").and_then(serde_json::Value::as_u64) == Some(5))
+            .map(|event| serde_json::Value::Object(event.clone()).to_string())
+            .collect();
+        eprintln!(
+            "mirror summary: {} batches, {} snapshot batches, {} events, {} bytes, custom events {:?}",
+            batches.len(),
+            batches.iter().filter(|(snapshot, _)| *snapshot).count(),
+            events.len(),
+            text.len(),
+            fallbacks
+        );
+        if let Ok(out) = std::env::var("TJOMMIE_WEBKIT_OUT") {
+            std::fs::write(std::path::Path::new(&out).join("mirror-events.json"), &text).unwrap();
+        }
+        assert!(!events.is_empty());
+        guard.end();
     });
 }
