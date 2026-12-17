@@ -1821,6 +1821,7 @@ dependencies = [
  "objc2-user-notifications",
  "objc2-web-kit",
  "pdfium-render",
+ "png 0.18.1",
  "protocol",
  "rcgen",
  "regex",

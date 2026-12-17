@@ -15,8 +15,15 @@
 //! written to `$B30_OUT/result.json`).
 //! - `B30_CONTEXT=cgs|remote`: `+[CAContext contextWithCGSConnection:options:]` (default, Chrome's way) or
 //!   `+[CAContext remoteContextWithOptions:]` (WebKit's way).
-//! - `B30_LAYER=view|content|webcontent`: export the web view's layer (default), its holder view's layer, or skip our
-//!   own context and host the `CALayerHost` WebKit already has inside the web view (WebContent's own context).
+//! - `B30_LAYER=view|content|webroot|webcontent`: export the web view's layer (default), its holder view's layer, the
+//!   largest sublayer of the web view's layer (WebKit's own root), or skip our own context and host a `CALayerHost`
+//!   WebKit already has inside the web view (`B30_PICK=largest|first|last|<n>` picks which one, default largest; round
+//!   1 picked the first, which may be the video's).
+//! - `B30_GEOM=auto|frame|flip|origin|top|top_flip|copy|same|same_raw`: how our `CALayerHost` is placed in the view
+//!   (see `Host::apply_geom`). `auto` (default) tries every mode once on screen, checks the screenshot's pixels and
+//!   keeps the first that shows the whole page; `B30_SWEEP=0` skips that sweep (then `auto` means `frame`).
+//! - `B30_REEXPORT=change|place|off`: for our own context, set its layer again when the web view's layer changed
+//!   (default), also after every resize, or never.
 //! - `B30_URL`: load this page instead of the built-in test page (frame rate is still measured).
 //! - `B30_FREE_SECS`: after the scripted phases, keep running this long for hands-on testing (default 0).
 //! - `B30_SPACES=1`: also switch Space with Ctrl+Right / Ctrl+Left through System Events (needs two Spaces and
@@ -120,7 +127,7 @@ const v=document.querySelector('video');\
 return{fps:B.fps,tick:B.tick,frames:B.frames,vis:document.visibilityState,focus:document.hasFocus(),inner:[innerWidth,innerHeight],\
 dpr:devicePixelRatio,scroll_y:scrollY,video:v?{paused:v.paused,time:v.currentTime}:null,\
 page:window.S?{vfps:S.vfps,clicks:S.clicks,keys:S.keys,hover:S.hover,typed:(document.getElementById('t')||{}).value,\
-at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
+at:{button:r('b'),input:r('t'),hover:r('hov'),video:r('v'),canvas:r('cv')}}:null}})())";
 
     thread_local! {
         static OUT: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
@@ -331,16 +338,89 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
         }
     }
 
-    fn find_layer_host(layer: &AnyObject) -> Option<Retained<AnyObject>> {
+    /// Every `CALayerHost` under `layer`, depth first.
+    fn find_layer_hosts(layer: &AnyObject, out: &mut Vec<Retained<AnyObject>>) {
         for s in sublayers(layer) {
             if class_name(&s).contains("LayerHost") {
-                return Some(s);
+                out.push(s.clone());
             }
-            if let Some(f) = find_layer_host(&s) {
-                return Some(f);
-            }
+            find_layer_hosts(&s, out);
         }
-        None
+    }
+
+    fn area(layer: &AnyObject) -> f64 {
+        let b: NSRect = unsafe { msg_send![layer, bounds] };
+        b.size.width * b.size.height
+    }
+
+    /// `CATransform3D` (m11 … m44), read and written through typed function pointers (no objc2 encoding check).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct T3d([f64; 16]);
+
+    const IDENTITY: T3d = T3d([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+
+    type GetT3d = unsafe extern "C-unwind" fn(*const AnyObject, Sel) -> T3d;
+    type SetT3d = unsafe extern "C-unwind" fn(*const AnyObject, Sel, T3d);
+
+    fn get_transform(l: &AnyObject) -> Option<T3d> {
+        let imp = inst_imp(l, c"transform")?;
+        let f = unsafe { std::mem::transmute::<Imp, GetT3d>(imp) };
+        Some(unsafe { f(l, Sel::register(c"transform")) })
+    }
+
+    fn set_transform(l: &AnyObject, t: T3d) -> bool {
+        let Some(imp) = inst_imp(l, c"setTransform:") else {
+            return false;
+        };
+        let f = unsafe { std::mem::transmute::<Imp, SetT3d>(imp) };
+        unsafe { f(l, Sel::register(c"setTransform:"), t) };
+        true
+    }
+
+    /// One layer's geometry as Core Animation holds it.
+    fn geom(l: &AnyObject) -> Value {
+        let pos: NSPoint = unsafe { msg_send![l, position] };
+        let anchor: NSPoint = unsafe { msg_send![l, anchorPoint] };
+        let bounds: NSRect = unsafe { msg_send![l, bounds] };
+        let frame: NSRect = unsafe { msg_send![l, frame] };
+        let flipped: bool = unsafe { msg_send![l, isGeometryFlipped] };
+        let scale: f64 = unsafe { msg_send![l, contentsScale] };
+        let t = get_transform(l).map(|t| t.0);
+        let class = class_name(l);
+        let ctx = if class.contains("LayerHost") {
+            get_u32(l, c"contextId")
+        } else {
+            None
+        };
+        json!({
+            "class": class,
+            "context_id": ctx,
+            "position": [pos.x, pos.y],
+            "anchor": [anchor.x, anchor.y],
+            "bounds": rect_json(bounds),
+            "frame": rect_json(frame),
+            "flipped": flipped,
+            "contents_scale": scale,
+            "transform_identity": t.map(|t| t == IDENTITY.0),
+            "transform": t.map(|t| t.to_vec()),
+        })
+    }
+
+    /// The layer, then its parents up to the window's root.
+    fn geom_chain(l: &AnyObject) -> Vec<Value> {
+        let mut out = vec![geom(l)];
+        let mut cur: Option<Retained<AnyObject>> = unsafe { msg_send![l, superlayer] };
+        while let Some(p) = cur {
+            if out.len() >= 12 {
+                break;
+            }
+            out.push(geom(&p));
+            cur = unsafe { msg_send![&*p, superlayer] };
+        }
+        out
     }
 
     fn no_animation(f: impl FnOnce()) {
@@ -527,50 +607,134 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
             json!({ "url": url.unwrap_or_else(|| "built-in".into()), "ready": state, "ms": start.elapsed().as_millis() })
         }
 
-        /// The exported context, kept alive for the whole run.
+        /// The exported context (kept alive for the whole run) and the layer it shows.
         struct Export {
-            _context: Option<Retained<AnyObject>>,
+            context: Option<Retained<AnyObject>>,
+            layer: Option<Retained<AnyObject>>,
             id: Option<u32>,
             info: Value,
         }
 
-        fn export(p: &Page, mode: &str, which: &str) -> Export {
-            let target = match which {
+        /// The layer our own context exports for `B30_LAYER` (not used for `webcontent`).
+        fn target_layer(p: &Page, which: &str) -> Option<Retained<AnyObject>> {
+            match which {
                 "content" => layer_of(&p.holder),
+                "webroot" => {
+                    let l = layer_of(&p.view)?;
+                    sublayers(&l)
+                        .into_iter()
+                        .max_by(|a, b| area(a).total_cmp(&area(b)))
+                }
                 _ => layer_of(&p.view),
+            }
+        }
+
+        /// WebKit's `CALayerHost`s in the web view, and the one `B30_PICK` chooses.
+        fn pick_layer_host(p: &Page) -> (Option<Retained<AnyObject>>, Value) {
+            let mut hosts = Vec::new();
+            if let Some(l) = layer_of(&p.view) {
+                find_layer_hosts(&l, &mut hosts);
+            }
+            let pick = std::env::var("B30_PICK").unwrap_or_else(|_| "largest".into());
+            let index = match pick.as_str() {
+                "first" => (!hosts.is_empty()).then_some(0),
+                "last" => hosts.len().checked_sub(1),
+                "largest" => (0..hosts.len()).max_by(|&a, &b| {
+                    let (a, b) = (hosts.get(a), hosts.get(b));
+                    a.map_or(0.0, |l| area(l))
+                        .total_cmp(&b.map_or(0.0, |l| area(l)))
+                }),
+                n => n.parse::<usize>().ok().filter(|&i| i < hosts.len()),
             };
-            let Some(layer) = target else {
-                return Export {
-                    _context: None,
-                    id: None,
-                    info: json!({ "error": "the view has no layer" }),
-                };
-            };
+            let all: Vec<Value> = hosts.iter().map(|h| geom(h)).collect();
+            let chosen = index.and_then(|i| hosts.get(i).cloned());
+            (
+                chosen,
+                json!({ "pick": pick, "index": index, "layer_hosts": all }),
+            )
+        }
+
+        /// The exported layer's geometry, plus its rectangle in the web view's layer (what the web view shows).
+        fn export_geom(p: &Page, layer: &AnyObject) -> Value {
+            let mut g = geom(layer);
+            if let Some(vl) = layer_of(&p.view) {
+                let b: NSRect = unsafe { msg_send![layer, bounds] };
+                let iv: NSRect = unsafe { msg_send![&*vl, convertRect: b, fromLayer: layer] };
+                let vf: bool = unsafe { msg_send![&*vl, isGeometryFlipped] };
+                let vb: NSRect = unsafe { msg_send![&*vl, bounds] };
+                g["in_view"] = rect_json(iv);
+                g["view_flipped"] = json!(vf);
+                g["view_bounds"] = rect_json(vb);
+            }
+            g
+        }
+
+        fn export(p: &Page, mode: &str, which: &str) -> Export {
             if which == "webcontent" {
-                let host = find_layer_host(&layer);
+                let (host, info) = pick_layer_host(p);
                 let id = host.as_ref().and_then(|h| get_u32(h, c"contextId"));
                 return Export {
-                    _context: None,
+                    context: None,
+                    layer: host,
                     id,
-                    info: json!({ "layer": which, "found_layer_host": host.is_some() }),
+                    info: json!({ "layer": which, "found_layer_host": id.is_some(), "hosts": info }),
                 };
             }
+            let Some(layer) = target_layer(p, which) else {
+                return Export {
+                    context: None,
+                    layer: None,
+                    id: None,
+                    info: json!({ "layer": which, "error": "no layer to export" }),
+                };
+            };
             match make_context(mode) {
                 Ok(ctx) => {
                     let _: () = unsafe { msg_send![&*ctx, setLayer: &*layer] };
                     let id = get_u32(&ctx, c"contextId");
                     Export {
-                        _context: Some(ctx),
-                        id,
+                        context: Some(ctx),
                         info: json!({ "context": mode, "layer": which, "layer_class": class_name(&layer) }),
+                        layer: Some(layer),
+                        id,
                     }
                 }
                 Err(e) => Export {
-                    _context: None,
+                    context: None,
+                    layer: None,
                     id: None,
                     info: json!({ "context": mode, "layer": which, "error": e }),
                 },
             }
+        }
+
+        /// `B30_REEXPORT`: gives our context its layer again when the web view's changed (or always, on `force`).
+        fn reexport(p: &Page, exp: &mut Export, which: &str, force: bool) -> Option<Value> {
+            let ctx = exp.context.clone()?;
+            let want = target_layer(p, which)?;
+            let has: Option<Retained<AnyObject>> = unsafe { msg_send![&*ctx, layer] };
+            let same = has
+                .as_ref()
+                .is_some_and(|h| Retained::as_ptr(h) == Retained::as_ptr(&want));
+            if same && !force {
+                return None;
+            }
+            no_animation(|| {
+                if force {
+                    let none: Option<&AnyObject> = None;
+                    let _: () = unsafe { msg_send![&*ctx, setLayer: none] };
+                }
+                let _: () = unsafe { msg_send![&*ctx, setLayer: &*want] };
+            });
+            let v = json!({
+                "t": "reexport",
+                "reason": if same { "forced" } else { "layer_changed" },
+                "had_layer": has.is_some(),
+                "layer_class": class_name(&want),
+                "context_id": get_u32(&ctx, c"contextId"),
+            });
+            exp.layer = Some(want);
+            Some(v)
         }
 
         fn mods(v: &Value) -> NSEventModifierFlags {
@@ -763,16 +927,22 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
             }
             let mode = std::env::var("B30_CONTEXT").unwrap_or_else(|_| "cgs".into());
             let which = std::env::var("B30_LAYER").unwrap_or_else(|_| "view".into());
-            let exp = export(&p, &mode, &which);
+            let reexport_mode = std::env::var("B30_REEXPORT").unwrap_or_else(|_| "change".into());
+            let mut exp = export(&p, &mode, &which);
             let mut tree = Vec::new();
             if let Some(l) = layer_of(&p.holder) {
                 layer_tree(&l, 0, &mut tree);
             }
+            let chain = exp.layer.as_ref().map(|l| geom_chain(l));
+            let eg = exp.layer.as_ref().map(|l| export_geom(&p, l));
             send(&json!({
                 "t": "hello",
                 "pid": std::process::id(),
                 "context_id": exp.id,
                 "export": exp.info,
+                "reexport": reexport_mode,
+                "export_geom": eg,
+                "hosted_layer_chain": chain,
                 "spi": spi,
                 "loaded": loaded,
                 "window_number": p.window.windowNumber(),
@@ -818,6 +988,11 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                         Err(mpsc::TryRecvError::Disconnected) => std::process::exit(0),
                     }
                 }
+                if reexport_mode != "off"
+                    && let Some(v) = reexport(&p, &mut exp, &which, false)
+                {
+                    send(&v);
+                }
                 // Resize follow: done when the page's viewport is the new size.
                 if let Some((seq, w, h, started)) = pending {
                     if let Some(s) = poll_out.borrow_mut().take() {
@@ -829,6 +1004,11 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                                 &json!({ "t": "placed", "seq": seq, "helper_ms": started.elapsed().as_secs_f64() * 1000.0, "inner": [iw, ih] }),
                             );
                             pending = None;
+                            if reexport_mode == "place"
+                                && let Some(v) = reexport(&p, &mut exp, &which, true)
+                            {
+                                send(&v);
+                            }
                         } else if started.elapsed() > Duration::from_secs(3) {
                             send(
                                 &json!({ "t": "placed", "seq": seq, "timeout": true, "inner": [iw, ih] }),
@@ -849,9 +1029,23 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                     stats_inflight = false;
                     let page: Value = serde_json::from_str(&s).unwrap_or(Value::String(s));
                     let screen = p.window.screen().map(|s| rect_json(s.frame()));
+                    // WebKit may replace its layer host (a new context id): follow it.
+                    if which == "webcontent" {
+                        let (host, _) = pick_layer_host(&p);
+                        let id = host.as_ref().and_then(|h| get_u32(h, c"contextId"));
+                        if id.is_some() && id != exp.id {
+                            exp.id = id;
+                            send(&json!({ "t": "context", "context_id": id }));
+                        }
+                        if host.is_some() {
+                            exp.layer = host;
+                        }
+                    }
+                    let eg = exp.layer.as_ref().map(|l| export_geom(&p, l));
                     send(&json!({
                         "t": "stats",
                         "page": page,
+                        "export_geom": eg,
                         "helper_scale": p.window.backingScaleFactor(),
                         "helper_screen": screen,
                         "helper_frame": rect_json(p.window.frame()),
@@ -1001,6 +1195,15 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
             wheel_reports: Vec<Value>,
             out_dir: PathBuf,
             shots: serde_json::Map<String, Value>,
+            /// `B30_GEOM` mode in use (see `apply_geom`).
+            geom_mode: String,
+            /// The helper's latest `export_geom` (the hosted layer's geometry over there).
+            remote: Value,
+            geom_dirty: bool,
+            /// Our `CALayerHost`'s geometry after the last `apply_geom`.
+            applied: Value,
+            /// Pixel checks need the built-in page (not `B30_URL`).
+            page_check: bool,
         }
 
         impl Host {
@@ -1029,8 +1232,33 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
 
             fn on_message(&mut self, m: Value) {
                 match m["t"].as_str().unwrap_or("") {
-                    "hello" => self.hello = Some(m),
+                    "hello" => {
+                        self.remote = m["export_geom"].clone();
+                        self.geom_dirty = true;
+                        self.hello = Some(m);
+                    }
+                    "context" => {
+                        let id = m["context_id"].as_u64().and_then(|c| u32::try_from(c).ok());
+                        let set = match (&self.layer_host, id) {
+                            (Some(lh), Some(id)) => set_u32(lh, c"setContextId:", id),
+                            _ => false,
+                        };
+                        let t = self.now();
+                        self.events.borrow_mut().push(json!({ "t": t, "event": "context_changed", "context_id": id, "set": set, "phase": self.phase }));
+                    }
+                    "reexport" => {
+                        let t = self.now();
+                        let mut m = m;
+                        m["t"] = json!(t);
+                        m["event"] = json!("reexport");
+                        m["phase"] = json!(self.phase);
+                        self.events.borrow_mut().push(m);
+                    }
                     "stats" => {
+                        if m["export_geom"].is_object() && m["export_geom"] != self.remote {
+                            self.remote = m["export_geom"].clone();
+                            self.geom_dirty = true;
+                        }
                         let t = self.now();
                         self.samples.push(Sample {
                             phase: self.phase.clone(),
@@ -1058,21 +1286,109 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
             /// Keeps the helper's window and the layer host at the view's rectangle (resize, move, full screen).
             fn follow(&mut self) {
                 let r = self.window.convertRectToScreen(self.view.frame());
-                if self.last_rect == Some(r) {
+                if self.last_rect != Some(r) {
+                    self.last_rect = Some(r);
+                    self.seq += 1;
+                    self.sent_at.push((self.seq, Instant::now()));
+                    send(
+                        &json!({ "t": "place", "seq": self.seq, "x": r.origin.x, "y": r.origin.y, "w": r.size.width, "h": r.size.height }),
+                    );
+                    self.geom_dirty = true;
+                }
+                if self.geom_dirty {
+                    self.geom_dirty = false;
+                    self.apply_geom();
+                }
+            }
+
+            /// Places our `CALayerHost` in the view by `self.geom_mode`. The host view's layer is not flipped (y up);
+            /// `remote` is the hosted layer's geometry in the helper.
+            /// - `frame`: frame = view bounds (round 1).
+            /// - `flip`: the same, geometry flipped.
+            /// - `origin`: anchor and position at the origin, bounds = view bounds.
+            /// - `top`: shows the hosted layer's top `h` points (bounds origin moved to its frame's top).
+            /// - `top_flip`: flipped, bounds origin at the hosted layer's frame origin.
+            /// - `copy`: the hosted layer's anchor, transform and flip, at the view's bounds.
+            /// - `same`: where the hosted layer sits in the web view (`in_view`), y turned over when the web view's
+            ///   layer is flipped and ours is not; `same_raw` without that.
+            fn apply_geom(&mut self) {
+                let Some(lh) = self.layer_host.clone() else {
                     return;
-                }
-                self.last_rect = Some(r);
-                self.seq += 1;
-                self.sent_at.push((self.seq, Instant::now()));
-                send(
-                    &json!({ "t": "place", "seq": self.seq, "x": r.origin.x, "y": r.origin.y, "w": r.size.width, "h": r.size.height }),
-                );
-                if let Some(lh) = &self.layer_host {
-                    let b = self.view.bounds();
-                    no_animation(|| {
-                        let _: () = unsafe { msg_send![&**lh, setFrame: b] };
-                    });
-                }
+                };
+                let b = self.view.bounds();
+                let (w, h) = (b.size.width, b.size.height);
+                let r = self.remote.clone();
+                let rect = |v: &Value| -> Option<NSRect> {
+                    Some(NSRect::new(
+                        NSPoint::new(v[0].as_f64()?, v[1].as_f64()?),
+                        NSSize::new(v[2].as_f64()?, v[3].as_f64()?),
+                    ))
+                };
+                let rf = rect(&r["frame"]).unwrap_or(b);
+                let mode = self.geom_mode.clone();
+                let l: &AnyObject = &lh;
+                let set_box = |anchor: NSPoint, pos: NSPoint, bounds: NSRect| {
+                    let _: () = unsafe { msg_send![l, setAnchorPoint: anchor] };
+                    let _: () = unsafe { msg_send![l, setBounds: bounds] };
+                    let _: () = unsafe { msg_send![l, setPosition: pos] };
+                };
+                let zero = NSPoint::new(0.0, 0.0);
+                no_animation(|| {
+                    set_transform(l, IDENTITY);
+                    let _: () = unsafe { msg_send![l, setGeometryFlipped: false] };
+                    let _: () = unsafe { msg_send![l, setAnchorPoint: NSPoint::new(0.5, 0.5)] };
+                    match mode.as_str() {
+                        "flip" => {
+                            let _: () = unsafe { msg_send![l, setGeometryFlipped: true] };
+                            let _: () = unsafe { msg_send![l, setFrame: b] };
+                        }
+                        "origin" => set_box(zero, zero, NSRect::new(zero, b.size)),
+                        "top" => set_box(
+                            zero,
+                            zero,
+                            NSRect::new(
+                                NSPoint::new(rf.origin.x, rf.origin.y + rf.size.height - h),
+                                b.size,
+                            ),
+                        ),
+                        "top_flip" => {
+                            let _: () = unsafe { msg_send![l, setGeometryFlipped: true] };
+                            set_box(zero, zero, NSRect::new(rf.origin, b.size));
+                        }
+                        "copy" => {
+                            let a = NSPoint::new(
+                                r["anchor"][0].as_f64().unwrap_or(0.5),
+                                r["anchor"][1].as_f64().unwrap_or(0.5),
+                            );
+                            let flipped = r["flipped"] == true;
+                            let _: () = unsafe { msg_send![l, setGeometryFlipped: flipped] };
+                            set_box(a, NSPoint::new(a.x * w, a.y * h), NSRect::new(zero, b.size));
+                            let t: Vec<f64> = r["transform"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                                .unwrap_or_default();
+                            if let Ok(t) = <[f64; 16]>::try_from(t) {
+                                set_transform(l, T3d(t));
+                            }
+                        }
+                        "same" | "same_raw" => {
+                            let iv = rect(&r["in_view"]).unwrap_or(b);
+                            let turn = mode == "same" && r["view_flipped"] == true;
+                            let y = if turn {
+                                h - iv.origin.y - iv.size.height
+                            } else {
+                                iv.origin.y
+                            };
+                            let f = NSRect::new(NSPoint::new(iv.origin.x, y), iv.size);
+                            let _: () = unsafe { msg_send![l, setFrame: f] };
+                        }
+                        _ => {
+                            let _: () = unsafe { msg_send![l, setFrame: b] };
+                        }
+                    }
+                });
+                self.applied =
+                    json!({ "mode": mode, "view_bounds": rect_json(b), "layer_host": geom(l) });
             }
 
             fn run_for(&mut self, d: Duration) {
@@ -1090,6 +1406,15 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 self.events
                     .borrow_mut()
                     .push(json!({ "t": t, "event": "phase", "phase": phase }));
+            }
+
+            /// How many `name` notifications arrived at or after `t`.
+            fn events_since(&self, name: &str, t: f64) -> usize {
+                self.events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["event"] == name && e["t"].as_f64().is_some_and(|et| et >= t))
+                    .count()
             }
 
             fn latest(&self) -> Value {
@@ -1136,9 +1461,22 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 })
             }
 
-            /// Two screenshots of the host window 600 ms apart; different bytes mean the page moved on screen.
+            /// Two screenshots of the host window 600 ms apart. `pixels` checks that the page is on screen in both
+            /// (dark bar across the top, the coloured canvas and video boxes, white rows at the bottom) and that the
+            /// bar's counter and boxes changed between them (live). Different bytes alone are reported as `differ`.
             fn shots(&mut self, name: &str) -> Value {
                 let wid = self.window.windowNumber();
+                // Where the view sits in the captured window image (points; the image is the window frame, no shadow).
+                let wf = self.window.frame();
+                let vr = self.view.convertRect_toView(self.view.bounds(), None);
+                let layout = Layout {
+                    win_w: wf.size.width,
+                    left: vr.origin.x,
+                    top: wf.size.height - (vr.origin.y + vr.size.height),
+                    w: vr.size.width,
+                    h: vr.size.height,
+                };
+                let at = self.latest()["page"]["page"]["at"].clone();
                 let mut files = Vec::new();
                 for part in ["a", "b"] {
                     let path = self.out_dir.join(format!("{name}_{part}.png"));
@@ -1165,11 +1503,27 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 };
                 let names: Vec<String> =
                     files.iter().map(|(p, _)| p.display().to_string()).collect();
+                let pixels = if self.page_check {
+                    let img = |i: usize| {
+                        files
+                            .get(i)
+                            .filter(|(_, ok)| *ok)
+                            .and_then(|(p, _)| decode_png(p))
+                    };
+                    match (img(0), img(1)) {
+                        (Some(ia), Some(ib)) => page_pixels(&ia, &ib, &layout, &at),
+                        _ => json!({ "error": "screenshots missing or not decodable" }),
+                    }
+                } else {
+                    json!({ "skipped": "B30_URL page" })
+                };
                 let v = json!({
                     "files": names,
                     "captured": a.is_some() && b.is_some(),
                     "differ": differ,
                     "bytes": [a.as_ref().map(Vec::len), b.as_ref().map(Vec::len)],
+                    "pixels": pixels,
+                    "geom": self.geom_mode,
                 });
                 self.shots.insert(name.to_owned(), v.clone());
                 v
@@ -1333,9 +1687,14 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                     sf.origin.y + (sf.size.height - from_frame.size.height).max(0.0) / 2.0,
                 ));
                 self.run_for(Duration::from_secs(4));
+                let to = screen_index(self.mtm, &self.window);
+                let screen_events =
+                    self.events_since("NSWindowDidChangeScreenNotification", self.phase_start);
                 let moved = json!({
                     "from_screen": from,
-                    "to_screen": screen_index(self.mtm, &self.window),
+                    "to_screen": to,
+                    "screen_changed": to.is_some() && to != from,
+                    "screen_change_events": screen_events,
                     "host_scale": self.window.backingScaleFactor(),
                     "helper": self.latest(),
                 });
@@ -1378,30 +1737,228 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 if std::env::var("B30_SPACES").as_deref() != Ok("1") {
                     return json!({ "skipped": "B30_SPACES is not 1" });
                 }
-                let key = |code: u8| {
-                    Command::new("osascript")
-                        .arg("-e")
-                        .arg(format!("tell application \"System Events\" to key code {code} using control down"))
-                        .status()
-                        .is_ok_and(|s| s.success())
+                // System Events error 1002 / -1719 / "not allowed": the terminal has no Accessibility permission.
+                let key = |code: u8| match Command::new("osascript")
+                    .arg("-e")
+                    .arg(format!(
+                        "tell application \"System Events\" to key code {code} using control down"
+                    ))
+                    .output()
+                {
+                    Ok(o) if o.status.success() => json!({ "ok": true }),
+                    Ok(o) => {
+                        let err = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                        let perm = ["1002", "-1719", "-25211", "not allowed", "assistive"]
+                            .iter()
+                            .any(|k| err.contains(k));
+                        json!({ "ok": false, "needs_permission": perm, "error": err })
+                    }
+                    Err(e) => {
+                        json!({ "ok": false, "needs_permission": false, "error": e.to_string() })
+                    }
                 };
                 self.begin("space_away");
+                let t_away = self.phase_start;
                 let away = key(124);
                 self.run_for(Duration::from_secs(5));
+                let events_away =
+                    self.events_since("NSWorkspaceActiveSpaceDidChangeNotification", t_away);
                 let summary_away = self.summary("space_away");
                 self.begin("space_back");
+                let t_back = self.phase_start;
                 let back = key(123);
                 self.run_for(Duration::from_secs(4));
+                let events_back =
+                    self.events_since("NSWorkspaceActiveSpaceDidChangeNotification", t_back);
                 let shot = self.shots("space_back");
                 json!({
                     "osascript_away": away,
                     "osascript_back": back,
+                    "space_events_away": events_away,
+                    "space_events_back": events_back,
                     "speed_while_away": summary_away,
                     "speed_back": self.summary("space_back"),
                     "shots_back": shot,
                 })
             }
         }
+
+        /// The view's place in a window screenshot, in points.
+        struct Layout {
+            win_w: f64,
+            left: f64,
+            top: f64,
+            w: f64,
+            h: f64,
+        }
+
+        struct Img {
+            w: usize,
+            h: usize,
+            ch: usize,
+            line: usize,
+            px: Vec<u8>,
+        }
+
+        impl Img {
+            fn rgb(&self, x: usize, y: usize) -> Option<[u8; 3]> {
+                if x >= self.w || y >= self.h {
+                    return None;
+                }
+                let i = y * self.line + x * self.ch;
+                let p = self.px.get(i..i + self.ch.max(1))?;
+                Some(if self.ch >= 3 {
+                    [*p.first()?, *p.get(1)?, *p.get(2)?]
+                } else {
+                    [*p.first()?; 3]
+                })
+            }
+
+            /// The pixel at a point of the view (top-left origin).
+            fn at(&self, l: &Layout, x: f64, y: f64) -> Option<[u8; 3]> {
+                let s = self.w as f64 / l.win_w.max(1.0);
+                let (px, py) = ((l.left + x) * s, (l.top + y) * s);
+                if px < 0.0 || py < 0.0 {
+                    return None;
+                }
+                self.rgb(px as usize, py as usize)
+            }
+        }
+
+        fn decode_png(path: &std::path::Path) -> Option<Img> {
+            let f = std::fs::File::open(path).ok()?;
+            let mut d = png::Decoder::new(BufReader::new(f));
+            d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            let mut r = d.read_info().ok()?;
+            let mut px = vec![0u8; r.output_buffer_size()?];
+            let info = r.next_frame(&mut px).ok()?;
+            Some(Img {
+                w: info.width as usize,
+                h: info.height as usize,
+                ch: info.color_type.samples(),
+                line: info.line_size,
+                px,
+            })
+        }
+
+        /// Share of the sampled points whose colour passes `ok` (points off the image count as misses).
+        fn share(img: &Img, l: &Layout, pts: &[(f64, f64)], ok: impl Fn([u8; 3]) -> bool) -> f64 {
+            if pts.is_empty() {
+                return 0.0;
+            }
+            let hits = pts
+                .iter()
+                .filter(|&&(x, y)| img.at(l, x, y).is_some_and(&ok))
+                .count();
+            hits as f64 / pts.len() as f64
+        }
+
+        /// A row of points across the view at height `y`, 4 % in from each side.
+        fn row(l: &Layout, y: f64) -> Vec<(f64, f64)> {
+            (0..=40)
+                .map(|i| (l.w * (0.04 + 0.92 * f64::from(i) / 40.0), y))
+                .collect()
+        }
+
+        /// A grid of points in a box of `w` x `h` around a centre.
+        fn grid(c: (f64, f64), w: f64, h: f64) -> Vec<(f64, f64)> {
+            let mut out = Vec::new();
+            for i in 0..7 {
+                for j in 0..4 {
+                    out.push((
+                        c.0 - w / 2.0 + w * f64::from(i) / 6.0,
+                        c.1 - h / 2.0 + h * f64::from(j) / 3.0,
+                    ));
+                }
+            }
+            out
+        }
+
+        /// The built-in page's dark bar is #123.
+        fn is_bar(c: [u8; 3]) -> bool {
+            let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).abs() <= 30;
+            d(c[0], 0x11) && d(c[1], 0x22) && d(c[2], 0x33)
+        }
+
+        fn is_light(c: [u8; 3]) -> bool {
+            c.iter().all(|&v| v >= 200)
+        }
+
+        /// The canvas and video fill with a saturated hue (and white digits).
+        fn is_colour(c: [u8; 3]) -> bool {
+            let (hi, lo) = (
+                c.iter().copied().max().unwrap_or(0),
+                c.iter().copied().min().unwrap_or(0),
+            );
+            hi - lo >= 60 || lo >= 220
+        }
+
+        fn page_visible(img: &Img, l: &Layout, at: &Value) -> Value {
+            let center = |k: &str| Some((at[k][0].as_f64()?, at[k][1].as_f64()?));
+            let bar_top = share(img, l, &row(l, 5.0), is_bar);
+            let bar_low = share(img, l, &row(l, 105.0), is_bar);
+            let bottom = share(img, l, &row(l, l.h - 6.0), is_light);
+            let boxes: Vec<Option<f64>> = ["canvas", "video"]
+                .iter()
+                .map(|k| center(k).map(|c| share(img, l, &grid(c, 120.0, 60.0), is_colour)))
+                .collect();
+            let (canvas, video) = (
+                boxes.first().copied().flatten(),
+                boxes.get(1).copied().flatten(),
+            );
+            let visible = bar_top >= 0.8
+                && bar_low >= 0.8
+                && bottom >= 0.6
+                && canvas.is_some_and(|v| v >= 0.6)
+                && video.is_some_and(|v| v >= 0.6);
+            json!({
+                "visible": visible,
+                "bar_top": bar_top,
+                "bar_low": bar_low,
+                "bottom_rows_light": bottom,
+                "canvas_colour": canvas,
+                "video_colour": video,
+                "image_px": [img.w, img.h],
+            })
+        }
+
+        /// Visible in both shots, and the bar (counter, canvas, video) changed between them.
+        fn page_pixels(a: &Img, b: &Img, l: &Layout, at: &Value) -> Value {
+            let va = page_visible(a, l, at);
+            let vb = page_visible(b, l, at);
+            let mut pts = Vec::new();
+            for i in 0..=120 {
+                for y in [30.0, 45.0, 55.0, 65.0, 80.0] {
+                    pts.push((l.w * f64::from(i) / 120.0, y));
+                }
+            }
+            let changed = pts
+                .iter()
+                .filter(|&&(x, y)| match (a.at(l, x, y), b.at(l, x, y)) {
+                    (Some(p), Some(q)) => {
+                        p.iter()
+                            .zip(q.iter())
+                            .map(|(&u, &v)| (i32::from(u) - i32::from(v)).abs())
+                            .sum::<i32>()
+                            > 30
+                    }
+                    _ => false,
+                })
+                .count();
+            let visible = va["visible"] == true && vb["visible"] == true;
+            json!({
+                "visible": visible,
+                "bar_changed_points": changed,
+                "live": visible && changed >= 10,
+                "a": va,
+                "b": vb,
+            })
+        }
+
+        /// Every `B30_GEOM` mode the sweep tries, in order.
+        const GEOMS: [&str; 8] = [
+            "frame", "flip", "origin", "top", "top_flip", "copy", "same", "same_raw",
+        ];
 
         fn min(v: &[f64]) -> Option<f64> {
             v.iter().copied().reduce(f64::min)
@@ -1574,7 +2131,17 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 wheel_reports: Vec::new(),
                 out_dir: out_dir.clone(),
                 shots: serde_json::Map::new(),
+                geom_mode: "frame".into(),
+                remote: Value::Null,
+                geom_dirty: false,
+                applied: Value::Null,
+                page_check: std::env::var("B30_URL").ok().is_none_or(|u| u.is_empty()),
             };
+            let geom_env = std::env::var("B30_GEOM").unwrap_or_else(|_| "auto".into());
+            let sweep_on = std::env::var("B30_SWEEP").as_deref() != Ok("0");
+            if geom_env != "auto" {
+                h.geom_mode.clone_from(&geom_env);
+            }
             let mut out = serde_json::Map::new();
             let os = NSProcessInfo::processInfo().operatingSystemVersion();
             out.insert(
@@ -1587,6 +2154,10 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                     "b30_layer": std::env::var("B30_LAYER").unwrap_or_else(|_| "view".into()),
                     "b30_url": std::env::var("B30_URL").ok(),
                     "b30_sharing": std::env::var("B30_SHARING").unwrap_or_else(|_| "none".into()),
+                    "b30_geom": geom_env,
+                    "b30_pick": std::env::var("B30_PICK").unwrap_or_else(|_| "largest".into()),
+                    "b30_reexport": std::env::var("B30_REEXPORT").unwrap_or_else(|_| "change".into()),
+                    "b30_sweep": sweep_on,
                 }),
             );
 
@@ -1607,14 +2178,13 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                     match (lh, layer_of(&h.view)) {
                         (Some(lh), Some(root)) => {
                             let set = set_u32(&lh, c"setContextId:", id);
-                            let b = h.view.bounds();
                             no_animation(|| {
-                                let _: () = unsafe { msg_send![&*lh, setFrame: b] };
                                 let _: () = unsafe { msg_send![&*root, addSublayer: &*lh] };
                             });
                             let read_back = get_u32(&lh, c"contextId");
                             h.layer_host = Some(lh);
-                            json!({ "context_id": id, "set": set, "read_back": read_back })
+                            h.apply_geom();
+                            json!({ "context_id": id, "set": set, "read_back": read_back, "host_root": geom(&root) })
                         }
                         _ => json!({ "error": "no CALayerHost instance or no root layer" }),
                     }
@@ -1623,6 +2193,44 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 (_, None) => json!({ "error": "no CALayerHost class" }),
             };
             out.insert("layer_host".into(), host_info);
+
+            // Geometry sweep: every mode once, on screen, judged by the screenshot's pixels.
+            let mut sweep = serde_json::Map::new();
+            if sweep_on && h.layer_host.is_some() {
+                h.begin("geom_sweep");
+                h.run_for(Duration::from_millis(1500));
+                for mode in GEOMS {
+                    h.geom_mode = mode.to_owned();
+                    h.apply_geom();
+                    h.run_for(Duration::from_millis(500));
+                    let shot = h.shots(&format!("geom_{mode}"));
+                    sweep.insert(
+                        mode.to_owned(),
+                        json!({ "visible": shot["pixels"]["visible"], "live": shot["pixels"]["live"], "applied": h.applied, "shots": shot }),
+                    );
+                }
+            }
+            let first = |k: &str| {
+                GEOMS
+                    .into_iter()
+                    .find(|m| sweep.get(*m).is_some_and(|v| v[k] == true))
+            };
+            let (mode, source) = if geom_env != "auto" {
+                (geom_env.clone(), "B30_GEOM")
+            } else if let Some(m) = first("live") {
+                (m.to_owned(), "sweep: first visible and live")
+            } else if let Some(m) = first("visible") {
+                (m.to_owned(), "sweep: first visible")
+            } else {
+                ("frame".to_owned(), "sweep found none: frame")
+            };
+            eprintln!("B3-0 geometry: {mode} ({source})");
+            h.geom_mode = mode.clone();
+            h.apply_geom();
+            out.insert(
+                "geometry".into(),
+                json!({ "mode": mode, "source": source, "applied": h.applied, "sweep": sweep }),
+            );
 
             h.begin("hosted");
             h.run_for(Duration::from_secs(6));
@@ -1673,6 +2281,10 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 out.insert("free".into(), json!({ "secs": free, "speed": h.summary("free"), "placed": h.placed.iter().filter(|p| p["phase"] == "free").cloned().collect::<Vec<_>>() }));
             }
 
+            out.insert(
+                "geometry_at_end".into(),
+                json!({ "applied": h.applied, "remote": h.remote }),
+            );
             out.insert("criteria".into(), criteria(&out));
             out.insert("helper_alive_at_end".into(), json!(h.helper_alive));
             out.insert("events".into(), Value::Array(h.events.borrow().clone()));
@@ -1698,14 +2310,42 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
             std::process::exit(0);
         }
 
+        const GO_PASS: [&str; 14] = [
+            "context_exported",
+            "page_fully_visible",
+            "live_in_host_window",
+            "live_while_scrolling",
+            "video_plays_while_hosted",
+            "input_click",
+            "input_typing",
+            "input_wheel",
+            "full_speed_while_hosted",
+            "full_speed_with_host_hidden",
+            "follows_resize",
+            "live_after_resize",
+            "live_after_full_screen",
+            "full_screen",
+        ];
+
         /// Pass or fail from the measurements; "needs_eyes" where only a person (or the Duet looking at the
         /// screenshots) can tell.
         fn criteria(out: &serde_json::Map<String, Value>) -> Value {
             let pf = |b: bool| if b { "pass" } else { "fail" };
-            let live = |shots: &Value| match shots["differ"].as_bool() {
+            // Live means the page is visible in both shots of a pair and its moving parts changed between them.
+            let live = |shots: &Value| match shots["pixels"]["live"].as_bool() {
                 Some(true) => "pass",
                 Some(false) => "fail",
                 None => "needs_eyes",
+            };
+            let all_live = |list: &[&Value]| {
+                let v: Vec<&str> = list.iter().map(|s| live(s)).collect();
+                if v.contains(&"fail") {
+                    "fail"
+                } else if v.contains(&"needs_eyes") {
+                    "needs_eyes"
+                } else {
+                    "pass"
+                }
             };
             let get = |k: &str| out.get(k).cloned().unwrap_or(Value::Null);
             let hosted = get("hosted");
@@ -1730,19 +2370,48 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 let scale_ok = display["moved"]["helper"]["page"]["dpr"].as_f64()
                     == display["moved"]["host_scale"].as_f64();
                 pf(scale_ok
+                    && display["moved"]["screen_changed"] == true
                     && display["speed_moved"]["full_speed"] == true
                     && live(&display["shots_moved"]) != "fail")
                 .to_owned()
             };
             let space_c = if space["skipped"].is_string() {
                 "skipped".to_owned()
+            } else if space["osascript_away"]["needs_permission"] == true
+                || space["osascript_back"]["needs_permission"] == true
+            {
+                "needs_permission".to_owned()
             } else {
-                pf(space["speed_while_away"]["full_speed"] == true
+                pf(space["osascript_away"]["ok"] == true
+                    && space["osascript_back"]["ok"] == true
+                    && space["space_events_away"].as_u64().unwrap_or(0) > 0
+                    && space["speed_while_away"]["full_speed"] == true
                     && live(&space["shots_back"]) != "fail")
                 .to_owned()
             };
-            json!({
+            // Every captured pair must show the whole page (top bar, canvas, video, bottom row).
+            let pairs = [
+                &hosted["shots"],
+                &hidden["shots_after_show"],
+                &resize["shots"],
+                &fs["shots_full_screen"],
+                &fs["shots_after_exit"],
+                &display["shots_moved"],
+                &display["shots_back"],
+                &space["shots_back"],
+            ];
+            let seen: Vec<bool> = pairs
+                .iter()
+                .filter_map(|s| s["pixels"]["visible"].as_bool())
+                .collect();
+            let visible_c = if seen.is_empty() {
+                "needs_eyes"
+            } else {
+                pf(seen.iter().all(|v| *v))
+            };
+            let c = json!({
                 "context_exported": pf(get("layer_host")["read_back"].is_u64()),
+                "page_fully_visible": visible_c,
                 "live_in_host_window": live(&hosted["shots"]),
                 "full_speed_while_hosted": pf(hosted["speed"]["full_speed"] == true),
                 "video_plays_while_hosted": pf(hosted["speed"]["video_fps_median"].as_f64().is_some_and(|v| v >= 24.0)),
@@ -1756,10 +2425,31 @@ at:{button:r('b'),input:r('t'),hover:r('hov')}}:null}})())";
                 "follows_resize": pf(resize_ok),
                 "resize_follow_ms": resize_ms,
                 "resize_within_100ms": pf(resize_ok && resize_ms.iter().all(|m| *m <= 100.0)),
+                "live_after_resize": live(&resize["shots"]),
+                "live_after_full_screen": all_live(&[&fs["shots_full_screen"], &fs["shots_after_exit"]]),
                 "display_move": display_c,
                 "full_screen": pf(fs["entered"] == true && fs["speed_full_screen"]["full_speed"] == true && live(&fs["shots_full_screen"]) != "fail" && live(&fs["shots_after_exit"]) != "fail"),
                 "space_change": space_c,
-            })
+            });
+            // Go needs a clean pass on every core item; display and space may pass or be skipped (left open).
+            let mut blockers: Vec<String> = GO_PASS
+                .iter()
+                .filter(|k| c[**k] != "pass")
+                .map(|k| format!("{k}: {}", c[*k].as_str().unwrap_or("missing")))
+                .collect();
+            let mut open: Vec<&str> = Vec::new();
+            for k in ["display_move", "space_change"] {
+                match c[k].as_str() {
+                    Some("pass") => {}
+                    Some("skipped") => open.push(k),
+                    other => blockers.push(format!("{k}: {}", other.unwrap_or("missing"))),
+                }
+            }
+            let mut c = c;
+            c["go"] = json!(pf(blockers.is_empty()));
+            c["go_blockers"] = json!(blockers);
+            c["go_open"] = json!(open);
+            c
         }
     }
 }

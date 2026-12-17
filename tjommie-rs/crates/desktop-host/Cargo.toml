@@ -185,6 +185,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
+# The B3-0 spike reads its window screenshots to check the page is visible and moving (MIT OR Apache-2.0; already in the tree via image).
+png = "0.18.1"
 
 [target.'cfg(windows)'.dev-dependencies]
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
