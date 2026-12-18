@@ -23,12 +23,15 @@ use super::launch::{self, Chrome};
 use super::pipe::PipeEvent;
 use crate::browser::downloads;
 use crate::browser::webkit::client::{self, Answer, Event};
+use crate::browser::webkit::shim;
 use crate::browser::webkit::wire::{FromHelper, Nav, ToHelper};
 
 /// What the phone's page mirror says when the bot's pages are in Chrome.
 pub const NO_MIRROR: &str = "The phone's page mirror needs the WebKit browser; this Mac runs the agent browser on Google Chrome.";
 /// How long a navigation may take before `navigate` answers with the page's loading state, as in the helper.
 const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
+/// How long a page that stopped loading is given to say its title (a dialog holds the page's scripts).
+const TITLE_WAIT: Duration = Duration::from_secs(2);
 /// More Chrome exits than this within the crash window, and the backend stays down.
 const CRASH_LIMIT: usize = 3;
 
@@ -334,9 +337,8 @@ impl Chromes {
         match step {
             Step::Tell(event) => self.tell(Event::Helper(event)),
             Step::Loaded(page) => {
-                let waiters = self.waiters.borrow_mut().remove(&page).unwrap_or_default();
-                for waiter in waiters {
-                    let _ = waiter.send(());
+                if let Some(chromes) = self.weak.upgrade() {
+                    (self.setup.spawn)(Box::pin(async move { chromes.loaded(&page).await }));
                 }
             }
             Step::Call {
@@ -368,6 +370,42 @@ impl Chromes {
                 };
                 self.tell(Event::Helper(notice(&page, &message)));
             }
+        }
+    }
+
+    /// The page stopped loading: the engine hears its address and title, then navigations waiting on it finish. The
+    /// title is read from the page, since Chrome's own title for the tab is still its address at this point.
+    async fn loaded(&self, page: &str) {
+        let read = std::pin::pin!(self.page_call(
+            page,
+            "Runtime.evaluate",
+            json!({ "expression": "document.title", "returnByValue": true }),
+        ));
+        let title = match select(read, (self.setup.sleep)(TITLE_WAIT)).await {
+            Either::Left((Ok(reply), _)) => reply
+                .pointer("/result/value")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        };
+        let told = {
+            let bot = self.pages.borrow().get(page).cloned();
+            let mut bots = self.bots.borrow_mut();
+            bot.and_then(|bot| bots.get_mut(&bot))
+                .and_then(|running| running.router.page_mut(page))
+                .map(|routed| {
+                    if let Some(title) = title {
+                        routed.title = title;
+                    }
+                    navigated(routed)
+                })
+        };
+        if let Some(Step::Tell(event)) = told {
+            self.tell(Event::Helper(event));
+        }
+        let waiters = self.waiters.borrow_mut().remove(page).unwrap_or_default();
+        for waiter in waiters {
+            let _ = waiter.send(());
         }
     }
 
@@ -548,6 +586,18 @@ impl Chromes {
         } else {
             serde_json::from_str(params).map_err(|error| format!("{method}: {error}"))?
         };
+        // Chrome refuses a `null` for a parameter left out (the tools send `"promptText": null`, for one).
+        let params = match params {
+            Value::Object(mut fields) => {
+                fields.retain(|_, value| !value.is_null());
+                Value::Object(fields)
+            }
+            other => other,
+        };
+        // WebKit's pictures are PNG or JPEG: Chrome refuses the same formats, so a bot sees one browser.
+        if method == "Page.captureScreenshot" {
+            shim::jpeg_format(params.get("format").and_then(Value::as_str))?;
+        }
         if method == "Tj.setDownloadFolder" {
             return self
                 .set_download_folder(page, &text(&params, "/home"))
@@ -737,7 +787,7 @@ struct RoutedPage {
 enum Step {
     /// Tell the engine, as the helper would.
     Tell(FromHelper),
-    /// The page stopped loading: navigations waiting on it finish.
+    /// The page stopped loading: the engine hears where it is, and navigations waiting on it finish.
     Loaded(String),
     /// Send Chrome a call (to a page's session, or the browser), answer unused.
     Call {
@@ -776,6 +826,10 @@ struct Router {
 impl Router {
     fn page(&self, page: &str) -> Option<&RoutedPage> {
         self.pages.iter().find(|p| p.page == page)
+    }
+
+    fn page_mut(&mut self, page: &str) -> Option<&mut RoutedPage> {
+        self.pages.iter_mut().find(|p| p.page == page)
     }
 
     fn remove(&mut self, page: &str) -> Option<RoutedPage> {
@@ -821,7 +875,7 @@ impl Router {
             }
             "Page.frameStoppedLoading" if main => {
                 routed.loading = false;
-                vec![forward, navigated(routed), Step::Loaded(page)]
+                vec![forward, Step::Loaded(page)]
             }
             _ => vec![forward],
         }
@@ -1062,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn a_main_frame_load_tells_new_document_then_navigated_with_the_address_and_title() {
+    fn a_main_frame_load_tells_new_document_then_loaded_with_the_address_and_title() {
         let mut router = router();
         let navigated = router.route(&event(
             "Page.frameNavigated",
@@ -1089,13 +1143,11 @@ mod tests {
             Some("S1"),
             json!({ "frameId": "T1" }),
         ));
+        assert_eq!(told(&stopped), ["p1 Page.frameStoppedLoading", "p1 loaded"]);
+        let routed = router.page("p1");
         assert_eq!(
-            told(&stopped),
-            [
-                "p1 Page.frameStoppedLoading",
-                "p1 navigated https://example.com/ Example",
-                "p1 loaded"
-            ]
+            routed.map(|p| (p.url.as_str(), p.title.as_str(), p.loading)),
+            Some(("https://example.com/", "Example", false))
         );
     }
 

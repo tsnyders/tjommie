@@ -45,8 +45,18 @@ pub fn skip() -> bool {
     !on
 }
 
+/// Gaps of WebKit alone: with the pages in Chrome (`TJOMMIE_BROWSER_ENGINE=chrome`, plan B4) these parts run.
+const WEBKIT_ONLY: &[&str] = &[
+    "WebKit has no Runtime.terminateExecution",
+    "WebKit cannot emulate reduced motion",
+];
+
 /// A known gap of WebKit against WebView2: the test (or its part) is skipped here, with the reason.
 pub fn gap(reason: &str) -> bool {
+    let chrome = std::env::var("TJOMMIE_BROWSER_ENGINE").is_ok_and(|engine| engine == "chrome");
+    if chrome && WEBKIT_ONLY.iter().any(|gap| reason.starts_with(gap)) {
+        return false;
+    }
     eprintln!("skipped on the Mac: {reason}");
     true
 }

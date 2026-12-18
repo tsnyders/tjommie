@@ -498,6 +498,22 @@ impl Engine {
                 }
                 self.changed(&bot);
             }
+            // Chrome says when a dialog closes, also when the person answers it in Chrome's own window.
+            "Page.javascriptDialogClosed" => {
+                let closed = self.bots.borrow_mut().get_mut(&bot).is_some_and(|open| {
+                    let ours = open
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.page_id == page);
+                    if ours {
+                        open.dialog = None;
+                    }
+                    ours
+                });
+                if closed {
+                    self.changed(&bot);
+                }
+            }
             "Tj.notice" => {
                 if let Ok(notice) = serde_json::from_str::<PageNotice>(params) {
                     self.notice_bot(&bot, &notice.message);

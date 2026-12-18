@@ -10,7 +10,7 @@ mod page;
 mod probe;
 mod recorder;
 mod rt;
-mod shim;
+pub(crate) mod shim;
 pub mod spi;
 pub mod stores;
 mod window;

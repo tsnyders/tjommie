@@ -499,6 +499,17 @@ fn clip_rect(clip: ClipParams, scroll_x: f64, scroll_y: f64) -> ((f64, f64, f64,
     )
 }
 
+/// Whether a picture in `format` is a JPEG (else a PNG). WebP is refused, on WebKit and on Chrome alike (B4).
+pub(crate) fn jpeg_format(format: Option<&str>) -> Result<bool, String> {
+    match format {
+        None | Some("png") => Ok(false),
+        Some("jpeg") => Ok(true),
+        Some(_) => {
+            Err("WebP screenshots are not available on this Mac; use png or jpeg".to_owned())
+        }
+    }
+}
+
 shim!(
     /// `Page.captureScreenshot`: the viewport, a clip of the page, or (`captureBeyondViewport`) the whole page, made by
     /// growing the page's window for the picture. PNG or JPEG; WebP is refused.
@@ -506,15 +517,7 @@ shim!(
     "Page.captureScreenshot",
     |page, params| {
         let parsed: ScreenshotParams = parse(params)?;
-        let jpeg = match parsed.format.as_deref() {
-            None | Some("png") => false,
-            Some("jpeg") => true,
-            Some(_) => {
-                return Err(ShimError::Failed(
-                    "WebP screenshots are not available on this Mac; use png or jpeg".to_owned(),
-                ));
-            }
-        };
+        let jpeg = jpeg_format(parsed.format.as_deref()).map_err(ShimError::Failed)?;
         let before = page.viewport.get();
         if parsed.capture_beyond_viewport {
             let (_, _, height) = scroll(page).await?;
