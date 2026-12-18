@@ -7,6 +7,9 @@
 //! the page the same way; their wheel keeps its `CGEvent`, so trackpad phases and momentum survive.
 
 use std::ffi::CStr;
+use std::time::Duration;
+
+use block2::RcBlock;
 
 use objc2::MainThreadMarker;
 use objc2::msg_send;
@@ -19,8 +22,8 @@ use objc2_foundation::{NSNotFound, NSPoint, NSProcessInfo, NSRange, NSString};
 use serde::Deserialize;
 
 use super::page::Page;
-use super::spi;
 use super::wire::{MouseEvent, PersonInput};
+use super::{rt, spi};
 
 const ALT: u32 = 1;
 const CTRL: u32 = 2;
@@ -208,6 +211,9 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
         }
         "mouseReleased" => {
             let buttons = held & !button;
+            // WebKit reads the held buttons while it handles the release: they must already be up, or the page gets
+            // no `pointerup` and keeps the pointer pressed.
+            spi::set_pressed(buttons);
             match button {
                 2 => {
                     let event = mouse_event(
@@ -236,7 +242,6 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
                     pointer_drag(page, "up", params.x, params.y).await;
                 }
             }
-            spi::set_pressed(buttons);
             page.mouse.set((params.x, params.y, buttons));
         }
         "mouseWheel" => {
@@ -249,6 +254,7 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
         }
         other => return Err(format!("unknown mouse event type {other}")),
     }
+    handled(page).await;
     Ok("{}".to_owned())
 }
 
@@ -267,6 +273,23 @@ const {phase, x, y} = JSON.parse(args);
 const dom = globalThis[Symbol.for('tjommie.dom')];
 return JSON.stringify(dom ? dom.pointerDrag(phase, x, y) : false);
 "#;
+
+/// The longest a mouse call waits for WebKit to handle its event.
+const MOUSE_WAIT: Duration = Duration::from_secs(2);
+
+/// WebKit queues a page's mouse events and handles them later; a mouse call answers once its event is handled, as
+/// CDP's does, so the next call (a script reading `:hover`, say) sees it.
+async fn handled(page: &Page) {
+    let object: &AnyObject = &page.view;
+    if !spi::responds(object, spi::MOUSE_DONE) {
+        return;
+    }
+    let (done, finished) = rt::completion::<()>();
+    let block = RcBlock::new(move || done(()));
+    // SAFETY: the view answers `_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)`; WebKit copies the block.
+    let () = unsafe { msg_send![object, _doAfterProcessingAllPendingMouseEvents: &*block] };
+    let _ = rt::within(MOUSE_WAIT, finished).await;
+}
 
 /// A synthetic wheel: the page's listeners see an (untrusted) `wheel`, and the nearest scroller moves unless one of
 /// them cancelled it.
@@ -551,8 +574,9 @@ fn person_mouse(
             view.mouseDown(&native);
         }
         MouseEvent::Up => {
-            view.mouseUp(&native);
+            // Up before WebKit handles the release, or the page gets no `pointerup` (as in `mouse`).
             spi::set_pressed(0);
+            view.mouseUp(&native);
         }
         MouseEvent::Dragged => view.mouseDragged(&native),
         MouseEvent::RightDown => view.rightMouseDown(&native),

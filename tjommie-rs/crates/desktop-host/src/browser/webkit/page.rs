@@ -633,6 +633,10 @@ impl Page {
                 let controller = self.view.configuration().userContentController();
                 controller.removeAllScriptMessageHandlers();
                 controller.removeAllUserScripts();
+                let object: &AnyObject = &self.view;
+                if spi::responds(object, spi::CLOSE) {
+                    let () = msg_send![object, _close];
+                }
             }
             self.export.borrow_mut().take();
             self.view.removeFromSuperview();

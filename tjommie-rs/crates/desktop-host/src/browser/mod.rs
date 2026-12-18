@@ -12,10 +12,14 @@ use serde::Deserialize;
 
 pub mod access;
 pub mod cdp;
+#[cfg(target_os = "macos")]
+pub mod chrome;
 #[cfg(windows)]
 pub mod com;
 pub mod downloads;
 pub mod engine;
+#[cfg(target_os = "macos")]
+pub mod engine_select;
 pub mod flags;
 pub mod host;
 pub mod host_bridge;

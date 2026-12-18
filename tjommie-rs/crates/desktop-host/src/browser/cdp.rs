@@ -68,7 +68,7 @@ impl std::io::Write for Count {
 
 /// The command's parameters as JSON, in memory that is wiped when it drops. A command may carry a secret (a login being
 /// filled), so the buffer is sized first and written once: a buffer that grew would leave copies behind that nothing wipes.
-/// The engines' `cdp` calls send one.
+/// WebView2's `call`, the Mac helper's `cdp` calls and the Mac's Chrome pipe send one.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn encode<T: Serialize>(
     params: &T,

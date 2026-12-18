@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -25,7 +25,10 @@ use super::wire::{
 pub const RESTARTED: &str = "browser restarted, try again";
 /// The helper's path when it is not beside the desktop's executable (like `TJOMMIE_DAEMON_EXE`).
 pub const EXE_ENV: &str = "TJOMMIE_BROWSER_HELPER_EXE";
-const EXE_NAME: &str = "tjommie-browser-helper";
+pub const EXE_NAME: &str = "tjommie-browser-helper";
+/// The helper's own app inside the Mac app (`installer/macos/bundle-app.sh --browser-helper`): `LSUIElement`, so it
+/// never shows in the Dock, and its own bundle id, so WebKit keeps its stores apart from the app's.
+pub const BUNDLE: &str = "Tjommie Browser.app";
 /// Crashes within this window count towards the stop.
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// The crash that stops the helper for good.
@@ -94,13 +97,32 @@ pub struct Setup {
     pub live_stores: Rc<dyn Fn() -> Vec<String>>,
 }
 
-/// Where the helper is by default: beside the running executable.
+/// Where the helper is by default: in the app's `Contents/Helpers` when the app is bundled, else beside the running
+/// executable (a run from source).
 pub fn default_exe() -> io::Result<PathBuf> {
     if let Some(path) = std::env::var_os(EXE_ENV) {
         return Ok(PathBuf::from(path));
     }
     let current = std::env::current_exe()?;
+    let bundled = bundled_exe(&current);
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
     Ok(current.with_file_name(EXE_NAME))
+}
+
+/// The bundled helper for an app executable at `<app>/Contents/MacOS/<exe>`:
+/// `<app>/Contents/Helpers/Tjommie Browser.app/Contents/MacOS/tjommie-browser-helper`.
+pub fn bundled_exe(current: &Path) -> PathBuf {
+    let macos = current.parent().unwrap_or(current);
+    macos
+        .parent()
+        .unwrap_or(macos)
+        .join("Helpers")
+        .join(BUNDLE)
+        .join("Contents")
+        .join("MacOS")
+        .join(EXE_NAME)
 }
 
 enum Incoming {
@@ -165,6 +187,14 @@ impl Client {
     /// Whether a helper is running.
     pub fn running(&self) -> bool {
         self.conn.borrow().is_some()
+    }
+
+    /// Whether a request to the running helper still waits for its answer.
+    pub fn busy(&self) -> bool {
+        self.conn
+            .borrow()
+            .as_ref()
+            .is_some_and(|conn| !conn.pending.borrow().is_empty())
     }
 
     /// The helper's process id, while it runs.
@@ -464,6 +494,18 @@ mod tests {
         assert_eq!(
             count_crash(&mut crashes, start + Duration::from_secs(80)),
             3
+        );
+    }
+
+    #[test]
+    fn the_bundled_helper_is_in_the_apps_helpers_folder() {
+        assert_eq!(
+            bundled_exe(Path::new(
+                "/Applications/Tjommie.app/Contents/MacOS/Tjommie"
+            )),
+            PathBuf::from(
+                "/Applications/Tjommie.app/Contents/Helpers/Tjommie Browser.app/Contents/MacOS/tjommie-browser-helper"
+            )
         );
     }
 

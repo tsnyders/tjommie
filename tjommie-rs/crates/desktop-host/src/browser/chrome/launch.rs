@@ -1,0 +1,500 @@
+//! Finding and starting the bot's Chrome (plan B4, SP7 §1 and §5). Only an installed Google Chrome is used, in
+//! `/Applications` or `~/Applications`; nothing is downloaded (owner Q2). Each bot gets its own `--user-data-dir`
+//! under `<data root>/browser-profiles/<profile hash>`: branded Chrome 136+ refuses remote debugging on the default
+//! profile, and the user's own profile is never touched. The folder is named by the same 64-hex hash as the Windows
+//! profiles (`policy::profile_name`), so a bot id never chooses a path.
+//!
+//! Lifetime: Chrome runs in its own process group with the pipe on fds 3 and 4. [`Chrome`] closes it on drop:
+//! `Browser.close`, up to 5 s for it to exit, then `SIGKILL` to the whole group. If the app dies first, Chrome sees the
+//! pipe close and exits by itself; a Chrome left over from a crash is killed at the next start (`SingletonLock`).
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use super::pipe::{Pipe, PipeEvent};
+use crate::browser::cdp::CdpError;
+use crate::browser::policy;
+
+/// Where Chrome's executable sits inside an Applications folder.
+pub const CHROME_IN_APPLICATIONS: &str = "Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/// The folder under the data root that holds one Chrome profile per bot.
+pub const PROFILES_FOLDER: &str = "browser-profiles";
+
+/// How long a closing Chrome gets before its process group is killed.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a new Chrome gets to answer its first command.
+pub const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+pub enum LaunchError {
+    /// The bot's profile folder could not be named or made.
+    Profile(String),
+    /// Chrome could not be started.
+    Spawn(std::io::Error),
+    /// Chrome started but did not answer on the pipe (a `RemoteDebuggingAllowed` policy, for one).
+    NotReady(CdpError),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Profile(message) => write!(f, "Chrome profile: {message}"),
+            Self::Spawn(error) => write!(f, "Chrome could not start: {error}"),
+            Self::NotReady(error) => write!(f, "Chrome did not answer: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
+/// The installed Google Chrome: `/Applications` first, then `<home>/Applications`.
+pub fn find_chrome(home: Option<&Path>) -> Option<PathBuf> {
+    let system = PathBuf::from("/Applications");
+    let user = home.map(|home| home.join("Applications"));
+    find_in(std::iter::once(system).chain(user))
+}
+
+/// The first of these Applications folders that holds Chrome's executable.
+pub fn find_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .map(|folder| folder.join(CHROME_IN_APPLICATIONS))
+        .find(|path| path.is_file())
+}
+
+/// The bot's profile folder. It is not made here.
+pub fn profile_dir(data_root: &Path, bot_id: &str) -> Result<PathBuf, LaunchError> {
+    let name =
+        policy::profile_name(bot_id).map_err(|error| LaunchError::Profile(error.to_string()))?;
+    Ok(data_root.join(PROFILES_FOLDER).join(name))
+}
+
+/// Makes the profile folder (owner only) and refuses one that is a link or not a folder.
+fn make_profile(profile: &Path) -> Result<(), LaunchError> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(profile)
+        .map_err(|error| LaunchError::Profile(error.to_string()))?;
+    let meta = std::fs::symlink_metadata(profile)
+        .map_err(|error| LaunchError::Profile(error.to_string()))?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        Ok(())
+    } else {
+        Err(LaunchError::Profile(
+            "the profile must be a physical folder".into(),
+        ))
+    }
+}
+
+/// Chrome's arguments (SP7 §1). Headful, so the user can pop the page out to Chrome later (SP7 §4).
+pub fn arguments(profile: &Path) -> Vec<OsString> {
+    let mut user_data = OsString::from("--user-data-dir=");
+    user_data.push(profile);
+    let mut arguments = vec![user_data];
+    arguments.extend(
+        [
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--window-size=1280,800",
+            "about:blank",
+        ]
+        .map(OsString::from),
+    );
+    arguments
+}
+
+/// The pid in a `SingletonLock` link's target, `<host>-<pid>`.
+pub fn lock_pid(target: &Path) -> Option<libc::pid_t> {
+    let (_, pid) = target.to_str()?.rsplit_once('-')?;
+    pid.parse().ok().filter(|pid| *pid > 0)
+}
+
+/// The raw argument block of a process (`KERN_PROCARGS2`), or `None` when it is gone or not ours to read.
+fn process_arguments(pid: libc::pid_t) -> Option<Vec<u8>> {
+    let mut max: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names a 2-level int, `max` is an int of `size` bytes.
+    let done = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let max = usize::try_from(max).ok().filter(|_| done == 0)?;
+    let mut buffer = vec![0_u8; max];
+    let mut size = buffer.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `buffer` has `size` writable bytes; the kernel writes at most that many and updates `size`.
+    let done = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if done != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    Some(buffer)
+}
+
+/// Whether `pid` is a Chrome started with exactly this profile: the user's own Chrome, which may have taken over a
+/// stale lock's pid, is never killed.
+fn is_our_chrome(pid: libc::pid_t, profile: &Path) -> bool {
+    let Some(arguments) = process_arguments(pid) else {
+        return false;
+    };
+    let mut wanted = OsString::from("--user-data-dir=").into_vec();
+    wanted.extend_from_slice(profile.as_os_str().as_encoded_bytes());
+    wanted.push(0);
+    arguments
+        .windows(wanted.len())
+        .any(|window| window == wanted.as_slice())
+}
+
+fn is_alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Kills a Chrome an earlier run left on this profile, so the new one can take the profile (SP7 §5).
+fn kill_stale(profile: &Path) {
+    let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else {
+        return;
+    };
+    let Some(pid) = lock_pid(&target) else {
+        return;
+    };
+    if !is_our_chrome(pid, profile) {
+        return;
+    }
+    log::warn!("killing a Chrome left over on its profile (pid {pid})");
+    // SAFETY: plain signal to a pid checked above.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while is_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A pipe both ends of which close on exec, so no other child inherits them.
+fn cloexec_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds: [libc::c_int; 2] = [-1, -1];
+    // SAFETY: `fds` has room for the two descriptors `pipe` writes.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let [read, write] = fds;
+    // SAFETY: `pipe` just opened both and nothing else owns them.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(read), OwnedFd::from_raw_fd(write)) };
+    for fd in [&read, &write] {
+        // SAFETY: an open descriptor we own.
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok((read, write))
+}
+
+#[derive(Deserialize)]
+struct Version {
+    product: String,
+}
+
+/// One bot's running Chrome and its pipe. Dropping it closes Chrome (module docs).
+pub struct Chrome {
+    child: Child,
+    pipe: Pipe,
+    /// `Browser.getVersion`'s product, e.g. `Chrome/140.0.7339.80`.
+    pub product: String,
+}
+
+impl Chrome {
+    pub fn pipe(&self) -> &Pipe {
+        &self.pipe
+    }
+
+    /// Chrome's main process id, which is also its process group.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Closes Chrome now (the same as dropping it).
+    pub fn close(self) {}
+
+    fn shut_down(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // Chrome may exit before it replies; the pipe then fails the call, which is fine.
+            let _ =
+                self.pipe
+                    .call_within("Browser.close", &serde_json::json!({}), None, CLOSE_GRACE);
+            let deadline = Instant::now() + CLOSE_GRACE;
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // Helpers left in the group (or a main process that did not exit) go too.
+        if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: plain signal to the group Chrome was started as the leader of.
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}
+
+/// Starts the bot's Chrome: makes its profile, kills a leftover Chrome on it, starts `chrome` with the pipe on fds 3
+/// and 4, and waits for `Browser.getVersion` to answer. Returns Chrome and the pipe's events.
+pub fn launch(
+    chrome: &Path,
+    data_root: &Path,
+    bot_id: &str,
+) -> Result<(Chrome, Receiver<PipeEvent>), LaunchError> {
+    let profile = profile_dir(data_root, bot_id)?;
+    make_profile(&profile)?;
+    kill_stale(&profile);
+
+    let (chrome_reads, to_chrome) = cloexec_pipe().map_err(LaunchError::Spawn)?;
+    let (from_chrome, chrome_writes) = cloexec_pipe().map_err(LaunchError::Spawn)?;
+    let reads = chrome_reads.as_raw_fd();
+    let writes = chrome_writes.as_raw_fd();
+    let mut command = crate::spawn::command(chrome);
+    command
+        .args(arguments(&profile))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    // SAFETY: only async-signal-safe calls (`fcntl`, `dup2`) between fork and exec. The ends are first copied above
+    // fd 4 so that placing one on 3 or 4 never overwrites the other; `dup2` clears close-on-exec on 3 and 4 only.
+    unsafe {
+        command.pre_exec(move || {
+            let reads = libc::fcntl(reads, libc::F_DUPFD_CLOEXEC, 5);
+            let writes = libc::fcntl(writes, libc::F_DUPFD_CLOEXEC, 5);
+            if reads < 0 || writes < 0 || libc::dup2(reads, 3) < 0 || libc::dup2(writes, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().map_err(LaunchError::Spawn)?;
+    // Chrome has its copies now; ours must close, or Chrome's exit would never reach the reader as EOF.
+    drop(chrome_reads);
+    drop(chrome_writes);
+
+    let started = Pipe::start(File::from(to_chrome), File::from(from_chrome));
+    let (pipe, events) = match started {
+        Ok(started) => started,
+        Err(error) => {
+            kill_group(child);
+            return Err(LaunchError::Spawn(error));
+        }
+    };
+    let mut chrome = Chrome {
+        child,
+        pipe,
+        product: String::new(),
+    };
+    let version = chrome
+        .pipe
+        .call_within(
+            "Browser.getVersion",
+            &serde_json::json!({}),
+            None,
+            START_TIMEOUT,
+        )
+        .and_then(|reply| {
+            serde_json::from_value::<Version>(reply)
+                .map_err(|error| CdpError::Shape(format!("Browser.getVersion: {error}")))
+        });
+    match version {
+        Ok(version) => {
+            chrome.product = version.product;
+            Ok((chrome, events))
+        }
+        // Dropping `chrome` closes and kills it.
+        Err(error) => Err(LaunchError::NotReady(error)),
+    }
+}
+
+fn kill_group(mut child: Child) {
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain signal to the group the child leads.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_chrome_in_the_first_applications_folder_that_has_it() {
+        let system = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let folders = || vec![system.path().to_path_buf(), user.path().to_path_buf()];
+        assert_eq!(find_in(folders()), None);
+
+        let in_user = user.path().join(CHROME_IN_APPLICATIONS);
+        std::fs::create_dir_all(in_user.parent().unwrap()).unwrap();
+        std::fs::write(&in_user, b"").unwrap();
+        assert_eq!(find_in(folders()), Some(in_user));
+
+        let in_system = system.path().join(CHROME_IN_APPLICATIONS);
+        std::fs::create_dir_all(in_system.parent().unwrap()).unwrap();
+        std::fs::write(&in_system, b"").unwrap();
+        assert_eq!(find_in(folders()), Some(in_system));
+    }
+
+    #[test]
+    fn a_profile_is_named_by_the_bot_hash_never_by_the_id() {
+        let root = Path::new("/data");
+        assert_eq!(
+            profile_dir(root, "abc").unwrap(),
+            root.join("browser-profiles")
+                .join("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        let escaped = profile_dir(root, "../../outside").unwrap();
+        assert_eq!(
+            escaped.parent(),
+            Some(root.join("browser-profiles").as_path())
+        );
+        assert!(profile_dir(root, "").is_err());
+    }
+
+    #[test]
+    fn makes_the_profile_owner_only_and_refuses_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("browser-profiles").join("p");
+        make_profile(&profile).unwrap();
+        let mode = std::fs::metadata(&profile).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = root.path().join("browser-profiles").join("q");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        assert!(make_profile(&link).is_err());
+    }
+
+    #[test]
+    fn arguments_are_sp7s() {
+        let arguments = arguments(Path::new("/p/r"));
+        let arguments: Vec<&str> = arguments.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            arguments,
+            [
+                "--user-data-dir=/p/r",
+                "--remote-debugging-pipe",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--window-size=1280,800",
+                "about:blank",
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_the_pid_from_a_singleton_lock() {
+        assert_eq!(lock_pid(Path::new("my-mac.local-4242")), Some(4242));
+        assert_eq!(lock_pid(Path::new("host-0")), None);
+        assert_eq!(lock_pid(Path::new("host-x")), None);
+        assert_eq!(lock_pid(Path::new("nodash")), None);
+    }
+
+    #[test]
+    fn our_own_process_is_not_a_chrome_on_this_profile() {
+        let me = libc::pid_t::try_from(std::process::id()).unwrap();
+        assert!(process_arguments(me).is_some());
+        assert!(!is_our_chrome(me, Path::new("/no/such/profile")));
+    }
+
+    /// Runs only where Chrome is installed (the macOS runner has it): the pipe works end to end with a flattened page
+    /// session, and closing leaves no Chrome process within 3 s (plan B4 acceptance).
+    #[test]
+    fn real_chrome_answers_and_leaves_nothing_behind() {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let Some(chrome) = find_chrome(home.as_deref()) else {
+            eprintln!("Google Chrome is not installed; skipped");
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let (chrome, _events) = launch(&chrome, root.path(), "b4-test-bot").unwrap();
+        assert!(chrome.product.starts_with("Chrome/"), "{}", chrome.product);
+
+        let pipe = chrome.pipe();
+        let target = pipe
+            .call(
+                "Target.createTarget",
+                &serde_json::json!({ "url": "about:blank" }),
+                None,
+            )
+            .unwrap();
+        let target = target["targetId"].as_str().unwrap();
+        let session = pipe.attach(target).unwrap();
+        let sum = pipe
+            .call(
+                "Runtime.evaluate",
+                &serde_json::json!({ "expression": "1 + 1", "returnByValue": true }),
+                Some(&session),
+            )
+            .unwrap();
+        assert_eq!(sum["result"]["value"], 2);
+
+        let group = libc::pid_t::try_from(chrome.pid()).unwrap();
+        let closed_at = Instant::now();
+        chrome.close();
+        assert!(closed_at.elapsed() < Duration::from_secs(6));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // SAFETY: signal 0 to the group only checks whether any member is left.
+        while unsafe { libc::killpg(group, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_ne!(
+            unsafe { libc::killpg(group, 0) },
+            0,
+            "a Chrome process is left"
+        );
+    }
+}
