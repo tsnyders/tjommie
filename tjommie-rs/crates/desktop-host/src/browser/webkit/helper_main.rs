@@ -259,6 +259,10 @@ async fn remove_stray_stores(mtm: MainThreadMarker, live: &[String]) {
                 .collect(),
         );
     });
+    // `fetchAllDataStoreIdentifiers:` does not start WebKit itself: as the process's first WebKit call its answer is
+    // sent to a main run loop WebKit has not set up yet, and the helper crashes. `defaultDataStore` starts WebKit.
+    // SAFETY: main-thread WebKit call.
+    let _ = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
     // SAFETY: main-thread WebKit call; the block is retained by WebKit until it runs.
     unsafe { WKWebsiteDataStore::fetchAllDataStoreIdentifiers(&block, mtm) };
     let Some(Ok(on_disk)) = rt::within(STORE_WAIT, found).await else {

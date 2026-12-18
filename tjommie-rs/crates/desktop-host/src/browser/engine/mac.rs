@@ -685,7 +685,9 @@ impl Engine {
         let Ok(stats) = self.helper_stats().await else {
             return;
         };
-        if stats.strays.len() > STRAY_LIMIT {
+        // Not while another request waits (a page opening): the recycle would fail it with "browser restarted".
+        // Nothing awaits between this check and the recycle's shutdown, so no request slips in.
+        if stats.strays.len() > STRAY_LIMIT && !self.client().busy() {
             log::info!(
                 "{} closed pages left their processes behind; restarting the browser helper",
                 stats.strays.len()
