@@ -237,7 +237,43 @@ jobs:
           wait "$pid" || echo "probe exit: $?"
           echo "--- stdout"; cat "$RUNNER_TEMP/probe.out"
           echo "--- stderr"; cat "$RUNNER_TEMP/probe.err"
-          # One engine test; while it waits for the helper's answer to Hello, the helper's stack.
+          # The helper driven directly: Hello on fd 3, then its answer, its exit, or (after 6 s) its stack.
+          python3 - target/debug/tjommie-browser-helper "$RUNNER_TEMP/hello.sample" <<'EOF'
+          import json, os, socket, struct, subprocess, sys, time
+          exe, out = sys.argv[1], sys.argv[2]
+          ours, theirs = socket.socketpair()
+          fd = theirs.fileno()
+          child = subprocess.Popen([exe], stdin=subprocess.DEVNULL, pass_fds=(fd, 3), preexec_fn=lambda: os.dup2(fd, 3))
+          theirs.close()
+          body = json.dumps({"id": 0, "body": {"t": "hello", "wire_version": 1, "live_stores": []}}).encode()
+          ours.sendall(struct.pack("<I", len(body) + 1) + b"\0" + body)
+          ours.settimeout(1)
+          got, start, sampled = b"", time.time(), False
+          while time.time() - start < 20:
+              if child.poll() is not None:
+                  print("helper exited:", child.returncode, flush=True)
+                  break
+              if not sampled and time.time() - start > 6:
+                  sampled = True
+                  subprocess.run(["sample", str(child.pid), "2", "-file", out])
+                  print(open(out).read() if os.path.exists(out) else "no sample", flush=True)
+              try:
+                  chunk = ours.recv(65536)
+              except socket.timeout:
+                  continue
+              if not chunk:
+                  print("helper closed the socket", flush=True)
+                  break
+              got += chunk
+              if len(got) >= 4 and len(got) >= 4 + struct.unpack("<I", got[:4])[0]:
+                  print("hello answer after %.1f s:" % (time.time() - start), got[5:].decode(errors="replace"), flush=True)
+                  break
+          else:
+              print("no hello answer in 20 s", flush=True)
+          child.kill()
+          print("helper exit:", child.wait(), flush=True)
+          EOF
+          # The same through the test's client: the helper's state and stack while the test waits for its answer.
           TJOMMIE_WEBKIT_IT=1 cargo test --locked -p desktop-host --test webkit_helper -- --exact \
             a_hidden_tool_page_keeps_its_frame_and_timer_rate --nocapture > "$RUNNER_TEMP/one.log" 2>&1 &
           tpid=$!
@@ -249,13 +285,19 @@ jobs:
             sleep 0.5
           done
           if [ -n "$hpid" ]; then
+            ps -o pid,ppid,stat,etime,command -p "$hpid" || true
             sleep 6
+            ps -o pid,ppid,stat,etime,command -p "$hpid" || true
             echo "::warning::the helper's stack 6 s after its start:"
-            sample "$hpid" 3 -file "$RUNNER_TEMP/hello.sample" > /dev/null 2>&1 || true
-            cat "$RUNNER_TEMP/hello.sample" || true
+            sample "$hpid" 2 -file "$RUNNER_TEMP/test-hello.sample" 2>&1 | tail -n 5 || true
+            cat "$RUNNER_TEMP/test-hello.sample" || true
           fi
           wait "$tpid" || echo "test exit: $?"
           cat "$RUNNER_TEMP/one.log"
+          for report in ~/Library/Logs/DiagnosticReports/tjommie-browser-helper*; do
+            [ -f "$report" ] && { echo "--- $report"; head -n 120 "$report"; }
+          done
+          true
       # --nocapture shows each failure as it happens (a cancelled run prints no summary); the step limit stops a hung test.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         timeout-minutes: 10
