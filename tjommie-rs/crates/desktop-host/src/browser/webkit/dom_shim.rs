@@ -302,10 +302,10 @@ fn ax_node(fact: &Fact) -> Value {
     let mut properties = Vec::new();
     if fact.password {
         properties.push(property("protected", true));
-    } else if let Some(value) = &fact.value {
-        if let Some(fields) = node.as_object_mut() {
-            fields.insert("value".to_owned(), text_value(value.as_str()));
-        }
+    } else if let Some(value) = &fact.value
+        && let Some(fields) = node.as_object_mut()
+    {
+        fields.insert("value".to_owned(), text_value(value.as_str()));
     }
     if let Some(level) = fact
         .level
