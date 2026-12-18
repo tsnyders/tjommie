@@ -40,6 +40,24 @@ define_class!(
         fn constrain_frame_rect(&self, rect: NSRect, _screen: *mut AnyObject) -> NSRect {
             rect
         }
+
+        /// WebKit's older drag path (`NSView`'s `dragImage:…`, which lands here): a real one runs AppKit's drag loop
+        /// until the person's own mouse button comes up, which never happens for a synthetic drag. Counted with the
+        /// refused drag sessions, and nothing starts.
+        #[allow(clippy::too_many_arguments)]
+        #[unsafe(method(dragImage:at:offset:event:pasteboard:source:slideBack:))]
+        fn drag_image(
+            &self,
+            _image: *mut AnyObject,
+            _at: NSPoint,
+            _offset: NSSize,
+            _event: *mut AnyObject,
+            _pasteboard: *mut AnyObject,
+            _source: *mut AnyObject,
+            _slide_back: bool,
+        ) {
+            spi::refuse_native_drag();
+        }
     }
 );
 

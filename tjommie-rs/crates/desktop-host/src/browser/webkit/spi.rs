@@ -153,8 +153,13 @@ extern "C-unwind" fn begin_dragging_session(
     _event: *mut AnyObject,
     _source: *mut AnyObject,
 ) -> *mut AnyObject {
-    DRAG_SESSIONS.fetch_add(1, Ordering::Relaxed);
+    refuse_native_drag();
     std::ptr::null_mut()
+}
+
+/// Counts a native drag WebKit asked for and was refused (here or by the agent window's `dragImage:…`).
+pub(super) fn refuse_native_drag() {
+    DRAG_SESSIONS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Gives `WKWebView` its own `beginDraggingSessionWithItems:event:source:` that starts no AppKit drag session, once per
