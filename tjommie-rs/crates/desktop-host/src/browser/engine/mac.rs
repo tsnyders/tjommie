@@ -9,7 +9,7 @@
 //! panel can show these pages.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -202,8 +202,8 @@ pub struct Engine {
     pages: RefCell<HashMap<String, (String, Rc<TabState>)>>,
     last_used: Cell<Instant>,
     choice: RefCell<Option<Selected>>,
-    /// Bots whose phone page mirror is on (plan B5a).
-    dom: RefCell<HashSet<String>>,
+    /// Bots whose phone page mirror is on (plan B5a), each with the page it records: the tab the phone shows.
+    dom: RefCell<HashMap<String, String>>,
     /// Mirror batches waiting for the daemon, sent one at a time so they stay in order.
     dom_queue: RefCell<VecDeque<(String, NativeBrowserStreamMessage)>>,
     dom_sending: Cell<bool>,
@@ -336,7 +336,7 @@ impl Engine {
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
                 choice: RefCell::new(None),
-                dom: RefCell::new(HashSet::new()),
+                dom: RefCell::new(HashMap::new()),
                 dom_queue: RefCell::new(VecDeque::new()),
                 dom_sending: Cell::new(false),
                 _events: events,
@@ -447,7 +447,7 @@ impl Engine {
             }
             "Tj.notice" => {
                 if let Ok(notice) = serde_json::from_str::<PageNotice>(params) {
-                    self.notice(&bot, &notice.message);
+                    self.notice_bot(&bot, &notice.message);
                 }
             }
             "Tj.windowOpen" => {
@@ -487,13 +487,13 @@ impl Engine {
         let url = match policy::native_browser_url(url) {
             Ok(url) => url,
             Err(error) => {
-                self.notice(bot, &error.to_string());
+                self.notice_bot(bot, &error.to_string());
                 return;
             }
         };
         match self.add_tab(bot, &url).await {
             Ok(_) => self.changed(bot),
-            Err(error) => self.notice(
+            Err(error) => self.notice_bot(
                 bot,
                 &format!("The browser could not open a new tab: {error}"),
             ),
@@ -819,7 +819,7 @@ impl Engine {
             }
             NativeBrowserMirrorAction::Snapshot => MirrorOp::Snapshot,
             NativeBrowserMirrorAction::Dom { on: true } => {
-                self.dom.borrow_mut().insert(bot.id.clone());
+                self.dom.borrow_mut().insert(bot.id.clone(), page.clone());
                 MirrorOp::Start
             }
             NativeBrowserMirrorAction::Dom { on: false } => {
@@ -842,10 +842,9 @@ impl Engine {
         let Some(bot) = self.pages.borrow().get(page).map(|(bot, _)| bot.clone()) else {
             return;
         };
-        let shown = self
-            .active_page(&bot)
-            .is_some_and(|(active, _)| active == page);
-        if !shown || !self.dom.borrow().contains(&bot) {
+        let active = self.active_page(&bot).map(|(active, _)| active);
+        let mirrored = self.dom.borrow().get(&bot).cloned();
+        if !forwards_dom(mirrored.as_deref(), active.as_deref(), page) {
             return;
         }
         let message = NativeBrowserStreamMessage::DomBatch {
@@ -864,12 +863,45 @@ impl Engine {
         }
     }
 
+    /// The phone mirrors the tab it shows: when the bot's active tab changes, the old page's recorder stops and the new
+    /// one starts, which sends the phone a fresh snapshot.
+    fn follow_dom(&self, id: &str) {
+        let Some(old) = self.dom.borrow().get(id).cloned() else {
+            return;
+        };
+        let Some((new, _)) = self.active_page(id).filter(|(new, _)| *new != old) else {
+            return;
+        };
+        self.dom.borrow_mut().insert(id.to_owned(), new.clone());
+        let Some(engine) = self.weak.upgrade() else {
+            return;
+        };
+        (self.spawn)(Box::pin(async move {
+            // The old tab may be closed already; it has nothing left to stop then.
+            let _ = engine
+                .request(ToHelper::Mirror {
+                    page: old,
+                    op: MirrorOp::Stop,
+                })
+                .await;
+            if let Err(error) = engine
+                .request(ToHelper::Mirror {
+                    page: new,
+                    op: MirrorOp::Start,
+                })
+                .await
+            {
+                log::warn!("the page mirror could not follow the new tab: {error}");
+            }
+        }));
+    }
+
     async fn send_dom(self: Rc<Self>) {
         loop {
             let Some((bot, message)) = self.dom_queue.borrow_mut().pop_front() else {
                 break;
             };
-            if !self.dom.borrow().contains(&bot) {
+            if !self.dom.borrow().contains_key(&bot) {
                 continue;
             }
             let Some(on_stream) = self.config.on_stream.clone() else {
@@ -1233,13 +1265,14 @@ impl Engine {
         if let Some(bot) = self.bots.borrow_mut().get_mut(id) {
             bot.revision += 1;
         }
+        self.follow_dom(id);
         if let Ok(state) = self.browser_state(id, LOCAL) {
             let _ = self.notify.try_send(Notification::State(Box::new(state)));
         }
     }
 
     /// A notice for the person, unless a private interaction is on (nothing leaks out of it).
-    fn notice(&self, id: &str, message: &str) {
+    fn notice_bot(&self, id: &str, message: &str) {
         let private = self
             .bots
             .borrow()
@@ -1623,7 +1656,7 @@ impl Engine {
                 tab.state.loading.set(true);
                 if let Err(error) = tab.navigate(&url).await {
                     tab.state.loading.set(false);
-                    self.notice(id, &error.to_string());
+                    self.notice_bot(id, &error.to_string());
                 }
                 self.changed(id);
             }
@@ -1644,7 +1677,7 @@ impl Engine {
                     })
                     .await
                 {
-                    self.notice(id, &error.to_string());
+                    self.notice_bot(id, &error.to_string());
                 }
                 self.changed(id);
             }
@@ -2248,9 +2281,25 @@ impl Drop for AutomationSession {
     }
 }
 
+/// A recorder batch goes to the daemon only from the page the bot's mirror records, while it is still the tab shown.
+fn forwards_dom(mirrored: Option<&str>, active: Option<&str>, page: &str) -> bool {
+    mirrored == Some(page) && active == Some(page)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dom_batches_come_only_from_the_shown_mirrored_tab() {
+        assert!(forwards_dom(Some("p1"), Some("p1"), "p1"));
+        // The phone shows another tab now: the old page's late batches are dropped.
+        assert!(!forwards_dom(Some("p1"), Some("p2"), "p1"));
+        assert!(!forwards_dom(Some("p2"), Some("p2"), "p1"));
+        // The mirror is off, or the bot has no tab.
+        assert!(!forwards_dom(None, Some("p1"), "p1"));
+        assert!(!forwards_dom(Some("p1"), None, "p1"));
+    }
     use crate::browser::ParentWindow;
 
     #[test]

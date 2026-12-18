@@ -10,6 +10,7 @@
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 - On a Mac, the daemon can send the phone a live copy of the agent's browser page (its content, kept up to date as it changes) instead of pictures, ready for the phone app to show. Nothing changes on Windows.
 - On a Mac, the agent browser now records the page for that live copy: it starts when the phone asks for it, hides passwords, one-time codes, card numbers and anything marked private before anything leaves the page, and hands the phone the page's images and styles using the agent's own sign-ins.
+- On a Mac, the desktop app now sends that live copy to the daemon, only from the tab the phone shows; when the agent switches tabs, the phone gets a fresh copy of the new tab.
 
 ## 0.8.2 — 2026-12-15
 

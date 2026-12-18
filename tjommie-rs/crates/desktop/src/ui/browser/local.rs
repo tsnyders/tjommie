@@ -131,7 +131,31 @@ fn engine_config(parent: ParentWindow, root: &Path, identity: Identity, cx: &App
         // unguarded: a future, not a closure; guarded_async wraps it on the line above
         executor.spawn(task).detach();
     }));
+    #[cfg(target_os = "macos")]
+    {
+        config.on_stream = Some(Rc::new(|message| {
+            Box::pin(async move {
+                let Some(sender) = STREAM.with_borrow(Clone::clone) else {
+                    return false;
+                };
+                sender.send(&message).await
+            })
+        }));
+    }
     config
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The running daemon's bridge, where the engine posts the phone page mirror's batches; none between daemons.
+    static STREAM: std::cell::RefCell<Option<desktop_host::browser::host_bridge::StreamSender>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// macOS: the daemon the engine's page mirror goes to (`None` while no daemon's clients run). UI thread only.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_stream(sender: Option<desktop_host::browser::host_bridge::StreamSender>) {
+    STREAM.set(sender);
 }
 
 #[cfg(windows)]
