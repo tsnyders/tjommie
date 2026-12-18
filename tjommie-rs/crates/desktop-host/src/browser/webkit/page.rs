@@ -884,7 +884,7 @@ define_class!(
 
     unsafe impl WKUIDelegate for UiDelegate {
         /// `window.open` and `target=_blank`: the desktop opens the address as a new agent tab; WebKit gets no view.
-        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_view(
             &self,
             _view: &WKWebView,
