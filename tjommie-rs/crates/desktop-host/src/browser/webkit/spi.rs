@@ -22,6 +22,10 @@ pub(super) const OCCLUSION: &CStr = c"_setWindowOcclusionDetectionEnabled:";
 pub(super) const HOVER: &CStr = c"_simulateMouseMove:";
 /// The page's WebContent process id.
 pub(super) const PID: &CStr = c"_webProcessIdentifier";
+/// Runs a block once WebKit has handled every mouse event it queued for the page.
+pub(super) const MOUSE_DONE: &CStr = c"_doAfterProcessingAllPendingMouseEvents:";
+/// Closes the page at once, so its WebContent process ends without waiting for the view to be freed.
+pub(super) const CLOSE: &CStr = c"_close";
 const BUTTONS: &CStr = c"pressedMouseButtons";
 
 /// The engine the desktop picks from a helper's report (plan B1 "Engine switch").

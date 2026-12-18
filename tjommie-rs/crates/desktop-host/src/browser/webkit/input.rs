@@ -4,6 +4,9 @@
 //! with A, C, V, X, Z, Y are the editing actions, as a person's menu would send them. A wheel is a script fallback.
 
 use std::ffi::CStr;
+use std::time::Duration;
+
+use block2::RcBlock;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -13,7 +16,7 @@ use objc2_foundation::{NSNotFound, NSPoint, NSProcessInfo, NSRange, NSString};
 use serde::Deserialize;
 
 use super::page::Page;
-use super::spi;
+use super::{rt, spi};
 
 const ALT: u32 = 1;
 const CTRL: u32 = 2;
@@ -238,7 +241,25 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
         }
         other => return Err(format!("unknown mouse event type {other}")),
     }
+    handled(page).await;
     Ok("{}".to_owned())
+}
+
+/// The longest a mouse call waits for WebKit to handle its event.
+const MOUSE_WAIT: Duration = Duration::from_secs(2);
+
+/// WebKit queues a page's mouse events and handles them later; a mouse call answers once its event is handled, as
+/// CDP's does, so the next call (a script reading `:hover`, say) sees it.
+async fn handled(page: &Page) {
+    let object: &AnyObject = &page.view;
+    if !spi::responds(object, spi::MOUSE_DONE) {
+        return;
+    }
+    let (done, finished) = rt::completion::<()>();
+    let block = RcBlock::new(move || done(()));
+    // SAFETY: the view answers `_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)`; WebKit copies the block.
+    let () = unsafe { msg_send![object, _doAfterProcessingAllPendingMouseEvents: &*block] };
+    let _ = rt::within(MOUSE_WAIT, finished).await;
 }
 
 /// A synthetic wheel: the page's listeners see an (untrusted) `wheel`, and the nearest scroller moves unless one of
