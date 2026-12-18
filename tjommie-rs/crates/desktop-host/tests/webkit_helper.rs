@@ -119,8 +119,8 @@ const FIXTURE: &str = r#"(() => {
     + '<div id="drag" style="position:absolute;left:10px;top:180px;width:300px;height:100px"></div>'
     + '<style>#hover:hover { outline: 3px solid red }</style>';
   window.__log = [];
-  for (const type of ['click', 'input', 'keydown', 'mouseover', 'pointermove', 'pointerdown', 'pointerup']) {
-    document.addEventListener(type, (event) => window.__log.push({ type, id: event.target.id, trusted: event.isTrusted, buttons: event.buttons ?? 0 }), true);
+  for (const type of ['click', 'input', 'keydown', 'mouseover', 'mouseout', 'pointermove', 'pointerdown', 'pointerup']) {
+    document.addEventListener(type, (event) => window.__log.push({ type, id: event.target.id, trusted: event.isTrusted, buttons: event.buttons ?? 0, x: event.clientX, y: event.clientY, hover: [...document.querySelectorAll(':hover')].map((e) => e.id || e.tagName).join('>') }), true);
   }
   return true;
 })()"#;
