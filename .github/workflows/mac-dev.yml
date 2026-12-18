@@ -219,9 +219,27 @@ jobs:
           key: mac-dev-webkit-helper
           # Only dev and main write the cache; other branches restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+      # The helper on its own first: which session this job runs in, and if `--probe` hangs, where (a stack sample).
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          cargo build --locked -p desktop-host --bin tjommie-browser-helper
+          echo "launchd session: $(launchctl managername)"
+          target/debug/tjommie-browser-helper --probe > "$RUNNER_TEMP/probe.out" 2> "$RUNNER_TEMP/probe.err" &
+          pid=$!
+          for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "::warning::the helper's --probe still runs after 60 s; its stack:"
+            sample "$pid" 3 -file "$RUNNER_TEMP/probe.sample" > /dev/null 2>&1 || true
+            cat "$RUNNER_TEMP/probe.sample" || true
+            kill -9 "$pid" || true
+          fi
+          wait "$pid" || echo "probe exit: $?"
+          echo "--- stdout"; cat "$RUNNER_TEMP/probe.out"
+          echo "--- stderr"; cat "$RUNNER_TEMP/probe.err"
       # --nocapture shows each failure as it happens (a cancelled run prints no summary); the step limit stops a hung test.
       - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 10
         run: cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1 --nocapture
         env:
           TJOMMIE_WEBKIT_IT: '1'
