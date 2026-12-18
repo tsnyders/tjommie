@@ -170,10 +170,12 @@ fn a_tool_page_opens_navigates_evaluates_takes_trusted_input_and_a_snapshot() {
         // Hover: `:hover` matches and a trusted mouseover arrives.
         mouse(&tab, "mouseMoved", 60.0, 135.0, 0).await;
         pause(&engine, 100).await;
-        assert_eq!(
-            evaluate(&tab, "document.getElementById('hover').matches(':hover')").await,
-            json!(true)
-        );
+        let hovered = evaluate(&tab, "document.getElementById('hover').matches(':hover')").await;
+        if hovered != json!(true) {
+            let focus = evaluate(&tab, "document.hasFocus()").await;
+            let log = evaluate(&tab, "window.__log").await;
+            panic!("no :hover ({hovered}); focus {focus}; events {log}");
+        }
 
         // A pointer drag with the left button held.
         mouse(&tab, "mouseMoved", 20.0, 200.0, 0).await;
@@ -356,7 +358,17 @@ fn a_killed_helper_comes_back_with_the_page_and_its_cookie() {
 
         let killed_at = Instant::now();
         let back = loop {
-            if engine.helper_pid().is_some_and(|new| new != pid) && tab.source().unwrap() == check {
+            // Back means the new helper has the page at its last address and that address has loaded again.
+            if engine.helper_pid().is_some_and(|new| new != pid)
+                && tab.source().unwrap() == check
+                && tab
+                    .call(
+                        "Runtime.evaluate",
+                        &json!({ "expression": "document.body.innerText" }).to_string(),
+                    )
+                    .await
+                    .is_ok_and(|reply| reply.contains("cookies:"))
+            {
                 break Instant::now() - killed_at;
             }
             assert!(

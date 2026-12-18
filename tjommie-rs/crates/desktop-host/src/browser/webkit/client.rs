@@ -189,6 +189,14 @@ impl Client {
         self.conn.borrow().is_some()
     }
 
+    /// Whether a request to the running helper still waits for its answer.
+    pub fn busy(&self) -> bool {
+        self.conn
+            .borrow()
+            .as_ref()
+            .is_some_and(|conn| !conn.pending.borrow().is_empty())
+    }
+
     /// The helper's process id, while it runs.
     pub fn pid(&self) -> Option<u32> {
         self.conn
