@@ -97,13 +97,6 @@ impl Backend {
         }
     }
 
-    fn busy(&self) -> bool {
-        match self {
-            Self::WebKit(client) => client.busy(),
-            Self::Chrome(chrome) => chrome.busy(),
-        }
-    }
-
     fn pid(&self) -> Option<u32> {
         match self {
             Self::WebKit(client) => client.pid(),
