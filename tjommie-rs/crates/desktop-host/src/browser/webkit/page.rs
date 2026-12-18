@@ -77,6 +77,9 @@ pub(super) fn strays() -> Vec<i32> {
     })
 }
 
+/// The completion handler WebKit gave for a file chooser held for the tools.
+type ChooserDone = RcBlock<dyn Fn(*mut NSArray<NSURL>)>;
+
 /// A JavaScript dialog the page is blocked on, held until the bot or the person answers it.
 enum Held {
     Alert(RcBlock<dyn Fn()>),
@@ -98,7 +101,7 @@ pub(super) struct Page {
     pub(super) network_on: Cell<bool>,
     /// `Page.setInterceptFileChooserDialog`: a file chooser is held for the tools instead of cancelled.
     pub(super) intercept: Cell<bool>,
-    chooser: RefCell<Option<RcBlock<dyn Fn(*mut NSArray<NSURL>)>>>,
+    chooser: RefCell<Option<ChooserDone>>,
     dialog: RefCell<Option<Held>>,
     /// The bot's home folder: downloads are saved in its `browser-files` folder (`downloads::target`).
     pub(super) home: RefCell<Option<PathBuf>>,
@@ -223,11 +226,6 @@ impl Page {
         };
         let appearance = name.and_then(NSAppearance::appearanceNamed);
         self.view.setAppearance(appearance.as_deref());
-    }
-
-    /// Whether a JavaScript dialog is waiting for an answer.
-    pub(super) fn has_dialog(&self) -> bool {
-        self.dialog.borrow().is_some()
     }
 
     fn hold_dialog(&self, held: Held) {
@@ -1012,8 +1010,8 @@ define_class!(
                     "frameId": page.frame_id(),
                     "mode": if multiple { "selectMultiple" } else { "selectSingle" },
                 });
-                if let Some(node) = node {
-                    params["backendNodeId"] = node.into();
+                if let (Some(node), Some(fields)) = (node, params.as_object_mut()) {
+                    fields.insert("backendNodeId".to_owned(), node.into());
                 }
                 event(&page.id, "Page.fileChooserOpened", params);
             });

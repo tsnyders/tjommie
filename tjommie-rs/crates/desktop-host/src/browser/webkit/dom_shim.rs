@@ -89,7 +89,9 @@ shim!(
         )
         .await?;
         let mut value = value;
-        value["frameId"] = page.frame_id().into();
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("frameId".to_owned(), page.frame_id().into());
+        }
         Ok(value.to_string())
     }
 );
@@ -176,7 +178,10 @@ shim!(
         }
         let mut args: Value = serde_json::from_str(params)
             .map_err(|_| ShimError::Failed("bad parameters".to_owned()))?;
-        args["read"] = Value::Array(read_files(&parsed.files)?);
+        let read = Value::Array(read_files(&parsed.files)?);
+        if let Some(fields) = args.as_object_mut() {
+            fields.insert("read".to_owned(), read);
+        }
         dom_run(page, SET_FILES, &args.to_string()).await?;
         Ok(EMPTY.to_owned())
     }
@@ -298,7 +303,9 @@ fn ax_node(fact: &Fact) -> Value {
     if fact.password {
         properties.push(property("protected", true));
     } else if let Some(value) = &fact.value {
-        node["value"] = text_value(value.as_str());
+        if let Some(fields) = node.as_object_mut() {
+            fields.insert("value".to_owned(), text_value(value.as_str()));
+        }
     }
     if let Some(level) = fact
         .level
@@ -338,7 +345,9 @@ fn ax_node(fact: &Fact) -> Value {
         properties
             .push(json!({ "name": "editable", "value": { "type": "token", "value": "richtext" } }));
     }
-    node["properties"] = Value::Array(properties);
+    if let Some(fields) = node.as_object_mut() {
+        fields.insert("properties".to_owned(), Value::Array(properties));
+    }
     node
 }
 
