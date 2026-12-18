@@ -3,6 +3,9 @@
 //! WebContent process behind; a `kill -9` of the helper fails the running call cleanly and brings the page back at its
 //! last address, still signed in; hiding a private call flips the engine choice; the drag probe's verdict.
 //!
+//! With an installed Google Chrome, the same tools also run on the Chrome engine (plan B4), and closing its last page
+//! leaves no Chrome process behind.
+//!
 //! They need a Mac with a window server, so they only run with `TJOMMIE_WEBKIT_IT=1` (the dedicated CI job and the
 //! Duet run); otherwise each returns at once.
 #![cfg(target_os = "macos")]
@@ -11,6 +14,7 @@
 use std::future::Future;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Once;
 use std::time::{Duration, Instant};
@@ -48,6 +52,18 @@ fn setup_env() {
     });
 }
 
+/// The installed Chrome for the Chrome engine tests, or `None` (and a note) when they cannot run.
+fn chrome_enabled() -> Option<PathBuf> {
+    if !enabled() {
+        return None;
+    }
+    let chrome = engine_select::installed_chrome();
+    if chrome.is_none() {
+        eprintln!("skipped: Google Chrome is not installed");
+    }
+    chrome
+}
+
 fn bot(id: &str) -> BotIdentity {
     BotIdentity {
         id: id.to_owned(),
@@ -59,7 +75,17 @@ fn bot(id: &str) -> BotIdentity {
 
 /// Runs `test` with a fresh engine on a local executor that also runs the engine's own tasks.
 fn with_engine<F: Future<Output = ()>>(test: impl FnOnce(Rc<Engine>) -> F) {
+    with_engine_on("webkit", test);
+}
+
+/// [`with_engine`] on the engine `TJOMMIE_BROWSER_ENGINE` names (`webkit` or `chrome`).
+fn with_engine_on<F: Future<Output = ()>>(kind: &str, test: impl FnOnce(Rc<Engine>) -> F) {
     setup_env();
+    // SAFETY: the job runs these tests one at a time (`--test-threads=1`), so no other thread reads the environment
+    // while it is written; the engine reads it only in `Engine::new` below.
+    unsafe {
+        std::env::set_var("TJOMMIE_BROWSER_ENGINE", kind);
+    }
     let root = desktop_host::owner_safety::test_root().unwrap();
     let data = root.path().join("data");
     std::fs::create_dir_all(data.join("webview2")).unwrap();
@@ -331,6 +357,76 @@ fn cookie_server() -> String {
         }
     });
     format!("http://{address}")
+}
+
+/// Whether any process of the group Chrome led (its main process and its helpers) is still alive.
+fn group_alive(pid: u32) -> bool {
+    let group = libc::pid_t::try_from(pid).unwrap();
+    // SAFETY: signal 0 only asks whether the group exists; nothing is sent.
+    unsafe { libc::kill(-group, 0) == 0 }
+}
+
+/// Plan B4: with `TJOMMIE_BROWSER_ENGINE=chrome` the tools run on the installed Chrome (navigate, cookies, evaluate,
+/// trusted clicks and typing, a snapshot), and closing the bot's last page leaves no Chrome process 3 s later.
+#[test]
+fn the_tools_run_on_chrome_and_closing_leaves_no_chrome_process() {
+    let Some(chrome) = chrome_enabled() else {
+        return;
+    };
+    let server = cookie_server();
+    with_engine_on("chrome", |engine| async move {
+        let guard = engine.begin_tool(&bot("it-chrome")).await.unwrap();
+        let tab = guard.tab().unwrap();
+        assert!(tab.navigate(&format!("{server}/set")).await.unwrap());
+        assert_eq!(engine.choice(), Some(Selected::Chrome(chrome)));
+        assert!(tab.navigate(&format!("{server}/check")).await.unwrap());
+        assert_eq!(
+            evaluate(&tab, "document.body.textContent").await,
+            json!("cookies:tj=signed-in")
+        );
+        assert!(tab.navigate("about:blank").await.unwrap());
+        assert_eq!(evaluate(&tab, "1 + 1").await, json!(2));
+        assert_eq!(evaluate(&tab, FIXTURE).await, json!(true));
+
+        mouse(&tab, "mousePressed", 50.0, 25.0, 1).await;
+        mouse(&tab, "mouseReleased", 50.0, 25.0, 0).await;
+        input(&tab, "Input.insertText", json!({ "text": "hello" })).await;
+        assert_eq!(
+            evaluate(&tab, "document.getElementById('field').value").await,
+            json!("hello")
+        );
+        mouse(&tab, "mousePressed", 60.0, 75.0, 1).await;
+        mouse(&tab, "mouseReleased", 60.0, 75.0, 0).await;
+        pause(&engine, 100).await;
+        let log = evaluate(&tab, "window.__log").await;
+        let events = log.as_array().unwrap();
+        assert!(
+            events.iter().all(|event| event["trusted"] == json!(true)),
+            "untrusted events: {log}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "click" && event["id"] == "button"),
+            "{log}"
+        );
+
+        let png = engine.capture_preview("it-chrome").await.unwrap();
+        assert!(png.starts_with(b"\x89PNG"), "the snapshot is not a PNG");
+
+        let pid = engine.helper_pid().unwrap();
+        assert!(group_alive(pid));
+        guard.end();
+        engine.close_all().await.unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while group_alive(pid) && Instant::now() < until {
+            pause(&engine, 100).await;
+        }
+        assert!(
+            !group_alive(pid),
+            "Chrome (process group {pid}) is still running 3 s after its last page closed"
+        );
+    });
 }
 
 /// Plan B1: `kill -9` of the helper during a tool call fails the call cleanly; the helper is back within 5 s with the

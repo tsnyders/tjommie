@@ -53,13 +53,16 @@ pub fn gap(reason: &str) -> bool {
 
 static ENV: Once = Once::new();
 
-/// Points the engine at the helper this build made and switches the WebKit engine on, once.
+/// Points the engine at the helper this build made and switches the WebKit engine on, once; a run that already set
+/// `TJOMMIE_BROWSER_ENGINE` (`chrome`, plan B4) keeps its engine.
 fn setup_env() {
     ENV.call_once(|| {
         // SAFETY: every rig calls this before its engine starts, so no other thread reads the environment meanwhile.
         unsafe {
             std::env::set_var(EXE_ENV, HELPER);
-            std::env::set_var("TJOMMIE_BROWSER_ENGINE", "webkit");
+            if std::env::var_os("TJOMMIE_BROWSER_ENGINE").is_none() {
+                std::env::set_var("TJOMMIE_BROWSER_ENGINE", "webkit");
+            }
         }
     });
 }

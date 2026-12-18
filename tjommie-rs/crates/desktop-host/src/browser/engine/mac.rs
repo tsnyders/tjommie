@@ -5,8 +5,9 @@
 //! tabs, dialogs), the automation session the tools run in, private interactions and vault fills. The panel (B3) and the
 //! live stream (B5) answer [`NOT_YET`] until their slices land.
 //!
-//! The engine starts only when `TJOMMIE_BROWSER_ENGINE=webkit` is set, so a Mac build keeps the refusal it had until the
-//! panel can show these pages.
+//! The engine starts only when `TJOMMIE_BROWSER_ENGINE=webkit` (or `chrome`) is set, so a Mac build keeps the refusal it
+//! had until the panel can show these pages. With `chrome` the same engine drives each bot's own Google Chrome over CDP
+//! ([`ChromeBackend`], plan B4) instead of the helper.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -35,6 +36,7 @@ use super::{
 };
 use crate::browser::access::{Access, Ticket};
 use crate::browser::cdp::{self, CdpError, Method};
+use crate::browser::chrome::backend::{self as chrome_backend, Chromes as ChromeBackend};
 use crate::browser::engine_select::{self, Forced, Selected};
 use crate::browser::keyboard::Chord;
 use crate::browser::policy;
@@ -51,10 +53,10 @@ use crate::vault::storage::VaultSecret;
 pub const REFUSAL: &str = "The local browser on this Mac is not switched on yet (TJOMMIE_BROWSER_ENGINE=webkit starts it).";
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
-/// Picks the engine: `webkit` starts the WebKit helper; `chrome` is refused until the Chrome tool backend lands.
+/// Picks the engine: `webkit` starts the WebKit helper; `chrome` runs each bot's pages in the installed Google Chrome.
 pub use crate::browser::engine_select::ENGINE_ENV;
-/// What forcing Chrome says until the Chrome tool backend (after B2) lands.
-pub const CHROME_NOT_YET: &str = "The agent browser cannot run on Google Chrome on this Mac yet.";
+/// What forcing Chrome says when it is not installed.
+pub const NO_CHROME: &str = "The agent browser was set to run on Google Chrome, but Google Chrome is not installed, and Tjommie never downloads it.";
 /// With no open bot for this long, the helper is shut down (it costs about 50 MB of shared WebKit processes).
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
 /// More stray WebContent processes than this, and no tool running: the helper is replaced (plan B1 recycle rule).
@@ -73,16 +75,63 @@ const DIALOG_CHARS: usize = 10_000;
 /// Each step of entering a private interaction must answer within this.
 const PRIVATE_LIMIT: Duration = Duration::from_secs(1);
 
-/// The engine behind the bots' pages. B4 adds `Chrome`, for Macs whose WebKit fails the start-up SPI check.
+/// The engine behind the bots' pages: the WebKit helper, or (B4) each bot's own Google Chrome.
+#[derive(Clone)]
 enum Backend {
     WebKit(Rc<Client>),
+    Chrome(Rc<ChromeBackend>),
 }
 
 impl Backend {
-    fn client(&self) -> &Rc<Client> {
+    async fn request(&self, body: ToHelper) -> Result<client::Answer, String> {
         match self {
-            Self::WebKit(client) => client,
+            Self::WebKit(client) => client.request(body).await,
+            Self::Chrome(chrome) => chrome.request(body).await,
         }
+    }
+
+    fn running(&self) -> bool {
+        match self {
+            Self::WebKit(client) => client.running(),
+            Self::Chrome(chrome) => chrome.running(),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        match self {
+            Self::WebKit(client) => client.busy(),
+            Self::Chrome(chrome) => chrome.busy(),
+        }
+    }
+
+    fn pid(&self) -> Option<u32> {
+        match self {
+            Self::WebKit(client) => client.pid(),
+            Self::Chrome(chrome) => chrome.pid(),
+        }
+    }
+
+    async fn shutdown(&self) {
+        match self {
+            Self::WebKit(client) => client.shutdown().await,
+            Self::Chrome(chrome) => chrome.shutdown().await,
+        }
+    }
+}
+
+/// Which backend `new` starts, from `TJOMMIE_BROWSER_ENGINE` and the installed Chrome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Start {
+    WebKit,
+    Chrome(PathBuf),
+}
+
+/// The backend for a forced engine: Chrome only when it is installed (it is never downloaded).
+fn start_for(forced: Forced, chrome: Option<PathBuf>) -> Result<Start, EngineError> {
+    match (forced, chrome) {
+        (Forced::WebKit, _) => Ok(Start::WebKit),
+        (Forced::Chrome, Some(path)) => Ok(Start::Chrome(path)),
+        (Forced::Chrome, None) => Err(EngineError::refused(NO_CHROME)),
     }
 }
 
@@ -272,70 +321,85 @@ struct PageNotice {
 }
 
 impl Engine {
-    /// Starts the engine (not the helper: that starts with the first page). Refused unless `TJOMMIE_BROWSER_ENGINE` is
-    /// `webkit`, for a root the build may not use, and without a UI task runner.
+    /// Starts the engine (not the helper or Chrome: they start with the first page). Refused unless
+    /// `TJOMMIE_BROWSER_ENGINE` is `webkit`, or `chrome` with Chrome installed, for a root the build may not use, and
+    /// without a UI task runner.
     pub fn new(
         config: EngineConfig,
         events: async_channel::Sender<HostEvent>,
         notify: async_channel::Sender<Notification>,
     ) -> Result<Rc<Self>, EngineError> {
-        match std::env::var(ENGINE_ENV).map(|value| Forced::parse(&value)) {
-            Ok(Ok(Forced::WebKit)) => {}
+        let start = match std::env::var(ENGINE_ENV).map(|value| Forced::parse(&value)) {
+            Ok(Ok(Forced::WebKit)) => Start::WebKit,
             Ok(Ok(Forced::Chrome)) => {
                 let chrome = engine_select::installed_chrome();
-                log::info!(
-                    "browser engine: Chrome forced (Chrome: {chrome:?}), refused until its tool backend lands"
-                );
-                return Err(EngineError::Refused(match chrome {
-                    Some(_) => CHROME_NOT_YET.to_owned(),
-                    None => format!(
-                        "{CHROME_NOT_YET} Google Chrome is not installed either, and Tjommie never downloads it."
-                    ),
-                }));
+                log::info!("browser engine: Chrome forced (Chrome: {chrome:?})");
+                start_for(Forced::Chrome, chrome)?
             }
             Ok(Err(refused)) => return Err(EngineError::Refused(refused)),
             Err(_) => return Err(EngineError::refused(REFUSAL)),
-        }
+        };
         crate::owner_safety::assert_root_allowed(&config.user_data_folder, &config.identity)
             .map_err(|refused| EngineError::Refused(refused.0))?;
         let spawn = config
             .spawn
             .clone()
             .ok_or_else(|| EngineError::refused("The Mac browser needs the app's task runner."))?;
-        let exe = client::default_exe().map_err(|error| {
-            EngineError::Window(format!("Could not find the browser helper: {error}"))
-        })?;
+        let exe = match start {
+            Start::WebKit => Some(client::default_exe().map_err(|error| {
+                EngineError::Window(format!("Could not find the browser helper: {error}"))
+            })?),
+            Start::Chrome(_) => None,
+        };
         let stores = Stores::load(&stores_folder(&config));
         let now = (config.clock)();
         Ok(Rc::new_cyclic(|weak: &Weak<Self>| {
-            let live = weak.clone();
-            let client = Client::new(Setup {
-                exe,
-                sleep: config.sleep.clone(),
-                clock: config.clock.clone(),
-                spawn: spawn.clone(),
-                live_stores: Rc::new(move || {
-                    live.upgrade()
-                        .map(|engine| engine.stores.borrow().live())
-                        .unwrap_or_default()
-                }),
-            });
             let listener = weak.clone();
-            client.listen(Rc::new(move |event| {
+            let listener: Rc<dyn Fn(Event)> = Rc::new(move |event| {
                 if let Some(engine) = listener.upgrade() {
                     engine.heard(event);
                 }
-            }));
+            });
+            let (backend, choice) = match (start, exe) {
+                (Start::Chrome(chrome), _) => {
+                    log::info!("browser engine: Chrome forced, using {}", chrome.display());
+                    let backend = ChromeBackend::new(chrome_backend::Setup {
+                        chrome: chrome.clone(),
+                        data_root: stores_folder(&config),
+                        sleep: config.sleep.clone(),
+                        clock: config.clock.clone(),
+                        spawn: spawn.clone(),
+                    });
+                    backend.listen(listener);
+                    (Backend::Chrome(backend), Some(Selected::Chrome(chrome)))
+                }
+                (Start::WebKit, exe) => {
+                    let live = weak.clone();
+                    let client = Client::new(Setup {
+                        exe: exe.unwrap_or_default(),
+                        sleep: config.sleep.clone(),
+                        clock: config.clock.clone(),
+                        spawn: spawn.clone(),
+                        live_stores: Rc::new(move || {
+                            live.upgrade()
+                                .map(|engine| engine.stores.borrow().live())
+                                .unwrap_or_default()
+                        }),
+                    });
+                    client.listen(listener);
+                    (Backend::WebKit(client), None)
+                }
+            };
             Self {
                 weak: weak.clone(),
                 config,
-                backend: Backend::WebKit(client),
+                backend,
                 spawn,
                 stores: RefCell::new(stores),
                 bots: RefCell::new(HashMap::new()),
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
-                choice: RefCell::new(None),
+                choice: RefCell::new(choice),
                 dom: RefCell::new(HashMap::new()),
                 dom_queue: RefCell::new(VecDeque::new()),
                 dom_sending: Cell::new(false),
@@ -343,10 +407,6 @@ impl Engine {
                 notify,
             }
         }))
-    }
-
-    fn client(&self) -> &Rc<Client> {
-        self.backend.client()
     }
 
     fn now(&self) -> Instant {
@@ -522,9 +582,10 @@ impl Engine {
 
     async fn request(&self, body: ToHelper) -> Result<client::Answer, ComError> {
         self.touch();
-        let answer = self.client().request(body).await.map_err(ComError);
+        let answer = self.backend.request(body).await.map_err(ComError);
         if self.choice.borrow().is_none()
-            && let Some(report) = self.client().spi()
+            && let Backend::WebKit(client) = &self.backend
+            && let Some(report) = client.spi()
         {
             // The engine only runs with `webkit` forced (`new`), so Chrome is looked up for the log alone.
             let forced = Some(Forced::WebKit);
@@ -641,7 +702,7 @@ impl Engine {
 
     fn handle(&self, page: String, state: Rc<TabState>) -> TabHandle {
         TabHandle {
-            client: self.client().clone(),
+            backend: self.backend.clone(),
             page,
             state,
         }
@@ -757,14 +818,25 @@ impl Engine {
 
     /// When the idle helper is due to shut down.
     pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
-        (self.bots.borrow().is_empty() && self.client().running())
+        (self.bots.borrow().is_empty() && self.backend.running())
             .then(|| self.last_used.get() + IDLE_SHUTDOWN)
     }
 
     /// Closes the bot's browser and clears every kind of website data from its store.
     pub async fn delete_profile(self: &Rc<Self>, id: &str) -> Result<DeleteOutcome, EngineError> {
         self.close_bot(id).await?;
-        let Some(store) = self.stores.borrow_mut().kill(id).map_err(kept)? else {
+        let store = self.stores.borrow_mut().kill(id).map_err(kept)?;
+        if let Backend::Chrome(chrome) = &self.backend {
+            // The bot's Chrome closed with its last page; its profile folder goes now.
+            return Ok(match chrome.remove_profile(id).await {
+                Ok(()) => DeleteOutcome::Removed,
+                Err(error) => {
+                    log::error!("could not remove a deleted bot's Chrome profile: {error}");
+                    DeleteOutcome::Remains
+                }
+            });
+        }
+        let Some(store) = store else {
             return Ok(DeleteOutcome::Removed);
         };
         match self.request(ToHelper::ClearStore { store }).await {
@@ -1065,10 +1137,10 @@ impl Engine {
     /// Shuts the helper down once no bot has been open for [`IDLE_SHUTDOWN`].
     pub async fn tick(&self, now: Instant) {
         if self.bots.borrow().is_empty()
-            && self.client().running()
+            && self.backend.running()
             && now >= self.last_used.get() + IDLE_SHUTDOWN
         {
-            self.client().shutdown().await;
+            self.backend.shutdown().await;
         }
     }
 
@@ -1117,18 +1189,20 @@ impl Engine {
         };
         for tab in bot.tabs {
             self.pages.borrow_mut().remove(&tab.page);
-            if self.client().running() {
+            if self.backend.running() {
                 let closed = self.request(ToHelper::ClosePage { page: tab.page }).await;
                 if let Err(error) = closed {
                     log::warn!("could not close a bot's page: {error}");
                 }
             }
         }
-        let engine = self.clone();
-        (self.spawn)(Box::pin(async move {
-            engine.sleep(STRAY_SETTLE).await;
-            engine.recycle_if_strays().await;
-        }));
+        if matches!(self.backend, Backend::WebKit(_)) {
+            let engine = self.clone();
+            (self.spawn)(Box::pin(async move {
+                engine.sleep(STRAY_SETTLE).await;
+                engine.recycle_if_strays().await;
+            }));
+        }
         Ok(())
     }
 
@@ -1145,8 +1219,11 @@ impl Engine {
     }
 
     async fn recycle_if_strays(&self) {
+        let Backend::WebKit(client) = &self.backend else {
+            return;
+        };
         let busy = self.bots.borrow().values().any(|bot| bot.tools > 0);
-        if busy || !self.client().running() {
+        if busy || !client.running() {
             return;
         }
         let Ok(stats) = self.helper_stats().await else {
@@ -1154,12 +1231,12 @@ impl Engine {
         };
         // Not while another request waits (a page opening): the recycle would fail it with "browser restarted".
         // Nothing awaits between this check and the recycle's shutdown, so no request slips in.
-        if stats.strays.len() > STRAY_LIMIT && !self.client().busy() {
+        if stats.strays.len() > STRAY_LIMIT && !client.busy() {
             log::info!(
                 "{} closed pages left their processes behind; restarting the browser helper",
                 stats.strays.len()
             );
-            if let Err(error) = self.client().recycle().await {
+            if let Err(error) = client.recycle().await {
                 log::error!("could not restart the browser helper: {error}");
             }
         }
@@ -1210,7 +1287,7 @@ impl Engine {
 
     /// The helper's process id while it runs (the crash check kills it).
     pub fn helper_pid(&self) -> Option<u32> {
-        self.client().pid()
+        self.backend.pid()
     }
 }
 
@@ -1411,7 +1488,7 @@ impl Engine {
                 .and_then(|active| bot.tabs.iter().position(|tab| tab.page == active))
                 .unwrap_or_else(|| bot.tabs.len().saturating_sub(1));
         });
-        if self.client().running()
+        if self.backend.running()
             && let Err(error) = self
                 .request(ToHelper::ClosePage {
                     page: page.to_owned(),
@@ -2091,7 +2168,7 @@ fn stores_folder(config: &EngineConfig) -> PathBuf {
 /// One page, for a tool: DevTools-shaped calls go to the helper's shim (plan B1).
 #[derive(Clone)]
 pub struct TabHandle {
-    client: Rc<Client>,
+    backend: Backend,
     page: String,
     state: Rc<TabState>,
 }
@@ -2103,7 +2180,7 @@ impl TabHandle {
 
     /// One DevTools-shaped call, `params` and the reply as JSON text, as `ICoreWebView2::CallDevToolsProtocolMethod`.
     pub async fn call(&self, method: &str, params: &str) -> Result<String, ComError> {
-        self.client
+        self.backend
             .request(ToHelper::Cdp {
                 page: self.page.clone(),
                 method: method.to_owned(),
@@ -2116,7 +2193,7 @@ impl TabHandle {
 
     pub async fn navigate(&self, url: &str) -> Result<bool, ComError> {
         let answer = self
-            .client
+            .backend
             .request(ToHelper::Ui {
                 page: self.page.clone(),
                 nav: Nav::Navigate {
@@ -2315,6 +2392,25 @@ mod tests {
             .err()
             .map(|error| error.to_string());
         assert_eq!(refused.as_deref(), Some(REFUSAL));
+    }
+
+    #[test]
+    fn forcing_an_engine_picks_its_backend() {
+        let chrome = PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        assert_eq!(start_for(Forced::WebKit, None).ok(), Some(Start::WebKit));
+        assert_eq!(
+            start_for(Forced::WebKit, Some(chrome.clone())).ok(),
+            Some(Start::WebKit)
+        );
+        assert_eq!(
+            start_for(Forced::Chrome, Some(chrome.clone())).ok(),
+            Some(Start::Chrome(chrome))
+        );
+        // Chrome is never downloaded: forcing it without one installed is refused.
+        let refused = start_for(Forced::Chrome, None)
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(refused.as_deref(), Some(NO_CHROME));
     }
 
     #[test]
