@@ -100,7 +100,7 @@ mod vault;
 #[cfg(windows)]
 pub use automation::AutomationSession;
 #[cfg(target_os = "macos")]
-pub use mac::{AutomationSession, Engine, TabHandle, ToolGuard};
+pub use mac::{AutomationSession, Engine, MacNotice, TabHandle, ToolGuard};
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub use unsupported::{AutomationSession, Engine, TabHandle, ToolGuard};
 
@@ -409,6 +409,12 @@ pub enum Notification {
     Shortcut {
         bot_id: String,
         chord: Chord,
+    },
+    /// The Mac panel's live page: its layer context, its cursor, its window closing (plan B3).
+    #[cfg(target_os = "macos")]
+    Mac {
+        bot_id: String,
+        notice: MacNotice,
     },
 }
 
