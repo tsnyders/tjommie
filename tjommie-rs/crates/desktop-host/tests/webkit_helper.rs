@@ -119,8 +119,8 @@ const FIXTURE: &str = r#"(() => {
     + '<div id="drag" style="position:absolute;left:10px;top:180px;width:300px;height:100px"></div>'
     + '<style>#hover:hover { outline: 3px solid red }</style>';
   window.__log = [];
-  for (const type of ['click', 'input', 'keydown', 'mouseover', 'mouseout', 'pointermove', 'pointerdown', 'pointerup']) {
-    document.addEventListener(type, (event) => window.__log.push({ type, id: event.target.id, trusted: event.isTrusted, buttons: event.buttons ?? 0, x: event.clientX, y: event.clientY, hover: [...document.querySelectorAll(':hover')].map((e) => e.id || e.tagName).join('>') }), true);
+  for (const type of ['click', 'input', 'keydown', 'mouseover', 'pointermove', 'pointerdown', 'pointerup']) {
+    document.addEventListener(type, (event) => window.__log.push({ type, id: event.target.id, trusted: event.isTrusted, buttons: event.buttons ?? 0 }), true);
   }
   return true;
 })()"#;
@@ -170,7 +170,13 @@ fn a_tool_page_opens_navigates_evaluates_takes_trusted_input_and_a_snapshot() {
         // Hover: `:hover` matches and a trusted mouseover arrives.
         mouse(&tab, "mouseMoved", 60.0, 135.0, 0).await;
         pause(&engine, 100).await;
-        let hovered = evaluate(&tab, "document.getElementById('hover').matches(':hover')").await;
+        // `#hover:hover`, not a bare `:hover`: about:blank is in quirks mode, where a bare `:hover` never matches an
+        // element that is not a link.
+        let hovered = evaluate(
+            &tab,
+            "document.getElementById('hover').matches('#hover:hover')",
+        )
+        .await;
         if hovered != json!(true) {
             let focus = evaluate(&tab, "document.hasFocus()").await;
             let log = evaluate(&tab, "window.__log").await;
