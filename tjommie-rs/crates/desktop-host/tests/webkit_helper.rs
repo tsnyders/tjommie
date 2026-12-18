@@ -201,6 +201,7 @@ fn a_tool_page_opens_navigates_evaluates_takes_trusted_input_and_a_snapshot() {
         assert!(seen("click", "field"), "{log}");
         assert!(seen("input", "field"), "{log}");
         assert!(seen("click", "button"), "{log}");
+        assert!(seen("pointerup", "button"), "{log}");
         assert!(seen("mouseover", "hover"), "{log}");
         let dragged = events.iter().any(|event| {
             event["type"] == "pointermove" && event["id"] == "drag" && event["buttons"] == json!(1)

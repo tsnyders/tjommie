@@ -201,6 +201,9 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
         }
         "mouseReleased" => {
             let buttons = held & !button;
+            // WebKit reads the held buttons while it handles the release: they must already be up, or the page gets
+            // no `pointerup` and keeps the pointer pressed.
+            spi::set_pressed(buttons);
             match button {
                 2 => {
                     let event = mouse_event(
@@ -228,7 +231,6 @@ pub(super) async fn mouse(page: &Page, params: &str) -> Result<String, String> {
                     view.mouseUp(&event);
                 }
             }
-            spi::set_pressed(buttons);
             page.mouse.set((params.x, params.y, buttons));
         }
         "mouseWheel" => {
