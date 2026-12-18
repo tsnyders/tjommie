@@ -21,7 +21,7 @@ use objc2_web_kit::WKWebsiteDataStore;
 use super::wire::{
     self, Frame, FromHelper, HelperStats, Nav, PagePid, Request, ToHelper, WIRE_VERSION,
 };
-use super::{page, probe, rt, shim, spi};
+use super::{page, probe, recorder, rt, shim, spi};
 
 /// The socket the desktop hands over.
 const DESKTOP_FD: i32 = 3;
@@ -196,7 +196,18 @@ async fn handle(mtm: MainThreadMarker, request: Request) {
                 Err(error) => Err(error),
             }
         }
-        ToHelper::ClearStore { store } => clear_store(mtm, &store).await,
+        ToHelper::Mirror { page: page_id, op } => match page::get(&page_id) {
+            Some(open) => recorder::mirror(&open, op),
+            None => Err(no_page(&page_id)),
+        },
+        ToHelper::Resource { page: page_id, url } => match page::get(&page_id) {
+            Some(open) => recorder::resource(&open, &url).await,
+            None => Err(no_page(&page_id)),
+        },
+        ToHelper::ClearStore { store } => {
+            recorder::forget_store(&store);
+            clear_store(mtm, &store).await
+        }
         ToHelper::Stats => serde_json::to_string(&stats()).map_err(|error| error.to_string()),
         ToHelper::Shutdown => {
             rt::reply(id, Ok("{}".to_owned()));

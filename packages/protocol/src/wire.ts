@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { browserEvents, browserMethods } from "./browser.ts";
+import { browserEvents, browserMacEvents, browserMacMethods, browserMethods } from "./browser.ts";
 import { googleEvents, googleMethods } from "./google.ts";
 import { accountEvents, accountMethods } from "./accounts.ts";
 import { remoteEvents, remoteMethods } from "./remote.ts";
@@ -55,7 +55,10 @@ export const methods = {
   ...projectMethods,
   ...remoteMethods,
   ...accountMethods,
+  // A Mac daemon's browser methods widen some of these and add the page mirror's (manifest-macos.json): clients may send
+  // them to any daemon, and one without them answers `unknown_method` or ignores the new fields.
   ...browserMethods,
+  ...browserMacMethods,
   ...googleMethods,
   ...migrationMethods,
   "setup.status": { params: Empty, result: z.array(ProviderSetup) },
@@ -104,6 +107,7 @@ export const events = {
   ...accountEvents,
   ...googleEvents,
   ...browserEvents,
+  ...browserMacEvents,
   ...migrationEvents,
   "message.added": Message,
   "message.updated": Message,

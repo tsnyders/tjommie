@@ -35,7 +35,7 @@ use objc2_web_kit::{
 use serde::Deserialize;
 
 use super::wire::{FromHelper, Nav, PageNeed, Viewport};
-use super::{rt, spi, window};
+use super::{recorder, rt, spi, window};
 use crate::browser::{downloads, policy};
 
 /// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
@@ -116,6 +116,7 @@ pub(super) struct Page {
     _handler: Retained<BindingHandler>,
     _ui: Retained<UiDelegate>,
     downloads: Retained<DownloadDelegate>,
+    _mirror: Retained<recorder::MirrorHandler>,
 }
 
 impl Page {
@@ -133,7 +134,7 @@ impl Page {
         let ui = UiDelegate::new(mtm, id);
         let downloads = DownloadDelegate::new(mtm, id);
         // SAFETY: main-thread WebKit set-up, each object fully initialised before it is passed on.
-        let view = unsafe {
+        let (view, mirror) = unsafe {
             let config = WKWebViewConfiguration::new(mtm);
             config
                 .preferences()
@@ -146,12 +147,13 @@ impl Page {
                     &WKContentWorld::pageWorld(mtm),
                     &NSString::from_str(BINDING_HANDLER),
                 );
+            let mirror = recorder::attach(mtm, &config.userContentController(), id, store);
             let size = NSSize::new(f64::from(viewport.width), f64::from(viewport.height));
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), size);
             let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*ui)));
-            view
+            (view, mirror)
         };
         let window = window::make(mtm, &view, viewport);
         let page = Rc::new(Self {
@@ -176,6 +178,7 @@ impl Page {
             _handler: handler,
             _ui: ui,
             downloads,
+            _mirror: mirror,
         });
         page.install_script(DOM_JS);
         PAGES.with_borrow_mut(|pages| pages.insert(id.to_owned(), page.clone()));
@@ -494,6 +497,9 @@ impl Page {
                 .removeAllUserScripts();
         }
         self.install_script(DOM_JS);
+        // SAFETY: main-thread WebKit call.
+        let controller = unsafe { self.view.configuration().userContentController() };
+        recorder::install(MainThreadMarker::from(&*self.view), &controller);
         let scripts = self.scripts.borrow().clone();
         for (_, source) in scripts {
             self.install_script(&source);
@@ -520,6 +526,7 @@ impl Page {
     /// Takes the page down and leaves its window and view to be freed; the WebContent process is watched until it
     /// exits (plan B1 "Process check").
     pub(super) fn close(&self) {
+        recorder::forget(&self.id);
         if let Some(pid) = self.pid() {
             CLOSED_PIDS.with_borrow_mut(|closed| closed.push(pid));
         }
@@ -658,6 +665,7 @@ define_class!(
             with_page(self.ivars(), |page| {
                 page.documents.set(page.documents.get() + 1)
             });
+            recorder::committed(self.ivars());
             rt::emit(&FromHelper::NewDocument {
                 page: self.ivars().clone(),
             });

@@ -282,38 +282,52 @@ pub enum Notify {
 }
 
 macro_rules! methods {
-    ($($name:literal => $variant:ident($params:ty) -> $result:ty,)*) => {
+    (
+        $($name:literal => $variant:ident($params:ty) -> $result:ty,)*
+        macos { $($mac_name:literal => $mac_variant:ident($mac_params:ty) -> $mac_result:ty,)* }
+    ) => {
         /// Every method the daemon answers, in `wire.ts` order.
         pub const METHODS: &[&str] = &[$($name),*];
+
+        /// The methods only a Mac daemon answers (`manifest-macos.json`): the phone page mirror.
+        #[cfg(target_os = "macos")]
+        pub const MACOS_METHODS: &[&str] = &[$($mac_name),*];
 
         /// A request's method and params. Build one with [`Request::decode`].
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "method", content = "params")]
         pub enum Request {
             $(#[serde(rename = $name)] $variant($params),)*
+            $(#[cfg(target_os = "macos")] #[serde(rename = $mac_name)] $mac_variant($mac_params),)*
         }
 
         /// One marker type per method, named like its [`Request`] variant, for typed handlers.
         pub mod method {
             $(pub struct $variant;)*
+            $(#[cfg(target_os = "macos")] pub struct $mac_variant;)*
         }
 
+        $(methods!(@method $name => $variant($params) -> $result);)*
         $(
-            impl Method for method::$variant {
-                const NAME: &'static str = $name;
-                type Params = $params;
-                type Result = $result;
+            #[cfg(target_os = "macos")]
+            methods!(@method $mac_name => $mac_variant($mac_params) -> $mac_result);
+        )*
+    };
+    (@method $name:literal => $variant:ident($params:ty) -> $result:ty) => {
+        impl Method for method::$variant {
+            const NAME: &'static str = $name;
+            type Params = $params;
+            type Result = $result;
 
-                fn take(request: Request) -> Option<$params> {
-                    match request {
-                        Request::$variant(params) => Some(params),
-                        _ => None,
-                    }
+            fn take(request: Request) -> Option<$params> {
+                match request {
+                    Request::$variant(params) => Some(params),
+                    _ => None,
                 }
             }
+        }
 
-            impl ClientMethod for method::$variant {}
-        )*
+        impl ClientMethod for method::$variant {}
     };
 }
 
@@ -447,18 +461,30 @@ methods! {
     "notifications.ack" => NotificationsAck(NotificationsAck) -> Empty,
     "settings.get" => SettingsGet(Empty) -> model::Settings,
     "settings.set" => SettingsSet(model::SettingsPatch) -> model::Settings,
+    macos {
+        "browser.domSnapshot" => BrowserDomSnapshot(browser::BotTarget) -> Empty,
+        "browser.resource" => BrowserResource(browser::mirror::BrowserResourceParams) -> browser::mirror::BrowserResource,
+    }
 }
 
 macro_rules! events {
-    ($($name:literal => $variant:ident($data:ty),)*) => {
+    (
+        $($name:literal => $variant:ident($data:ty),)*
+        macos { $($mac_name:literal => $mac_variant:ident($mac_data:ty),)* }
+    ) => {
         /// Everything the daemon pushes to connected clients, in `wire.ts` order.
         pub const EVENTS: &[&str] = &[$($name),*];
+
+        /// The events only a Mac daemon sends (`manifest-macos.json`).
+        #[cfg(target_os = "macos")]
+        pub const MACOS_EVENTS: &[&str] = &[$($mac_name),*];
 
         /// An event and its data; serializes as `{ event, data }`.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "event", content = "data")]
         pub enum Event {
             $(#[serde(rename = $name)] $variant($data),)*
+            $(#[cfg(target_os = "macos")] #[serde(rename = $mac_name)] $mac_variant($mac_data),)*
         }
     };
 }
@@ -492,6 +518,10 @@ events! {
     "room.deleted" => RoomDeleted(Id),
     "routine.run" => RoutineRun(model::RoutineRun),
     "settings.changed" => SettingsChanged(model::Settings),
+    macos {
+        "browser.domEvent" => BrowserDomEvent(browser::mirror::BrowserDomEvent),
+        "browser.regionFrame" => BrowserRegionFrame(browser::mirror::BrowserRegionFrame),
+    }
 }
 
 /// Why a request's method or params were refused.

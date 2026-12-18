@@ -25,6 +25,8 @@ pub mod accounts_store;
 pub mod approvals;
 pub mod attachments;
 pub mod bots;
+#[cfg(target_os = "macos")]
+pub mod browser_mirror;
 pub mod browser_stream;
 pub mod chat;
 pub mod cli;

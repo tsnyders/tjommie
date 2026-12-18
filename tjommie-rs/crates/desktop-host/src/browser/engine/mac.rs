@@ -9,7 +9,7 @@
 //! panel can show these pages.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -20,9 +20,10 @@ use futures::future::{Either, LocalBoxFuture};
 use protocol::browser::{
     BrowserControl, BrowserDialog, BrowserState, BrowserTab, HistoryAction, TabAction,
 };
+use protocol::native_browser::mirror::NativeBrowserMirrorAction;
 use protocol::native_browser::{
     NativeBrowserCommand, NativeBrowserHostCommand, NativeBrowserRemoteCommand,
-    NativeBrowserUiCommand,
+    NativeBrowserStreamMessage, NativeBrowserUiCommand,
 };
 use protocol::vault::{LoginOrigin, VaultFillTarget};
 use serde::Deserialize;
@@ -39,7 +40,9 @@ use crate::browser::policy;
 use crate::browser::webkit::client::{self, Client, Event, Setup};
 use crate::browser::webkit::spi::{self, Choice};
 use crate::browser::webkit::stores::Stores;
-use crate::browser::webkit::wire::{FromHelper, HelperStats, Nav, PageNeed, ToHelper, Viewport};
+use crate::browser::webkit::wire::{
+    FromHelper, HelperStats, MirrorOp, Nav, PageNeed, ToHelper, Viewport,
+};
 use crate::browser::{BotIdentity, ComError};
 use crate::vault::fill::{self, FillError, LoginFields};
 use crate::vault::storage::VaultSecret;
@@ -182,6 +185,11 @@ pub struct Engine {
     pages: RefCell<HashMap<String, (String, Rc<TabState>)>>,
     last_used: Cell<Instant>,
     choice: Cell<Option<Choice>>,
+    /// Bots whose phone page mirror is on (plan B5a).
+    dom: RefCell<HashSet<String>>,
+    /// Mirror batches waiting for the daemon, sent one at a time so they stay in order.
+    dom_queue: RefCell<VecDeque<(String, NativeBrowserStreamMessage)>>,
+    dom_sending: Cell<bool>,
     _events: async_channel::Sender<HostEvent>,
     notify: async_channel::Sender<Notification>,
 }
@@ -292,6 +300,9 @@ impl Engine {
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
                 choice: Cell::new(None),
+                dom: RefCell::new(HashSet::new()),
+                dom_queue: RefCell::new(VecDeque::new()),
+                dom_sending: Cell::new(false),
                 _events: events,
                 notify,
             }
@@ -345,6 +356,11 @@ impl Engine {
             Event::Helper(FromHelper::PageCrashed { page }) => {
                 log::warn!("a bot's page crashed in the browser helper and is reloading ({page})");
             }
+            Event::Helper(FromHelper::Recorder {
+                page,
+                snapshot,
+                events,
+            }) => self.recorded(&page, snapshot, events),
             Event::Helper(_) => {}
             Event::Restarted => {
                 if let Some(engine) = self.weak.upgrade() {
@@ -685,6 +701,104 @@ impl Engine {
     pub fn occlude_bot(&self, _id: &str) {}
 
     pub fn set_occluded(&self, _value: bool) {}
+
+    /// The phone page mirror's commands (plan B5a).
+    async fn mirror(
+        self: &Rc<Self>,
+        bot: &BotIdentity,
+        mirror: protocol::native_browser::mirror::NativeBrowserMirrorCommand,
+    ) -> Result<Reply, EngineError> {
+        let (page, _) = self.active_page(&bot.id).ok_or(EngineError::NotOpen)?;
+        let op = match mirror.action {
+            NativeBrowserMirrorAction::Resource { url } => {
+                let text = self
+                    .request(ToHelper::Resource { page, url })
+                    .await?
+                    .text()
+                    .map_err(ComError)?;
+                let resource = serde_json::from_str(&text).map_err(|error| {
+                    ComError(format!("a bad resource from the browser: {error}"))
+                })?;
+                return Ok(Reply::Resource(Box::new(resource)));
+            }
+            NativeBrowserMirrorAction::Snapshot => MirrorOp::Snapshot,
+            NativeBrowserMirrorAction::Dom { on: true } => {
+                self.dom.borrow_mut().insert(bot.id.clone());
+                MirrorOp::Start
+            }
+            NativeBrowserMirrorAction::Dom { on: false } => {
+                self.dom.borrow_mut().remove(&bot.id);
+                MirrorOp::Stop
+            }
+        };
+        self.request(ToHelper::Mirror { page, op }).await?;
+        Ok(Reply::empty())
+    }
+
+    /// A batch of the recorder's events from a page: passed on, in order, if its bot's mirror is on and the page is
+    /// the one the phone sees.
+    fn recorded(
+        &self,
+        page: &str,
+        snapshot: bool,
+        events: Vec<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let Some(bot) = self.pages.borrow().get(page).map(|(bot, _)| bot.clone()) else {
+            return;
+        };
+        let shown = self
+            .active_page(&bot)
+            .is_some_and(|(active, _)| active == page);
+        if !shown || !self.dom.borrow().contains(&bot) {
+            return;
+        }
+        let message = NativeBrowserStreamMessage::DomBatch {
+            bot_id: bot.clone(),
+            snapshot,
+            events,
+        };
+        self.dom_queue.borrow_mut().push_back((bot, message));
+        if self.dom_sending.replace(true) {
+            return;
+        }
+        if let Some(engine) = self.weak.upgrade() {
+            (self.spawn)(Box::pin(async move { engine.send_dom().await }));
+        } else {
+            self.dom_sending.set(false);
+        }
+    }
+
+    async fn send_dom(self: Rc<Self>) {
+        loop {
+            let Some((bot, message)) = self.dom_queue.borrow_mut().pop_front() else {
+                break;
+            };
+            if !self.dom.borrow().contains(&bot) {
+                continue;
+            }
+            let Some(on_stream) = self.config.on_stream.clone() else {
+                self.dom.borrow_mut().clear();
+                self.dom_queue.borrow_mut().clear();
+                break;
+            };
+            if !on_stream(message).await {
+                // Nobody watches this bot's mirror any more: the recorder stops.
+                self.dom.borrow_mut().remove(&bot);
+                self.dom_queue
+                    .borrow_mut()
+                    .retain(|(queued, _)| *queued != bot);
+                if let Some((page, _)) = self.active_page(&bot) {
+                    let _ = self
+                        .request(ToHelper::Mirror {
+                            page,
+                            op: MirrorOp::Stop,
+                        })
+                        .await;
+                }
+            }
+        }
+        self.dom_sending.set(false);
+    }
 
     pub async fn mount(
         self: &Rc<Self>,
@@ -1122,6 +1236,9 @@ impl Engine {
             ),
             NativeBrowserCommand::Host(NativeBrowserHostCommand::Remote(remote)) => {
                 self.remote(bot, &remote).await
+            }
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::Mirror(mirror)) => {
+                self.mirror(bot, mirror).await
             }
             NativeBrowserCommand::Ui(ui) => Ok(Reply::state(
                 self.act(bot, &ui, Actor::Human, None, LOCAL).await?,
