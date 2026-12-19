@@ -911,7 +911,12 @@ impl Chromes {
                     .unwrap_or(Value::Null);
                 trees.insert(session.clone(), tree);
             }
-            let candidates = child_frames(&trees[&session], frame_id.as_deref(), &session, &remote);
+            let candidates = child_frames(
+                trees.get(&session).unwrap_or(&Value::Null),
+                frame_id.as_deref(),
+                &session,
+                &remote,
+            );
             for (frame_session, child) in candidates {
                 if looked >= FRAME_CANDIDATES || read >= FRAME_LIMIT || Instant::now() >= deadline {
                     break;
@@ -922,8 +927,8 @@ impl Chromes {
                 };
                 let in_process = frame_session == session;
                 let mut frame_params = params.clone();
-                if in_process {
-                    frame_params["frameId"] = json!(child);
+                if in_process && let Some(fields) = frame_params.as_object_mut() {
+                    fields.insert("frameId".to_string(), json!(child));
                 }
                 let Ok(mut reply) = within(
                     &chrome,
@@ -1429,7 +1434,9 @@ impl Frames {
                     reply.pointer("/node/backendNodeId").and_then(Value::as_u64),
                 ) {
                     let tool = self.tool_id(main, &session, real);
-                    reply["node"]["backendNodeId"] = json!(tool);
+                    if let Some(id) = reply.pointer_mut("/node/backendNodeId") {
+                        *id = json!(tool);
+                    }
                 }
             }
             _ => {}

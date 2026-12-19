@@ -67,7 +67,7 @@ const AIM: &str = r#"function() {
 /// What [`AIM`] answers.
 #[cfg(target_os = "macos")]
 #[derive(Debug, serde::Deserialize)]
-struct Aim {
+pub struct Aim {
     x: f64,
     y: f64,
     covered: bool,
@@ -118,7 +118,7 @@ struct Cover {
 #[cfg(target_os = "macos")]
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct FramePointParams {
+pub struct FramePointParams {
     object_id: String,
     x: f64,
     y: f64,
