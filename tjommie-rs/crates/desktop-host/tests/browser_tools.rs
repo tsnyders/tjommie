@@ -1266,3 +1266,103 @@ fn a_session_driven_step_by_step_for_the_duet_run() {
         .expect("write the answer");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_page_whose_last_resource_never_loads_still_navigates_with_its_snapshot() {
+    if common::skip()
+        || common::gap("WebKit ends a navigation on its own signal, not on the load grace")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    let slow = tools.rig.server.url("slow-load.html");
+    let began = std::time::Instant::now();
+    let loaded = tools.ok("browser_navigate", json!({ "url": slow }));
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
+        "the navigation ended on the parsed document, not the hanging picture: {:?}",
+        began.elapsed()
+    );
+    assert!(loaded.contains("Title: \"Slow page\""), "{loaded}");
+    assert!(
+        loaded.contains("Slow page"),
+        "the page's words are in the answer: {loaded}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_snapshot_header_is_the_pages_own_address_and_title() {
+    if common::skip() {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    // A page that is still loading (its picture never comes): the header already names it.
+    let slow = tools.rig.server.url("slow-load.html");
+    tools.page(&format!("location.href = {}; 'going'", json!(slow)));
+    tools.wait_page("the slow page", "location.pathname", "/slow-load.html");
+    let snapshot = tools.ok("browser_snapshot", json!({}));
+    assert!(snapshot.contains("slow-load.html"), "{snapshot}");
+    assert!(snapshot.contains("Title: \"Slow page\""), "{snapshot}");
+    // A move within the document and a title set by script show at once.
+    tools.page(
+        "history.pushState({}, '', 'moved-within.html'); document.title = 'Renamed page'; 'moved'",
+    );
+    let snapshot = tools.ok("browser_snapshot", json!({}));
+    assert!(snapshot.contains("moved-within.html"), "{snapshot}");
+    assert!(snapshot.contains("Title: \"Renamed page\""), "{snapshot}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clicks_land_on_icons_wrapped_links_shadow_buttons_and_far_links_and_a_frame_on_top_is_a_cover() {
+    if common::skip() {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "aim.html");
+    // A button whose middle is its svg icon.
+    tools.ok("browser_click", json!({ "target": "#icon" }));
+    // A link that wraps: the middle of its box is between its lines, on neither.
+    tools.ok("browser_click", json!({ "target": "#wrap" }));
+    // A button inside an open shadow root, by its ref.
+    let shadow = tools.ref_of("Shadow button");
+    tools.ok("browser_click", json!({ "target": shadow }));
+    // A link far down, scrolled to below the sticky bar.
+    tools.ok("browser_click", json!({ "target": "#far" }));
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "icon wrap shadow far ",
+        "every click reached its element"
+    );
+    // A same-origin frame on top: its document is another JavaScript world, and it is a cover, not a failure.
+    let words = tools.refused("browser_click", json!({ "target": "#under" }));
+    assert!(words.contains("covers"), "{words}");
+    assert!(!words.contains("JavaScript world"), "{words}");
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "icon wrap shadow far ",
+        "nothing was clicked through the frame"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn enter_in_a_form_without_a_submit_button_sends_the_form() {
+    if common::skip() {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "implicit-submit.html");
+    tools.ok(
+        "browser_type",
+        json!({ "target": "#query", "text": "plain words", "submit": true }),
+    );
+    tools.wait_page(
+        "the form to be sent",
+        "location.pathname",
+        "/submitted.html",
+    );
+    assert_eq!(tools.page("location.search"), "?query=plain+words");
+}

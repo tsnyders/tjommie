@@ -28,8 +28,12 @@ use crate::browser::webkit::wire::{FromHelper, Nav, ToHelper};
 
 /// What the phone's page mirror says when the bot's pages are in Chrome.
 pub const NO_MIRROR: &str = "The phone's page mirror needs the WebKit browser; this Mac runs the agent browser on Google Chrome.";
-/// How long a navigation may take before `navigate` answers with the page's loading state, as in the helper.
-const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
+/// How long a navigation may take before `navigate` answers with the page's loading state. Real sites never stop
+/// loading (ads, trackers, long polls), so a navigation finishes on the load event, or [`LOAD_GRACE`] after the
+/// document is parsed; this bound leaves the tool time to snapshot the page within its 30 seconds.
+const NAVIGATION_WAIT: Duration = Duration::from_secs(15);
+/// How long a parsed document's late load event is waited for before the page counts as loaded.
+const LOAD_GRACE: Duration = Duration::from_secs(3);
 /// How long a page that stopped loading is given to say its title (a dialog holds the page's scripts).
 const TITLE_WAIT: Duration = Duration::from_secs(2);
 /// More Chrome exits than this within the crash window, and the backend stays down.
@@ -341,6 +345,13 @@ impl Chromes {
                     (self.setup.spawn)(Box::pin(async move { chromes.loaded(&page).await }));
                 }
             }
+            Step::Grace { page, document } => {
+                if let Some(chromes) = self.weak.upgrade() {
+                    (self.setup.spawn)(Box::pin(
+                        async move { chromes.grace(&page, document).await },
+                    ));
+                }
+            }
             Step::Call {
                 method,
                 params,
@@ -406,6 +417,22 @@ impl Chromes {
         let waiters = self.waiters.borrow_mut().remove(page).unwrap_or_default();
         for waiter in waiters {
             let _ = waiter.send(());
+        }
+    }
+
+    /// The page's document was parsed: if it is the same document and still loading after [`LOAD_GRACE`], it counts
+    /// as loaded (its late resources load on).
+    async fn grace(&self, page: &str, document: u64) {
+        (self.setup.sleep)(LOAD_GRACE).await;
+        let late = {
+            let bot = self.pages.borrow().get(page).cloned();
+            let mut bots = self.bots.borrow_mut();
+            bot.and_then(|bot| bots.get_mut(&bot))
+                .and_then(|running| running.router.page_mut(page))
+                .is_some_and(|routed| routed.late(document))
+        };
+        if late {
+            self.loaded(page).await;
         }
     }
 
@@ -512,6 +539,7 @@ impl Chromes {
                 url: "about:blank".to_owned(),
                 title: String::new(),
                 loading: false,
+                document: 0,
             });
         }
         self.pages.borrow_mut().insert(page.clone(), bot);
@@ -595,6 +623,12 @@ impl Chromes {
             other => other,
         };
         // WebKit's pictures are PNG or JPEG: Chrome refuses the same formats, so a bot sees one browser.
+        // Enter as a real keystroke, so a form submits on it.
+        let params = if method == "Input.dispatchKeyEvent" {
+            real_enter(params)
+        } else {
+            params
+        };
         if method == "Page.captureScreenshot" {
             shim::jpeg_format(params.get("format").and_then(Value::as_str))?;
         }
@@ -761,6 +795,28 @@ fn save_download(home: &Path, guid: &str, name: &str) -> std::io::Result<()> {
     std::fs::rename(from, downloads::target(home, name)?)
 }
 
+/// The tools send Enter as a key without text (`rawKeyDown`), which Chrome does not take as a submit: it goes down as
+/// a key that types a carriage return, with its key codes, as a keyboard would send it.
+fn real_enter(mut params: Value) -> Value {
+    let modified = params.get("modifiers").and_then(Value::as_u64).unwrap_or(0) & (1 | 2 | 4) != 0;
+    if params.get("key").and_then(Value::as_str) != Some("Enter") {
+        return params;
+    }
+    let Value::Object(fields) = &mut params else {
+        return params;
+    };
+    fields.insert("code".to_owned(), json!("Enter"));
+    fields.insert("windowsVirtualKeyCode".to_owned(), json!(13));
+    fields.insert("nativeVirtualKeyCode".to_owned(), json!(13));
+    let down = fields.get("type").and_then(Value::as_str) != Some("keyUp");
+    if down && !modified {
+        fields.insert("type".to_owned(), json!("keyDown"));
+        fields.insert("text".to_owned(), json!("\r"));
+        fields.insert("unmodifiedText".to_owned(), json!("\r"));
+    }
+    params
+}
+
 fn notice(page: &str, message: &str) -> FromHelper {
     FromHelper::CdpEvent {
         page: page.to_owned(),
@@ -780,6 +836,19 @@ struct RoutedPage {
     url: String,
     title: String,
     loading: bool,
+    /// Counts the main frame's documents, so a late grace belongs to the document it was set for.
+    document: u64,
+}
+
+impl RoutedPage {
+    /// Whether `document` is still this page's and still loading: if so it counts as loaded from now.
+    fn late(&mut self, document: u64) -> bool {
+        let late = self.loading && self.document == document;
+        if late {
+            self.loading = false;
+        }
+        late
+    }
 }
 
 /// What an event from Chrome makes the backend do.
@@ -789,6 +858,8 @@ enum Step {
     Tell(FromHelper),
     /// The page stopped loading: the engine hears where it is, and navigations waiting on it finish.
     Loaded(String),
+    /// The page's document was parsed: it counts as loaded after a grace, unless it loads first.
+    Grace { page: String, document: u64 },
     /// Send Chrome a call (to a page's session, or the browser), answer unused.
     Call {
         method: &'static str,
@@ -863,7 +934,17 @@ impl Router {
         match method {
             "Page.frameNavigated" if params.pointer("/frame/parentId").is_none() => {
                 routed.url = text(params, "/frame/url") + &text(params, "/frame/urlFragment");
+                routed.document += 1;
                 vec![Step::Tell(FromHelper::NewDocument { page }), forward]
+            }
+            // A session's own load events are its main frame's.
+            "Page.domContentEventFired" if routed.loading => {
+                let document = routed.document;
+                vec![forward, Step::Grace { page, document }]
+            }
+            "Page.loadEventFired" if routed.loading => {
+                routed.loading = false;
+                vec![forward, Step::Loaded(page)]
             }
             "Page.navigatedWithinDocument" if main => {
                 routed.url = text(params, "/url");
@@ -1068,6 +1149,7 @@ mod tests {
                 url: "about:blank".to_owned(),
                 title: String::new(),
                 loading: false,
+                document: 0,
             }],
             ..Router::default()
         }
@@ -1093,6 +1175,7 @@ mod tests {
                 Step::Tell(FromHelper::PageCrashed { page }) => format!("{page} crashed"),
                 Step::Tell(other) => format!("{other:?}"),
                 Step::Loaded(page) => format!("{page} loaded"),
+                Step::Grace { page, document } => format!("{page} grace {document}"),
                 Step::Call { method, .. } => format!("call {method}"),
                 Step::Saved { guid, name, page } => format!("{page} saved {guid} as {name}"),
             })
@@ -1149,6 +1232,66 @@ mod tests {
             routed.map(|p| (p.url.as_str(), p.title.as_str(), p.loading)),
             Some(("https://example.com/", "Example", false))
         );
+    }
+
+    #[test]
+    fn a_page_that_never_goes_idle_loads_on_its_load_event_or_a_grace_after_its_document_is_parsed()
+    {
+        let mut router = router();
+        let start = |router: &mut Router| {
+            router.route(&event(
+                "Page.frameStartedLoading",
+                Some("S1"),
+                json!({ "frameId": "T1" }),
+            ));
+            router.route(&event(
+                "Page.frameNavigated",
+                Some("S1"),
+                json!({ "frame": { "id": "T1", "url": "https://example.com/news" } }),
+            ));
+        };
+        start(&mut router);
+        let parsed = router.route(&event("Page.domContentEventFired", Some("S1"), json!({})));
+        assert_eq!(
+            told(&parsed),
+            ["p1 Page.domContentEventFired", "p1 grace 1"]
+        );
+        let fired = router.route(&event("Page.loadEventFired", Some("S1"), json!({})));
+        assert_eq!(told(&fired), ["p1 Page.loadEventFired", "p1 loaded"]);
+        // Loaded already: the grace finds nothing late, and a second load event is only forwarded.
+        assert!(router.page_mut("p1").is_some_and(|p| !p.late(1)));
+        assert_eq!(
+            told(&router.route(&event("Page.loadEventFired", Some("S1"), json!({})))),
+            ["p1 Page.loadEventFired"]
+        );
+        // A grace set for an earlier document does not end the next one's load; its own does.
+        start(&mut router);
+        assert!(router.page_mut("p1").is_some_and(|p| !p.late(1)));
+        assert!(router.page_mut("p1").is_some_and(|p| p.late(2)));
+        assert_eq!(router.page("p1").map(|p| p.loading), Some(false));
+    }
+
+    #[test]
+    fn enter_goes_down_as_a_keystroke_that_types_a_carriage_return() {
+        let down = real_enter(json!({
+            "type": "rawKeyDown", "modifiers": 0, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13
+        }));
+        assert_eq!(
+            down,
+            json!({
+                "type": "keyDown", "modifiers": 0, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13,
+                "nativeVirtualKeyCode": 13, "text": "\r", "unmodifiedText": "\r"
+            })
+        );
+        let up =
+            real_enter(json!({ "type": "keyUp", "modifiers": 0, "key": "Enter", "code": "Enter" }));
+        assert_eq!(up.get("text"), None);
+        assert_eq!(up.get("nativeVirtualKeyCode"), Some(&json!(13)));
+        // A shortcut (Control+Enter) types nothing, and other keys are left as they are.
+        let chord = real_enter(json!({ "type": "rawKeyDown", "modifiers": 2, "key": "Enter" }));
+        assert_eq!(chord.get("type"), Some(&json!("rawKeyDown")));
+        let other = json!({ "type": "rawKeyDown", "modifiers": 0, "key": "Tab" });
+        assert_eq!(real_enter(other.clone()), other);
     }
 
     #[test]

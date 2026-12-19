@@ -19,6 +19,9 @@ use crate::browser::engine::{Engine, TabHandle};
 pub const ACTION: Duration = Duration::from_secs(10);
 /// The whole call: past it, the tool says so and stops.
 pub const DEADLINE: Duration = Duration::from_secs(22);
+/// A navigation's whole call on macOS: a slow site may take 15 seconds to load and its snapshot a few more.
+#[cfg(target_os = "macos")]
+pub const NAVIGATION_DEADLINE: Duration = Duration::from_secs(30);
 /// How often a waiting command looks at the guard and at the page's dialogs.
 const POLL: Duration = Duration::from_millis(50);
 /// How long cleanup commands may take; they never hold the tool.
@@ -33,6 +36,9 @@ pub struct Context {
     pub control_epoch: Cell<Option<u64>>,
     pub private_epoch: Cell<Option<u64>>,
     pub viewport_revision: Cell<Option<u64>>,
+    /// How long this call may take in all, for the deadline's message.
+    #[cfg(target_os = "macos")]
+    pub allowed: Duration,
 }
 
 impl Context {
@@ -45,7 +51,26 @@ impl Context {
             control_epoch: Cell::new(None),
             private_epoch: Cell::new(None),
             viewport_revision: Cell::new(None),
+            #[cfg(target_os = "macos")]
+            allowed: DEADLINE,
         }
+    }
+
+    /// A navigation tool gets [`NAVIGATION_DEADLINE`]: a real site's page may load for longer than other tools take.
+    #[cfg(target_os = "macos")]
+    pub fn for_tool(mut self, name: &str) -> Self {
+        if matches!(
+            name,
+            "browser_navigate"
+                | "browser_navigate_back"
+                | "browser_navigate_forward"
+                | "browser_reload"
+                | "browser_tabs"
+        ) {
+            self.deadline += NAVIGATION_DEADLINE - DEADLINE;
+            self.allowed = NAVIGATION_DEADLINE;
+        }
+        self
     }
 
     /// Fails if this call may no longer act: cancelled, a private interaction began or ended, the person took or returned
@@ -85,6 +110,14 @@ impl Context {
                 "The browser panel resized during this action. Take a fresh snapshot before retrying.",
             ));
         }
+        #[cfg(target_os = "macos")]
+        if Instant::now() >= self.deadline {
+            return Err(ToolError::new(&format!(
+                "The browser tool exceeded its {}-second deadline. Take a fresh snapshot before retrying.",
+                self.allowed.as_secs()
+            )));
+        }
+        #[cfg(not(target_os = "macos"))]
         if Instant::now() >= self.deadline {
             return Err(ToolError::new(
                 "The browser tool exceeded its 22-second deadline. Take a fresh snapshot before retrying.",

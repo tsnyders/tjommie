@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aim</title>
+<style>
+  body { margin: 0; font: 16px/40px monospace; }
+  #bar { position: sticky; top: 0; height: 60px; background: #ddd; z-index: 5; }
+  #lines { width: 20ch; margin: 0; }
+  .spacer { height: 2000px; }
+</style>
+<div id="bar">Header bar</div>
+<button id="icon" onclick="hit('icon')"><svg width="40" height="40"><rect width="40" height="40" fill="teal"/></svg></button>
+<p id="lines">Some words <a id="wrap" href="#" onclick="hit('wrap'); return false">first second</a></p>
+<div id="host"></div>
+<div style="position: relative">
+  <button id="under" onclick="hit('under')">Under a frame</button>
+  <iframe id="shield" srcdoc="<p>Frame</p>" style="position: absolute; left: 0; top: 0; width: 240px; height: 60px; border: 0"></iframe>
+</div>
+<div class="spacer"></div>
+<a id="far" href="#" onclick="hit('far'); return false">Far link</a>
+<div class="spacer"></div>
+<input id="log" value="">
+<script>
+  function hit(name) { document.getElementById('log').value += name + ' '; }
+  const root = document.getElementById('host').attachShadow({ mode: 'open' });
+  root.innerHTML = '<button id="inner"><span>Shadow button</span></button>';
+  root.getElementById('inner').addEventListener('click', () => hit('shadow'));
+</script>

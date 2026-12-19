@@ -94,6 +94,8 @@ impl Automation {
             flag: flag.clone(),
         };
         let ctx = Context::new(self.engine.clone(), bot.clone(), flag);
+        #[cfg(target_os = "macos")]
+        let ctx = ctx.for_tool(&command.name);
         match self.execute(&ctx, command).await {
             Ok(reply) => reply,
             Err(error) => {

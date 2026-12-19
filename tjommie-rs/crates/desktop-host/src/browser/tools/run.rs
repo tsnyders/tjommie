@@ -40,6 +40,38 @@ const PROBE: &str = r#"function(editable) {
   return {ok:true};
 }"#;
 const CONTAINS: &str = "function(hit) { return this === hit || this.contains(hit) || (hit && hit.getRootNode && hit.getRootNode().host === this); }";
+/// Where input to the element lands, worked out in the page on the element itself (`this`, no other page object, so
+/// nothing crosses into another frame's JavaScript world): the middle of the first of its line boxes that shows in the
+/// viewport (a link that wraps onto two lines has two), and whether something else is on top there. The hit test goes
+/// down through open shadow roots, and a hit inside the element (its svg icon, its shadow tree, a slotted child) counts
+/// as the element. No visible box gives `null`; no hit at the point gives `covered: false`, and the click goes there.
+#[cfg(target_os = "macos")]
+const AIM: &str = r#"function() {
+  const width = innerWidth, height = innerHeight;
+  let point = null;
+  for (const box of this.getClientRects()) {
+    const left = Math.max(box.left, 0), right = Math.min(box.right, width), top = Math.max(box.top, 0), bottom = Math.min(box.bottom, height);
+    if (right - left >= 1 && bottom - top >= 1) { point = {x: (left + right) / 2, y: (top + bottom) / 2}; break; }
+  }
+  if (!point) return null;
+  let hit = document.elementFromPoint(point.x, point.y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(point.x, point.y); if (!inner || inner === hit) break; hit = inner; }
+  if (!hit) return {x: point.x, y: point.y, covered: false};
+  for (let node = hit; node; node = node.assignedSlot || node.parentNode || node.host || null) {
+    if (node === this) return {x: point.x, y: point.y, covered: false};
+  }
+  const name = hit.localName + (hit.id ? '#' + hit.id : '') + (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
+  return {x: point.x, y: point.y, covered: true, by: name};
+}"#;
+/// What [`AIM`] answers.
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Deserialize)]
+struct Aim {
+    x: f64,
+    y: f64,
+    covered: bool,
+    by: Option<String>,
+}
 const FOCUS: &str = r#"function(clear) {
   this.focus(); if (!clear) return;
   if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) { this.select(); }
@@ -327,6 +359,27 @@ impl Run<'_> {
                     + (first.y - last.y).abs()
                     + (first.width - last.width).abs()
                     + (first.height - last.height).abs();
+                // The page aims, on the element itself; one without a visible line box is aimed at as before.
+                #[cfg(target_os = "macos")]
+                {
+                    let aim = if moved < 1.0 {
+                        self.call::<Aim>(&object_id, AIM, Vec::new()).await?
+                    } else {
+                        None
+                    };
+                    if let Some(aim) = aim {
+                        if !aim.covered {
+                            let (x, y) = (aim.x, aim.y);
+                            return Ok(Actionable { object_id, x, y });
+                        }
+                        message = format!(
+                            "Another element ({}) covers the target; input was not sent.",
+                            aim.by.unwrap_or_default()
+                        );
+                        self.ctx.delay(70).await?;
+                        continue;
+                    }
+                }
                 if moved < 1.0 {
                     let (x, y) = (last.x + last.width / 2.0, last.y + last.height / 2.0);
                     // `DOM.getNodeForLocation` takes a point of the page, not of the window: where the page is scrolled to

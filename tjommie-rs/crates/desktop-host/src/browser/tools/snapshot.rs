@@ -12,6 +12,9 @@ use super::run::{Run, js_round};
 const NODE_LIMIT: usize = 800;
 /// Boxes are measured for the first this many listed nodes only.
 const BOX_LIMIT: usize = 80;
+/// How long the page may take to tell its address and title before the browser's last word on them is used.
+#[cfg(target_os = "macos")]
+const HEADER_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The properties a line shows.
 const SHOWN: [&str; 6] = [
     "checked", "disabled", "expanded", "selected", "readonly", "required",
@@ -39,6 +42,23 @@ fn text_of(value: &Option<AxValue>) -> String {
 }
 
 impl Run<'_> {
+    /// The snapshot's address and title as the page has them now: a load the browser has not reported yet, a move
+    /// within the document or a title set by script all show. A page too busy to answer gets the browser's last word.
+    #[cfg(target_os = "macos")]
+    async fn header(&self) -> Result<(String, String), ToolError> {
+        use futures::future::{Either, select};
+        let read = self.eval::<(String, String)>("[location.href, document.title]");
+        futures::pin_mut!(read);
+        let page = match select(read, self.ctx.engine.sleep(HEADER_WAIT)).await {
+            Either::Left((Ok(Some(page)), _)) => Some(page),
+            _ => None,
+        };
+        match page {
+            Some((url, title)) if !url.is_empty() => Ok((url, title)),
+            _ => Ok((self.tab.source()?, self.tab.title()?)),
+        }
+    }
+
     /// The page as text: its address and title, then its accessibility tree, one line per node, each with a ref the
     /// other tools take. `target` narrows it to one element's subtree. A page dialog is reported instead of a tree.
     pub async fn snapshot(
@@ -86,7 +106,11 @@ impl Run<'_> {
                 return Err(ToolError::new("The target has no accessibility snapshot."));
             }
         }
+        #[cfg(target_os = "macos")]
+        let (url, title) = self.header().await?;
+        #[cfg(not(target_os = "macos"))]
         let url = self.tab.source()?;
+        #[cfg(not(target_os = "macos"))]
         let title = self.tab.title()?;
         let mut lines = vec![
             format!("URL: {}", json(&bounded(&url, 8192))),
