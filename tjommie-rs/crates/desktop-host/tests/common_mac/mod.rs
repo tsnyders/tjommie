@@ -50,6 +50,8 @@ const WEBKIT_ONLY: &[&str] = &[
     "WebKit has no Runtime.terminateExecution",
     "WebKit cannot emulate reduced motion",
     "WebKit ends a navigation on its own signal, not on the load grace",
+    "WebKit snapshots leave out frames",
+    "WebKit is not checked for cut snapshots, named covers and settled answers",
 ];
 
 /// A known gap of WebKit against WebView2: the test (or its part) is skipped here, with the reason.

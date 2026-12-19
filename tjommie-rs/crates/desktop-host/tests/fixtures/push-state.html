@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>First view</title>
+<button id="next">Next view</button>
+<script>
+  // A page that moves within its document as an app does: the address changes first, the content a moment later.
+  document.getElementById('next').addEventListener('click', () => {
+    setTimeout(() => { history.pushState({}, '', 'push-next.html'); document.title = 'Second view'; }, 100);
+    setTimeout(() => { document.body.innerHTML = '<h1>Second view heading</h1><button>Back again</button>'; }, 250);
+  });
+</script>

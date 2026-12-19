@@ -450,6 +450,14 @@ impl Automation {
             } else {
                 ""
             };
+            #[cfg(target_os = "macos")]
+            let snapshot = if loading.is_empty() {
+                run.settle().await?;
+                run.settled_snapshot().await?
+            } else {
+                run.snapshot(None, None, false).await?
+            };
+            #[cfg(not(target_os = "macos"))]
             let snapshot = run.snapshot(None, None, false).await?;
             Ok(ToolReply::text(&format!("{loading}{snapshot}")))
         })

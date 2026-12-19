@@ -1366,3 +1366,176 @@ fn enter_in_a_form_without_a_submit_button_sends_the_form() {
     );
     assert_eq!(tools.page("location.search"), "?query=plain+words");
 }
+
+/// The ref on the first line of `text` that names `label`.
+#[cfg(target_os = "macos")]
+fn ref_in(text: &str, label: &str) -> String {
+    let line = text
+        .lines()
+        .find(|line| line.contains(&format!("\"{label}\"")))
+        .unwrap_or_else(|| panic!("no {label:?} in:\n{text}"));
+    let after = line.split("[ref=").nth(1).expect("a ref");
+    after.split(']').next().expect("a ref end").to_string()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_snapshot_lists_frames_and_their_refs_reach_inside_them_wherever_chrome_runs_them() {
+    if common::skip() || common::gap("WebKit snapshots leave out frames") {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    // The second frame is from another origin: Chrome may run it in a process of its own, or keep it in the page's.
+    let other = common::FixtureServer::start();
+    tools
+        .rig
+        .load("alpha", &format!("frames.html?port={}", other.port));
+    let mut snapshot = String::new();
+    for _ in 0..50 {
+        snapshot = tools.ok("browser_snapshot", json!({}));
+        if snapshot.contains("\"Accept local\"") && snapshot.contains("\"Password remote\"") {
+            break;
+        }
+        tools.rig.ui.settle(Duration::from_millis(200));
+    }
+    for name in ["local", "remote"] {
+        for label in ["Accept", "Field", "Password"] {
+            assert!(
+                snapshot.contains(&format!("\"{label} {name}\"")),
+                "{label} {name} is listed:\n{snapshot}"
+            );
+        }
+    }
+    assert!(
+        !snapshot.contains("FRAME-NEVER-EXPOSE"),
+        "a password's value is never shown, in a frame either:\n{snapshot}"
+    );
+    for name in ["local", "remote"] {
+        let accept = ref_in(&snapshot, &format!("Accept {name}"));
+        let field = ref_in(&snapshot, &format!("Field {name}"));
+        tools.ok("browser_hover", json!({ "target": accept }));
+        tools.ok("browser_click", json!({ "target": accept }));
+        tools.ok(
+            "browser_type",
+            json!({ "target": field, "text": "plain words" }),
+        );
+        tools.ok("browser_press_key", json!({ "key": "Enter" }));
+        tools.ok(
+            "browser_fill_form",
+            json!({ "fields": [{ "name": "field", "type": "textbox", "target": field, "value": "form words" }] }),
+        );
+        let heard = format!(
+            "['hovered', 'clicked', 'value plain words', 'enter', 'value form words'].every((what) => said.includes('{name}:' + what))"
+        );
+        tools.wait_page(
+            &format!("the {name} frame to hear its input"),
+            &format!("String({heard})"),
+            "true",
+        );
+    }
+    let snapshot = tools.ok("browser_snapshot", json!({}));
+    assert!(
+        !snapshot.contains("FRAME-NEVER-EXPOSE"),
+        "the password's value stays hidden:\n{snapshot}"
+    );
+    // A frame that is gone takes its refs with it; so does a new document.
+    let remote = ref_in(&snapshot, "Accept remote");
+    let local = ref_in(&snapshot, "Accept local");
+    tools.page("document.getElementById('remote').remove(); 'gone'");
+    let words = tools.refused("browser_click", json!({ "target": remote }));
+    assert!(
+        words.contains("stale") || words.contains("detached"),
+        "{words}"
+    );
+    tools
+        .rig
+        .load("alpha", &format!("frames.html?port={}", other.port));
+    let words = tools.refused("browser_click", json!({ "target": local }));
+    assert!(words.contains("stale"), "{words}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_cut_snapshot_lists_a_late_dialog_first_and_find_reaches_past_the_cut() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "long-dialog.html");
+    let snapshot = tools.ok("browser_snapshot", json!({}));
+    let moved = snapshot
+        .find("Moved up")
+        .unwrap_or_else(|| panic!("the dialog is moved up:\n{snapshot}"));
+    let dialog = snapshot.find("dialog \"Consent\"").expect("the dialog");
+    let page = snapshot.find("Item 1\"").expect("the page");
+    assert!(moved < dialog && dialog < page, "{snapshot}");
+    assert!(snapshot.contains("\"Agree\""), "{snapshot}");
+    assert!(snapshot.contains("[Snapshot cut: "), "{snapshot}");
+    assert!(snapshot.contains("moved up to the top"), "{snapshot}");
+    let agree = ref_in(&snapshot, "Agree");
+    tools.ok("browser_click", json!({ "target": agree }));
+    // Far past the cut: found, and clickable at once.
+    let found = tools.ok("browser_find", json!({ "text": "Last item" }));
+    let last = ref_in(&found, "Last item");
+    tools.ok("browser_click", json!({ "target": last }));
+    let found = tools.ok("browser_find", json!({ "text": "Item 5150" }));
+    assert!(found.contains("\"Item 5150\""), "{found}");
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "agree last "
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_covered_click_names_the_cover_with_a_ref_that_dismisses_it() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "covered.html");
+    let words = tools.refused("browser_click", json!({ "target": "#target" }));
+    for part in [
+        "div#consent",
+        "We use cookies",
+        "a banner",
+        "[ref=",
+        "Dismiss or answer it first, then retry.",
+    ] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+    let cover = words
+        .split("[ref=")
+        .nth(1)
+        .and_then(|after| after.split(']').next())
+        .expect("the cover's ref")
+        .to_string();
+    tools.ok("browser_click", json!({ "target": cover }));
+    tools.ok("browser_click", json!({ "target": "#target" }));
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "dismissed read "
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_click_that_moves_within_the_document_answers_with_the_new_address_title_and_tree() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "push-state.html");
+    let answer = tools.ok("browser_click", json!({ "target": "#next" }));
+    assert!(answer.contains("push-next.html"), "{answer}");
+    assert!(answer.contains("Title: \"Second view\""), "{answer}");
+    assert!(answer.contains("Second view heading"), "{answer}");
+    assert!(answer.contains("\"Back again\""), "{answer}");
+    assert!(!answer.contains("\"Next view\""), "{answer}");
+}

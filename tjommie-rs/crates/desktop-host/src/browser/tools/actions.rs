@@ -63,7 +63,11 @@ impl Run<'_> {
                     .engine
                     .sleep(std::time::Duration::from_millis(20))
                     .await;
-                self.shown().await
+                if args.key == "Enter" {
+                    self.navigated().await
+                } else {
+                    self.shown().await
+                }
             }
             ToolCall::Evaluate(args) => self.evaluate_tool(&args).await,
             ToolCall::ConsoleMessages(args) => self.console_tool(&args),
@@ -92,6 +96,19 @@ impl Run<'_> {
     /// The snapshot every acting tool answers with.
     pub async fn shown(&self) -> Result<ToolReply, ToolError> {
         Ok(ToolReply::text(&self.snapshot(None, None, false).await?))
+    }
+
+    /// What input that can navigate answers with: on a Mac, the page once the navigation settled, address, title
+    /// and tree read together.
+    #[cfg(target_os = "macos")]
+    pub async fn navigated(&self) -> Result<ToolReply, ToolError> {
+        self.settle().await?;
+        Ok(ToolReply::text(&self.settled_snapshot().await?))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub async fn navigated(&self) -> Result<ToolReply, ToolError> {
+        self.shown().await
     }
 
     /// `text` as the answer, or saved in the bot's `browser-files` folder if the call named a file.
@@ -144,7 +161,7 @@ impl Run<'_> {
             modifiers,
         )
         .await?;
-        self.shown().await
+        self.navigated().await
     }
 
     async fn hover_tool(&self, args: &TargetArgs) -> Result<ToolReply, ToolError> {
@@ -172,6 +189,7 @@ impl Run<'_> {
         self.fill(target, &args.text, slowly).await?;
         if args.submit == Some(true) {
             self.key("Enter").await?;
+            return self.navigated().await;
         }
         self.shown().await
     }

@@ -7,7 +7,7 @@
 //! thread too (closing waits up to 5 s). Each Chrome's events come through a thread into a UI task.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -38,6 +38,34 @@ const LOAD_GRACE: Duration = Duration::from_secs(3);
 const TITLE_WAIT: Duration = Duration::from_secs(2);
 /// More Chrome exits than this within the crash window, and the backend stays down.
 const CRASH_LIMIT: usize = 3;
+/// A snapshot reads at most this many frames, this many deep, giving each this long to answer, and all of them this
+/// long together (inside the tools' 10 seconds for one call). Of a page's frames (a page of ads has many) it looks at
+/// this many.
+const FRAME_LIMIT: usize = 8;
+const FRAME_DEPTH: u32 = 3;
+const FRAME_WAIT: Duration = Duration::from_millis(1500);
+const FRAMES_WAIT: Duration = Duration::from_secs(6);
+const FRAME_CANDIDATES: usize = 32;
+/// Node ids made up for the nodes of frames in other processes start here, above any id Chrome gives.
+const FRAMED_ID: u64 = 1 << 40;
+/// A ref to a node of a frame that is gone, or of another snapshot.
+const STALE: &str = "This element ref is stale or belongs to another tab. Take a fresh snapshot.";
+/// Run on an `<iframe>` with a point `x`, `y` of its frame: the same point in the `<iframe>`'s own viewport (its
+/// content box's corner added), and whether something else is on top of the `<iframe>` there. An `<iframe>` out of
+/// sight is scrolled into view first.
+const OWNER_POINT: &str = r#"function(x, y) {
+  const at = () => {
+    const box = this.getBoundingClientRect(), style = getComputedStyle(this);
+    return {x: box.left + this.clientLeft + parseFloat(style.paddingLeft) + x, y: box.top + this.clientTop + parseFloat(style.paddingTop) + y};
+  };
+  let point = at();
+  if (point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight) { this.scrollIntoView({block: 'center', inline: 'center'}); point = at(); }
+  let hit = document.elementFromPoint(point.x, point.y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(point.x, point.y); if (!inner || inner === hit) break; hit = inner; }
+  if (hit === this) return {x: point.x, y: point.y, covered: false};
+  const by = hit ? hit.localName + (hit.id ? '#' + hit.id : '') : 'the edge of the window';
+  return {x: point.x, y: point.y, covered: true, by};
+}"#;
 
 type Listener = Rc<dyn Fn(Event)>;
 
@@ -108,6 +136,148 @@ async fn call(
             .map_err(|error| error.to_string())
     })
     .await?
+}
+
+/// A call to a frame's session, given [`FRAME_WAIT`] at most and nothing past `deadline`.
+async fn within(
+    chrome: &Arc<Chrome>,
+    method: &'static str,
+    params: Value,
+    session: &str,
+    deadline: Instant,
+) -> Result<Value, String> {
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .min(FRAME_WAIT);
+    if wait.is_zero() {
+        return Err(format!("{method}: out of time"));
+    }
+    let (chrome, session) = (chrome.clone(), session.to_owned());
+    off_thread(move || {
+        chrome
+            .pipe()
+            .call_within(method, &params, Some(&session), wait)
+            .map_err(|error| error.to_string())
+    })
+    .await?
+}
+
+/// The `<iframe>` holding frame `frame` in the document reached in `session`, if it shows (a frame out of sight or
+/// smaller than 10 by 10, an ad's or a tracker's, is left out).
+async fn frame_owner(
+    chrome: &Arc<Chrome>,
+    session: &str,
+    frame: &str,
+    deadline: Instant,
+) -> Option<u64> {
+    let owner = within(
+        chrome,
+        "DOM.getFrameOwner",
+        json!({ "frameId": frame }),
+        session,
+        deadline,
+    )
+    .await
+    .ok()?
+    .get("backendNodeId")?
+    .as_u64()?;
+    let model = within(
+        chrome,
+        "DOM.getBoxModel",
+        json!({ "backendNodeId": owner }),
+        session,
+        deadline,
+    )
+    .await
+    .ok()?;
+    let width = model.pointer("/model/width")?.as_f64()?;
+    let height = model.pointer("/model/height")?.as_f64()?;
+    (width * height >= 100.0).then_some(owner)
+}
+
+/// What `Target.setAutoAttach` asks of a page or frame session: attach to its frames that run in processes of their
+/// own (nothing else), not paused.
+fn auto_attach() -> Value {
+    json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": false,
+        "flatten": true,
+        "filter": [{ "type": "iframe" }],
+    })
+}
+
+/// The nodes of an accessibility tree reply.
+fn nodes_of(reply: &mut Value) -> Vec<Value> {
+    match reply.get_mut("nodes").map(Value::take) {
+        Some(Value::Array(nodes)) => nodes,
+        _ => Vec::new(),
+    }
+}
+
+/// The frame of frame tree `tree` with id `id`.
+fn find_frame<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
+    if text(tree, "/frame/id") == id {
+        return Some(tree);
+    }
+    tree.get("childFrames")?
+        .as_array()?
+        .iter()
+        .find_map(|child| find_frame(child, id))
+}
+
+fn frame_ids(tree: &Value, ids: &mut Vec<String>) {
+    ids.push(text(tree, "/frame/id"));
+    for child in tree
+        .get("childFrames")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        frame_ids(child, ids);
+    }
+}
+
+/// The child frames of frame `frame` (`None`: the session's main frame) of the document reached in `session`, whose
+/// frame tree is `tree`, each with the session its nodes are reached in: frames in that process first, then those in
+/// processes of their own (`remote`: child session, parent session, frame id). The main frame also gets the session's
+/// remote frames the tree does not list.
+fn child_frames(
+    tree: &Value,
+    frame: Option<&str>,
+    session: &str,
+    remote: &[(String, String, String)],
+) -> Vec<(String, String)> {
+    let own = |id: &str| {
+        remote
+            .iter()
+            .find(|(_, parent, frame)| parent == session && frame == id)
+            .map(|(child, _, _)| child.clone())
+    };
+    let node = match frame {
+        None => Some(tree),
+        Some(id) => find_frame(tree, id),
+    };
+    let mut children: Vec<(String, String)> = node
+        .and_then(|node| node.get("childFrames"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|child| text(child, "/frame/id"))
+        .filter(|id| !id.is_empty())
+        .map(|id| (own(&id).unwrap_or_else(|| session.to_owned()), id))
+        .collect();
+    if frame.is_none() {
+        let mut listed = Vec::new();
+        frame_ids(tree, &mut listed);
+        children.extend(
+            remote
+                .iter()
+                .filter(|(_, parent, id)| parent == session && !listed.contains(id))
+                .map(|(child, _, id)| (child.clone(), id.clone())),
+        );
+    }
+    children.sort_by_key(|(child, _)| child != session);
+    children
 }
 
 /// Closes a Chrome without blocking the UI thread.
@@ -540,6 +710,7 @@ impl Chromes {
                 title: String::new(),
                 loading: false,
                 document: 0,
+                frames: Frames::default(),
             });
         }
         self.pages.borrow_mut().insert(page.clone(), bot);
@@ -558,6 +729,17 @@ impl Chromes {
             Some(session.clone()),
         )
         .await?;
+        // Frames of other sites run in processes of their own: Chrome attaches to each, so snapshots reach into them.
+        if let Err(error) = call(
+            chrome.clone(),
+            "Target.setAutoAttach",
+            auto_attach(),
+            Some(session.clone()),
+        )
+        .await
+        {
+            log::warn!("Chrome will not attach to the page's frames: {error}");
+        }
         if url != "about:blank" {
             call(
                 chrome,
@@ -637,12 +819,238 @@ impl Chromes {
                 .set_download_folder(page, &text(&params, "/home"))
                 .await;
         }
+        if method == "Tj.framePoint" {
+            return self.frame_point(page, &params).await;
+        }
         if method.starts_with("Tj.") {
             return Err(format!("{method} is not supported on Google Chrome"));
         }
-        self.page_call(page, method, params)
+        if method == "Accessibility.getFullAXTree" && params.get("frameId").is_none() {
+            return self.framed_tree(page, params).await;
+        }
+        if method == "Runtime.releaseObjectGroup" {
+            self.release_framed(page, &params).await;
+        }
+        // A node or object of a frame in another process is reached in that frame's session.
+        let mut params = params;
+        let (session, frame) = self
+            .frames(page, |frames, main, _| frames.route(main, &mut params))
+            .ok_or_else(|| "That browser tab is closed.".to_owned())?
+            .map_err(str::to_owned)?;
+        let (chrome, main) = self.page_of(page)?;
+        let framed = session != main;
+        let mut reply = match call(chrome, method, params, Some(session.clone())).await {
+            Ok(reply) => reply,
+            Err(_)
+                if framed
+                    && self.frames(page, |_, _, sessions| sessions.contains_key(&session))
+                        != Some(true) =>
+            {
+                return Err(STALE.to_owned());
+            }
+            Err(error) => return Err(error),
+        };
+        self.frames(page, |frames, main, _| {
+            frames.answered(method, frame, main, &mut reply)
+        });
+        Ok(reply.to_string())
+    }
+
+    /// Works on the page's frames, with its own session and the bot's frame sessions.
+    fn frames<T>(
+        &self,
+        page: &str,
+        work: impl FnOnce(&mut Frames, &str, &HashMap<String, (String, String)>) -> T,
+    ) -> Option<T> {
+        let bot = self.pages.borrow().get(page).cloned()?;
+        let mut bots = self.bots.borrow_mut();
+        let Router {
+            pages,
+            frame_sessions,
+            ..
+        } = &mut bots.get_mut(&bot)?.router;
+        let routed = pages.iter_mut().find(|p| p.page == page)?;
+        Some(work(&mut routed.frames, &routed.session, frame_sessions))
+    }
+
+    /// The page's accessibility tree with its frames' trees hung under their `<iframe>`s: frames in the page's process
+    /// first, then those in processes of their own, at most [`FRAME_LIMIT`] of them, [`FRAME_DEPTH`] deep. A frame that
+    /// does not answer in time stays an empty `<iframe>`.
+    async fn framed_tree(&self, page: &str, params: Value) -> Result<String, String> {
+        let (chrome, main) = self.page_of(page)?;
+        let mut tree = call(
+            chrome.clone(),
+            "Accessibility.getFullAXTree",
+            params.clone(),
+            Some(main.clone()),
+        )
+        .await?;
+        let mut merged = nodes_of(&mut tree);
+        let remote: Vec<(String, String, String)> = self
+            .frames(page, |frames, _, sessions| {
+                frames.rebuild();
+                sessions
+                    .iter()
+                    .map(|(child, (parent, frame))| (child.clone(), parent.clone(), frame.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let deadline = Instant::now() + FRAMES_WAIT;
+        let mut trees: HashMap<String, Value> = HashMap::new();
+        let mut queue = VecDeque::from([(main, None::<String>, 0u32)]);
+        let (mut looked, mut read) = (0usize, 0usize);
+        while let Some((session, frame_id, level)) = queue.pop_front() {
+            if level >= FRAME_DEPTH || read >= FRAME_LIMIT {
+                continue;
+            }
+            if !trees.contains_key(&session) {
+                let tree = within(&chrome, "Page.getFrameTree", json!({}), &session, deadline)
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.get("frameTree").cloned())
+                    .unwrap_or(Value::Null);
+                trees.insert(session.clone(), tree);
+            }
+            let candidates = child_frames(&trees[&session], frame_id.as_deref(), &session, &remote);
+            for (frame_session, child) in candidates {
+                if looked >= FRAME_CANDIDATES || read >= FRAME_LIMIT || Instant::now() >= deadline {
+                    break;
+                }
+                looked += 1;
+                let Some(owner) = frame_owner(&chrome, &session, &child, deadline).await else {
+                    continue;
+                };
+                let in_process = frame_session == session;
+                let mut frame_params = params.clone();
+                if in_process {
+                    frame_params["frameId"] = json!(child);
+                }
+                let Ok(mut reply) = within(
+                    &chrome,
+                    "Accessibility.getFullAXTree",
+                    frame_params,
+                    &frame_session,
+                    deadline,
+                )
+                .await
+                else {
+                    continue;
+                };
+                let frame = Frame {
+                    session: frame_session.clone(),
+                    owner_session: session.clone(),
+                    owner,
+                    parent: None,
+                };
+                let nodes = nodes_of(&mut reply);
+                if self.frames(page, |frames, main, _| {
+                    frames.graft(&mut merged, nodes, main, frame)
+                }) == Some(true)
+                {
+                    read += 1;
+                    queue.push_back(if in_process {
+                        (session.clone(), Some(child), level + 1)
+                    } else {
+                        (frame_session, None, level + 1)
+                    });
+                }
+            }
+        }
+        Ok(json!({ "nodes": merged }).to_string())
+    }
+
+    /// Releasing the tool call's objects releases those in frames' sessions too.
+    async fn release_framed(&self, page: &str, params: &Value) {
+        let Ok((chrome, _)) = self.page_of(page) else {
+            return;
+        };
+        let sessions = self
+            .frames(page, |frames, main, _| {
+                let objects = std::mem::take(&mut frames.objects);
+                let mut sessions: Vec<String> = objects
+                    .into_values()
+                    .filter_map(|index| frames.list.get(index))
+                    .map(|frame| frame.session.clone())
+                    .filter(|session| session != main)
+                    .collect();
+                sessions.sort();
+                sessions.dedup();
+                sessions
+            })
+            .unwrap_or_default();
+        for session in sessions {
+            let _ = call(
+                chrome.clone(),
+                "Runtime.releaseObjectGroup",
+                params.clone(),
+                Some(session),
+            )
+            .await;
+        }
+    }
+
+    /// `Tj.framePoint`: the point `x`, `y` of the frame the element `objectId` is in, as a point of the page's
+    /// viewport, found going out through each `<iframe>` (each checked for something on top of it there).
+    async fn frame_point(&self, page: &str, params: &Value) -> Result<String, String> {
+        let (chrome, _) = self.page_of(page)?;
+        let (mut x, mut y) = (
+            params.get("x").and_then(Value::as_f64).unwrap_or_default(),
+            params.get("y").and_then(Value::as_f64).unwrap_or_default(),
+        );
+        let object = text(params, "/objectId");
+        let mut at = self
+            .frames(page, |frames, _, _| frames.objects.get(&object).copied())
+            .flatten();
+        for _ in 0..=FRAME_LIMIT {
+            let Some(index) = at else {
+                return Ok(json!({ "x": x, "y": y, "covered": false }).to_string());
+            };
+            let frame = self
+                .frames(page, |frames, _, _| frames.list.get(index).cloned())
+                .flatten()
+                .ok_or_else(|| STALE.to_owned())?;
+            let session = Some(frame.owner_session.clone());
+            let owner = call(
+                chrome.clone(),
+                "DOM.resolveNode",
+                json!({ "backendNodeId": frame.owner }),
+                session.clone(),
+            )
             .await
-            .map(|reply| reply.to_string())
+            .map_err(|_| STALE.to_owned())?;
+            let owner = text(&owner, "/object/objectId");
+            let point = call(
+                chrome.clone(),
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": owner,
+                    "functionDeclaration": OWNER_POINT,
+                    "arguments": [{ "value": x }, { "value": y }],
+                    "returnByValue": true,
+                }),
+                session.clone(),
+            )
+            .await;
+            let _ = call(
+                chrome.clone(),
+                "Runtime.releaseObject",
+                json!({ "objectId": owner }),
+                session,
+            )
+            .await;
+            let point = point?
+                .pointer("/result/value")
+                .cloned()
+                .unwrap_or(Value::Null);
+            if point.get("covered").and_then(Value::as_bool) != Some(false) {
+                let by = text(&point, "/by");
+                return Ok(json!({ "x": x, "y": y, "covered": true, "by": by }).to_string());
+            }
+            x = point.get("x").and_then(Value::as_f64).unwrap_or(x);
+            y = point.get("y").and_then(Value::as_f64).unwrap_or(y);
+            at = frame.parent;
+        }
+        Err(STALE.to_owned())
     }
 
     /// Downloads go to the bot's `browser-files` folder, under Chrome's own name (the download's id) until they finish.
@@ -838,6 +1246,195 @@ struct RoutedPage {
     loading: bool,
     /// Counts the main frame's documents, so a late grace belongs to the document it was set for.
     document: u64,
+    /// The frames in the last snapshot of the document.
+    frames: Frames,
+}
+
+/// A frame whose accessibility tree is in the page's last snapshot.
+#[derive(Debug, Clone, PartialEq)]
+struct Frame {
+    /// The session the frame's nodes are reached in (the page's own, for a frame in the page's process).
+    session: String,
+    /// The session of the document holding the frame's `<iframe>`, and that element's node id there.
+    owner_session: String,
+    owner: u64,
+    /// The frame holding that `<iframe>` (`None`: the page's main frame).
+    parent: Option<usize>,
+}
+
+/// The frames of a page's last snapshot, and which node and page object is in which.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Frames {
+    list: Vec<Frame>,
+    /// The node id the tools have → the frame the node is in, and its id there.
+    nodes: HashMap<u64, (usize, u64)>,
+    /// A node of a frame in another process (its session and id there) → the id made up for the tools. Kept for the
+    /// document, so a node keeps its ref from one snapshot to the next.
+    ids: HashMap<(String, u64), u64>,
+    next: u64,
+    /// A page object of a framed node → its frame.
+    objects: HashMap<String, usize>,
+}
+
+impl Frames {
+    /// A new document: everything goes (ids made up are never used again).
+    fn reset(&mut self) {
+        *self = Frames {
+            next: self.next,
+            ..Frames::default()
+        };
+    }
+
+    /// A new snapshot: the frames are read again; nodes keep their ids.
+    fn rebuild(&mut self) {
+        self.list.clear();
+        self.nodes.clear();
+        self.objects.clear();
+    }
+
+    /// The id the tools have for node `id` of the document reached in `session`.
+    fn tool_id(&mut self, main: &str, session: &str, id: u64) -> u64 {
+        if session == main {
+            return id;
+        }
+        if let Some(known) = self.ids.get(&(session.to_owned(), id)) {
+            return *known;
+        }
+        let made = FRAMED_ID + self.next;
+        self.next += 1;
+        self.ids.insert((session.to_owned(), id), made);
+        made
+    }
+
+    /// Hangs a frame's accessibility tree (`child`, its document first) under its `<iframe>`'s node in `merged`. The
+    /// child's node ids get a prefix of their own (ids repeat across documents), and its nodes the ids the tools have.
+    /// False, and nothing added, if the `<iframe>` is not in the tree or the frame's document already is.
+    fn graft(
+        &mut self,
+        merged: &mut Vec<Value>,
+        child: Vec<Value>,
+        main: &str,
+        mut frame: Frame,
+    ) -> bool {
+        let backend = |node: &Value| node.get("backendDOMNodeId").and_then(Value::as_u64);
+        let owner = if frame.owner_session == main {
+            Some(frame.owner)
+        } else {
+            self.ids
+                .get(&(frame.owner_session.clone(), frame.owner))
+                .copied()
+        };
+        let Some(at) =
+            owner.and_then(|owner| merged.iter().position(|node| backend(node) == Some(owner)))
+        else {
+            return false;
+        };
+        let Some(root) = child.first() else {
+            return false;
+        };
+        if frame.session == main
+            && let Some(id) = backend(root)
+            && merged.iter().any(|node| backend(node) == Some(id))
+        {
+            return false;
+        }
+        let index = self.list.len();
+        let prefix = format!("f{index}:");
+        let root = format!("{prefix}{}", text(root, "/nodeId"));
+        frame.parent = owner
+            .and_then(|owner| self.nodes.get(&owner))
+            .map(|(parent, _)| *parent);
+        for mut node in child {
+            let Some(fields) = node.as_object_mut() else {
+                continue;
+            };
+            for key in ["nodeId", "parentId"] {
+                if let Some(Value::String(id)) = fields.get_mut(key) {
+                    *id = format!("{prefix}{id}");
+                }
+            }
+            if let Some(Value::Array(ids)) = fields.get_mut("childIds") {
+                for id in ids.iter_mut() {
+                    if let Value::String(id) = id {
+                        *id = format!("{prefix}{id}");
+                    }
+                }
+            }
+            if let Some(real) = fields.get("backendDOMNodeId").and_then(Value::as_u64) {
+                let tool = self.tool_id(main, &frame.session, real);
+                self.nodes.insert(tool, (index, real));
+                fields.insert("backendDOMNodeId".to_owned(), json!(tool));
+            }
+            merged.push(node);
+        }
+        if let Some(Value::Object(owner)) = merged.get_mut(at) {
+            match owner.get_mut("childIds") {
+                Some(Value::Array(ids)) => ids.push(json!(root)),
+                _ => {
+                    owner.insert("childIds".to_owned(), json!([root]));
+                }
+            }
+        }
+        self.list.push(frame);
+        true
+    }
+
+    /// Where a tool's call goes: the session of the frame its node or object is in (the node given its id there), and
+    /// that frame. A made-up id of no frame in the snapshot is a stale ref.
+    fn route(
+        &self,
+        main: &str,
+        params: &mut Value,
+    ) -> Result<(String, Option<usize>), &'static str> {
+        if let Some(id) = params.get("backendNodeId").and_then(Value::as_u64) {
+            if let Some((index, real)) = self.nodes.get(&id).copied()
+                && let Some(frame) = self.list.get(index)
+            {
+                params["backendNodeId"] = json!(real);
+                return Ok((frame.session.clone(), Some(index)));
+            }
+            if id >= FRAMED_ID {
+                return Err(STALE);
+            }
+        }
+        let object = params.get("objectId").and_then(Value::as_str);
+        if let Some(index) = object.and_then(|object| self.objects.get(object)).copied()
+            && let Some(frame) = self.list.get(index)
+        {
+            return Ok((frame.session.clone(), Some(index)));
+        }
+        Ok((main.to_owned(), None))
+    }
+
+    /// Notes what a call to frame `frame` answered: the page object a node became is that frame's, and a node
+    /// described gets the id the tools have.
+    fn answered(&mut self, method: &str, frame: Option<usize>, main: &str, reply: &mut Value) {
+        let Some(index) = frame else {
+            return;
+        };
+        match method {
+            "DOM.resolveNode" | "Runtime.callFunctionOn" => {
+                let object = reply
+                    .pointer("/object/objectId")
+                    .or_else(|| reply.pointer("/result/objectId"))
+                    .and_then(Value::as_str);
+                if let Some(object) = object {
+                    self.objects.insert(object.to_owned(), index);
+                }
+            }
+            "DOM.describeNode" => {
+                let session = self.list.get(index).map(|frame| frame.session.clone());
+                if let (Some(session), Some(real)) = (
+                    session,
+                    reply.pointer("/node/backendNodeId").and_then(Value::as_u64),
+                ) {
+                    let tool = self.tool_id(main, &session, real);
+                    reply["node"]["backendNodeId"] = json!(tool);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl RoutedPage {
@@ -892,6 +1489,8 @@ struct Router {
     downloads: HashMap<String, Download>,
     /// The bot's home folder (downloads go to its `browser-files`).
     home: Option<PathBuf>,
+    /// A frame running in a process of its own: its session → the session it was attached from, and its frame id.
+    frame_sessions: HashMap<String, (String, String)>,
 }
 
 impl Router {
@@ -905,7 +1504,9 @@ impl Router {
 
     fn remove(&mut self, page: &str) -> Option<RoutedPage> {
         let at = self.pages.iter().position(|p| p.page == page)?;
-        Some(self.pages.remove(at))
+        let routed = self.pages.remove(at);
+        self.detached(&routed.session);
+        Some(routed)
     }
 
     fn by_target(&mut self, target: &str) -> Option<&mut RoutedPage> {
@@ -914,9 +1515,62 @@ impl Router {
 
     fn route(&mut self, event: &PipeEvent) -> Vec<Step> {
         let params = &event.params;
-        match event.session_id.as_deref() {
-            Some(session) => self.page_event(session, &event.method, params),
-            None => self.browser_event(&event.method, params),
+        match (event.session_id.as_deref(), event.method.as_str()) {
+            (Some(parent), "Target.attachedToTarget") => self.attached(parent, params),
+            (Some(_), "Target.detachedFromTarget") => {
+                self.detached(&text(params, "/sessionId"));
+                Vec::new()
+            }
+            (Some(session), method) => self.page_event(session, method, params),
+            (None, method) => self.browser_event(method, params),
+        }
+    }
+
+    /// Chrome attached a page or frame session to one of its frames that runs in a process of its own: that frame's
+    /// session attaches to its own such frames, and is ready for DOM calls and input. Anything else is let go.
+    fn attached(&mut self, parent: &str, params: &Value) -> Vec<Step> {
+        let child = text(params, "/sessionId");
+        if text(params, "/targetInfo/type") != "iframe" {
+            return vec![Step::Call {
+                method: "Target.detachFromTarget",
+                params: json!({ "sessionId": child }),
+                session: Some(parent.to_owned()),
+            }];
+        }
+        self.frame_sessions.insert(
+            child.clone(),
+            (parent.to_owned(), text(params, "/targetInfo/targetId")),
+        );
+        let on_child = |method: &'static str, params: Value| Step::Call {
+            method,
+            params,
+            session: Some(child.clone()),
+        };
+        let mut steps = vec![
+            on_child("Target.setAutoAttach", auto_attach()),
+            on_child("DOM.enable", json!({})),
+            on_child(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": true }),
+            ),
+        ];
+        if params.get("waitingForDebugger").and_then(Value::as_bool) == Some(true) {
+            steps.push(on_child("Runtime.runIfWaitingForDebugger", json!({})));
+        }
+        steps
+    }
+
+    /// A session ended: so did the frame sessions attached from it.
+    fn detached(&mut self, session: &str) {
+        let mut gone = vec![session.to_owned()];
+        while let Some(session) = gone.pop() {
+            self.frame_sessions.remove(&session);
+            gone.extend(
+                self.frame_sessions
+                    .iter()
+                    .filter(|(_, (parent, _))| *parent == session)
+                    .map(|(child, _)| child.clone()),
+            );
         }
     }
 
@@ -935,6 +1589,7 @@ impl Router {
             "Page.frameNavigated" if params.pointer("/frame/parentId").is_none() => {
                 routed.url = text(params, "/frame/url") + &text(params, "/frame/urlFragment");
                 routed.document += 1;
+                routed.frames.reset();
                 vec![Step::Tell(FromHelper::NewDocument { page }), forward]
             }
             // A session's own load events are its main frame's.
@@ -1150,6 +1805,7 @@ mod tests {
                 title: String::new(),
                 loading: false,
                 document: 0,
+                frames: Frames::default(),
             }],
             ..Router::default()
         }
@@ -1180,6 +1836,161 @@ mod tests {
                 Step::Saved { guid, name, page } => format!("{page} saved {guid} as {name}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_frame_in_its_own_process_is_followed_and_anything_else_attached_is_let_go() {
+        let mut router = router();
+        let frame =
+            json!({ "sessionId": "F1", "targetInfo": { "type": "iframe", "targetId": "FR1" } });
+        let steps = router.route(&event("Target.attachedToTarget", Some("S1"), frame));
+        assert_eq!(
+            told(&steps),
+            [
+                "call Target.setAutoAttach",
+                "call DOM.enable",
+                "call Emulation.setFocusEmulationEnabled"
+            ]
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|step| matches!(step, Step::Call { session: Some(s), .. } if s == "F1"))
+        );
+        let nested =
+            json!({ "sessionId": "F2", "targetInfo": { "type": "iframe", "targetId": "FR2" } });
+        router.route(&event("Target.attachedToTarget", Some("F1"), nested));
+        assert_eq!(
+            router.frame_sessions.get("F2"),
+            Some(&("F1".to_owned(), "FR2".to_owned()))
+        );
+        let worker =
+            json!({ "sessionId": "W1", "targetInfo": { "type": "worker", "targetId": "W" } });
+        let steps = router.route(&event("Target.attachedToTarget", Some("S1"), worker));
+        assert_eq!(told(&steps), ["call Target.detachFromTarget"]);
+        assert!(!router.frame_sessions.contains_key("W1"));
+        // A frame going takes the frames inside it along.
+        router.route(&event(
+            "Target.detachedFromTarget",
+            Some("S1"),
+            json!({ "sessionId": "F1" }),
+        ));
+        assert!(router.frame_sessions.is_empty());
+    }
+
+    fn ax(id: &str, backend: u64, children: &[&str]) -> Value {
+        json!({ "nodeId": id, "ignored": false, "backendDOMNodeId": backend, "childIds": children })
+    }
+
+    #[test]
+    fn a_frames_tree_hangs_under_its_iframe_and_its_nodes_are_reached_in_the_frames_session() {
+        let mut frames = Frames::default();
+        let mut merged = vec![ax("1", 10, &["2"]), ax("2", 11, &[])];
+        let child = vec![ax("1", 5, &["2"]), ax("2", 6, &[])];
+        let frame = Frame {
+            session: "F1".to_owned(),
+            owner_session: "S1".to_owned(),
+            owner: 11,
+            parent: None,
+        };
+        assert!(frames.graft(&mut merged, child, "S1", frame));
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[1]["childIds"], json!(["f0:1"]));
+        assert_eq!(merged[2]["childIds"], json!(["f0:2"]));
+        let button = merged[3]["backendDOMNodeId"].as_u64().unwrap();
+        assert!(button >= FRAMED_ID);
+        let mut params = json!({ "backendNodeId": button, "objectGroup": "g" });
+        assert_eq!(
+            frames.route("S1", &mut params),
+            Ok(("F1".to_owned(), Some(0)))
+        );
+        assert_eq!(params["backendNodeId"], json!(6));
+        let mut resolved = json!({ "object": { "objectId": "o1" } });
+        frames.answered("DOM.resolveNode", Some(0), "S1", &mut resolved);
+        assert_eq!(
+            frames.route("S1", &mut json!({ "objectId": "o1" })),
+            Ok(("F1".to_owned(), Some(0)))
+        );
+        let mut described = json!({ "node": { "backendNodeId": 6 } });
+        frames.answered("DOM.describeNode", Some(0), "S1", &mut described);
+        assert_eq!(described["node"]["backendNodeId"], json!(button));
+        // The page's own nodes stay in its session; a made-up id of no frame in the snapshot is a stale ref.
+        assert_eq!(
+            frames.route("S1", &mut json!({ "backendNodeId": 10 })),
+            Ok(("S1".to_owned(), None))
+        );
+        frames.rebuild();
+        assert_eq!(
+            frames.route("S1", &mut json!({ "backendNodeId": button })),
+            Err(STALE)
+        );
+        // The next snapshot gives the node the same ref.
+        let mut merged = vec![ax("1", 10, &["2"]), ax("2", 11, &[])];
+        let frame = Frame {
+            session: "F1".to_owned(),
+            owner_session: "S1".to_owned(),
+            owner: 11,
+            parent: None,
+        };
+        assert!(frames.graft(
+            &mut merged,
+            vec![ax("1", 5, &["2"]), ax("2", 6, &[])],
+            "S1",
+            frame
+        ));
+        assert_eq!(merged[3]["backendDOMNodeId"].as_u64(), Some(button));
+    }
+
+    #[test]
+    fn a_frame_in_the_pages_process_keeps_its_ids_and_is_not_hung_twice() {
+        let mut frames = Frames::default();
+        let mut merged = vec![ax("1", 10, &["2"]), ax("2", 11, &[])];
+        let frame = Frame {
+            session: "S1".to_owned(),
+            owner_session: "S1".to_owned(),
+            owner: 11,
+            parent: None,
+        };
+        assert!(frames.graft(&mut merged, vec![ax("1", 20, &[])], "S1", frame.clone()));
+        assert_eq!(merged[2]["backendDOMNodeId"], json!(20));
+        assert_eq!(
+            frames.route("S1", &mut json!({ "backendNodeId": 20 })),
+            Ok(("S1".to_owned(), Some(0)))
+        );
+        assert!(!frames.graft(&mut merged, vec![ax("1", 20, &[])], "S1", frame));
+        let lost = Frame {
+            session: "S1".to_owned(),
+            owner_session: "S1".to_owned(),
+            owner: 99,
+            parent: None,
+        };
+        assert!(!frames.graft(&mut merged, vec![ax("1", 30, &[])], "S1", lost));
+        assert_eq!(merged.len(), 3);
+    }
+
+    #[test]
+    fn a_documents_frames_are_its_own_frames_then_those_in_other_processes() {
+        let tree = json!({ "frame": { "id": "M" }, "childFrames": [
+            { "frame": { "id": "R" } },
+            { "frame": { "id": "L" }, "childFrames": [{ "frame": { "id": "LL" } }] },
+        ] });
+        let remote = vec![
+            ("F1".to_owned(), "S1".to_owned(), "R".to_owned()),
+            ("F2".to_owned(), "S1".to_owned(), "U".to_owned()),
+            ("F3".to_owned(), "S9".to_owned(), "X".to_owned()),
+        ];
+        assert_eq!(
+            child_frames(&tree, None, "S1", &remote),
+            [
+                ("S1".to_owned(), "L".to_owned()),
+                ("F1".to_owned(), "R".to_owned()),
+                ("F2".to_owned(), "U".to_owned()),
+            ]
+        );
+        assert_eq!(
+            child_frames(&tree, Some("L"), "S1", &remote),
+            [("S1".to_owned(), "LL".to_owned())]
+        );
     }
 
     #[test]

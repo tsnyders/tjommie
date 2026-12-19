@@ -45,9 +45,10 @@ const CONTAINS: &str = "function(hit) { return this === hit || this.contains(hit
 /// viewport (a link that wraps onto two lines has two), and whether something else is on top there. The hit test goes
 /// down through open shadow roots, and a hit inside the element (its svg icon, its shadow tree, a slotted child) counts
 /// as the element. No visible box gives `null`; no hit at the point gives `covered: false`, and the click goes there.
+/// An element in a frame says so (`framed`): its point is the frame's, and the browser turns it into the page's.
 #[cfg(target_os = "macos")]
 const AIM: &str = r#"function() {
-  const width = innerWidth, height = innerHeight;
+  const width = innerWidth, height = innerHeight, framed = window !== window.top;
   let point = null;
   for (const box of this.getClientRects()) {
     const left = Math.max(box.left, 0), right = Math.min(box.right, width), top = Math.max(box.top, 0), bottom = Math.min(box.bottom, height);
@@ -56,9 +57,9 @@ const AIM: &str = r#"function() {
   if (!point) return null;
   let hit = document.elementFromPoint(point.x, point.y);
   while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(point.x, point.y); if (!inner || inner === hit) break; hit = inner; }
-  if (!hit) return {x: point.x, y: point.y, covered: false};
+  if (!hit) return {x: point.x, y: point.y, covered: false, framed};
   for (let node = hit; node; node = node.assignedSlot || node.parentNode || node.host || null) {
-    if (node === this) return {x: point.x, y: point.y, covered: false};
+    if (node === this) return {x: point.x, y: point.y, covered: false, framed};
   }
   const name = hit.localName + (hit.id ? '#' + hit.id : '') + (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
   return {x: point.x, y: point.y, covered: true, by: name};
@@ -71,7 +72,59 @@ struct Aim {
     y: f64,
     covered: bool,
     by: Option<String>,
+    #[serde(default)]
+    framed: bool,
 }
+/// What covers an element (`this`) at its point `x`, `y`: the dialog the hit is in, a frame hit, the outermost fixed or
+/// sticky element the hit is in (a banner), or else the hit itself.
+#[cfg(target_os = "macos")]
+const COVER: &str = r#"function(x, y) {
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+  if (!hit) return null;
+  const dialog = hit.closest('dialog, [role=dialog], [role=alertdialog], [aria-modal=true]');
+  if (dialog) return dialog;
+  if (hit.localName === 'iframe' || hit.localName === 'frame') return hit;
+  let banner = null;
+  for (let at = hit; at && at !== document.body && at !== document.documentElement; at = at.parentElement) {
+    const position = getComputedStyle(at).position;
+    if (position === 'fixed' || position === 'sticky') banner = at;
+  }
+  return banner || hit;
+}"#;
+/// What [`COVER`] found (`this`), in words.
+#[cfg(target_os = "macos")]
+const ABOUT: &str = r#"function() {
+  const tag = this.localName + (this.id ? '#' + this.id : '');
+  const role = this.getAttribute('role') || '';
+  const label = this.getAttribute('aria-label') || this.getAttribute('title') || this.innerText || this.textContent || '';
+  const name = label.trim().replace(/\s+/g, ' ').slice(0, 40);
+  let kind = '';
+  if (this.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true]')) kind = 'a dialog';
+  else if (this.localName === 'iframe' || this.localName === 'frame') kind = 'a frame';
+  else { const position = getComputedStyle(this).position; if (position === 'fixed' || position === 'sticky') kind = 'a banner'; }
+  return {tag, role, name, kind};
+}"#;
+/// What [`ABOUT`] answers.
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Deserialize)]
+struct Cover {
+    tag: String,
+    role: String,
+    name: String,
+    kind: String,
+}
+/// A point of the frame an element is in, as a point of the page's viewport (Google Chrome's backend answers it).
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FramePointParams {
+    object_id: String,
+    x: f64,
+    y: f64,
+}
+#[cfg(target_os = "macos")]
+crate::browser::cdp::method!(TjFramePoint, "Tj.framePoint", FramePointParams, Aim);
 const FOCUS: &str = r#"function(clear) {
   this.focus(); if (!clear) return;
   if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) { this.select(); }
@@ -264,6 +317,76 @@ impl Run<'_> {
         Ok(remote(reply)?.value)
     }
 
+    /// A page expression's value as a page object (in the tools' group); `None` for a primitive.
+    #[cfg(target_os = "macos")]
+    pub async fn eval_object(&self, expression: &str) -> Result<Option<String>, ToolError> {
+        let reply = self
+            .cdp::<Evaluate<Scalar>>(&EvaluateParams {
+                expression: expression.to_string(),
+                await_promise: None,
+                return_by_value: Some(false),
+                timeout: Some(u32::try_from(ACTION.as_millis()).unwrap_or(10_000)),
+                user_gesture: None,
+                object_group: Some(GROUP.to_string()),
+            })
+            .await?;
+        Ok(remote(reply)?.object_id)
+    }
+
+    /// A page function called on `object_id` as `this`, with what it returns as a page object; `None` for a primitive.
+    #[cfg(target_os = "macos")]
+    pub async fn call_object(
+        &self,
+        object_id: &str,
+        declaration: &str,
+        arguments: Vec<CallArgument>,
+    ) -> Result<Option<String>, ToolError> {
+        let reply = self
+            .cdp::<CallFunctionOn<Scalar>>(&CallFunctionOnParams {
+                object_id: object_id.to_string(),
+                function_declaration: declaration.to_string(),
+                arguments,
+                await_promise: None,
+                return_by_value: Some(false),
+                user_gesture: None,
+            })
+            .await?;
+        Ok(remote(reply)?.object_id)
+    }
+
+    /// What covers an element at its point `x`, `y` (of its own frame), for the refusal: the covering element's tag,
+    /// name or role, what it is (a dialog, a banner, a frame) and a ref a click takes. `by` is what the aim saw, for a
+    /// page that cannot say more.
+    #[cfg(target_os = "macos")]
+    async fn cover(&self, object_id: &str, x: f64, y: f64, by: String) -> String {
+        let point = vec![by_value(ArgValue::Number(x)), by_value(ArgValue::Number(y))];
+        let Ok(Some(cover)) = self.call_object(object_id, COVER, point).await else {
+            return by;
+        };
+        let Ok(Some(about)) = self.call::<Cover>(&cover, ABOUT, Vec::new()).await else {
+            return by;
+        };
+        let mut text = about.tag;
+        match (about.name.is_empty(), about.role.is_empty()) {
+            (false, _) => text.push_str(&format!(
+                " {}",
+                serde_json::to_string(&about.name).unwrap_or_default()
+            )),
+            (true, false) => text.push_str(&format!(" role={}", about.role)),
+            (true, true) => {}
+        }
+        if !about.kind.is_empty() {
+            text.push_str(&format!(", {}", about.kind));
+        }
+        if let Ok(backend) = self.backend_node(&cover).await {
+            let reference = self.reference(backend);
+            if !reference.is_empty() {
+                text.push_str(&format!(" [ref={reference}]"));
+            }
+        }
+        text
+    }
+
     /// The page object of an element named by a ref of the last snapshot, or by a CSS target that matches exactly one.
     pub async fn element(&self, value: &str) -> Result<String, ToolError> {
         self.refresh()?;
@@ -367,14 +490,31 @@ impl Run<'_> {
                     } else {
                         None
                     };
-                    if let Some(aim) = aim {
+                    if let Some(mut aim) = aim {
+                        // A frame's point is lifted into the page; covered then, it is covered above the frame.
+                        let lifted = !aim.covered && aim.framed;
+                        if lifted {
+                            aim = self
+                                .cdp::<TjFramePoint>(&FramePointParams {
+                                    object_id: object_id.clone(),
+                                    x: aim.x,
+                                    y: aim.y,
+                                })
+                                .await?;
+                        }
                         if !aim.covered {
                             let (x, y) = (aim.x, aim.y);
                             return Ok(Actionable { object_id, x, y });
                         }
+                        let by = aim.by.unwrap_or_default();
+                        // Covered in a document above the frame: what covers it is named only.
+                        let cover = if lifted {
+                            by
+                        } else {
+                            self.cover(&object_id, aim.x, aim.y, by).await
+                        };
                         message = format!(
-                            "Another element ({}) covers the target; input was not sent.",
-                            aim.by.unwrap_or_default()
+                            "Another element ({cover}) covers the target; input was not sent. Dismiss or answer it first, then retry."
                         );
                         self.ctx.delay(70).await?;
                         continue;
