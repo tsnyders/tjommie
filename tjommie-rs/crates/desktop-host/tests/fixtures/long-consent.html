@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Long page with choices</title>
+<ul id="items"></ul>
+<div role="dialog" aria-label="Privacy choices" id="choices">
+  <div id="purposes"></div>
+  <button onclick="note('accept')">Accept all</button>
+  <button onclick="note('reject')">Reject all</button>
+</div>
+<iframe id="partners" src="consent-frame.html" title="Partner frame" style="width: 400px; height: 200px"></iframe>
+<input id="log" value="">
+<script>
+  function note(what) { document.getElementById('log').value += what + ' '; }
+  // A long page before the dialogs, and a long text in the dialog before its buttons.
+  const items = document.getElementById('items');
+  for (let index = 1; index <= 1500; index++) {
+    const item = document.createElement('li');
+    item.textContent = 'Row ' + index;
+    items.appendChild(item);
+  }
+  const purposes = document.getElementById('purposes');
+  for (let index = 1; index <= 200; index++) {
+    const part = document.createElement('p');
+    part.textContent = 'Purpose ' + index + ' says how the site uses what it stores.';
+    purposes.appendChild(part);
+  }
+</script>

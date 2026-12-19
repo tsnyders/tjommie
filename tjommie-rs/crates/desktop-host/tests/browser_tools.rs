@@ -1539,3 +1539,161 @@ fn a_click_that_moves_within_the_document_answers_with_the_new_address_title_and
     assert!(answer.contains("\"Back again\""), "{answer}");
     assert!(!answer.contains("\"Next view\""), "{answer}");
 }
+
+/// The ref on the first line of `text` that has all of `parts`.
+#[cfg(target_os = "macos")]
+fn ref_on(text: &str, parts: &[&str]) -> String {
+    let line = text
+        .lines()
+        .find(|line| parts.iter().all(|part| line.contains(part)) && line.contains("[ref="))
+        .unwrap_or_else(|| panic!("no line with {parts:?} in:\n{text}"));
+    let after = line.split("[ref=").nth(1).expect("a ref");
+    after.split(']').next().expect("a ref end").to_string()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_text_ref_acts_on_its_element_and_a_block_in_a_link_takes_a_click() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "polish.html");
+    // The text itself (a StaticText line), not its paragraph.
+    let found = tools.ok("browser_find", json!({ "text": "Plain words to click" }));
+    let text = ref_on(&found, &["StaticText", "\"Plain words to click\""]);
+    for (tool, args) in [
+        ("browser_hover", json!({ "target": text })),
+        ("browser_click", json!({ "target": text })),
+    ] {
+        let reply = tools.call(tool, args.clone());
+        let words = reply.words();
+        assert!(!reply.is_error, "{tool} {args}: {words}");
+        assert!(!words.contains("TypeError"), "{words}");
+    }
+    let found = tools.ok("browser_find", json!({ "text": "Block inside a link" }));
+    let link = ref_on(&found, &["link", "\"Block inside a link\""]);
+    let reply = tools.call("browser_click", json!({ "target": link }));
+    let words = reply.words();
+    assert!(!reply.is_error, "{words}");
+    assert!(!words.contains("(-32000)"), "{words}");
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "over text wrapped "
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_moved_up_dialog_lists_its_buttons_before_its_long_text_and_one_in_a_frame_too() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "long-consent.html");
+    let mut snapshot = String::new();
+    for _ in 0..50 {
+        snapshot = tools.ok("browser_snapshot", json!({}));
+        if snapshot.contains("\"Save partners\"") {
+            break;
+        }
+        tools.rig.ui.settle(Duration::from_millis(200));
+    }
+    let page = snapshot
+        .find("\nPage:")
+        .unwrap_or_else(|| panic!("the dialogs are moved up:\n{snapshot}"));
+    for label in ["\"Accept all\"", "\"Reject all\"", "\"Save partners\""] {
+        let at = snapshot
+            .find(label)
+            .unwrap_or_else(|| panic!("{label} is listed:\n{snapshot}"));
+        assert!(at < page, "{label} is listed with its dialog:\n{snapshot}");
+    }
+    assert!(
+        snapshot.find("\"Accept all\"") < snapshot.find("Purpose 1 says"),
+        "buttons come before the dialog's text:\n{snapshot}"
+    );
+    let reject = ref_in(&snapshot, "Reject all");
+    tools.ok("browser_click", json!({ "target": reject }));
+    let save = ref_in(&snapshot, "Save partners");
+    tools.ok("browser_click", json!({ "target": save }));
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "reject "
+    );
+    tools.wait_page(
+        "the frame's button to take the click",
+        "document.getElementById('partners').contentDocument.getElementById('save').textContent",
+        "Saved partners",
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_checkbox_that_does_not_show_is_clicked_through_its_label_or_in_the_page() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "polish.html");
+    let snapshot = tools.ok("browser_snapshot", json!({}));
+    // A label with no text of its own is named after its input.
+    let night = snapshot
+        .lines()
+        .find(|line| line.contains("\"Night mode\"") && !line.contains("checkbox"))
+        .unwrap_or_else(|| panic!("a named label line:\n{snapshot}"));
+    assert!(night.contains("[ref="), "{night}");
+    let checked = |tools: &mut Tools, id: &str| {
+        tools.page(&format!("String(document.getElementById('{id}').checked)"))
+    };
+    let labelled = ref_on(&snapshot, &["checkbox", "\"Hidden with label\""]);
+    tools.ok("browser_click", json!({ "target": labelled }));
+    assert_eq!(checked(&mut tools, "with-label"), "true");
+    tools.ok(
+        "browser_fill_form",
+        json!({ "fields": [{ "name": "box", "type": "checkbox", "target": labelled, "value": "false" }] }),
+    );
+    assert_eq!(checked(&mut tools, "with-label"), "false");
+    let switch = ref_on(&snapshot, &["checkbox", "\"Night mode\""]);
+    tools.ok("browser_click", json!({ "target": switch }));
+    assert_eq!(checked(&mut tools, "switch"), "true");
+    let lonely = ref_on(&snapshot, &["checkbox", "\"Lonely box\""]);
+    tools.ok("browser_click", json!({ "target": lonely }));
+    assert_eq!(checked(&mut tools, "lonely"), "true");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_backdrop_cover_is_named_by_its_dialog_with_a_ref_a_click_takes() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "backdrop.html");
+    let words = tools.refused("browser_click", json!({ "target": "#under" }));
+    for part in ["div#settings", "Cookie settings", "a dialog", "[ref="] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+    assert!(!words.contains("div#shade"), "{words}");
+    let cover = words
+        .split("[ref=")
+        .nth(1)
+        .and_then(|after| after.split(']').next())
+        .expect("the cover's ref")
+        .to_string();
+    tools.ok("browser_click", json!({ "target": cover }));
+    let allow = tools.ref_of("Allow");
+    tools.ok("browser_click", json!({ "target": allow }));
+    tools.ok("browser_click", json!({ "target": "#under" }));
+    assert_eq!(
+        tools.page("document.getElementById('log').value"),
+        "allowed read "
+    );
+}

@@ -163,7 +163,10 @@ impl Context {
             match select(call.as_mut(), self.engine.sleep(POLL)).await {
                 // WebView2 words every protocol error "The parameter is incorrect": the method says which call it was.
                 Either::Left((reply, _)) => {
+                    #[cfg(not(target_os = "macos"))]
                     break reply.map_err(|error| ToolError(format!("{}: {error}", M::NAME)));
+                    #[cfg(target_os = "macos")]
+                    break reply.map_err(|error| protocol_error(M::NAME, &error.to_string()));
                 }
                 Either::Right(((), _)) => {
                     if let Err(error) = self.guard() {
@@ -205,5 +208,71 @@ impl Context {
         let call = tab.cdp::<M>(params);
         futures::pin_mut!(call);
         let _ = select(call.as_mut(), self.engine.sleep(CLEANUP)).await;
+    }
+}
+
+/// What a failed DevTools command means, said plainly: Google Chrome's errors (`message (-32000)`) are put in words a
+/// person can act on and logged as they were; others (the WebKit helper's, the backend's own) are kept.
+#[cfg(target_os = "macos")]
+fn protocol_error(method: &str, error: &str) -> ToolError {
+    let coded = error
+        .strip_suffix(')')
+        .and_then(|head| head.rsplit_once(" ("))
+        .is_some_and(|(_, code)| {
+            let digits = code.strip_prefix('-').unwrap_or(code);
+            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+        });
+    if !coded {
+        return ToolError(format!("{method}: {error}"));
+    }
+    log::warn!("browser command {method} failed: {error}");
+    let lower = error.to_lowercase();
+    let said = if lower.contains("no node found at given location") {
+        "Nothing is at that point of the page now; take a fresh snapshot and retry."
+    } else if [
+        "no node with given id",
+        "could not find node",
+        "detached",
+        "cannot find context",
+        "does not belong to the document",
+        "no node found",
+        "node is not an element",
+    ]
+    .iter()
+    .any(|known| lower.contains(known))
+    {
+        "This element ref is stale: the element is gone or detached. Take a fresh snapshot."
+    } else if lower.contains("could not compute box model")
+        || lower.contains("could not compute content quads")
+    {
+        "The element has no visible box."
+    } else {
+        "The browser could not finish that step; take a fresh snapshot and retry."
+    };
+    ToolError::new(said)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod protocol_error_tests {
+    use super::protocol_error;
+
+    #[test]
+    fn chrome_errors_are_said_plainly_and_others_are_kept() {
+        let point = protocol_error(
+            "DOM.getNodeForLocation",
+            "No node found at given location (-32000)",
+        );
+        assert!(
+            !point.0.contains("-32000") && point.0.contains("fresh snapshot"),
+            "{}",
+            point.0
+        );
+        let stale = protocol_error("DOM.resolveNode", "No node with given id found (-32000)");
+        assert!(stale.0.contains("stale"), "{}", stale.0);
+        let kept = protocol_error(
+            "DOM.resolveNode",
+            "This element ref is stale or belongs to another tab.",
+        );
+        assert!(kept.0.ends_with("belongs to another tab."), "{}", kept.0);
     }
 }

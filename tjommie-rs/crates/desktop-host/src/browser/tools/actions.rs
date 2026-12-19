@@ -352,7 +352,12 @@ impl Run<'_> {
             let declaration = format!(
                 "async function() {{ const fn = ({function}); const value = typeof fn === 'function' ? await fn(this) : fn; {serialize} }}"
             );
-            self.call(&object, &declaration, Vec::new()).await?
+            #[cfg(not(target_os = "macos"))]
+            let value = self.call(&object, &declaration, Vec::new()).await?;
+            // The person's own script: what it throws is theirs to read.
+            #[cfg(target_os = "macos")]
+            let value = self.call_raw(&object, &declaration, Vec::new()).await?;
+            value
         } else {
             let expression = format!(
                 "(async () => {{ const fn = ({function}); const value = typeof fn === 'function' ? await fn() : fn; {serialize} }})()"

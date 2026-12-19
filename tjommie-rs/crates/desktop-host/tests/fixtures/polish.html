@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Small controls</title>
+<style>
+  .gone { position: absolute; opacity: 0; width: 0; height: 0; margin: 0 }
+  .clipped { position: absolute; width: 1px; height: 1px; clip: rect(0 0 0 0); overflow: hidden }
+  .knob { display: inline-block; width: 40px; height: 20px; background: #888; border-radius: 10px }
+</style>
+<p id="text" onclick="note('text')" onmouseover="note('over')">Plain words to click</p>
+<a id="wrapped" href="#wrapped" onclick="note('wrapped'); return false"><div style="padding: 8px">Block inside a link</div></a>
+<p><input type="checkbox" id="with-label" class="gone"><label for="with-label">Hidden with label</label></p>
+<p><label><input type="checkbox" id="switch" class="clipped" aria-label="Night mode"><span class="knob"></span></label></p>
+<p><input type="checkbox" id="lonely" aria-label="Lonely box" style="opacity: 0"></p>
+<input id="log" value="">
+<script>
+  function note(what) { if (!document.getElementById('log').value.includes(what)) document.getElementById('log').value += what + ' '; }
+</script>

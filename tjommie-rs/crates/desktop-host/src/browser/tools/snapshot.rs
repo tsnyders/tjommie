@@ -29,12 +29,53 @@ const SNAPSHOT: Bounds = Bounds {
     nodes: NODE_LIMIT,
     text: TEXT_LIMIT - 3000,
 };
-/// `browser_find` searches the whole tree, as far as this goes.
+/// `browser_find` searches the whole tree, as far as this goes, for [`SEARCH_TIME`] at most.
 #[cfg(target_os = "macos")]
 const SEARCH: Bounds = Bounds {
-    nodes: 20_000,
-    text: 4_000_000,
+    nodes: 300_000,
+    text: 40_000_000,
 };
+/// How long `browser_find` reads the tree before it answers with what it has.
+#[cfg(target_os = "macos")]
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+/// A moved-up dialog's own nodes are looked through as far as this, for the ones it lists.
+#[cfg(target_os = "macos")]
+const MOVED_LOOK: usize = 20_000;
+/// Dialogs and overlays moved up to the top of a cut snapshot, at most.
+#[cfg(target_os = "macos")]
+const MOVED_ROOTS: usize = 3;
+/// The roles of the controls a moved-up dialog lists after its buttons and links (and before its other named nodes).
+#[cfg(target_os = "macos")]
+const CONTROLS: [&str; 15] = [
+    "checkbox",
+    "radio",
+    "switch",
+    "textbox",
+    "combobox",
+    "searchbox",
+    "listbox",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "tab",
+    "option",
+    "slider",
+    "spinbutton",
+    "PopUpButton",
+];
+/// The labels without text of their own whose checkbox or radio has a name: the label and its input, by turns, twenty
+/// pairs at most. A snapshot names such a label after its input.
+#[cfg(target_os = "macos")]
+const LABELS: &str = r#"(() => {
+  const found = [];
+  for (const label of document.querySelectorAll('label')) {
+    if (found.length >= 40) break;
+    const input = label.control;
+    if (!input || !['checkbox', 'radio'].includes(input.type) || (label.innerText || '').trim()) continue;
+    found.push(label, input);
+  }
+  return found;
+})()"#;
 /// A dialog or overlay moved up to the top of a cut snapshot lists this much of itself at most.
 #[cfg(target_os = "macos")]
 const MOVED: Bounds = Bounds {
@@ -224,7 +265,13 @@ impl Run<'_> {
         out: &mut Listing<'n>,
     ) {
         let mut stack: Vec<(&AxNode, u32)> = vec![(root, 0)];
+        #[cfg(target_os = "macos")]
+        let started = std::time::Instant::now();
         while let Some((node, level)) = stack.pop() {
+            #[cfg(target_os = "macos")]
+            if bounds.nodes == SEARCH.nodes && started.elapsed() >= SEARCH_TIME {
+                break;
+            }
             if out.seen.len() >= bounds.nodes
                 || out.length >= bounds.text
                 || level > limit
@@ -335,6 +382,8 @@ impl Run<'_> {
             };
             (after, nodes)
         };
+        #[cfg(target_os = "macos")]
+        let nodes = self.named_labels(nodes).await;
         #[cfg(not(target_os = "macos"))]
         let nodes = tree;
         let by_id: HashMap<&str, &AxNode> = nodes
@@ -376,12 +425,18 @@ impl Run<'_> {
         if body.seen.len() < nodes.len() && target.is_none() && bounds.nodes == NODE_LIMIT {
             let roots = self.modal_roots(&nodes).await;
             let mut up = Listing::default();
+            let mut covered: HashSet<&str> = HashSet::new();
             for root in roots {
+                if moved >= MOVED_ROOTS || covered.contains(root.node_id.as_str()) {
+                    continue;
+                }
                 let mut one = Listing::default();
-                self.walk(&by_id, root, limit, MOVED, &up.seen, boxes, &mut one)
+                let mut inside = HashSet::new();
+                self.moved_up(&by_id, root, &covered, boxes, &mut inside, &mut one)
                     .await;
-                if one.seen.iter().any(|id| !body.seen.contains(id)) {
+                if inside.iter().any(|id| !body.seen.contains(id)) {
                     moved += 1;
+                    covered.extend(inside);
                     up.seen.extend(one.seen);
                     up.length += one.length;
                     up.lines.extend(one.lines);
@@ -397,7 +452,7 @@ impl Run<'_> {
                 };
                 body = Listing::default();
                 if let Some(root) = root {
-                    self.walk(&by_id, root, limit, rest, &up.seen, boxes, &mut body)
+                    self.walk(&by_id, root, limit, rest, &covered, boxes, &mut body)
                         .await;
                 }
                 lines.extend(up.lines);
@@ -448,6 +503,129 @@ impl Run<'_> {
             );
         }
         Ok(bounded(&lines.join("\n"), TEXT_LIMIT))
+    }
+
+    /// A dialog or overlay moved up to the top, listed for what can be done in it: its own line, then its buttons and
+    /// links, its other controls, and its other named nodes, within [`MOVED`]. Its nodes (but those in `skip`) go into
+    /// `inside`, listed or not, so the page after it leaves them out.
+    #[cfg(target_os = "macos")]
+    async fn moved_up<'n>(
+        &self,
+        by_id: &HashMap<&'n str, &'n AxNode>,
+        root: &'n AxNode,
+        skip: &HashSet<&'n str>,
+        boxes: bool,
+        inside: &mut HashSet<&'n str>,
+        out: &mut Listing<'n>,
+    ) {
+        let mut order: Vec<&AxNode> = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let id = node.node_id.as_str();
+            if order.len() >= MOVED_LOOK || skip.contains(id) || !inside.insert(id) {
+                continue;
+            }
+            order.push(node);
+            for child in node.child_ids.iter().rev() {
+                if let Some(child) = by_id.get(child.as_str()) {
+                    stack.push(child);
+                }
+            }
+        }
+        let rank = |node: &AxNode| -> u8 {
+            let role = text_of(&node.role);
+            if node.ignored {
+                4
+            } else if std::ptr::eq(node, root) {
+                0
+            } else if role == "button" || role == "link" {
+                1
+            } else if CONTROLS.contains(&role.as_str()) {
+                2
+            } else if !text_of(&node.name).trim().is_empty() {
+                3
+            } else {
+                4
+            }
+        };
+        let mut picked: Vec<(u8, &AxNode)> = order
+            .into_iter()
+            .map(|node| (rank(node), node))
+            .filter(|(rank, _)| *rank < 4)
+            .collect();
+        picked.sort_by_key(|(rank, _)| *rank);
+        let none = HashSet::new();
+        for (rank, node) in picked {
+            if out.seen.len() >= MOVED.nodes || out.length >= MOVED.text {
+                break;
+            }
+            let mut one = Listing::default();
+            let boxed = boxes && out.seen.len() < BOX_LIMIT;
+            self.walk(by_id, node, 0, MOVED, &none, boxed, &mut one)
+                .await;
+            out.seen.insert(node.node_id.as_str());
+            for line in one.lines {
+                let line = if rank == 0 { line } else { format!("  {line}") };
+                out.length += line.chars().count();
+                out.lines.push(line);
+            }
+        }
+    }
+
+    /// The tree with each label that has no text of its own (a styled checkbox's) named after its checkbox or radio
+    /// ([`LABELS`]), so a snapshot says what clicking it does.
+    #[cfg(target_os = "macos")]
+    async fn named_labels(&self, mut nodes: Vec<AxNode>) -> Vec<AxNode> {
+        let Ok(Some(list)) = self.eval_object(LABELS).await else {
+            return nodes;
+        };
+        let count = self
+            .call::<u32>(&list, "function() { return this.length; }", Vec::new())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let mut backends = Vec::new();
+        for index in 0..count.min(40) {
+            let element = self
+                .call_object(
+                    &list,
+                    "function(index) { return this[index]; }",
+                    vec![by_value(ArgValue::Number(f64::from(index)))],
+                )
+                .await;
+            backends.push(match element {
+                Ok(Some(element)) => self.backend_node(&element).await.ok().flatten(),
+                _ => None,
+            });
+        }
+        let at: HashMap<i64, usize> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| node.backend_dom_node_id.map(|id| (id, index)))
+            .collect();
+        for pair in backends.chunks(2) {
+            let [Some(label), Some(input)] = pair else {
+                continue;
+            };
+            let (Some(&label), Some(&input)) = (at.get(label), at.get(input)) else {
+                continue;
+            };
+            let name = nodes
+                .get(input)
+                .map(|node| text_of(&node.name))
+                .unwrap_or_default();
+            if let Some(node) = nodes.get_mut(label)
+                && !name.trim().is_empty()
+                && text_of(&node.name).trim().is_empty()
+            {
+                node.name = Some(AxValue {
+                    value: Some(Scalar::Text(name)),
+                });
+                node.ignored = false;
+            }
+        }
+        nodes
     }
 
     /// The roots of the dialogs and overlays on the page, in document order: dialog roles, modal nodes, and what
@@ -541,7 +719,7 @@ impl Run<'_> {
             let listed = self.listed(None, Some(28), false, SEARCH).await?;
             let cut = (listed.listed < listed.total).then(|| {
                 format!(
-                    "[Search cut: {} of {} accessibility nodes not searched (depth or size).]",
+                    "[Search cut: {} of {} accessibility nodes not searched (depth, size or the 5 s search time).]",
                     listed.total - listed.listed,
                     listed.total
                 )
