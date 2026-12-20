@@ -731,13 +731,13 @@ impl JsError {
     }
 }
 
-fn key(navigation: Option<&WKNavigation>) -> Option<usize> {
+fn nav_key(navigation: Option<&WKNavigation>) -> Option<usize> {
     navigation.map(|navigation| std::ptr::from_ref(navigation) as usize)
 }
 
 /// A main-frame navigation started (or committed): it is the page's current one from now on.
 fn started(page: &Page, navigation: Option<&WKNavigation>) {
-    if let Some(key) = key(navigation) {
+    if let Some(key) = nav_key(navigation) {
         page.current.set(key);
     }
     page.generation.set(page.generation.get() + 1);
@@ -798,7 +798,7 @@ async fn flush_cookies(page: &Page) {
 /// Chrome's rule for a page whose last resources never arrive: once `delay` passes with the same navigation still
 /// loading and not yet reported, it ends as if its load event fired.
 fn grace(page: &Rc<Page>, navigation: Option<&WKNavigation>, delay: Duration) {
-    let navigation = key(navigation);
+    let navigation = nav_key(navigation);
     let generation = page.generation.get();
     let page = Rc::clone(page);
     rt::spawn(async move {
@@ -880,13 +880,13 @@ define_class!(
         fn did_finish(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
             with_page(self.ivars(), |page| {
                 let _ = page.pid();
-                report(page, key(navigation), true);
+                report(page, nav_key(navigation), true);
             });
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, _error: &NSError) {
-            with_page(self.ivars(), |page| report(page, key(navigation), false));
+            with_page(self.ivars(), |page| report(page, nav_key(navigation), false));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -896,7 +896,7 @@ define_class!(
             navigation: Option<&WKNavigation>,
             _error: &NSError,
         ) {
-            with_page(self.ivars(), |page| report(page, key(navigation), false));
+            with_page(self.ivars(), |page| report(page, nav_key(navigation), false));
         }
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
