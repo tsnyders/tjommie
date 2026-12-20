@@ -363,7 +363,7 @@ impl Engine {
             return Ok(());
         };
         let _turn = lock.lock_owned().await;
-        let Ok((went_private, wanted, max_fps)) = self.with_bot(id, |bot| {
+        let Ok((went_private, want, max_fps)) = self.with_bot(id, |bot| {
             let went_private = bot.access.private_active() && !bot.live.controllers.is_empty();
             if went_private {
                 bot.live.controllers.clear();
@@ -376,7 +376,7 @@ impl Engine {
         if went_private {
             self.stream_end(id, StreamEnd::Private).await;
         }
-        let Some((page, state)) = self.active_page(id).filter(|_| wanted) else {
+        let Some((page, state)) = self.active_page(id).filter(|_| want) else {
             let watched = self
                 .with_bot(id, |bot| {
                     !std::mem::take(&mut bot.live.controllers).is_empty()
