@@ -1093,6 +1093,27 @@ impl BrowserPanel {
                 })
             })
             .flatten();
+        // macOS on Chrome: the page was fitted to the panel, so its frame is drawn pixel for pixel, not rescaled.
+        #[cfg(target_os = "macos")]
+        let remote_picture = {
+            let scale = window.scale_factor();
+            let native = self
+                .picture
+                .frame()
+                .filter(|_| painted)
+                .and_then(|frame| super::mac_layer_host::native_size(frame, scale));
+            remote_picture.map(|picture| match native {
+                Some((width, height)) => div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(gpui::px(width))
+                    .h(gpui::px(height))
+                    .child(picture)
+                    .into_any_element(),
+                None => picture,
+            })
+        };
         #[cfg(target_os = "macos")]
         let remote_picture = remote_picture.or_else(|| {
             (!remote && LocalBrowser::in_window(&bot.id, cx)).then(|| in_window_note(&bot.id, cx))

@@ -18,12 +18,18 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use common::Rig;
-use desktop_host::browser::engine::Reply;
+use desktop_host::browser::Bounds;
+use desktop_host::browser::engine::{Panel, Reply};
 use desktop_host::browser::stream::jpeg_size;
 use protocol::browser::BrowserState;
 use serde_json::{Value, json};
 
 const PHONE: &str = "rpc:phone";
+const PC: &str = "rpc:pc";
+
+/// A corner of the page that changes every 50 ms, out of the controls' way: Chrome's screencast sends a frame only
+/// when the page changes, so a stream of several frames needs a page that moves.
+const TICKER: &str = "(() => { const t = document.createElement('div'); t.style.cssText = 'position:fixed;right:0;bottom:0;font:12px monospace'; document.body.appendChild(t); let n = 0; setInterval(() => { n += 1; t.textContent = String(n); }, 50); return 'ticking'; })()";
 
 /// `true` (and says why) unless this run drives Chrome.
 fn skip() -> bool {
@@ -74,8 +80,9 @@ fn a_watching_phone_gets_frames_and_its_taps_and_typing_land() {
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "controls.html");
+    assert_eq!(rig.eval("alpha", TICKER), "ticking");
 
-    // Frames out: the stream sends valid JPEGs whose size is their own.
+    // Frames out: the stream sends valid JPEGs whose size is their own, one for each change of the page.
     rig.remote(
         "alpha",
         PHONE,
@@ -153,4 +160,82 @@ fn a_watching_phone_gets_frames_and_its_taps_and_typing_land() {
     assert_eq!(back.control, protocol::browser::BrowserControl::Bot);
     rig.remote("alpha", PHONE, json!({ "kind": "stream", "on": false }))
         .expect("a stream to stop");
+}
+
+/// The panel already streams a still page when a phone, then another PC, starts watching: each gets the current
+/// picture at once, though the page never changes (Chrome itself would send nothing more).
+#[test]
+fn a_controller_that_joins_a_still_page_the_panel_streams_gets_its_picture() {
+    if skip() {
+        return;
+    }
+    let mut rig = Rig::new();
+    rig.open("alpha");
+    rig.load("alpha", "controls.html");
+
+    // The panel shows the page at 800 by 600 points on a Retina screen.
+    let rect = Bounds {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 1200,
+    };
+    rig.engine
+        .set_panel(
+            "alpha",
+            Some(Panel {
+                rect,
+                occluded: false,
+                clip: None,
+            }),
+        )
+        .expect("show the panel");
+    rig.engine
+        .place_page("alpha", [0.0, 0.0, 800.0, 600.0], 2.0);
+    let engine = rig.engine.clone();
+    rig.ui
+        .wait_until("a panel frame", Duration::from_secs(20), move || {
+            engine.panel_frame("alpha").is_some()
+        });
+    rig.ui.settle(Duration::from_secs(1));
+    let panel = rig.engine.panel_frame("alpha").expect("a panel frame");
+    // Evidence for the panel's sharpness: device pixels would be 1600 by 1200 for this 800 by 600 page.
+    eprintln!(
+        "panel frame: image {}x{} px, page {:?}x{:?} css px",
+        panel.width, panel.height, panel.viewport_width, panel.viewport_height
+    );
+    assert!(rig.frames.borrow().is_empty(), "nothing goes out unwatched");
+
+    let page = rig.state("alpha").active_page_id;
+    for (owner, seen) in [(PHONE, 1), (PC, 2)] {
+        rig.remote(
+            "alpha",
+            owner,
+            json!({ "kind": "stream", "on": true, "maxFps": 10 }),
+        )
+        .expect("a stream to start");
+        let frames = rig.frames.clone();
+        rig.ui.wait_until(
+            &format!("a frame for {owner}"),
+            Duration::from_secs(5),
+            move || frames.borrow().len() >= seen,
+        );
+        let frames = rig.frames.borrow();
+        let newest = frames.last().expect("a frame");
+        assert_eq!(newest.page_id, page, "a frame of the active page");
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(&newest.data)
+            .expect("a frame is standard base64");
+        assert_eq!(
+            jpeg_size(&jpeg),
+            Some((newest.width, newest.height)),
+            "a sound JPEG"
+        );
+    }
+
+    for owner in [PHONE, PC] {
+        rig.remote("alpha", owner, json!({ "kind": "stream", "on": false }))
+            .expect("a stream to stop");
+    }
+    rig.engine.set_panel("alpha", None).expect("hide the panel");
 }

@@ -13,6 +13,7 @@ use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::engine::{Engine, MacNotice, Panel};
 use desktop_host::browser::webkit::host::{LayerHost, OnInput};
 use gpui::Window;
+use protocol::browser::BrowserFrame;
 
 /// The live page in the panel, and what the helper last said about each bot's page.
 #[derive(Default)]
@@ -58,6 +59,20 @@ pub fn points(panel: &Panel, scale: f64) -> ([f64; 4], Option<[f64; 4]>) {
         ]
     });
     (rect, clip)
+}
+
+/// On Chrome, the logical size to draw a panel frame at, pixel for pixel: the page was fitted to the panel, so a frame
+/// that holds its device pixels at `scale` would only be rescaled by the rounding of the fit if drawn contained, which
+/// softens the text. `None` for any other frame (a capped or CSS-pixel one): it is drawn contained, as before.
+pub fn native_size(frame: &BrowserFrame, scale: f32) -> Option<(f32, f32)> {
+    let device = |css: Option<u32>, image: u32| {
+        css.is_some_and(|css| ((css as f32 * scale).round() - image as f32).abs() <= 1.0)
+    };
+    (scale.is_finite()
+        && scale > 0.0
+        && device(frame.viewport_width, frame.width)
+        && device(frame.viewport_height, frame.height))
+    .then(|| (frame.width as f32 / scale, frame.height as f32 / scale))
 }
 
 impl MacPanel {
@@ -206,5 +221,43 @@ mod tests {
             ..panel
         };
         assert_eq!(points(&at_rest, 1.0).1, None);
+    }
+
+    fn frame(width: u32, height: u32, css: Option<(u32, u32)>) -> BrowserFrame {
+        BrowserFrame {
+            data: String::new(),
+            mime: protocol::browser::FrameMime::Jpeg,
+            width,
+            height,
+            sequence: 1,
+            viewport_width: css.map(|(width, _)| width),
+            viewport_height: css.map(|(_, height)| height),
+            page_id: None,
+            viewport_revision: None,
+            stream_id: None,
+            control_epoch: None,
+            private_epoch: None,
+        }
+    }
+
+    #[test]
+    fn a_frame_of_device_pixels_is_drawn_pixel_for_pixel_and_any_other_contained() {
+        assert_eq!(
+            native_size(&frame(1600, 1200, Some((800, 600))), 2.0),
+            Some((800.0, 600.0))
+        );
+        // A pixel off from rounding the fit still is the page's own pixels.
+        assert_eq!(
+            native_size(&frame(1601, 1200, Some((800, 600))), 2.0),
+            Some((800.5, 600.0))
+        );
+        // Scaled down to the screencast's cap, or taken at CSS pixels: drawn contained.
+        assert_eq!(
+            native_size(&frame(2560, 1600, Some((1400, 875))), 2.0),
+            None
+        );
+        assert_eq!(native_size(&frame(800, 600, Some((800, 600))), 2.0), None);
+        assert_eq!(native_size(&frame(800, 600, None), 1.0), None);
+        assert_eq!(native_size(&frame(800, 600, Some((800, 600))), 0.0), None);
     }
 }

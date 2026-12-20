@@ -4,7 +4,7 @@
 //! (`engine/stream.rs`, `engine/commands.rs`). The screencast runs while the panel shows the bot, or while a remote
 //! controller watches it; no frame leaves the Mac during a private interaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use protocol::browser::{
     BrowserFrame, BrowserFrameResult, BrowserInput, FrameMime, KeyAction, MouseAction, MouseButton,
@@ -20,7 +20,7 @@ use crate::browser::cdp::{
 use crate::browser::keys;
 use crate::browser::stream::{
     AckParams, Frame, Newest, PageScreencastFrameAck, PageStartScreencast, PageStopScreencast,
-    SCREENCAST, ScreencastFrame, Throttle, jpeg_size, validate,
+    SCREENCAST, ScreencastFrame, StartScreencastParams, Throttle, jpeg_size, validate,
 };
 use crate::browser::tools::protocol::{
     CaptureScreenshotParams, Clip, PageCaptureScreenshot, PageGetLayoutMetrics,
@@ -40,6 +40,19 @@ const MAX_SIDE: u32 = 4096;
 /// A controller that disconnected is refused for this long, as on Windows.
 pub(super) const CONTROLLER_MEMORY: Duration = Duration::from_secs(60);
 const PRIVATE_INPUT: &str = "Remote input is disabled during a private interaction.";
+/// The screencast while only the panel shows the page: sharper than the phone's (`SCREENCAST`), and large enough for
+/// a Retina panel's device pixels (the phone's 2560 by 1600 cap scaled a tall or wide panel down, then up again).
+/// Within the frame limits of `validate`.
+const PANEL_SCREENCAST: StartScreencastParams = StartScreencastParams {
+    format: "jpeg",
+    quality: 80,
+    max_width: 3840,
+    max_height: 2400,
+    every_nth_frame: 1,
+};
+// A panel frame must pass `validate`.
+const _: () =
+    assert!(PANEL_SCREENCAST.max_width <= MAX_SIDE && PANEL_SCREENCAST.max_height <= MAX_SIDE);
 
 /// The screencast of one page, while it runs.
 pub(super) struct Source {
@@ -48,6 +61,38 @@ pub(super) struct Source {
     newest: Newest,
     /// When the stream began: frame times are milliseconds since.
     started: Instant,
+    /// Started for the panel alone (`PANEL_SCREENCAST`): a controller that joins restarts it with `SCREENCAST`.
+    panel_only: bool,
+    /// The newest sound frame, for a controller that joins while the page does not change.
+    last: Option<Frame>,
+    /// The controllers that have had a frame of this source, or will have its first.
+    greeted: HashSet<String>,
+}
+
+impl Source {
+    fn new(page: String, max_fps: u32, controllers: &HashMap<String, u32>) -> Self {
+        Self {
+            page,
+            throttle: Throttle::new(max_fps),
+            newest: Newest::default(),
+            started: Instant::now(),
+            panel_only: controllers.is_empty(),
+            last: None,
+            greeted: controllers.keys().cloned().collect(),
+        }
+    }
+
+    /// The controllers now watching. If one joined since the last look, the newest frame is to be delivered again
+    /// (Chrome sends a frame only when the page changes, so a still page would show the newcomer nothing); `None`
+    /// also when a delivery runs, which then delivers it next.
+    fn greet(&mut self, controllers: &HashMap<String, u32>) -> Option<Frame> {
+        let joined = controllers
+            .keys()
+            .any(|owner| !self.greeted.contains(owner));
+        self.greeted = controllers.keys().cloned().collect();
+        let last = self.last.clone().filter(|_| joined)?;
+        self.newest.offer(last)
+    }
 }
 
 /// A bot's live page: its screencast, who watches it, and the input held down on it.
@@ -66,6 +111,8 @@ pub(super) struct Live {
     pub(super) viewport: Option<(u32, u32)>,
     /// The page, size and scale the panel last fitted the page to.
     pub(super) sized: Option<(String, [u32; 2], f64)>,
+    /// The panel was fitted anew: the next panel frame logs its size.
+    pub(super) report_size: bool,
     /// The newest frame for the panel, and whether the panel was told of it and has not taken it yet.
     pub(super) panel_frame: Option<BrowserFrame>,
     pub(super) panel_pending: bool,
@@ -363,13 +410,18 @@ impl Engine {
             return Ok(());
         };
         let _turn = lock.lock_owned().await;
-        let Ok((went_private, want, max_fps)) = self.with_bot(id, |bot| {
+        let Ok((went_private, want, max_fps, panel_only)) = self.with_bot(id, |bot| {
             let went_private = bot.access.private_active() && !bot.live.controllers.is_empty();
             if went_private {
                 bot.live.controllers.clear();
             }
             let max_fps = bot.live.controllers.values().copied().max().unwrap_or(60);
-            (went_private, wanted(bot), max_fps)
+            (
+                went_private,
+                wanted(bot),
+                max_fps,
+                bot.live.controllers.is_empty(),
+            )
         }) else {
             return Ok(());
         };
@@ -388,31 +440,61 @@ impl Engine {
             }
             return Ok(());
         };
-        let same = self.with_bot(id, |bot| match bot.live.source.as_mut() {
-            Some(source) if source.page == page => {
-                source.throttle.set_max_fps(max_fps);
-                true
+        let same = self.with_bot(id, |bot| {
+            let run = bot.live.run;
+            let live = &mut bot.live;
+            match live.source.as_mut() {
+                Some(source) if source.page == page && source.panel_only == panel_only => {
+                    source.throttle.set_max_fps(max_fps);
+                    Some(source.greet(&live.controllers).map(|frame| (run, frame)))
+                }
+                _ => None,
             }
-            _ => false,
         })?;
-        if same {
+        if let Some(greeting) = same {
+            // A controller joined a stream that already runs: it gets the current picture now.
+            if let Some((run, frame)) = greeting {
+                let (engine, id) = (self.clone(), id.to_owned());
+                (self.spawn)(Box::pin(async move {
+                    engine.deliver(&id, run, &page, frame).await;
+                }));
+            }
             return Ok(());
         }
+        // The panel's newest picture of this page, for whoever joins it now (`greet`).
+        let carried = self.with_bot(id, |bot| {
+            bot.live
+                .source
+                .as_ref()
+                .filter(|source| source.page == page)
+                .and_then(|source| source.last.clone())
+        })?;
         self.stop_source(id).await;
         // The source is in place before the screencast starts: its first frame must not be lost.
-        let run = self.with_bot(id, |bot| {
+        let (run, first) = self.with_bot(id, |bot| {
             bot.live.run += 1;
-            bot.live.source = Some(Source {
-                page: page.clone(),
-                throttle: Throttle::new(max_fps),
-                newest: Newest::default(),
-                started: Instant::now(),
-            });
-            bot.live.run
+            let mut source = Source::new(page.clone(), max_fps, &bot.live.controllers);
+            source.last = carried;
+            let first = source.last.clone().filter(|_| !source.panel_only);
+            let first = first.and_then(|frame| source.newest.offer(frame));
+            bot.live.source = Some(source);
+            (bot.live.run, first)
         })?;
+        if let Some(frame) = first {
+            // Delivered before the restarted screencast's own frames, which wait for it (newest wins).
+            let (engine, id, page) = (self.clone(), id.to_owned(), page.clone());
+            (self.spawn)(Box::pin(async move {
+                engine.deliver(&id, run, &page, frame).await;
+            }));
+        }
         let tab = self.handle(page.clone(), state);
+        let params = if panel_only {
+            &PANEL_SCREENCAST
+        } else {
+            &SCREENCAST
+        };
         let started = self
-            .within(START_LIMIT, tab.cdp::<PageStartScreencast>(&SCREENCAST))
+            .within(START_LIMIT, tab.cdp::<PageStartScreencast>(params))
             .await;
         let failed = match started {
             Some(Ok(_)) => None,
@@ -501,9 +583,28 @@ impl Engine {
                 return;
             }
             bot.live.viewport = Some((valid.device_width, valid.device_height));
+            if let Some(source) = bot.live.source.as_mut() {
+                source.last = Some(valid.clone());
+            }
             // The panel shows the page also during a private interaction: that is the person's own, on this Mac.
             let mut tell = false;
             if bot.shown {
+                if std::mem::take(&mut bot.live.report_size) {
+                    let ([fitted_width, fitted_height], scale) = bot
+                        .live
+                        .sized
+                        .as_ref()
+                        .map_or(([0, 0], 1.0), |(_, size, scale)| (*size, *scale));
+                    log::info!(
+                        "browser panel frame: image {}x{} px, page {}x{} css px, scale {scale} (fitted {}x{})",
+                        valid.width,
+                        valid.height,
+                        valid.device_width,
+                        valid.device_height,
+                        fitted_width,
+                        fitted_height,
+                    );
+                }
                 let picture = browser_frame(bot, page, valid.clone());
                 bot.live.panel_frame = Some(picture);
                 tell = !std::mem::replace(&mut bot.live.panel_pending, true);
@@ -631,6 +732,7 @@ impl Engine {
                     let _ = engine.with_bot(&id, |bot| {
                         bot.viewport_revision += 1;
                         bot.live.viewport = None;
+                        bot.live.report_size = true;
                     });
                     engine.changed(&id);
                 }
@@ -1350,6 +1452,61 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picture(n: u32) -> Frame {
+        Frame {
+            data: n.to_string(),
+            width: 100 + n,
+            height: 100,
+            device_width: 100,
+            device_height: 100,
+        }
+    }
+
+    fn watching(owners: &[&str]) -> HashMap<String, u32> {
+        owners
+            .iter()
+            .map(|owner| ((*owner).to_owned(), 10))
+            .collect()
+    }
+
+    #[test]
+    fn a_controller_that_joins_a_still_page_gets_its_newest_frame() {
+        assert!(Source::new("page".to_owned(), 60, &HashMap::new()).panel_only);
+        let mut source = Source::new("page".to_owned(), 10, &watching(&["rpc:phone"]));
+        assert!(!source.panel_only);
+        // The first watcher gets the screencast's first frame; looking again repeats nothing.
+        assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+        source.last = Some(picture(1));
+        assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+        // A second one joins while the page stands still: the newest frame goes out again.
+        assert_eq!(
+            source.greet(&watching(&["rpc:phone", "rpc:pc"])),
+            Some(picture(1))
+        );
+        // A third joins while that delivery runs: its frame waits for it, and is delivered next.
+        source.last = Some(picture(2));
+        assert_eq!(
+            source.greet(&watching(&["rpc:phone", "rpc:pc", "rpc:tablet"])),
+            None
+        );
+        assert_eq!(source.newest.delivered(), Some(picture(2)));
+        assert_eq!(source.newest.delivered(), None);
+        // One who left and comes back is greeted again.
+        assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+        assert_eq!(
+            source.greet(&watching(&["rpc:phone", "rpc:pc"])),
+            Some(picture(2))
+        );
+    }
+
+    #[test]
+    fn a_joined_controller_without_a_frame_yet_waits_for_the_first() {
+        let mut source = Source::new("page".to_owned(), 10, &HashMap::new());
+        assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+        source.last = Some(picture(1));
+        assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+    }
 
     fn key(down: bool, chars: &str, chars_ign: &str, code: u16, mods: u64) -> Vec<PanelEvent> {
         panel_events(&PersonInput::Key {
