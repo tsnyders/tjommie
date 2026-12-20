@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; the desktop refuses a helper that answers another version.
-pub const WIRE_VERSION: u32 = 3;
+pub const WIRE_VERSION: u32 = 4;
 
 /// The largest frame either side sends or accepts: 16 MB.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -231,6 +231,8 @@ pub enum FromHelper {
         method: String,
         params: String,
     },
+    /// A main-frame navigation started; its document has not arrived yet.
+    Loading { page: String },
     /// A main-frame document began loading.
     NewDocument { page: String },
     Navigated {
@@ -505,6 +507,7 @@ mod tests {
                 method: "Runtime.bindingCalled".into(),
                 params: "{}".into(),
             },
+            FromHelper::Loading { page: "p".into() },
             FromHelper::NewDocument { page: "p".into() },
             FromHelper::Navigated {
                 page: "p".into(),

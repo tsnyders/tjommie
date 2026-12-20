@@ -499,6 +499,24 @@ fn clip_rect(clip: ClipParams, scroll_x: f64, scroll_y: f64) -> ((f64, f64, f64,
     )
 }
 
+/// How tall the window must grow for a beyond-the-viewport picture, or `None` when it shows enough already: the
+/// whole page without a clip, else the clip's bottom edge; a clip the current view holds needs no growth.
+fn grown_height(
+    clip: Option<ClipParams>,
+    scroll_y: f64,
+    page_height: f64,
+    view_height: u32,
+) -> Option<u32> {
+    let view = f64::from(view_height);
+    let wanted = match clip {
+        Some(clip) if clip.y >= scroll_y && clip.y + clip.height <= scroll_y + view => return None,
+        Some(clip) => clip.y + clip.height,
+        None => page_height,
+    };
+    let height = wanted.ceil().clamp(view, f64::from(LARGEST)) as u32;
+    (height > view_height).then_some(height)
+}
+
 /// Whether a picture in `format` is a JPEG (else a PNG). WebP is refused, on WebKit and on Chrome alike (B4).
 pub(crate) fn jpeg_format(format: Option<&str>) -> Result<bool, String> {
     match format {
@@ -519,11 +537,11 @@ shim!(
         let parsed: ScreenshotParams = parse(params)?;
         let jpeg = jpeg_format(parsed.format.as_deref()).map_err(ShimError::Failed)?;
         let before = page.viewport.get();
+        let mut scrolled = None;
         if parsed.capture_beyond_viewport {
-            let (_, _, height) = scroll(page).await?;
-            let wanted = parsed.clip.map_or(height, |clip| clip.y + clip.height);
-            let height = wanted.ceil().clamp(f64::from(before.height), f64::from(LARGEST)) as u32;
-            if height > before.height {
+            let (x, y, page_height) = scroll(page).await?;
+            if let Some(height) = grown_height(parsed.clip, y, page_height, before.height) {
+                scrolled = Some((x, y));
                 page.resize(super::wire::Viewport { width: before.width, height });
                 rt::sleep(Duration::from_millis(300)).await;
             }
@@ -541,6 +559,11 @@ shim!(
         let bytes = shot.await;
         if page.viewport.get() != before {
             page.resize(before);
+        }
+        // A taller window clamps the scroll, so the page goes back to where it was.
+        if let Some((x, y)) = scrolled {
+            rt::sleep(Duration::from_millis(100)).await;
+            let _ = page.call_js(&format!("scrollTo({x}, {y});"), &[]).await;
         }
         let data = base64::engine::general_purpose::STANDARD.encode(bytes?);
         Ok(serde_json::json!({ "data": data }).to_string())
@@ -608,6 +631,27 @@ mod tests {
             ShimError::Unsupported("Network.enable".into()).to_string(),
             "Network.enable is not supported on this Mac yet"
         );
+    }
+
+    #[test]
+    fn a_clip_already_in_view_grows_nothing_and_one_below_grows_to_its_edge() {
+        let clip = |y: f64| ClipParams {
+            x: 0.0,
+            y,
+            width: 100.0,
+            height: 60.0,
+            scale: 1.0,
+        };
+        // Scrolled to 1200 with a 600 pt view: a clip at 1500 is on screen.
+        assert_eq!(grown_height(Some(clip(1500.0)), 1200.0, 3000.0, 600), None);
+        // Off screen below: the window grows to the clip's bottom edge.
+        assert_eq!(
+            grown_height(Some(clip(1500.0)), 0.0, 3000.0, 600),
+            Some(1560)
+        );
+        // No clip: the whole page; a page shorter than the view grows nothing.
+        assert_eq!(grown_height(None, 0.0, 3000.0, 600), Some(3000));
+        assert_eq!(grown_height(None, 0.0, 400.0, 600), None);
     }
 
     #[test]

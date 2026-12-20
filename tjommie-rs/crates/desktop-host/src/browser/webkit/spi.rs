@@ -24,6 +24,8 @@ pub(super) const HOVER: &CStr = c"_simulateMouseMove:";
 pub(super) const PID: &CStr = c"_webProcessIdentifier";
 /// Runs a block once WebKit has handled every mouse event it queued for the page.
 pub(super) const MOUSE_DONE: &CStr = c"_doAfterProcessingAllPendingMouseEvents:";
+/// Writes the data store's cookies to disk now, rather than when WebKit gets round to it.
+pub(super) const COOKIE_FLUSH: &CStr = c"_flushCookiesToDiskWithCompletionHandler:";
 /// Closes the page at once, so its WebContent process ends without waiting for the view to be freed.
 pub(super) const CLOSE: &CStr = c"_close";
 const BUTTONS: &CStr = c"pressedMouseButtons";

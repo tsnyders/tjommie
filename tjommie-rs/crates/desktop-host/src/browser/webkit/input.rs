@@ -435,12 +435,6 @@ pub(super) fn key(page: &Page, params: &str) -> Result<String, String> {
     if !down && params.kind != "keyUp" {
         return Err(format!("unknown key event type {}", params.kind));
     }
-    if let Some(action) = shortcut(params.modifiers, &params.key) {
-        if down {
-            send_action(object, action)?;
-        }
-        return Ok("{}".to_owned());
-    }
     let text = if params.kind == "rawKeyDown" {
         None
     } else {
@@ -466,8 +460,13 @@ pub(super) fn key(page: &Page, params: &str) -> Result<String, String> {
         key_code(&params.key),
     )
     .ok_or("AppKit made no key event")?;
+    // The page always sees the key itself, a shortcut included; a shortcut's editing
+    // action follows it, since AppKit only runs those through the menu bar.
     if down {
         view.keyDown(&event);
+        if let Some(action) = shortcut(params.modifiers, &params.key) {
+            send_action(object, action)?;
+        }
     } else {
         view.keyUp(&event);
     }

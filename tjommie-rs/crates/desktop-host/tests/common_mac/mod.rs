@@ -49,7 +49,6 @@ pub fn skip() -> bool {
 const WEBKIT_ONLY: &[&str] = &[
     "WebKit has no Runtime.terminateExecution",
     "WebKit cannot emulate reduced motion",
-    "WebKit ends a navigation on its own signal, not on the load grace",
     "WebKit snapshots leave out frames",
     "WebKit is not checked for cut snapshots, named covers and settled answers",
 ];
@@ -183,6 +182,10 @@ impl FixtureServer {
                     // A resource that never comes in time: the page that asks for it keeps loading.
                     if path.starts_with("hang") {
                         std::thread::sleep(Duration::from_secs(40));
+                    }
+                    // A page whose server is slow to answer, as a real site's often is.
+                    if path.starts_with("late") {
+                        std::thread::sleep(Duration::from_secs(1));
                     }
                     let file = dir.join(if path.is_empty() { "blank.html" } else { &path });
                     let (status, body) = match std::fs::read(&file) {

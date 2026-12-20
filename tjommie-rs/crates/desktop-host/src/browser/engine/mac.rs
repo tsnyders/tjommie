@@ -432,6 +432,11 @@ impl Engine {
                     state.heard(&method, params);
                 }
             }
+            Event::Helper(FromHelper::Loading { page }) => {
+                if let Some(state) = self.state_of(&page) {
+                    state.loading.set(true);
+                }
+            }
             Event::Helper(FromHelper::NewDocument { page }) => {
                 if let Some(state) = self.state_of(&page) {
                     state.new_document();
