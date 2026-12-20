@@ -46,8 +46,32 @@ const CONTAINS: &str = "function(hit) { return this === hit || this.contains(hit
 /// down through open shadow roots, and a hit inside the element (its svg icon, its shadow tree, a slotted child) counts
 /// as the element. No visible box gives `null`; no hit at the point gives `covered: false`, and the click goes there.
 /// An element in a frame says so (`framed`): its point is the frame's, and the browser turns it into the page's.
+/// A hit on a link of the target's own card is no cover (`card`, the link's name or `null`): the hit is, or is in, a
+/// link or button that is in no dialog, banner, aside or fixed or sticky layer, and the nearest element it and the
+/// target share is no `body`, `html` or `main` and at most 8 steps up from each (or the link has the target's name or
+/// address). A person's click there lands on that link too, so the click goes there and says which link.
 #[cfg(target_os = "macos")]
 const AIM: &str = r#"function(text) {
+  const card = (self, hit) => {
+    const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    const words = (element) => (element.getAttribute('aria-label') || element.innerText || element.textContent || '').trim().replace(/\s+/g, ' ');
+    let link = null;
+    for (let at = hit; at && at.nodeType === 1; at = up(at)) {
+      if (at.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true], [role=banner], [role=complementary], aside')) return null;
+      if (['fixed', 'sticky'].includes(getComputedStyle(at).position)) return null;
+      if (!link && at.matches('a[href], button, [role=link], [role=button]')) link = at;
+    }
+    if (!link) return null;
+    const steps = (start) => { const list = []; for (let at = start; at && list.length <= 8; at = up(at)) list.push(at); return list; };
+    const theirs = steps(hit);
+    const common = steps(self).find((at) => theirs.includes(at));
+    const near = common && !['body', 'html', 'main'].includes(common.localName) && common.getAttribute('role') !== 'main';
+    const own = self.closest('a[href]');
+    const name = words(link);
+    const same = (name && (name === words(self) || (own && name === words(own)))) || (own && link.href && link.href === own.href);
+    if (!near && !same) return null;
+    return name.slice(0, 60) || link.getAttribute('href') || link.localName;
+  };
   const width = innerWidth, height = innerHeight, framed = window !== window.top;
   const fits = (box) => {
     const left = Math.max(box.left, 0), right = Math.min(box.right, width), top = Math.max(box.top, 0), bottom = Math.min(box.bottom, height);
@@ -65,6 +89,8 @@ const AIM: &str = r#"function(text) {
   for (let node = hit; node; node = node.assignedSlot || node.parentNode || node.host || null) {
     if (node === this || (this.control && node === this.control)) return {x: point.x, y: point.y, covered: false, framed};
   }
+  const link = card(this, hit);
+  if (link) return {x: point.x, y: point.y, covered: false, framed, landed: link};
   const name = hit.localName + (hit.id ? '#' + hit.id : '') + (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
   return {x: point.x, y: point.y, covered: true, by: name};
 }"#;
@@ -78,18 +104,23 @@ pub struct Aim {
     by: Option<String>,
     #[serde(default)]
     framed: bool,
+    /// The name of the card's own link the click lands on, not the target itself.
+    #[serde(default)]
+    landed: Option<String>,
 }
 /// What covers an element (`this`) at its point `x`, `y`: of what is on top there (through open shadow roots), the
-/// outermost container of the hit that is a dialog, a banner or a fixed or sticky overlay, else the hit. A plain
-/// backdrop (no text, no role, as big as the window) gives way to the next thing on top there that is a dialog or has
-/// text, or else to the dialog on the page or what is in the middle of the window.
+/// outermost container of the hit that is a dialog, a banner, an aside or a fixed or sticky overlay, else the hit. A
+/// plain backdrop (no text, no role, as big as the window) gives way to the open dialog it shades: of the dialogs that
+/// show and are stacked at or above it (the top layer, a higher `z-index` where their stacking first parts, or later
+/// in the page at an equal one), the topmost. A dialog under the backdrop is never named; with none above, the
+/// backdrop is.
 #[cfg(target_os = "macos")]
 const COVER: &str = r#"function(x, y) {
   const top = document.documentElement, body = document.body, self = this;
   const deep = (hit, px, py) => { while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(px, py); if (!inner || inner === hit) break; hit = inner; } return hit; };
   const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
   const dialog = 'dialog, [role=dialog], [role=alertdialog], [aria-modal=true]';
-  const meaningful = (at) => at.matches(dialog + ', [role=banner], [role=complementary]') || ['fixed', 'sticky'].includes(getComputedStyle(at).position);
+  const meaningful = (at) => at.matches(dialog + ', [role=banner], [role=complementary], aside') || ['fixed', 'sticky'].includes(getComputedStyle(at).position);
   const container = (hit) => { let found = null; for (let at = hit; at && at !== body && at !== top; at = up(at)) { if (at.nodeType === 1 && meaningful(at)) found = at; } return found || hit; };
   const words = (element) => (element.innerText || element.textContent || '').trim();
   const backdrop = (element) => {
@@ -103,28 +134,66 @@ const COVER: &str = r#"function(x, y) {
   if (!list.length) return null;
   const cover = container(list[0]);
   if (!backdrop(cover)) return cover;
-  const next = list.find((hit) => !cover.contains(hit) && (hit.matches(dialog) || words(hit)));
-  if (next) return container(next);
-  const open = [...document.querySelectorAll(dialog)].find((element) => { const box = element.getBoundingClientRect(); return box.width >= 1 && box.height >= 1 && getComputedStyle(element).visibility !== 'hidden'; });
-  if (open) return container(open);
-  const middle = under(innerWidth / 2, innerHeight / 2).find((hit) => !cover.contains(hit));
-  return middle ? container(middle) : cover;
+  const modal = (element) => { try { return element.matches(':modal') ? 1 : 0; } catch (error) { return 0; } };
+  const layers = (element) => {
+    const list = [];
+    for (let at = element; at && at.nodeType === 1; at = up(at)) {
+      const style = getComputedStyle(at);
+      if (style.zIndex !== 'auto' && (style.position !== 'static' || /flex|grid/.test(style.display))) list.unshift({at, z: Number(style.zIndex) || 0});
+    }
+    return list;
+  };
+  const above = (a, b) => {
+    const layer = modal(a) - modal(b);
+    if (layer) return layer;
+    const left = layers(a), right = layers(b);
+    for (let at = 0; at < Math.max(left.length, right.length); at++) {
+      if (left[at] && right[at] && left[at].at === right[at].at) continue;
+      const step = (left[at] ? left[at].z : 0) - (right[at] ? right[at].z : 0);
+      if (step) return step;
+      break;
+    }
+    if (a.contains(b) || b.contains(a)) return 0;
+    return b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1;
+  };
+  const shows = (element) => {
+    const box = element.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return false;
+    return element.checkVisibility ? element.checkVisibility({opacityProperty: true, visibilityProperty: true}) : getComputedStyle(element).visibility !== 'hidden';
+  };
+  const shaded = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
+    .filter((element) => !element.contains(self) && shows(element) && above(element, cover) >= 0)
+    .sort((a, b) => above(b, a));
+  return shaded.length ? shaded[0] : cover;
 }"#;
 /// What [`COVER`] found (`this`), in words.
 #[cfg(target_os = "macos")]
 const ABOUT: &str = r#"function() {
   const tag = this.localName + (this.id ? '#' + this.id : '');
   const role = this.getAttribute('role') || '';
+  const classes = typeof this.className === 'string' ? this.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
   const frame = this.localName === 'iframe' || this.localName === 'frame' ? this : this.querySelector('iframe, frame');
   const label = this.getAttribute('aria-label') || this.getAttribute('title') || this.innerText || this.textContent || (frame && frame.title) || '';
   const name = label.trim().replace(/\s+/g, ' ').slice(0, 40);
   let kind = '';
   if (this.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true]')) kind = 'a dialog';
   else if (frame === this) kind = 'a frame';
-  else { const position = getComputedStyle(this).position; if (position === 'fixed' || position === 'sticky' || ['banner', 'complementary'].includes(role)) kind = 'a banner'; }
+  else {
+    const position = getComputedStyle(this).position, box = this.getBoundingClientRect();
+    const layer = position === 'fixed' || position === 'sticky';
+    if (layer && !name && !role && box.width >= 0.9 * innerWidth && box.height >= 0.9 * innerHeight) kind = 'an overlay';
+    else if (layer || ['banner', 'complementary'].includes(role) || this.localName === 'aside') kind = 'a banner';
+  }
   if (frame && frame !== this) kind = kind ? kind + ' holding a frame' : 'holding a frame';
-  return {tag, role, name, kind};
+  return {tag, role, name, kind, classes};
 }"#;
+/// The refusal for a cover a person would dismiss first, named by `cover`.
+#[cfg(target_os = "macos")]
+fn dismiss(cover: &str) -> String {
+    format!(
+        "Another element ({cover}) covers the target; input was not sent. Dismiss or answer it first, then retry."
+    )
+}
 /// What [`ABOUT`] answers.
 #[cfg(target_os = "macos")]
 #[derive(Debug, serde::Deserialize)]
@@ -133,6 +202,7 @@ struct Cover {
     role: String,
     name: String,
     kind: String,
+    classes: String,
 }
 /// A point of the frame an element is in, as a point of the page's viewport (Google Chrome's backend answers it).
 #[cfg(target_os = "macos")]
@@ -451,37 +521,53 @@ impl Run<'_> {
         Ok(remote(reply).map_err(helper_error)?.object_id)
     }
 
-    /// What covers an element at its point `x`, `y` (of its own frame), for the refusal: the covering element's tag,
-    /// name or role, what it is (a dialog, a banner, a frame) and a ref a click takes. `by` is what the aim saw, for a
-    /// page that cannot say more.
+    /// The refusal for an element covered at its point `x`, `y` (of its own frame): the covering element's tag, name
+    /// or role, what it is (a dialog, a banner, an overlay, a frame) and a ref a click takes. Something that is none of
+    /// those (part of the page's own layout) has nothing to dismiss, and the refusal says so. `by` is what the aim
+    /// saw, for a page that cannot say more.
     #[cfg(target_os = "macos")]
     async fn cover(&self, object_id: &str, x: f64, y: f64, by: String) -> String {
         let point = vec![by_value(ArgValue::Number(x)), by_value(ArgValue::Number(y))];
-        let Ok(Some(cover)) = self.call_object(object_id, COVER, point).await else {
-            return by;
+        let about = match self.call_object(object_id, COVER, point).await {
+            Ok(Some(cover)) => match self.call::<Cover>(&cover, ABOUT, Vec::new()).await {
+                Ok(Some(about)) => Some((cover, about)),
+                _ => None,
+            },
+            _ => None,
         };
-        let Ok(Some(about)) = self.call::<Cover>(&cover, ABOUT, Vec::new()).await else {
-            return by;
+        let Some((cover, about)) = about else {
+            return dismiss(&by);
         };
+        let reference = match self.backend_node(&cover).await {
+            Ok(backend) => self.reference(backend),
+            Err(_) => String::new(),
+        };
+        let reference = if reference.is_empty() {
+            reference
+        } else {
+            format!(" [ref={reference}]")
+        };
+        let name = serde_json::to_string(&about.name).unwrap_or_default();
+        if about.kind.is_empty() {
+            let what = match (about.name.is_empty(), about.classes.is_empty()) {
+                (false, _) => name,
+                (true, false) => format!(".{}", about.classes),
+                (true, true) if !about.role.is_empty() => format!("role={}", about.role),
+                (true, true) => "no name".to_string(),
+            };
+            return format!(
+                "Something non-interactive sits over the target ({}, {what}{reference}); try its own ref or scroll the target elsewhere.",
+                about.tag
+            );
+        }
         let mut text = about.tag;
         match (about.name.is_empty(), about.role.is_empty()) {
-            (false, _) => text.push_str(&format!(
-                " {}",
-                serde_json::to_string(&about.name).unwrap_or_default()
-            )),
+            (false, _) => text.push_str(&format!(" {name}")),
             (true, false) => text.push_str(&format!(" role={}", about.role)),
             (true, true) => {}
         }
-        if !about.kind.is_empty() {
-            text.push_str(&format!(", {}", about.kind));
-        }
-        if let Ok(backend) = self.backend_node(&cover).await {
-            let reference = self.reference(backend);
-            if !reference.is_empty() {
-                text.push_str(&format!(" [ref={reference}]"));
-            }
-        }
-        text
+        text.push_str(&format!(", {}{reference}", about.kind));
+        dismiss(&text)
     }
 
     /// The page object of an element named by a ref of the last snapshot, or by a CSS target that matches exactly one.
@@ -622,6 +708,7 @@ impl Run<'_> {
                         None
                     };
                     if let Some(mut aim) = aim {
+                        let landed = aim.landed.take();
                         // A frame's point is lifted into the page; covered then, it is covered above the frame.
                         let lifted = !aim.covered && aim.framed;
                         if lifted {
@@ -635,18 +722,16 @@ impl Run<'_> {
                         }
                         if !aim.covered {
                             let (x, y) = (aim.x, aim.y);
+                            self.page.state.borrow_mut().landed = landed;
                             return Ok(Actionable { object_id, x, y });
                         }
                         let by = aim.by.unwrap_or_default();
                         // Covered in a document above the frame: what covers it is named only.
-                        let cover = if lifted {
-                            by
+                        message = if lifted {
+                            dismiss(&by)
                         } else {
                             self.cover(&object_id, aim.x, aim.y, by).await
                         };
-                        message = format!(
-                            "Another element ({cover}) covers the target; input was not sent. Dismiss or answer it first, then retry."
-                        );
                         self.ctx.delay(70).await?;
                         continue;
                     }

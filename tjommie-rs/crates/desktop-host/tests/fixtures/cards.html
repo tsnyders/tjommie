@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Cards</title>
+<style>
+  .card { position: relative; width: 420px; margin: 24px; padding: 12px; border: 1px solid #999; }
+  .card__link { position: absolute; inset: 0; }
+  .stretch::after { content: ""; position: absolute; inset: 0; }
+  .media { position: relative; display: block; height: 120px; background: #ccc; }
+  .media-overlay { position: absolute; left: 0; right: 0; top: 0; height: 220px; }
+</style>
+<main>
+  <section>
+    <div class="card" id="first">
+      <h3><span>First story headline words</span></h3>
+      <a class="card__link" href="blank.html?story=first" aria-label="First story headline words"></a>
+    </div>
+    <div class="card" id="second">
+      <h3><span>Second story headline words</span></h3>
+      <p><a class="stretch" href="blank.html?story=second">Second story</a></p>
+    </div>
+    <div class="card" id="lead">
+      <a class="media" href="blank.html?story=lead">Slides<div class="media-overlay"></div></a>
+      <h2><a id="headline" href="blank.html?story=lead">Lead story headline</a></h2>
+    </div>
+  </section>
+</main>

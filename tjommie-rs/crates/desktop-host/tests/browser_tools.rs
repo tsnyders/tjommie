@@ -1697,3 +1697,106 @@ fn a_backdrop_cover_is_named_by_its_dialog_with_a_ref_a_click_takes() {
         "allowed read "
     );
 }
+
+/// The ref in a refusal's words.
+#[cfg(target_os = "macos")]
+fn cover_ref(words: &str) -> String {
+    words
+        .split("[ref=")
+        .nth(1)
+        .and_then(|after| after.split(']').next())
+        .unwrap_or_else(|| panic!("the cover's ref in: {words}"))
+        .to_string()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_click_under_a_link_of_its_own_card_lands_on_that_link_and_says_so() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    // A link stretched over the card (absolute, then an ::after), and an empty overlay in a slideshow link.
+    for (headline, story) in [
+        ("First story headline words", "story=first"),
+        ("Second story headline words", "story=second"),
+    ] {
+        tools.rig.load("alpha", "cards.html");
+        let found = tools.ok("browser_find", json!({ "text": headline }));
+        let text = ref_on(&found, &["StaticText", &format!("\"{headline}\"")]);
+        let answer = tools.ok("browser_click", json!({ "target": text }));
+        assert!(answer.contains("The click landed on a link ("), "{answer}");
+        assert!(answer.contains(story), "{answer}");
+    }
+    tools.rig.load("alpha", "cards.html");
+    let answer = tools.ok("browser_click", json!({ "target": "#headline" }));
+    assert!(answer.contains("story=lead"), "{answer}");
+    assert!(!answer.contains("covers the target"), "{answer}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_fixed_bar_over_a_link_of_the_same_card_is_still_a_cover_to_dismiss() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    tools.rig.load("alpha", "fixed-bar.html");
+    let words = tools.refused("browser_click", json!({ "target": "#story" }));
+    for part in [
+        "a#bar",
+        "Support the site",
+        "a banner",
+        "[ref=",
+        "Dismiss or answer it first, then retry.",
+    ] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_backdrop_is_named_by_the_dialog_stacked_above_it_never_one_below() {
+    if common::skip()
+        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
+    {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    // Banner 100, backdrop 200, preference dialog 300: the preference dialog is named.
+    tools.rig.load("alpha", "shaded.html");
+    let words = tools.refused("browser_click", json!({ "target": "#under" }));
+    for part in ["div#prefs", "Preference centre", "a dialog", "[ref="] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+    assert!(!words.contains("div#banner"), "{words}");
+    tools.ok("browser_click", json!({ "target": cover_ref(&words) }));
+    // Banner 400 above the backdrop, preference dialog 150 below it: the banner is named.
+    tools.page("document.getElementById('banner').style.zIndex = '400'; document.getElementById('prefs').style.zIndex = '150'; 'ok'");
+    let words = tools.refused("browser_click", json!({ "target": "#under" }));
+    for part in ["div#banner", "Site notice", "a dialog", "[ref="] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+    assert!(!words.contains("Preference centre"), "{words}");
+    tools.ok("browser_click", json!({ "target": cover_ref(&words) }));
+    // No dialog above the backdrop: the backdrop itself is named, as an overlay.
+    tools.page("document.getElementById('banner').style.zIndex = '50'; 'ok'");
+    let words = tools.refused("browser_click", json!({ "target": "#under" }));
+    for part in [
+        "div#shade",
+        "an overlay",
+        "[ref=",
+        "Dismiss or answer it first",
+    ] {
+        assert!(words.contains(part), "{part:?} in: {words}");
+    }
+    assert!(
+        !tools
+            .page("document.getElementById('log').value")
+            .contains("read")
+    );
+}

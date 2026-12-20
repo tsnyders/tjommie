@@ -58,6 +58,9 @@ pub struct PageState {
     /// The control and private epochs this state was last known good under: a person's turn at the browser, or a
     /// private interaction, ends it.
     pub epoch: Option<(u64, u64)>,
+    /// The name of the link of the target's own card the last aimed input lands on, instead of the target itself.
+    #[cfg(target_os = "macos")]
+    pub landed: Option<String>,
 }
 
 impl PageState {

@@ -11,6 +11,8 @@ use super::files;
 use super::protocol::{
     ArgValue, DispatchDragParams, DragData, DragEventType, DragItem, InputDispatchDragEvent, Scalar,
 };
+#[cfg(target_os = "macos")]
+use super::reply::ToolContent;
 use super::reply::{TEXT_LIMIT, ToolError, ToolReply, bounded};
 use super::run::{Run, by_value, js_round, left_button, mouse_event, target_of};
 use crate::browser::cdp::MouseEventType;
@@ -154,6 +156,10 @@ impl Run<'_> {
         } else {
             1
         };
+        #[cfg(target_os = "macos")]
+        {
+            self.page.state.borrow_mut().landed = None;
+        }
         self.click(
             target,
             args.button.unwrap_or(Button::Left),
@@ -161,6 +167,17 @@ impl Run<'_> {
             modifiers,
         )
         .await?;
+        // A click that lands on a link of the target's own card says so first.
+        #[cfg(target_os = "macos")]
+        let landed = self.page.state.borrow_mut().landed.take();
+        #[cfg(target_os = "macos")]
+        if let Some(name) = landed {
+            let mut reply = self.navigated().await?;
+            if let Some(ToolContent::Text { text }) = reply.content.first_mut() {
+                *text = format!("The click landed on a link ({name}).\n{text}");
+            }
+            return Ok(reply);
+        }
         self.navigated().await
     }
 
