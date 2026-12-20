@@ -1270,9 +1270,7 @@ fn a_session_driven_step_by_step_for_the_duet_run() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_page_whose_last_resource_never_loads_still_navigates_with_its_snapshot() {
-    if common::skip()
-        || common::gap("WebKit ends a navigation on its own signal, not on the load grace")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1288,6 +1286,29 @@ fn a_page_whose_last_resource_never_loads_still_navigates_with_its_snapshot() {
     assert!(
         loaded.contains("Slow page"),
         "the page's words are in the answer: {loaded}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_click_that_opens_a_slow_page_answers_with_the_new_page_in_good_time() {
+    if common::skip() {
+        return;
+    }
+    let mut tools = Tools::on_tools_page();
+    let results = tools.rig.server.url("results.html");
+    tools.ok("browser_navigate", json!({ "url": results }));
+    // The article's server takes a second to answer and its picture never comes, as on a news site.
+    let began = std::time::Instant::now();
+    let opened = tools.ok("browser_click", json!({ "target": "#first" }));
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the click ended on the parsed article, not its hanging picture: {took:?}"
+    );
+    assert!(
+        opened.contains("Title: \"Late article\"") && opened.contains("The article's words"),
+        "the answer is the page the click opened, not the results: {opened}"
     );
 }
 

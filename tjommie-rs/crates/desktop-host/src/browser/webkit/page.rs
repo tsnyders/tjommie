@@ -39,7 +39,15 @@ use super::{layer, recorder, rt, spi, window};
 use crate::browser::{downloads, policy};
 
 /// How long a navigation may take before the caller gets "still loading" (`false` from `navigate` only on failure).
-const NAVIGATION_WAIT: Duration = Duration::from_secs(30);
+const NAVIGATION_WAIT: Duration = Duration::from_secs(15);
+/// As on Chrome: a navigation ends on its load event, or this long after its document is parsed while slow
+/// resources (ads, trackers) still load.
+const LOAD_GRACE: Duration = Duration::from_secs(3);
+/// The same end for a page WebKit never says was parsed: this long after its document commits.
+const COMMIT_GRACE: Duration = Duration::from_secs(8);
+/// How long a finished navigation waits for the document's title, and for its cookies to reach the disk.
+const TITLE_WAIT: Duration = Duration::from_secs(2);
+const COOKIE_WAIT: Duration = Duration::from_secs(1);
 /// The script message handler every binding posts to.
 const BINDING_HANDLER: &str = "tjBinding";
 /// The page side of the DOM shim (plan B2), installed at document start in every frame before any other script.
@@ -121,6 +129,11 @@ pub(super) struct Page {
     pub(super) cursor_asking: Cell<bool>,
     pid: Cell<i32>,
     waiters: RefCell<Vec<(usize, futures::channel::oneshot::Sender<bool>)>>,
+    /// The main-frame navigation under way or last seen (its `WKNavigation` address), and a count that moves on at
+    /// each start and commit; the count whose load was last reported to the desktop.
+    current: Cell<usize>,
+    generation: Cell<u64>,
+    reported: Cell<u64>,
     /// `Page.addScriptToEvaluateOnNewDocument` scripts, by identifier, in the order they were added.
     scripts: RefCell<Vec<(String, String)>>,
     next_script: Cell<u64>,
@@ -192,6 +205,9 @@ impl Page {
             cursor_asking: Cell::new(false),
             pid: Cell::new(0),
             waiters: RefCell::new(Vec::new()),
+            current: Cell::new(0),
+            generation: Cell::new(0),
+            reported: Cell::new(0),
             scripts: RefCell::new(Vec::new()),
             next_script: Cell::new(1),
             mouse: Cell::new((0.0, 0.0, 0)),
@@ -425,11 +441,10 @@ impl Page {
         }
     }
 
-    fn settle(&self, navigation: Option<&WKNavigation>, ok: bool) {
-        let Some(navigation) = navigation else {
+    fn settle(&self, key: Option<usize>, ok: bool) {
+        let Some(key) = key else {
             return;
         };
-        let key = std::ptr::from_ref(navigation) as usize;
         let mut waiters = self.waiters.borrow_mut();
         let (done, rest): (Vec<_>, Vec<_>) = waiters.drain(..).partition(|(at, _)| *at == key);
         *waiters = rest;
@@ -716,13 +731,84 @@ impl JsError {
     }
 }
 
-/// A navigation that did not finish still ends: its waiters hear `false` and the desktop learns where the page is.
-fn failed(page: &Page, navigation: Option<&WKNavigation>) {
-    page.settle(navigation, false);
-    rt::emit(&FromHelper::Navigated {
-        page: page.id.clone(),
-        url: page.url(),
-        title: page.title(),
+fn nav_key(navigation: Option<&WKNavigation>) -> Option<usize> {
+    navigation.map(|navigation| std::ptr::from_ref(navigation) as usize)
+}
+
+/// A main-frame navigation started (or committed): it is the page's current one from now on.
+fn started(page: &Page, navigation: Option<&WKNavigation>) {
+    if let Some(key) = nav_key(navigation) {
+        page.current.set(key);
+    }
+    page.generation.set(page.generation.get() + 1);
+}
+
+/// Ends a navigation, finished (`ok`) or not: the desktop hears where the page is and the document's own title
+/// (WebKit's can still be empty right after a reload), then its waiters hear `ok`. A navigation a newer one
+/// replaced tells the desktop nothing, so the newer one stays loading.
+fn report(page: &Rc<Page>, navigation: Option<usize>, ok: bool) {
+    let current = navigation.is_none_or(|key| key == page.current.get());
+    let generation = page.generation.get();
+    if current {
+        page.reported.set(generation);
+    }
+    let page = Rc::clone(page);
+    rt::spawn(async move {
+        let read = rt::within(TITLE_WAIT, page.call_js("return document.title;", &[])).await;
+        let title = read
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|text| serde_json::from_str::<String>(&text).ok())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| page.title());
+        if ok {
+            flush_cookies(&page).await;
+        }
+        if current && page.generation.get() == generation {
+            rt::emit(&FromHelper::Navigated {
+                page: page.id.clone(),
+                url: page.url(),
+                title,
+            });
+        }
+        page.settle(navigation, ok);
+    });
+}
+
+/// A loaded page's cookies go to disk at once, so a helper that is killed next brings its sign-ins back.
+async fn flush_cookies(page: &Page) {
+    // SAFETY: main-thread WebKit getters.
+    let store = unsafe {
+        page.view
+            .configuration()
+            .websiteDataStore()
+            .httpCookieStore()
+    };
+    let object: &AnyObject = &store;
+    if !spi::responds(object, spi::COOKIE_FLUSH) {
+        return;
+    }
+    let (done, flushed) = rt::completion::<()>();
+    let block = RcBlock::new(move || done(()));
+    // SAFETY: the store answers `_flushCookiesToDiskWithCompletionHandler:(void (^)(void))`; WebKit copies the block.
+    let () = unsafe { msg_send![object, _flushCookiesToDiskWithCompletionHandler: &*block] };
+    let _ = rt::within(COOKIE_WAIT, flushed).await;
+}
+
+/// Chrome's rule for a page whose last resources never arrive: once `delay` passes with the same navigation still
+/// loading and not yet reported, it ends as if its load event fired.
+fn grace(page: &Rc<Page>, navigation: Option<&WKNavigation>, delay: Duration) {
+    let navigation = nav_key(navigation);
+    let generation = page.generation.get();
+    let page = Rc::clone(page);
+    rt::spawn(async move {
+        rt::sleep(delay).await;
+        if page.generation.get() == generation
+            && page.reported.get() != generation
+            && page.is_loading()
+        {
+            report(&page, navigation, true);
+        }
     });
 }
 
@@ -755,13 +841,33 @@ define_class!(
     #[ivars = String]
     struct NavDelegate;
 
+    impl NavDelegate {
+        /// The main frame's document is parsed (`DOMContentLoaded`; `WKNavigationDelegatePrivate`): its load ends
+        /// on the load event or a grace after this, whichever is first.
+        #[unsafe(method(_webView:navigationDidFinishDocumentLoad:))]
+        fn document_loaded(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
+            with_page(self.ivars(), |page| grace(page, navigation, LOAD_GRACE));
+        }
+    }
+
     unsafe impl NSObjectProtocol for NavDelegate {}
 
     unsafe impl WKNavigationDelegate for NavDelegate {
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
+            with_page(self.ivars(), |page| started(page, navigation));
+            // The desktop counts the page as loading from here, so an action's answer waits for the page it opened.
+            rt::emit(&FromHelper::Loading {
+                page: self.ivars().clone(),
+            });
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_commit(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
             with_page(self.ivars(), |page| {
-                page.documents.set(page.documents.get() + 1)
+                page.documents.set(page.documents.get() + 1);
+                started(page, navigation);
+                grace(page, navigation, COMMIT_GRACE);
             });
             recorder::committed(self.ivars());
             rt::emit(&FromHelper::NewDocument {
@@ -774,18 +880,13 @@ define_class!(
         fn did_finish(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
             with_page(self.ivars(), |page| {
                 let _ = page.pid();
-                page.settle(navigation, true);
-                rt::emit(&FromHelper::Navigated {
-                    page: page.id.clone(),
-                    url: page.url(),
-                    title: page.title(),
-                });
+                report(page, nav_key(navigation), true);
             });
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, _error: &NSError) {
-            with_page(self.ivars(), |page| failed(page, navigation));
+            with_page(self.ivars(), |page| report(page, nav_key(navigation), false));
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -795,7 +896,7 @@ define_class!(
             navigation: Option<&WKNavigation>,
             _error: &NSError,
         ) {
-            with_page(self.ivars(), |page| failed(page, navigation));
+            with_page(self.ivars(), |page| report(page, nav_key(navigation), false));
         }
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -871,7 +972,11 @@ define_class!(
             _action: &WKNavigationAction,
             download: &WKDownload,
         ) {
-            with_page(self.ivars(), |page| page.adopt(download));
+            with_page(self.ivars(), |page| {
+                page.adopt(download);
+                // A link that turned into a download leaves the page where it was, and loaded.
+                report(page, None, false);
+            });
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
@@ -881,7 +986,11 @@ define_class!(
             _response: &WKNavigationResponse,
             download: &WKDownload,
         ) {
-            with_page(self.ivars(), |page| page.adopt(download));
+            with_page(self.ivars(), |page| {
+                page.adopt(download);
+                // A link that turned into a download leaves the page where it was, and loaded.
+                report(page, None, false);
+            });
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
