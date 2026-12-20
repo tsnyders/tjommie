@@ -517,7 +517,9 @@ pub(super) fn person(page: &Page, input: &PersonInput) -> Result<String, String>
             clicks,
             mods,
         } => person_mouse(page, *event, point(page, *x, *y), *clicks, *mods),
-        PersonInput::Wheel { x, y, cg } => person_wheel(page, point(page, *x, *y), cg),
+        // Without its `CGEvent` there is nothing WebKit can replay.
+        PersonInput::Wheel { cg, .. } if cg.is_empty() => Ok(()),
+        PersonInput::Wheel { x, y, cg, .. } => person_wheel(page, point(page, *x, *y), cg),
         PersonInput::Key {
             down,
             chars,

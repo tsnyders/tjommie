@@ -102,10 +102,12 @@ define_class!(
             let cg = event
                 .CGEvent()
                 .and_then(|cg| CGEvent::new_data(None, Some(&*cg)))
-                .map(|data| data.to_vec());
-            if let Some(cg) = cg {
-                self.give(PersonInput::Wheel { x, y, cg });
-            }
+                .map(|data| data.to_vec())
+                .unwrap_or_default();
+            // A mouse wheel counts lines, a trackpad points; CDP wants pixels, down and right positive.
+            let lines = if event.hasPreciseScrollingDeltas() { 1.0 } else { 40.0 };
+            let (dx, dy) = (-event.scrollingDeltaX() * lines, -event.scrollingDeltaY() * lines);
+            self.give(PersonInput::Wheel { x, y, cg, dx, dy });
         }
 
         #[unsafe(method(keyDown:))]

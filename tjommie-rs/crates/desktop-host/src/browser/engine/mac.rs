@@ -5,9 +5,10 @@
 //! tabs, dialogs), the automation session the tools run in, private interactions and vault fills. The panel (B3) and the
 //! live stream (B5) answer [`NOT_YET`] until their slices land.
 //!
-//! The engine starts with the WebKit helper, and the helper's start-up check picks the run's engine
-//! ([`engine_select`]): WebKit, degraded WebKit with a panel notice, or each bot's own installed Google Chrome over CDP
-//! ([`ChromeBackend`], plan B4) when the check fails. `TJOMMIE_BROWSER_ENGINE=webkit|chrome` forces one.
+//! Each bot's pages run in its own installed Google Chrome over CDP ([`ChromeBackend`], plans B4 and B9), invisibly:
+//! the panel paints the page's screencast and sends the person's input back, and the phone gets the same frames
+//! ([`engine_select`]). Without Chrome the browser stays off with [`NEED_CHROME`]. `TJOMMIE_BROWSER_ENGINE=webkit`
+//! is a developer's override: the WebKit helper, whose start-up check picks full or degraded WebKit.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -49,10 +50,14 @@ use crate::browser::{BotIdentity, ComError};
 use crate::vault::fill::{self, FillError, LoginFields};
 use crate::vault::storage::VaultSecret;
 
+mod live;
+
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
 /// Picks the engine: `webkit` starts the WebKit helper; `chrome` runs each bot's pages in the installed Google Chrome.
 pub use crate::browser::engine_select::ENGINE_ENV;
+/// What the panel says when Google Chrome is not installed: the agent browser stays off.
+pub const NEED_CHROME: &str = "Google Chrome is needed for the agent browser on this Mac. Install Google Chrome, then restart Tjommie; Tjommie never downloads it.";
 /// What forcing Chrome says when it is not installed.
 pub const NO_CHROME: &str = "The agent browser was set to run on Google Chrome, but Google Chrome is not installed, and Tjommie never downloads it.";
 /// With no open bot for this long, the helper is shut down (it costs about 50 MB of shared WebKit processes).
@@ -117,21 +122,14 @@ enum Start {
     Chrome(PathBuf),
 }
 
-/// The backend `new` starts: WebKit unless Chrome is forced, and forced Chrome only when it is installed (it is never
-/// downloaded). Unforced, the helper's start-up check may still move the run to Chrome ([`moves_to`]).
+/// The backend `new` starts: the installed Chrome unless WebKit is forced. Chrome is never downloaded: without it the
+/// engine is refused, with [`NEED_CHROME`] (or [`NO_CHROME`] when it was forced).
 fn start_for(forced: Option<Forced>, chrome: Option<PathBuf>) -> Result<Start, EngineError> {
     match (forced, chrome) {
-        (None | Some(Forced::WebKit), _) => Ok(Start::WebKit),
-        (Some(Forced::Chrome), Some(path)) => Ok(Start::Chrome(path)),
+        (Some(Forced::WebKit), _) => Ok(Start::WebKit),
+        (_, Some(path)) => Ok(Start::Chrome(path)),
         (Some(Forced::Chrome), None) => Err(EngineError::refused(NO_CHROME)),
-    }
-}
-
-/// The installed Chrome an unforced run moves to when the helper's start-up check picked it; a forced engine stays.
-fn moves_to(forced: Option<Forced>, selected: &Selected) -> Option<PathBuf> {
-    match (forced, selected) {
-        (None, Selected::Chrome(chrome)) => Some(chrome.clone()),
-        _ => None,
+        (None, None) => Err(EngineError::refused(NEED_CHROME)),
     }
 }
 
@@ -219,6 +217,8 @@ struct Bot {
     shown: bool,
     /// Where the panel's page is on screen, in Cocoa global points (x, y, width, height), as last sent to the helper.
     placed: Option<[f64; 4]>,
+    /// The page's screencast, its watchers and the input held on it (Chrome).
+    live: live::Live,
 }
 
 /// What a private login interaction holds between its steps.
@@ -238,12 +238,14 @@ pub enum MacNotice {
     Cursor(String),
     /// The person closed the page's "Open in window" window: the page is back in the panel.
     WindowClosed,
+    /// A new frame of the page waits in `panel_frame` (Chrome): the panel paints it.
+    Frame,
 }
 
 pub struct Engine {
     weak: Weak<Self>,
     config: EngineConfig,
-    /// Shared with the tabs' handles: an unforced run's first helper start may move it to Chrome (`request`).
+    /// Shared with the tabs' handles.
     backend: Rc<RefCell<Backend>>,
     forced: Option<Forced>,
     spawn: Rc<dyn Fn(LocalBoxFuture<'static, ()>)>,
@@ -258,6 +260,8 @@ pub struct Engine {
     /// Mirror batches waiting for the daemon, sent one at a time so they stay in order.
     dom_queue: RefCell<VecDeque<(String, NativeBrowserStreamMessage)>>,
     dom_sending: Cell<bool>,
+    /// Each remote controller that spoke to this engine, and until when it is refused after disconnecting.
+    remotes: RefCell<HashMap<String, Option<Instant>>>,
     _events: async_channel::Sender<HostEvent>,
     notify: async_channel::Sender<Notification>,
 }
@@ -323,9 +327,9 @@ struct PageNotice {
 }
 
 impl Engine {
-    /// Starts the engine (not the helper or Chrome: they start with the first page), on WebKit unless
-    /// `TJOMMIE_BROWSER_ENGINE` forces Chrome. Refused for an unknown `TJOMMIE_BROWSER_ENGINE`, forced Chrome that is not
-    /// installed, a root the build may not use, and without a UI task runner.
+    /// Starts the engine (not Chrome or the helper: they start with the first page), on the installed Chrome unless
+    /// `TJOMMIE_BROWSER_ENGINE` forces WebKit. Refused for an unknown `TJOMMIE_BROWSER_ENGINE`, no installed Chrome, a
+    /// root the build may not use, and without a UI task runner.
     pub fn new(
         config: EngineConfig,
         events: async_channel::Sender<HostEvent>,
@@ -336,8 +340,8 @@ impl Engine {
             Err(_) => None,
         };
         let chrome = match forced {
-            Some(Forced::Chrome) => engine_select::installed_chrome(),
-            _ => None,
+            Some(Forced::WebKit) => None,
+            _ => engine_select::installed_chrome(),
         };
         if let Some(forced) = forced {
             log::info!("browser engine: {forced:?} forced by {ENGINE_ENV} (Chrome: {chrome:?})");
@@ -361,7 +365,7 @@ impl Engine {
             let listener = listener_of(weak);
             let (backend, choice) = match (start, exe) {
                 (Start::Chrome(chrome), _) => {
-                    log::info!("browser engine: Chrome forced, using {}", chrome.display());
+                    log::info!("browser engine: Chrome, using {}", chrome.display());
                     let backend = chrome_of(&config, &spawn, chrome.clone(), listener);
                     (Backend::Chrome(backend), Some(Selected::Chrome(chrome)))
                 }
@@ -396,6 +400,7 @@ impl Engine {
                 dom: RefCell::new(HashMap::new()),
                 dom_queue: RefCell::new(VecDeque::new()),
                 dom_sending: Cell::new(false),
+                remotes: RefCell::new(HashMap::new()),
                 _events: events,
                 notify,
             }
@@ -494,6 +499,7 @@ impl Engine {
             return;
         };
         match method {
+            "Page.screencastFrame" => self.screencast_frame(&bot, page, params),
             "Page.javascriptDialogOpening" => {
                 let Ok(opening) = serde_json::from_str::<DialogOpening>(params) else {
                     return;
@@ -602,34 +608,20 @@ impl Engine {
     async fn request(&self, body: ToHelper) -> Result<client::Answer, ComError> {
         self.touch();
         let backend = self.backend();
-        // Until the run's engine is picked, an unforced run may still move to Chrome: the request then goes there too.
-        let again = (self.forced.is_none() && self.choice.borrow().is_none()).then(|| body.clone());
         let answer = backend.request(body).await.map_err(ComError);
+        // Forced WebKit: the helper's start-up check says whether it runs at full speed or degraded.
         if self.choice.borrow().is_none()
             && let Backend::WebKit(client) = &backend
             && let Some(report) = client.spi()
         {
-            let chrome = engine_select::installed_chrome();
-            let selected = engine_select::select(self.forced, &report, chrome.clone());
+            let selected = engine_select::select(self.forced, &report, None);
             log::info!(
                 "{}",
-                engine_select::log_line(&selected, self.forced, &report, chrome.as_deref())
+                engine_select::log_line(&selected, self.forced, &report, None)
             );
-            let moved = moves_to(self.forced, &selected);
             *self.choice.borrow_mut() = Some(selected);
-            if let Some(chrome) = moved {
-                // Once per run, before any bot's store is used for long: the helper goes, Chrome takes its pages.
-                let chrome = chrome_of(&self.config, &self.spawn, chrome, listener_of(&self.weak));
-                *self.backend.borrow_mut() = Backend::Chrome(chrome);
-                client.shutdown().await;
-            }
         }
-        match (again, &backend, self.backend()) {
-            (Some(body), Backend::WebKit(_), now @ Backend::Chrome(_)) => {
-                now.request(body).await.map_err(ComError)
-            }
-            _ => answer,
-        }
+        answer
     }
 
     /// Opens a page in the helper and tells it the bot's download folder.
@@ -788,6 +780,7 @@ impl Engine {
                 queue: Arc::new(QueueMutex::new(())),
                 shown: false,
                 placed: None,
+                live: live::Live::default(),
             },
         );
         if let Err(error) = self.open_page(&page, &store, &url).await {
@@ -889,14 +882,6 @@ impl Engine {
     }
 
     pub fn allow_bot(&self, _id: &str) {}
-
-    pub async fn remote(
-        self: &Rc<Self>,
-        _bot: &BotIdentity,
-        _command: &NativeBrowserRemoteCommand,
-    ) -> Result<Reply, EngineError> {
-        Err(not_yet())
-    }
 
     pub fn occlude_bot(&self, _id: &str) {}
 
@@ -1080,8 +1065,14 @@ impl Engine {
     }
 
     /// Puts the panel's page at `rect` (Cocoa global points: x, y, width, height): the helper sizes the page to it
-    /// and exports its layer (plan B3). Sent only when it moved or changed size.
-    pub fn place_page(&self, id: &str, rect: [f64; 4]) {
+    /// and exports its layer (plan B3). Sent only when it moved or changed size. On Chrome the page is sized to it at
+    /// the screen's `scale` instead.
+    pub fn place_page(&self, id: &str, rect: [f64; 4], scale: f64) {
+        if self.painted_panel() {
+            let [_, _, width, height] = rect;
+            self.fit_panel(id, width, height, scale);
+            return;
+        }
         let page = {
             let mut bots = self.bots.borrow_mut();
             let Some(bot) = bots.get_mut(id) else {
@@ -1107,7 +1098,9 @@ impl Engine {
 
     /// The person's own mouse, wheel or key on the panel's page.
     pub fn person_input(&self, id: &str, input: PersonInput) {
-        if let Some((page, _)) = self.active_page(id) {
+        if self.painted_panel() {
+            self.panel_input(id, &input);
+        } else if let Some((page, _)) = self.active_page(id) {
             self.send(ToHelper::Person { page, input });
         }
     }
@@ -1147,12 +1140,17 @@ impl Engine {
             bot.shown = shown;
             if !shown {
                 bot.placed = None;
+                bot.live.sized = None;
+                bot.live.panel_frame = None;
+                bot.live.panel_pending = false;
             }
             bot.tabs
                 .get(bot.active)
                 .map(|tab| (tab.page.clone(), need_of(bot).unwrap_or(PageNeed::None)))
         };
-        if let Some((page, need)) = change {
+        if self.painted_panel() {
+            self.kick_stream(id);
+        } else if let Some((page, need)) = change {
             self.send_need(page, need);
         }
         Ok(())
@@ -1168,6 +1166,7 @@ impl Engine {
 
     /// Shuts the helper down once no bot has been open for [`IDLE_SHUTDOWN`].
     pub async fn tick(&self, now: Instant) {
+        self.forget_remotes(now);
         if self.bots.borrow().is_empty()
             && self.backend().running()
             && now >= self.last_used.get() + IDLE_SHUTDOWN
@@ -1211,7 +1210,12 @@ impl Engine {
 
     pub async fn on_bot_list(self: &Rc<Self>, _listed: &[(String, bool)]) {}
 
-    pub async fn daemon_restarted(self: &Rc<Self>) {}
+    /// The daemon restarted: its viewers are gone, and a remote controller's hold on a browser ends.
+    pub async fn daemon_restarted(self: &Rc<Self>) {
+        if self.painted_panel() {
+            self.forget_watchers().await;
+        }
+    }
 
     /// Closes every page of the bot. If closed pages leave their WebContent processes behind, the helper is
     /// recycled once they have had [`STRAY_SETTLE`] to exit (plan B1 "Process check").
@@ -1219,6 +1223,10 @@ impl Engine {
         let Some(bot) = self.bots.borrow_mut().remove(id) else {
             return Ok(());
         };
+        if !bot.live.controllers.is_empty() {
+            self.stream_end(id, protocol::native_browser::StreamEnd::Closed)
+                .await;
+        }
         for tab in bot.tabs {
             self.pages.borrow_mut().remove(&tab.page);
             if self.backend().running() {
@@ -1379,6 +1387,7 @@ impl Engine {
         if let Ok(state) = self.browser_state(id, LOCAL) {
             let _ = self.notify.try_send(Notification::State(Box::new(state)));
         }
+        self.kick_stream(id);
     }
 
     /// A notice for the person, unless a private interaction is on (nothing leaks out of it).
@@ -2443,34 +2452,14 @@ mod tests {
     use crate::browser::ParentWindow;
 
     #[test]
-    fn with_no_engine_forced_the_engine_starts_and_selection_decides() {
-        if std::env::var_os(ENGINE_ENV).is_some() {
-            return;
-        }
-        let root = std::env::temp_dir().join("tjommie-engine-default");
-        let mut config = EngineConfig::new(ParentWindow, root, crate::identity::E2E);
-        config.spawn = Some(Rc::new(|_| {}));
-        let (events, _) = async_channel::unbounded();
-        let (notify, _) = async_channel::unbounded();
-        let engine = Engine::new(config, events, notify).map_err(|error| error.to_string());
-        // Nothing is picked until the helper's start-up check: the first page starts it.
-        assert_eq!(engine.map(|engine| engine.choice()), Ok(None));
-        // The check then picks: Chrome only when it failed and Chrome is installed, and only an unforced run moves.
+    fn with_no_engine_forced_chrome_is_the_engine_and_is_never_downloaded() {
         let chrome = PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
         assert_eq!(
             start_for(None, Some(chrome.clone())).ok(),
-            Some(Start::WebKit)
+            Some(Start::Chrome(chrome))
         );
-        assert_eq!(
-            moves_to(None, &Selected::Chrome(chrome.clone())),
-            Some(chrome.clone())
-        );
-        assert_eq!(moves_to(None, &Selected::WebKit), None);
-        assert_eq!(moves_to(None, &Selected::Degraded), None);
-        assert_eq!(
-            moves_to(Some(Forced::WebKit), &Selected::Chrome(chrome)),
-            None
-        );
+        let refused = start_for(None, None).err().map(|error| error.to_string());
+        assert_eq!(refused.as_deref(), Some(NEED_CHROME));
     }
 
     #[test]

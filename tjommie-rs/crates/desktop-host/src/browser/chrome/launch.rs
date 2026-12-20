@@ -99,25 +99,58 @@ fn make_profile(profile: &Path) -> Result<(), LaunchError> {
     }
 }
 
-/// Chrome's arguments (SP7 §1). Headful, so the user can pop the page out to Chrome later (SP7 §4).
-pub fn arguments(profile: &Path) -> Vec<OsString> {
+/// Chrome's arguments (SP7 §1, B9). New headless (`--headless=new`, the full browser without its windows): on macOS
+/// Chrome then makes itself a background application, so it shows no window, Dock icon, menu bar or Cmd+Tab entry
+/// and never takes focus (Chromium `chrome/browser/headless/headless_mode_platform_mac.mm`); the page reaches the
+/// panel and the phone as screencast frames. Headless changes nothing a page sees but the User-Agent's product
+/// (`HeadlessChrome`, `user_agent_utils.cc`), so `user_agent` ([`user_agent`]) puts back the one a person's Chrome
+/// sends. The features turned off are the Windows WebView2 set (`flags.rs`) without Edge's own; nothing weakens
+/// site isolation.
+pub fn arguments(profile: &Path, user_agent: Option<&str>) -> Vec<OsString> {
     let mut user_data = OsString::from("--user-data-dir=");
     user_data.push(profile);
     let mut arguments = vec![user_data];
     arguments.extend(
         [
+            "--headless=new",
             "--remote-debugging-pipe",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-timer-throttling",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
+            "--disable-features=Translate,MediaRouter,OptimizationHints",
             "--window-size=1280,800",
-            "about:blank",
         ]
         .map(OsString::from),
     );
+    if let Some(user_agent) = user_agent {
+        arguments.push(format!("--user-agent={user_agent}").into());
+    }
+    arguments.push("about:blank".into());
     arguments
+}
+
+/// The User-Agent a person's Chrome of this version sends on a Mac (the reduced form: major version only, and macOS
+/// frozen at 10_15_7 whatever the Mac runs), from the app's `Info.plist`. `None` if the version can't be read.
+pub fn user_agent(chrome: &Path) -> Option<String> {
+    let plist = chrome.parent()?.parent()?.join("Info.plist");
+    let major = bundle_major(&std::fs::read_to_string(plist).ok()?)?;
+    Some(reduced_user_agent(major))
+}
+
+/// The major version in an XML `Info.plist`'s `CFBundleShortVersionString`.
+fn bundle_major(plist: &str) -> Option<u32> {
+    let (_, after) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (_, value) = after.split_once("<string>")?;
+    let (version, _) = value.split_once("</string>")?;
+    version.trim().split('.').next()?.parse().ok()
+}
+
+fn reduced_user_agent(major: u32) -> String {
+    format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
 }
 
 /// The pid in a `SingletonLock` link's target, `<host>-<pid>`.
@@ -233,7 +266,7 @@ struct Version {
 pub struct Chrome {
     child: Child,
     pipe: Pipe,
-    /// `Browser.getVersion`'s product, e.g. `Chrome/140.0.7339.80`.
+    /// `Browser.getVersion`'s product, e.g. `HeadlessChrome/140.0.7339.80`.
     pub product: String,
 }
 
@@ -295,7 +328,7 @@ pub fn launch(
     let writes = chrome_writes.as_raw_fd();
     let mut command = crate::spawn::command(chrome);
     command
-        .args(arguments(&profile))
+        .args(arguments(&profile, user_agent(chrome).as_deref()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -416,23 +449,49 @@ mod tests {
     }
 
     #[test]
-    fn arguments_are_sp7s() {
-        let arguments = arguments(Path::new("/p/r"));
+    fn arguments_are_headless_with_a_persons_user_agent() {
+        let ua = reduced_user_agent(143);
+        let arguments = arguments(Path::new("/p/r"), Some(&ua));
         let arguments: Vec<&str> = arguments.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             arguments,
             [
                 "--user-data-dir=/p/r",
+                "--headless=new",
                 "--remote-debugging-pipe",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-background-timer-throttling",
                 "--disable-backgrounding-occluded-windows",
                 "--disable-renderer-backgrounding",
+                "--disable-features=Translate,MediaRouter,OptimizationHints",
                 "--window-size=1280,800",
+                "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
                 "about:blank",
             ]
         );
+        let without = super::arguments(Path::new("/p/r"), None);
+        assert_eq!(without.len(), arguments.len() - 1);
+        for weakening in [
+            "--disable-site-isolation-trials",
+            "IsolateOrigins",
+            "site-per-process",
+            "--single-process",
+            "--disable-gpu",
+        ] {
+            assert!(
+                arguments.iter().all(|a| !a.contains(weakening)),
+                "{weakening}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_major_version_from_the_bundle() {
+        let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>Chrome</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>143.0.7499.40</string>\n</dict>";
+        assert_eq!(bundle_major(plist), Some(143));
+        assert_eq!(bundle_major("<dict></dict>"), None);
+        assert!(user_agent(Path::new("/nowhere/MacOS/Google Chrome")).is_none());
     }
 
     #[test]
@@ -461,7 +520,7 @@ mod tests {
         };
         let root = tempfile::tempdir().unwrap();
         let (chrome, _events) = launch(&chrome, root.path(), "b4-test-bot").unwrap();
-        assert!(chrome.product.starts_with("Chrome/"), "{}", chrome.product);
+        assert!(chrome.product.contains("Chrome/"), "{}", chrome.product);
 
         let pipe = chrome.pipe();
         let target = pipe
@@ -481,6 +540,19 @@ mod tests {
             )
             .unwrap();
         assert_eq!(sum["result"]["value"], 2);
+        // Headless, yet the page sees a person's Chrome.
+        let agent = pipe
+            .call(
+                "Runtime.evaluate",
+                &serde_json::json!({ "expression": "navigator.userAgent", "returnByValue": true }),
+                Some(&session),
+            )
+            .unwrap();
+        let agent = agent["result"]["value"].as_str().unwrap();
+        assert!(
+            agent.contains(" Chrome/") && !agent.contains("Headless"),
+            "{agent}"
+        );
 
         let group = libc::pid_t::try_from(chrome.pid()).unwrap();
         let closed_at = Instant::now();

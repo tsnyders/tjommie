@@ -177,8 +177,17 @@ pub enum PersonInput {
         clicks: i64,
         mods: u64,
     },
-    /// A scroll: the `CGEvent` bytes of the person's own wheel or trackpad event, so its phase and momentum survive.
-    Wheel { x: f64, y: f64, cg: Vec<u8> },
+    /// A scroll: the `CGEvent` bytes of the person's own wheel or trackpad event, so its phase and momentum survive
+    /// (WebKit), and how far it scrolls in CSS pixels, down and right positive (Chrome).
+    Wheel {
+        x: f64,
+        y: f64,
+        cg: Vec<u8>,
+        #[serde(default)]
+        dx: f64,
+        #[serde(default)]
+        dy: f64,
+    },
     /// A key: what it types (`chars`), what it would type without modifiers, its key code and modifiers.
     Key {
         down: bool,
@@ -451,6 +460,8 @@ mod tests {
                     x: 3.0,
                     y: 4.0,
                     cg: vec![1, 2, 3],
+                    dx: 0.0,
+                    dy: -40.0,
                 },
             },
             ToHelper::Person {

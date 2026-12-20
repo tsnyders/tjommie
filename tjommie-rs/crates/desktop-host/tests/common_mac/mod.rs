@@ -31,8 +31,8 @@ use desktop_host::browser::engine::{
 };
 use desktop_host::browser::webkit::client::EXE_ENV;
 use desktop_host::browser::{BotIdentity, ParentWindow};
-use protocol::browser::BrowserState;
-use protocol::native_browser::NativeBrowserCommand;
+use protocol::browser::{BrowserFrame, BrowserState};
+use protocol::native_browser::{NativeBrowserCommand, NativeBrowserStreamMessage};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_tjommie-browser-helper");
 
@@ -270,6 +270,8 @@ pub struct Rig {
     pub root: tempfile::TempDir,
     pub server: FixtureServer,
     pub notices: async_channel::Receiver<Notification>,
+    /// The live frames the engine sent to the daemon's stream, oldest first.
+    pub frames: Rc<RefCell<Vec<BrowserFrame>>>,
 }
 
 impl Rig {
@@ -288,6 +290,14 @@ impl Rig {
         config.spawn = Some(Rc::new(move |task| {
             let _ = spawner.spawn_local(task);
         }));
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let recorder = frames.clone();
+        config.on_stream = Some(Rc::new(move |message| {
+            if let NativeBrowserStreamMessage::StreamFrame { frame, .. } = message {
+                recorder.borrow_mut().push(frame);
+            }
+            Box::pin(async { true })
+        }));
         let (events, inbox) = async_channel::unbounded();
         let (notify, notices) = async_channel::unbounded();
         let engine = Engine::new(config, events, notify).expect("a root the e2e identity may use");
@@ -303,6 +313,7 @@ impl Rig {
             root,
             server,
             notices,
+            frames,
         }
     }
 
@@ -398,6 +409,19 @@ impl Rig {
         let (engine, bot) = (self.engine.clone(), self.bot(id));
         self.ui
             .run(async move { engine.execute(&bot, command).await })
+    }
+
+    /// A remote controller's command for a bot, as the daemon sends it.
+    pub fn remote(
+        &mut self,
+        id: &str,
+        controller: &str,
+        action: serde_json::Value,
+    ) -> Result<Reply, EngineError> {
+        self.exec(
+            id,
+            serde_json::json!({ "kind": "remote", "controllerId": controller, "action": action }),
+        )
     }
 
     pub fn exec_state(&mut self, id: &str, command: serde_json::Value) -> BrowserState {

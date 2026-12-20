@@ -528,11 +528,11 @@ fn the_spi_check_picks_webkit_and_a_hidden_call_degrades_it() {
     assert_eq!(hidden["choice"], json!("Degraded"));
 }
 
-/// The engine choice (B4) on this Mac's real start-up check and real Chrome lookup: a passing check keeps WebKit even
-/// with Chrome installed; a failing one falls back to Chrome when it is installed, else degraded WebKit; forcing
-/// WebKit never falls back. Prints where Chrome was found.
+/// The engine choice (B9) on this Mac's real start-up check and real Chrome lookup: unforced, the installed Chrome is the
+/// engine whatever the check says, and without Chrome the browser stays off; forcing WebKit takes the check's answer.
+/// Prints where Chrome was found.
 #[test]
-fn the_engine_choice_falls_back_to_an_installed_chrome_only_when_the_check_fails() {
+fn the_engine_is_the_installed_chrome_unless_webkit_is_forced() {
     if !enabled() {
         return;
     }
@@ -541,18 +541,20 @@ fn the_engine_choice_falls_back_to_an_installed_chrome_only_when_the_check_fails
         serde_json::from_value(probe(Some("_simulateMouseMove:"))["spi"].clone()).unwrap();
     let chrome = engine_select::installed_chrome();
     eprintln!("Chrome: {chrome:?}");
-    assert_eq!(
-        engine_select::select(None, &passing, chrome.clone()),
-        Selected::WebKit
-    );
-    let fallback = engine_select::select(None, &failing, chrome.clone());
-    match &chrome {
+    let expected = match &chrome {
         Some(path) => {
             assert!(path.is_file(), "{path:?}");
-            assert_eq!(fallback, Selected::Chrome(path.clone()));
+            Selected::Chrome(path.clone())
         }
-        None => assert_eq!(fallback, Selected::Degraded),
+        None => Selected::NoChrome,
+    };
+    for check in [&passing, &failing] {
+        assert_eq!(engine_select::select(None, check, chrome.clone()), expected);
     }
+    assert_eq!(
+        engine_select::select(Some(Forced::WebKit), &passing, chrome.clone()),
+        Selected::WebKit
+    );
     assert_eq!(
         engine_select::select(Some(Forced::WebKit), &failing, chrome),
         Selected::Degraded

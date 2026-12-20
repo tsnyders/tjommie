@@ -392,7 +392,8 @@ impl Chromes {
             }
             ToHelper::Mirror { .. } | ToHelper::Resource { .. } => Err(NO_MIRROR.to_owned()),
             ToHelper::Stats => Err("Chrome has no helper to report on".to_owned()),
-            // Chrome shows its own window: there is no layer to place, no input to forward and no sleep to set.
+            // Chrome runs invisibly: the panel paints its screencast and sends input over CDP, so there is no layer to
+            // place, no helper input to forward and no sleep to set.
             ToHelper::Hello { .. }
             | ToHelper::SetNeed { .. }
             | ToHelper::ClearStore { .. }

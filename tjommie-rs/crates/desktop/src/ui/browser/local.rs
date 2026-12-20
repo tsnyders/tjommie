@@ -189,6 +189,9 @@ impl LocalBrowser {
     /// until a bot's page is first shown. Without it (no window handle, a refused root) the panel says so.
     pub fn start(window: &mut Window, identity: Identity, cx: &mut App) {
         let started = Self::create(window, identity, cx);
+        // macOS: the panel says why the browser is off (Google Chrome is not installed).
+        #[cfg(target_os = "macos")]
+        cx.set_global(BrowserOff(started.as_ref().err().cloned()));
         if let Err(error) = started {
             log::error!("The bots' browsers are off: {error}");
         }
@@ -269,6 +272,14 @@ impl LocalBrowser {
     /// What the panel shows of a bot's browser: its state and what went wrong; the page itself is WebView2's.
     pub fn view(bot_id: &str, cx: &App) -> BrowserView {
         let Some(local) = cx.try_global::<LocalBrowser>() else {
+            // macOS: why the browser is off (Google Chrome is not installed), instead of a host that is not there.
+            #[cfg(target_os = "macos")]
+            if let Some(off) = cx.try_global::<BrowserOff>().and_then(|off| off.0.clone()) {
+                return BrowserView {
+                    error: Some(off),
+                    ..BrowserView::default()
+                };
+            }
             return BrowserView {
                 error: Some(
                     "The browser host is offline. Reconnect to watch or take control.".into(),
@@ -281,9 +292,18 @@ impl LocalBrowser {
         // macOS: degraded WebKit's one line (owner Q2), under a shown page when nothing else is wrong.
         #[cfg(target_os = "macos")]
         let error = error.or_else(|| state.as_ref().and(local.engine.notice()).map(str::to_owned));
+        // macOS on Chrome: the panel paints the page's newest screencast frame.
+        #[cfg(target_os = "macos")]
+        let frame = local
+            .engine
+            .painted_panel()
+            .then(|| local.engine.panel_frame(bot_id))
+            .flatten();
+        #[cfg(not(target_os = "macos"))]
+        let frame = None;
         BrowserView {
             state,
-            frame: None,
+            frame,
             error,
             busy: false,
         }
@@ -416,7 +436,7 @@ impl LocalBrowser {
                     prompt_text,
                 })
             }),
-            // This PC's page is WebView2's own: nothing is drawn by the app.
+            // This PC's page is WebView2's own, and a Mac's Chrome frames need no answer: nothing to tell the engine.
             BrowserCommand::Drawn(_) => None,
             // The panel places and hides this PC's page itself (`mount`, `place`, `hide`).
             BrowserCommand::Show | BrowserCommand::Hide => None,
@@ -496,6 +516,11 @@ impl LocalBrowser {
         Self::engine(cx).is_some_and(|engine| engine.live_panel())
     }
 
+    /// Whether the panel paints this PC's pages from their screencast and sends input back (Chrome).
+    pub fn painted(cx: &App) -> bool {
+        Self::engine(cx).is_some_and(|engine| engine.painted_panel())
+    }
+
     /// Whether the bot's page is in a window of its own.
     pub fn in_window(bot_id: &str, cx: &App) -> bool {
         cx.try_global::<LocalBrowser>()
@@ -512,7 +537,15 @@ impl LocalBrowser {
     }
 }
 
-/// macOS: the panel's live page follows the page area, after the draw (AppKit work).
+/// macOS: why this PC's agent browser is off, if it is (Google Chrome is not installed): the panel says so.
+#[cfg(target_os = "macos")]
+struct BrowserOff(Option<String>);
+
+#[cfg(target_os = "macos")]
+impl Global for BrowserOff {}
+
+/// macOS: the panel's live page follows the page area, after the draw (AppKit work). On Chrome only its input view
+/// does: the page is painted from its frames.
 #[cfg(target_os = "macos")]
 fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
     let Some(panel) = panel else {
@@ -521,7 +554,9 @@ fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App)
     let bot_id = bot_id.to_owned();
     window.defer(cx, move |window, cx| {
         guarded("place the panel's live page", || {
-            let Some(local) = local_mut(cx).filter(|local| local.engine.live_panel()) else {
+            let Some(local) = local_mut(cx)
+                .filter(|local| local.engine.live_panel() || local.engine.painted_panel())
+            else {
                 return;
             };
             let state = local.states.get(&bot_id);

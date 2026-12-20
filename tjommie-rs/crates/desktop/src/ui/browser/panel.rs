@@ -417,7 +417,8 @@ impl BrowserPanel {
     /// macOS without the live page: the page's picture is taken every [`FALLBACK_EVERY`] while the panel shows it.
     #[cfg(target_os = "macos")]
     fn follow_fallback(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.mounted.is_some() && !LocalBrowser::live_panel(cx);
+        let wanted =
+            self.mounted.is_some() && !LocalBrowser::live_panel(cx) && !LocalBrowser::painted(cx);
         if !wanted {
             self.fallback = None;
             return;
@@ -1039,7 +1040,7 @@ impl BrowserPanel {
         // macOS without the live page: its picture, refreshed (`follow_fallback`).
         #[cfg(target_os = "macos")]
         let picture = picture.or_else(|| {
-            (!remote && !LocalBrowser::live_panel(cx))
+            (!remote && !LocalBrowser::live_panel(cx) && !LocalBrowser::painted(cx))
                 .then(|| self.snapshot.clone())
                 .flatten()
         });
@@ -1076,7 +1077,12 @@ impl BrowserPanel {
         });
         let waiting = view.state.is_none() && view.error.is_none();
         let private = chrome::private(view.state.as_ref());
-        let remote_picture = remote
+        // macOS on Chrome: this PC's page is painted from its screencast, as another PC's is.
+        #[cfg(target_os = "macos")]
+        let painted = !remote && LocalBrowser::painted(cx);
+        #[cfg(not(target_os = "macos"))]
+        let painted = false;
+        let remote_picture = (remote || painted)
             .then(|| {
                 self.picture.take(view.frame.as_ref(), private, window, cx);
                 let entity = cx.entity();

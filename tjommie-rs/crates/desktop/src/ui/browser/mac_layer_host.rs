@@ -1,7 +1,8 @@
 //! macOS (plan B3): the panel's live page. The helper exports the bot's page layer (variant A of the B3-0 verdict) and
 //! a `LayerHost` view over the panel's page area shows it, kept at the panel's rectangle every frame and hidden while a
 //! GPUI overlay covers it, the page is private or it is open in its own window. The person's mouse, wheel and keys go
-//! back to the page as their own input, only while they have control.
+//! back to the page as their own input, only while they have control. On Chrome the view hosts no layer: the panel
+//! paints the page's screencast under it, and the view only takes the person's input.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -75,7 +76,7 @@ impl MacPanel {
         };
         let (rect, clip) = points(panel, f64::from(window.scale_factor()));
         if let Some(on_screen) = host.place(rect, clip) {
-            engine.place_page(bot_id, on_screen);
+            engine.place_page(bot_id, on_screen, f64::from(window.scale_factor()));
         }
         let hidden = panel.occluded || shown.private || in_window;
         host.set_hidden(hidden);
@@ -159,6 +160,8 @@ impl MacPanel {
             }
             // The person closed the page's window: the page is back in the panel.
             MacNotice::WindowClosed => self.in_window.remove(bot_id),
+            // A new screencast frame (Chrome): the panel paints it.
+            MacNotice::Frame => true,
         }
     }
 }

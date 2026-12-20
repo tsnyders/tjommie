@@ -1,15 +1,13 @@
-//! Which engine runs the Mac's agent browser (0.9.0 plan, "Engine switch" and B4): decided once per app run, from the
-//! helper's start-up check (B1's `HelloReply.spi`), whether Google Chrome is installed, and `TJOMMIE_BROWSER_ENGINE`.
-//! Once per run and never per bot, so a bot's stores never split between engines.
+//! Which engine runs the Mac's agent browser (0.9.0 plan B9): decided once per app run, from whether Google Chrome is
+//! installed and `TJOMMIE_BROWSER_ENGINE`. Once per run and never per bot, so a bot's stores never split between
+//! engines. Chrome is the engine: it runs invisibly and its pages show in Tjommie's own panel. WebKit is only a
+//! developer's override, and only then does the helper's start-up check (B1's `HelloReply.spi`) matter.
 //!
 //! | Forced (`TJOMMIE_BROWSER_ENGINE`) | Start-up check | Chrome installed | Engine |
 //! |---|---|---|---|
 //! | `webkit` | either | either | WebKit, or degraded WebKit if the check failed |
-//! | `chrome` | either | yes | Chrome |
-//! | `chrome` | either | no | refused: nothing is downloaded (owner Q2) |
-//! | none | passes | either | WebKit |
-//! | none | fails | yes | Chrome |
-//! | none | fails | no | degraded WebKit, with [`DEGRADED_NOTICE`] in the panel (owner Q2) |
+//! | `chrome` or none | either | yes | Chrome |
+//! | `chrome` or none | either | no | none: the browser stays off, as nothing is downloaded (owner Q2) |
 //!
 //! The check passes when `occlusion` and `hover` both work ([`spi::choose`]).
 
@@ -54,7 +52,7 @@ pub enum Selected {
     Degraded,
     /// The installed Google Chrome, at this executable.
     Chrome(PathBuf),
-    /// Chrome was forced and none is installed.
+    /// Google Chrome is not installed: the agent browser stays off.
     NoChrome,
 }
 
@@ -71,12 +69,10 @@ pub fn select(forced: Option<Forced>, spi: &SpiReport, chrome: Option<PathBuf>) 
         Choice::WebKit => Selected::WebKit,
         Choice::Degraded => Selected::Degraded,
     };
-    match (forced, webkit, chrome) {
-        (Some(Forced::WebKit), webkit, _) => webkit,
-        (Some(Forced::Chrome), _, Some(chrome)) => Selected::Chrome(chrome),
-        (Some(Forced::Chrome), _, None) => Selected::NoChrome,
-        (None, Selected::Degraded, Some(chrome)) => Selected::Chrome(chrome),
-        (None, webkit, _) => webkit,
+    match (forced, chrome) {
+        (Some(Forced::WebKit), _) => webkit,
+        (_, Some(chrome)) => Selected::Chrome(chrome),
+        (_, None) => Selected::NoChrome,
     }
 }
 
@@ -153,11 +149,11 @@ mod tests {
                 Selected::Chrome(found.clone()),
             ),
             (Some(Forced::Chrome), &pass, None, Selected::NoChrome),
-            (None, &pass, chrome(), Selected::WebKit),
-            (None, &pass, None, Selected::WebKit),
+            (None, &pass, chrome(), Selected::Chrome(found.clone())),
+            (None, &pass, None, Selected::NoChrome),
             (None, &no_hover, chrome(), Selected::Chrome(found.clone())),
             (None, &no_occlusion, chrome(), Selected::Chrome(found)),
-            (None, &no_occlusion, None, Selected::Degraded),
+            (None, &no_occlusion, None, Selected::NoChrome),
         ];
         for (forced, spi, chrome, expected) in rows {
             assert_eq!(
