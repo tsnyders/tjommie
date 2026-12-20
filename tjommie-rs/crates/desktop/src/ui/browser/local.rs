@@ -177,8 +177,8 @@ pub(crate) fn parent_of(window: &Window) -> Option<ParentWindow> {
     window_hwnd(window)
 }
 
-/// macOS: the engine has no pages of its own until the macOS plan's M3 (it refuses to start, and the panel says so),
-/// so the parent is only a marker. The remote PC's browsers are drawn by `remote.rs`, which needs none.
+/// macOS: the parent is only a marker: the pages live in the WebKit helper (or the bots' Chrome) and the panel shows
+/// them through its layer host (`mac_layer_host`). The remote PC's browsers are drawn by `remote.rs`, which needs none.
 #[cfg(not(windows))]
 pub(crate) fn parent_of(_window: &Window) -> Option<ParentWindow> {
     Some(ParentWindow)
@@ -276,10 +276,15 @@ impl LocalBrowser {
                 ..BrowserView::default()
             };
         };
+        let state = local.states.get(bot_id).cloned();
+        let error = local.errors.get(bot_id).cloned();
+        // macOS: degraded WebKit's one line (owner Q2), under a shown page when nothing else is wrong.
+        #[cfg(target_os = "macos")]
+        let error = error.or_else(|| state.as_ref().and(local.engine.notice()).map(str::to_owned));
         BrowserView {
-            state: local.states.get(bot_id).cloned(),
+            state,
             frame: None,
-            error: local.errors.get(bot_id).cloned(),
+            error,
             busy: false,
         }
     }

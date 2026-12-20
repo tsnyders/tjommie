@@ -679,9 +679,13 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     cx.set_global(DeviceFile(Arc::clone(&settings)));
     // The login vault, its gate and the control of the browser, Logins and worker clients of this PC's daemon. They start
     // when the daemon is running with its host token (`start_supervisor`), on the UI thread once the window has its engine.
-    // A Mac has none of them yet (its own daemon runs without them): only a bare control, which the quit asks and nothing
-    // starts.
-    let local_hosts = windows_local.then(|| crate::hosts::create(&root, runtime.handle(), cx));
+    // A device that reaches only saved PCs has none of them: only a bare control, which the quit asks and nothing starts.
+    #[cfg(not(target_os = "macos"))]
+    let hosts_local = windows_local;
+    // A Mac with its own daemon runs them too (0.9.0): its bots' browsers are the WebKit helper's.
+    #[cfg(target_os = "macos")]
+    let hosts_local = !remote_only;
+    let local_hosts = hosts_local.then(|| crate::hosts::create(&root, runtime.handle(), cx));
     let control = match &local_hosts {
         Some((app_hosts, _, _)) => app_hosts.control.clone(),
         None => crate::hosts::HostControl::new(runtime.handle().clone()).0,

@@ -4,9 +4,9 @@
 //! Threading: the engine and everything that touches WebView2 lives on the UI thread, the one that owns the parent
 //! window and pumps its messages. Nothing here is `Send`.
 //!
-//! WebView2 is Windows-only: on macOS `com` is not built and [`engine::Engine`] is a stand-in that refuses to start
-//! (a local browser on the Mac is the macOS plan's M3). Everything else here builds and is tested on both, because the
-//! Mac draws and drives a Windows PC's bot browsers through the same protocol, stream and tool types.
+//! WebView2 is Windows-only: on macOS `com` is not built and [`engine::Engine`] runs the bots' pages in the WebKit
+//! helper (or their installed Google Chrome). Everything else here builds and is tested on both, because the Mac also
+//! draws and drives a Windows PC's bot browsers through the same protocol, stream and tool types.
 
 use serde::Deserialize;
 
