@@ -566,6 +566,10 @@ fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App)
             };
             let engine = local.engine.clone();
             local.mac.place(&engine, &bot_id, &panel, shown, window);
+            // The person clicked into the page: GPUI's own focus (the address bar) lets go, so Cmd+A reaches the page.
+            if local.mac.page_has_keyboard() && window.focused(cx).is_some() {
+                window.blur(cx);
+            }
         });
     });
 }

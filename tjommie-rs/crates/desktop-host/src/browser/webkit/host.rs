@@ -365,6 +365,15 @@ impl LayerHost {
         }
     }
 
+    /// Whether the page's view has the keyboard (the person clicked into the page).
+    pub fn has_keyboard(&self) -> bool {
+        let me: &NSResponder = &self.view;
+        self.view
+            .window()
+            .and_then(|window| window.firstResponder())
+            .is_some_and(|responder| std::ptr::eq(&*responder, me))
+    }
+
     /// The keyboard leaves the page for the app's own view.
     pub fn give_keyboard_back(&self) {
         // SAFETY: reading the view's own superview on the main thread.
