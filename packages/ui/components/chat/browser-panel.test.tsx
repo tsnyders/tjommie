@@ -19,6 +19,11 @@ const html = (view: BrowserView, expanded = false) => renderToStaticMarkup(<Brow
 const shown = (patch: Partial<BrowserState> = {}): BrowserView => ({ state: state(patch), frame: { data: "AAAA", mime: "image/jpeg", width: 800, height: 600, sequence: 1 }, error: null });
 
 describe("BrowserChrome", () => {
+  it("only lets you watch when watchOnly: no Take control", () => {
+    const out = renderToStaticMarkup(<BrowserChrome view={shown()} botName="Scout" controls={controls} expanded={false} onToggleExpanded={() => {}} onRetry={() => {}} watchOnly />);
+    expect(out).not.toContain("Take control");
+    expect(out).toContain("Scout is using this browser. You can watch.");
+  });
   it("labels its parts and offers Take control while the bot drives", () => {
     const out = html(shown());
     for (const label of ["Expand browser", "Browser address", "Browser viewport", "Browser tab Example", "Back", "Forward", "Reload", "Browser menu"]) expect(out).toContain(`aria-label="${label}"`);

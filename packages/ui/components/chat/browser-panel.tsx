@@ -6,6 +6,7 @@ import type { Bot, BrowserFrame, BrowserInput } from "@tjommie/protocol";
 import { BrowserSession, type BrowserListen, type BrowserView } from "@/lib/browser-session";
 import { daemon, request } from "@/lib/connection";
 import { useApp } from "@/lib/store";
+import { isAndroidApp } from "@/lib/remote-hosts";
 import { desktop, type NativeBrowserApi } from "@/lib/desktop";
 import { NativeBrowserSession, nativeView } from "@/lib/native-browser-session";
 import { coveredByAppOverlay, slotBounds } from "@/lib/native-overlay";
@@ -69,10 +70,12 @@ function RemotePane({ bot, active, expanded, canExpand, onToggleExpanded }: { bo
     return () => { document.removeEventListener("visibilitychange", visibility); session.setVisible(false); };
   }, [active, ready, session]);
   if (!ready) return <p role="status" className="px-4 text-[13px] leading-[18px] text-secondary">The browser host is offline. Reconnect to watch or take control.</p>;
+  // The Android app only watches: controlling the page from a phone is parked, so it has no Take control and no typing box.
+  const watchOnly = isAndroidApp();
   const canType = view.state?.canControl === true && !view.state.privateActive && !!view.frame && !view.busy;
   return <div className="flex min-h-0 flex-1 flex-col">
-    <BrowserChrome view={view} botName={bot.name} controls={session} active={active} expanded={expanded} canExpand={canExpand} onToggleExpanded={onToggleExpanded} onRetry={() => session.open()} />
-    {active && !view.state?.privateActive && <form className="flex items-center gap-2 px-4 pb-4" onSubmit={(event) => { event.preventDefault(); if (canType && text) session.input({ kind: "text", text }); }}>
+    <BrowserChrome view={view} botName={bot.name} controls={session} active={active} expanded={expanded} canExpand={canExpand} onToggleExpanded={onToggleExpanded} onRetry={() => session.open()} watchOnly={watchOnly} />
+    {active && !watchOnly && !view.state?.privateActive && <form className="flex items-center gap-2 px-4 pb-4" onSubmit={(event) => { event.preventDefault(); if (canType && text) session.input({ kind: "text", text }); }}>
       <input aria-label="Text to type into the focused browser field" value={text} onChange={(event) => setText(event.target.value)} disabled={!canType} autoComplete="off" className={cn(FIELD, "h-11 min-w-0 flex-1 disabled:opacity-50")} />
       <Pill type="submit" disabled={!canType || !text} className="max-sm:min-h-11">Type</Pill>
     </form>}
@@ -157,6 +160,7 @@ export function BrowserChrome({
   onRetry,
   viewport,
   active = true,
+  watchOnly = false,
 }: {
   view: BrowserView;
   botName: string;
@@ -167,6 +171,7 @@ export function BrowserChrome({
   onRetry: () => void;
   viewport?: ReactNode; // the native page's place; without it, the picture-based viewport
   active?: boolean;
+  watchOnly?: boolean; // no Take control: the page can only be watched
 }) {
   const { state, error } = view;
   const human = state?.control === "human" && state.canControl !== false && !state.privateActive;
@@ -248,15 +253,15 @@ export function BrowserChrome({
             <span className="min-w-0 flex-1" title={human ? "Shift+Tab leaves the page. Closing this panel, or opening Details, hands the browser back to the agent." : undefined}>
               {state.privateActive ? "Private interaction. Browser automation and pictures are paused." : human ? <>{"You're in control."}<span className="sr-only"> Shift+Tab leaves the page.</span></> : state.control === "human" ? "Another device is controlling this browser. You can watch." : `${botName} is using this browser. You can watch.`}
             </span>
-            <Pill disabled={state.privateActive} data-focus-return="control" onClick={() => controls.setControl(human ? "bot" : "human")} className="text-[13px] max-sm:min-h-11">
+            {!watchOnly && <Pill disabled={state.privateActive} data-focus-return="control" onClick={() => controls.setControl(human ? "bot" : "human")} className="text-[13px] max-sm:min-h-11">
               {human ? "Resume agent" : "Take control"}
-            </Pill>
+            </Pill>}
           </div>
           {tab && googleSignInRejected(tab.url) && <p className="text-[12px] leading-[18px] text-secondary">Google may block sign-in in automated browsers.</p>}
           {state.dialog && <PageDialog key={state.dialog.pageId + state.dialog.message} dialog={state.dialog} human={human} controls={controls} />}
         </>
       )}
-      {viewport ?? <Viewport view={view} human={human} controls={controls} />}
+      {viewport ?? <Viewport view={view} human={human} controls={controls} watchOnly={watchOnly} />}
       {error && (
         <p role="alert" className="flex items-center gap-2 text-[12px] leading-[18px] text-danger">
           <span className="min-w-0 flex-1">{error}</span>
@@ -317,7 +322,7 @@ function useAfter(on: boolean, ms: number): boolean {
 
 // The page as a picture, as large as the pane allows, letterboxed rather than stretched. With the user in control it takes
 // the mouse, wheel, keys and paste; otherwise it only shows. A pointer over the letterbox does nothing.
-function Viewport({ view, human, controls }: { view: BrowserView; human: boolean; controls: BrowserControls }) {
+function Viewport({ view, human, controls, watchOnly = false }: { view: BrowserView; human: boolean; controls: BrowserControls; watchOnly?: boolean }) {
   const { state } = view;
   const frame = state?.privateActive ? null : view.frame;
   const box = useRef<HTMLDivElement>(null);
@@ -444,7 +449,7 @@ function Viewport({ view, human, controls }: { view: BrowserView; human: boolean
           data-frame-stream={frameStream(frame)}
           className={cn("pointer-events-none size-full object-contain", busy && "opacity-60")} />
       )}
-      {state && !human && (
+      {state && !human && !watchOnly && (
         <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-popover px-3 py-1 text-[12px] text-text opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">Take control to interact</span>
       )}
       {waiting && (

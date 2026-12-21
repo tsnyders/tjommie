@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On the Android app, the browser pane now only lets you watch what the agent is doing. Taking control of the page and typing into it from the phone are gone for now; use Tjommie on your PC or Mac for that.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
 ## 0.8.2 — 2026-12-15
