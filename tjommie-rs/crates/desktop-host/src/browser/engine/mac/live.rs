@@ -159,6 +159,25 @@ fn active_is(bot: &Bot, page: &str) -> bool {
     bot.tabs.get(bot.active).is_some_and(|tab| tab.page == page)
 }
 
+/// Chrome's screencast tells the size of a page fitted at a scale above 1 in device pixels, not CSS pixels. A frame
+/// whose size is the fitted size at that scale gets the fitted size back, so a phone's taps and the viewport check
+/// stay in CSS pixels.
+fn to_css(frame: &mut Frame, sized: Option<&(String, [u32; 2], f64)>, page: &str) {
+    let Some((fitted, [width, height], scale)) = sized else {
+        return;
+    };
+    let device =
+        |css: u32, told: u32| ((f64::from(css) * scale).round() - f64::from(told)).abs() <= 1.0;
+    if fitted == page
+        && *scale > 1.0
+        && device(*width, frame.device_width)
+        && device(*height, frame.device_height)
+    {
+        frame.device_width = *width;
+        frame.device_height = *height;
+    }
+}
+
 /// Makes `frame` the panel's newest picture (logging its size once after a fit); `true` if the panel must be told.
 fn to_panel(bot: &mut Bot, page: &str, frame: Frame) -> bool {
     if std::mem::take(&mut bot.live.report_size) {
@@ -618,7 +637,7 @@ impl Engine {
                     .await;
             }));
         }
-        let Some(valid) = validate(&frame) else {
+        let Some(mut valid) = validate(&frame) else {
             return;
         };
         let (tell, shoot, work) = {
@@ -635,6 +654,7 @@ impl Engine {
             {
                 return;
             }
+            to_css(&mut valid, bot.live.sized.as_ref(), page);
             bot.live.viewport = Some((valid.device_width, valid.device_height));
             if let Some(source) = bot.live.source.as_mut() {
                 source.last = Some(valid.clone());
@@ -1499,6 +1519,10 @@ impl Engine {
         }
         .await;
         guard.end();
+        if let Err(error) = &result {
+            // The phone only hears that the PC could not do it; the reason stays here.
+            log::warn!("a remote browser input was refused: {error}");
+        }
         result
     }
 
@@ -1578,6 +1602,32 @@ mod tests {
             .iter()
             .map(|owner| ((*owner).to_owned(), 10))
             .collect()
+    }
+
+    #[test]
+    fn a_frame_told_in_device_pixels_gets_the_fitted_css_size() {
+        let sized = ("page".to_owned(), [536, 654], 2.0);
+        let mut frame = Frame {
+            device_width: 1072,
+            device_height: 1308,
+            ..picture(0)
+        };
+        to_css(&mut frame, Some(&sized), "page");
+        assert_eq!((frame.device_width, frame.device_height), (536, 654));
+        // A frame from before the fit, another page's, or one at scale 1 keeps its own size.
+        for (sized, page) in [
+            (("page".to_owned(), [700, 654], 2.0), "page"),
+            (("other".to_owned(), [536, 654], 2.0), "page"),
+            (("page".to_owned(), [1072, 1308], 1.0), "page"),
+        ] {
+            let mut frame = Frame {
+                device_width: 1072,
+                device_height: 1308,
+                ..picture(0)
+            };
+            to_css(&mut frame, Some(&sized), page);
+            assert_eq!((frame.device_width, frame.device_height), (1072, 1308));
+        }
     }
 
     #[test]
