@@ -21,6 +21,7 @@
 - Mac: on Google Chrome, page text in the browser panel is sharp on a Retina screen instead of slightly blurry, and a phone or PC that starts watching a page that is standing still sees it at once instead of a blank view until the page changes.
 - Mac: on Google Chrome with a Retina screen, taps, drags and scrolling from the phone now land where you touch instead of failing with "This request could not be completed on the PC" and blanking the picture.
 - Mac: after you type an address in the browser panel and click into the page, Cmd+A now selects the page's field instead of the address bar.
+- Mac: the browser panel's address bar no longer keeps text you typed but did not send once you click into the page; it shows the page's address again.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 - On a Mac, the daemon can send the phone a live copy of the agent's browser page (its content, kept up to date as it changes) instead of pictures, ready for the phone app to show. Nothing changes on Windows.
 - On a Mac, the agent browser now records the page for that live copy: it starts when the phone asks for it, hides passwords, one-time codes, card numbers and anything marked private before anything leaves the page, and hands the phone the page's images and styles using the agent's own sign-ins.

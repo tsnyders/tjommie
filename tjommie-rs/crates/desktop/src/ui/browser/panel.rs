@@ -275,6 +275,12 @@ impl BrowserPanel {
     ) {
         match event {
             InputEvent::Change => draft.set(true),
+            // The bar lost the keyboard (the person clicked into the page): what was typed and not sent goes, and the
+            // bar shows the page's address again.
+            InputEvent::Blur => {
+                draft.set(false);
+                cx.notify();
+            }
             InputEvent::PressEnter { .. } => {
                 let typed = input.read(cx).value().to_string();
                 draft.set(false);
