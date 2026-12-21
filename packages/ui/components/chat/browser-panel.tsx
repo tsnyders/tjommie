@@ -258,7 +258,7 @@ export function BrowserChrome({
             </Pill>}
           </div>
           {tab && googleSignInRejected(tab.url) && <p className="text-[12px] leading-[18px] text-secondary">Google may block sign-in in automated browsers.</p>}
-          {state.dialog && <PageDialog key={state.dialog.pageId + state.dialog.message} dialog={state.dialog} human={human} controls={controls} />}
+          {state.dialog && <PageDialog key={state.dialog.pageId + state.dialog.message} dialog={state.dialog} human={human} controls={controls} watchOnly={watchOnly} />}
         </>
       )}
       {viewport ?? <Viewport view={view} human={human} controls={controls} watchOnly={watchOnly} />}
@@ -276,7 +276,7 @@ export function BrowserChrome({
   );
 }
 
-function PageDialog({ dialog, human, controls }: { dialog: { type: string; message: string; defaultValue: string }; human: boolean; controls: BrowserControls }) {
+function PageDialog({ dialog, human, controls, watchOnly = false }: { dialog: { type: string; message: string; defaultValue: string }; human: boolean; controls: BrowserControls; watchOnly?: boolean }) {
   const [text, setText] = useState(dialog.defaultValue);
   return (
     <div role="alertdialog" data-page-dialog aria-label="The page asks" className="flex flex-col gap-2 rounded-[12px] bg-card p-3 text-[13px] leading-[18px] text-body">
@@ -294,7 +294,7 @@ function PageDialog({ dialog, human, controls }: { dialog: { type: string; messa
           </button>
         </div>
       ) : (
-        <p className="text-[12px] text-secondary">Take control to answer.</p>
+        <p className="text-[12px] text-secondary">{watchOnly ? "Answer this on your PC or Mac." : "Take control to answer."}</p>
       )}
     </div>
   );
