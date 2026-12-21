@@ -10,13 +10,15 @@ use protocol::browser::{
     BrowserFrame, BrowserFrameResult, BrowserInput, FrameMime, KeyAction, MouseAction, MouseButton,
 };
 use protocol::native_browser::{NativeBrowserRemoteAction, StreamEnd};
+use serde::Serialize;
 
 use super::*;
 use crate::browser::cdp::{
     DispatchMouseParams, EmulationSetDeviceMetricsOverride, InputDispatchKeyEvent,
-    InputDispatchMouseEvent, InputInsertText, InsertTextParams, MouseEventType, NoParams,
-    PointerButton, SetDeviceMetricsParams,
+    InputDispatchMouseEvent, InputInsertText, InsertTextParams, Method, MouseEventType, NoParams,
+    Nothing, PointerButton, SetDeviceMetricsParams, method,
 };
+use crate::browser::chrome::launch::{ScaleMode, scale_mode};
 use crate::browser::keys;
 use crate::browser::stream::{
     AckParams, Frame, Newest, PageScreencastFrameAck, PageStartScreencast, PageStopScreencast,
@@ -26,6 +28,21 @@ use crate::browser::tools::protocol::{
     CaptureScreenshotParams, Clip, PageCaptureScreenshot, PageGetLayoutMetrics,
 };
 use crate::browser::webkit::wire::MouseEvent;
+
+/// `Emulation.setDeviceMetricsOverride` with the `scale` of its view image ([`ScaleMode::Emulation`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaledMetricsParams {
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f64,
+    pub mobile: bool,
+    pub scale: f64,
+}
+method!(
+    /// Fixes the page's viewport size and scales the picture of it.
+    EmulationSetScaledMetrics, "Emulation.setDeviceMetricsOverride", ScaledMetricsParams, Nothing
+);
 
 /// How long the screencast may take to start, and to stop.
 const START_LIMIT: Duration = Duration::from_secs(5);
@@ -116,9 +133,21 @@ pub(super) struct Live {
     /// The newest frame for the panel, and whether the panel was told of it and has not taken it yet.
     pub(super) panel_frame: Option<BrowserFrame>,
     pub(super) panel_pending: bool,
+    /// [`ScaleMode::Shot`]: a picture for the panel is being taken, and the page changed again meanwhile.
+    pub(super) shooting: bool,
+    pub(super) shoot_again: bool,
     /// One screencast change at a time, and the panel's input events in order.
     pub(super) lock: Arc<QueueMutex<()>>,
     pub(super) input: Arc<QueueMutex<()>>,
+}
+
+/// The `deviceScaleFactor` the panel's viewport override asks for: 0 keeps the one Chrome started at
+/// ([`ScaleMode::Flag`]); otherwise the screen's.
+fn panel_device_scale(mode: ScaleMode, scale: f64) -> f64 {
+    match mode {
+        ScaleMode::Flag => 0.0,
+        ScaleMode::Emulation | ScaleMode::Shot => scale,
+    }
 }
 
 /// Whether the bot's screencast should run: the panel shows it, or a remote controller watches and it is not private.
@@ -128,6 +157,30 @@ fn wanted(bot: &Bot) -> bool {
 
 fn active_is(bot: &Bot, page: &str) -> bool {
     bot.tabs.get(bot.active).is_some_and(|tab| tab.page == page)
+}
+
+/// Makes `frame` the panel's newest picture (logging its size once after a fit); `true` if the panel must be told.
+fn to_panel(bot: &mut Bot, page: &str, frame: Frame) -> bool {
+    if std::mem::take(&mut bot.live.report_size) {
+        let ([fitted_width, fitted_height], scale) = bot
+            .live
+            .sized
+            .as_ref()
+            .map_or(([0, 0], 1.0), |(_, size, scale)| (*size, *scale));
+        log::info!(
+            "browser panel frame: image {}x{} px, page {}x{} css px, scale {scale} (fitted {}x{}, mode {:?})",
+            frame.width,
+            frame.height,
+            frame.device_width,
+            frame.device_height,
+            fitted_width,
+            fitted_height,
+            scale_mode().0,
+        );
+    }
+    let picture = browser_frame(bot, page, frame);
+    bot.live.panel_frame = Some(picture);
+    !std::mem::replace(&mut bot.live.panel_pending, true)
 }
 
 /// A frame of `page` as the panel and the daemon take it, numbered in the bot's sequence.
@@ -568,7 +621,7 @@ impl Engine {
         let Some(valid) = validate(&frame) else {
             return;
         };
-        let (tell, work) = {
+        let (tell, shoot, work) = {
             let mut bots = self.bots.borrow_mut();
             let Some(bot) = bots.get_mut(id) else {
                 return;
@@ -587,27 +640,15 @@ impl Engine {
                 source.last = Some(valid.clone());
             }
             // The panel shows the page also during a private interaction: that is the person's own, on this Mac.
-            let mut tell = false;
+            let (mut tell, mut shoot) = (false, false);
             if bot.shown {
-                if std::mem::take(&mut bot.live.report_size) {
-                    let ([fitted_width, fitted_height], scale) = bot
-                        .live
-                        .sized
-                        .as_ref()
-                        .map_or(([0, 0], 1.0), |(_, size, scale)| (*size, *scale));
-                    log::info!(
-                        "browser panel frame: image {}x{} px, page {}x{} css px, scale {scale} (fitted {}x{})",
-                        valid.width,
-                        valid.height,
-                        valid.device_width,
-                        valid.device_height,
-                        fitted_width,
-                        fitted_height,
-                    );
+                if scale_mode().0 == ScaleMode::Shot {
+                    // The frame only tells of a change; the panel's picture is a screenshot in device pixels.
+                    shoot = !std::mem::replace(&mut bot.live.shooting, true);
+                    bot.live.shoot_again = !shoot;
+                } else {
+                    tell = to_panel(bot, page, valid.clone());
                 }
-                let picture = browser_frame(bot, page, valid.clone());
-                bot.live.panel_frame = Some(picture);
-                tell = !std::mem::replace(&mut bot.live.panel_pending, true);
             }
             let watched = !bot.access.private_active() && !bot.live.controllers.is_empty();
             let work = match bot.live.source.as_mut() {
@@ -622,17 +663,16 @@ impl Engine {
                 }
                 _ => None,
             };
-            (tell, work)
+            (tell, shoot, work)
         };
         if tell {
-            let told = self.notify.try_send(Notification::Mac {
-                bot_id: id.to_owned(),
-                notice: MacNotice::Frame,
-            });
-            if told.is_err() {
-                // Told of the next frame instead.
-                let _ = self.with_bot(id, |bot| bot.live.panel_pending = false);
-            }
+            self.tell_panel(id);
+        }
+        if shoot && let Some(engine) = self.weak.upgrade() {
+            let (id, page) = (id.to_owned(), page.to_owned());
+            (self.spawn)(Box::pin(async move {
+                engine.shoot_panel(&id, &page).await;
+            }));
         }
         if let Some((run, first)) = work
             && let Some(engine) = self.weak.upgrade()
@@ -641,6 +681,59 @@ impl Engine {
             (self.spawn)(Box::pin(async move {
                 engine.deliver(&id, run, &page, first).await;
             }));
+        }
+    }
+
+    /// Tells the panel a new picture waits.
+    fn tell_panel(&self, id: &str) {
+        let told = self.notify.try_send(Notification::Mac {
+            bot_id: id.to_owned(),
+            notice: MacNotice::Frame,
+        });
+        if told.is_err() {
+            // Told of the next frame instead.
+            let _ = self.with_bot(id, |bot| bot.live.panel_pending = false);
+        }
+    }
+
+    /// [`ScaleMode::Shot`]: takes the panel's picture of `page`, and again while the page changed meanwhile.
+    async fn shoot_panel(&self, id: &str, page: &str) {
+        let showing = |bot: &Bot| bot.shown && active_is(bot, page);
+        loop {
+            let check = || -> Result<(), EngineError> {
+                self.with_bot(id, |bot| {
+                    if showing(bot) {
+                        Ok(())
+                    } else {
+                        Err(EngineError::refused("The panel no longer shows this page."))
+                    }
+                })?
+            };
+            let shot = match self.tab_of(id, page) {
+                Ok(tab) => self.capture(&tab, false, &check).await,
+                Err(error) => Err(error),
+            };
+            let (tell, again) = self
+                .with_bot(id, |bot| {
+                    let tell = match shot {
+                        Ok(picture) if showing(bot) => to_panel(bot, page, picture),
+                        Ok(_) => false,
+                        Err(error) => {
+                            log::debug!("no panel picture: {error}");
+                            false
+                        }
+                    };
+                    let again = std::mem::take(&mut bot.live.shoot_again) && showing(bot);
+                    bot.live.shooting = again;
+                    (tell, again)
+                })
+                .unwrap_or((false, false));
+            if tell {
+                self.tell_panel(id);
+            }
+            if !again {
+                return;
+            }
         }
     }
 
@@ -721,14 +814,31 @@ impl Engine {
         let tab = self.handle(page, state);
         let id = id.to_owned();
         (self.spawn)(Box::pin(async move {
-            let fit = SetDeviceMetricsParams {
-                width: size[0],
-                height: size[1],
-                device_scale_factor: scale,
-                mobile: false,
+            let fitted = match scale_mode().0 {
+                ScaleMode::Emulation => {
+                    let fit = ScaledMetricsParams {
+                        width: size[0],
+                        height: size[1],
+                        device_scale_factor: scale,
+                        mobile: false,
+                        scale,
+                    };
+                    tab.cdp::<EmulationSetScaledMetrics>(&fit).await.map(drop)
+                }
+                mode => {
+                    let fit = SetDeviceMetricsParams {
+                        width: size[0],
+                        height: size[1],
+                        device_scale_factor: panel_device_scale(mode, scale),
+                        mobile: false,
+                    };
+                    tab.cdp::<EmulationSetDeviceMetricsOverride>(&fit)
+                        .await
+                        .map(drop)
+                }
             };
-            match tab.cdp::<EmulationSetDeviceMetricsOverride>(&fit).await {
-                Ok(_) => {
+            match fitted {
+                Ok(()) => {
                     let _ = engine.with_bot(&id, |bot| {
                         bot.viewport_revision += 1;
                         bot.live.viewport = None;
@@ -1506,6 +1616,24 @@ mod tests {
         assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
         source.last = Some(picture(1));
         assert_eq!(source.greet(&watching(&["rpc:phone"])), None);
+    }
+
+    #[test]
+    fn the_panel_keeps_chromes_own_scale_only_when_chrome_started_at_the_screens() {
+        assert_eq!(panel_device_scale(ScaleMode::Flag, 2.0), 0.0);
+        assert_eq!(panel_device_scale(ScaleMode::Emulation, 2.0), 2.0);
+        assert_eq!(panel_device_scale(ScaleMode::Shot, 2.0), 2.0);
+        let scaled = ScaledMetricsParams {
+            width: 536,
+            height: 662,
+            device_scale_factor: 2.0,
+            mobile: false,
+            scale: 2.0,
+        };
+        assert_eq!(
+            serde_json::to_string(&scaled).unwrap(),
+            r#"{"width":536,"height":662,"deviceScaleFactor":2.0,"mobile":false,"scale":2.0}"#
+        );
     }
 
     fn key(down: bool, chars: &str, chars_ign: &str, code: u16, mods: u64) -> Vec<PanelEvent> {

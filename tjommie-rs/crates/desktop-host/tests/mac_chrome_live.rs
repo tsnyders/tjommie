@@ -199,11 +199,24 @@ fn a_controller_that_joins_a_still_page_the_panel_streams_gets_its_picture() {
         });
     rig.ui.settle(Duration::from_secs(1));
     let panel = rig.engine.panel_frame("alpha").expect("a panel frame");
-    // Evidence for the panel's sharpness: device pixels would be 1600 by 1200 for this 800 by 600 page.
+    // The panel is sharp when its picture is in device pixels: CSS pixels times the page's devicePixelRatio.
+    let ratio: f64 = rig
+        .eval("alpha", "String(window.devicePixelRatio)")
+        .parse()
+        .expect("a devicePixelRatio");
+    let css_width = panel.viewport_width.expect("the frame's CSS width");
     eprintln!(
-        "panel frame: image {}x{} px, page {:?}x{:?} css px",
+        "panel frame: image {}x{} px, page {:?}x{:?} css px, devicePixelRatio {ratio}",
         panel.width, panel.height, panel.viewport_width, panel.viewport_height
     );
+    if ratio > 1.0 {
+        let device_width = f64::from(css_width) * ratio;
+        assert!(
+            (f64::from(panel.width) - device_width).abs() <= 2.0,
+            "a panel frame {} px wide for {css_width} css px at {ratio}",
+            panel.width
+        );
+    }
     assert!(rig.frames.borrow().is_empty(), "nothing goes out unwatched");
 
     let page = rig.state("alpha").active_page_id;

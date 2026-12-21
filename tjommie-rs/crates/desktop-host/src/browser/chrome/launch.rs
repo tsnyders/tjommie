@@ -16,6 +16,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -99,14 +100,74 @@ fn make_profile(profile: &Path) -> Result<(), LaunchError> {
     }
 }
 
+/// How the panel gets frames in device pixels on a Retina screen (B9), from `TJOMMIE_CHROME_SCALE_MODE`, read once:
+/// - `flag` (the default): Chrome starts with `--force-device-scale-factor=<the main screen's scale>` and the panel's
+///   viewport override keeps that scale (`deviceScaleFactor` 0). Headless Chrome's screencast sent CSS-pixel frames
+///   whatever `Emulation.setDeviceMetricsOverride` emulated (a Retina run: 536x662 px for a 536x662 page at scale 2),
+///   so the scale must be Chrome's own.
+/// - `emulation`: no flag; the override emulates the screen's scale and also asks for that `scale` of the view image.
+/// - `shot`: no flag; the override emulates the screen's scale and the panel shows `Page.captureScreenshot` pictures
+///   (device pixels), one taken after each screencast frame, the screencast serving only as the sign of a change.
+///
+/// Any other value is `flag`. Remote controllers keep the screencast and its own smaller limits in every mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleMode {
+    Flag,
+    Emulation,
+    Shot,
+}
+
+impl ScaleMode {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("emulation") => Self::Emulation,
+            Some("shot") => Self::Shot,
+            _ => Self::Flag,
+        }
+    }
+}
+
+/// This run's [`ScaleMode`] and the main screen's scale, logged once.
+pub fn scale_mode() -> (ScaleMode, f64) {
+    static MODE: OnceLock<(ScaleMode, f64)> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let value = std::env::var("TJOMMIE_CHROME_SCALE_MODE").ok();
+        let mode = ScaleMode::parse(value.as_deref());
+        let scale = screen_scale();
+        log::info!(
+            "chrome scale mode: {mode:?} (TJOMMIE_CHROME_SCALE_MODE={value:?}), main screen scale {scale}"
+        );
+        (mode, scale)
+    })
+}
+
+/// The main screen's backing scale: its mode's pixel width over its point width. CoreGraphics, so any thread may ask
+/// (Chrome starts off the main thread).
+fn screen_scale() -> f64 {
+    use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID};
+    let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    device_scale(
+        CGDisplayMode::pixel_width(mode.as_deref()),
+        CGDisplayMode::width(mode.as_deref()),
+    )
+}
+
+/// `pixels` over `points`, between 1 and 4; 2 (a Retina screen) when either is unknown.
+fn device_scale(pixels: usize, points: usize) -> f64 {
+    if pixels == 0 || points == 0 {
+        return 2.0;
+    }
+    (pixels as f64 / points as f64).clamp(1.0, 4.0)
+}
+
 /// Chrome's arguments (SP7 §1, B9). New headless (`--headless=new`, the full browser without its windows): on macOS
 /// Chrome then makes itself a background application, so it shows no window, Dock icon, menu bar or Cmd+Tab entry
 /// and never takes focus (Chromium `chrome/browser/headless/headless_mode_platform_mac.mm`); the page reaches the
 /// panel and the phone as screencast frames. Headless changes nothing a page sees but the User-Agent's product
 /// (`HeadlessChrome`, `user_agent_utils.cc`), so `user_agent` ([`user_agent`]) puts back the one a person's Chrome
 /// sends. The features turned off are the Windows WebView2 set (`flags.rs`) without Edge's own; nothing weakens
-/// site isolation.
-pub fn arguments(profile: &Path, user_agent: Option<&str>) -> Vec<OsString> {
+/// site isolation. `scale`, if any, is the device scale Chrome renders at ([`ScaleMode::Flag`]).
+pub fn arguments(profile: &Path, user_agent: Option<&str>, scale: Option<f64>) -> Vec<OsString> {
     let mut user_data = OsString::from("--user-data-dir=");
     user_data.push(profile);
     let mut arguments = vec![user_data];
@@ -127,8 +188,19 @@ pub fn arguments(profile: &Path, user_agent: Option<&str>) -> Vec<OsString> {
     if let Some(user_agent) = user_agent {
         arguments.push(format!("--user-agent={user_agent}").into());
     }
+    if let Some(scale) = scale {
+        arguments.push(format!("--force-device-scale-factor={scale}").into());
+    }
     arguments.push("about:blank".into());
     arguments
+}
+
+/// The scale Chrome starts at: the main screen's in [`ScaleMode::Flag`], else Chrome's own.
+fn flag_scale() -> Option<f64> {
+    match scale_mode() {
+        (ScaleMode::Flag, scale) => Some(scale),
+        _ => None,
+    }
 }
 
 /// The User-Agent a person's Chrome of this version sends on a Mac (the reduced form: major version only, and macOS
@@ -328,7 +400,11 @@ pub fn launch(
     let writes = chrome_writes.as_raw_fd();
     let mut command = crate::spawn::command(chrome);
     command
-        .args(arguments(&profile, user_agent(chrome).as_deref()))
+        .args(arguments(
+            &profile,
+            user_agent(chrome).as_deref(),
+            flag_scale(),
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -451,7 +527,7 @@ mod tests {
     #[test]
     fn arguments_are_headless_with_a_persons_user_agent() {
         let ua = reduced_user_agent(143);
-        let arguments = arguments(Path::new("/p/r"), Some(&ua));
+        let arguments = arguments(Path::new("/p/r"), Some(&ua), None);
         let arguments: Vec<&str> = arguments.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             arguments,
@@ -470,7 +546,7 @@ mod tests {
                 "about:blank",
             ]
         );
-        let without = super::arguments(Path::new("/p/r"), None);
+        let without = super::arguments(Path::new("/p/r"), None, None);
         assert_eq!(without.len(), arguments.len() - 1);
         for weakening in [
             "--disable-site-isolation-trials",
@@ -484,6 +560,34 @@ mod tests {
                 "{weakening}"
             );
         }
+    }
+
+    #[test]
+    fn the_flag_mode_starts_chrome_at_the_screens_scale() {
+        assert_eq!(ScaleMode::parse(None), ScaleMode::Flag);
+        assert_eq!(ScaleMode::parse(Some("flag")), ScaleMode::Flag);
+        assert_eq!(ScaleMode::parse(Some(" emulation ")), ScaleMode::Emulation);
+        assert_eq!(ScaleMode::parse(Some("shot")), ScaleMode::Shot);
+        assert_eq!(ScaleMode::parse(Some("Shot!")), ScaleMode::Flag);
+
+        assert_eq!(device_scale(3024, 1512), 2.0);
+        assert_eq!(device_scale(1920, 1920), 1.0);
+        assert_eq!(device_scale(0, 1512), 2.0);
+        assert_eq!(device_scale(100_000, 10), 4.0);
+
+        let flagged = arguments(Path::new("/p/r"), None, Some(2.0));
+        let flagged: Vec<&str> = flagged.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            flagged.get(flagged.len() - 2),
+            Some(&"--force-device-scale-factor=2")
+        );
+        assert_eq!(flagged.last(), Some(&"about:blank"));
+        let plain = arguments(Path::new("/p/r"), None, None);
+        assert!(
+            plain
+                .iter()
+                .all(|a| !a.to_string_lossy().contains("device-scale"))
+        );
     }
 
     #[test]
