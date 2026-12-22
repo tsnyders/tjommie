@@ -115,6 +115,8 @@ describe("latest.yml", () => {
       [["--installer", join(dir, "Tjommie-Setup-0.7.0.exe"), "--version", "0.7.0", "--out", out], /not a file|no such file|ENOENT/i],
       [["--installer", good, "--version", "0.6.0"], /--out/],
       [["--installer", good, "--version", "0.6.0", "--out", out, "--release-date", "yesterday"], /ISO/],
+      [["--installer", good, "--version", "0.6.0", "--out", out, "--platform", "linux"], /--platform must be windows or macos/],
+      [["--installer", good, "--version", "0.6.0", "--out", out, "--platform", "macos"], /update zip must be named Tjommie-0\.6\.0-arm64\.zip/],
     ];
     for (const [args, message] of cases) {
       const result = run(args);
@@ -124,15 +126,47 @@ describe("latest.yml", () => {
   });
 });
 
-// A release is five files: the installer, the update feed, the Mac disk image, the Android APK and the debug symbols. Only the installer is in
-// latest.yml, which is what both Windows updaters read, so the symbols, the APK and the disk image are never offered to an update (the Mac app
-// has no update feed until the macOS plan's M3, and never reads this one). (The text of release.yml is read as it is; the workflow
-// test checks the same step with the workflow parsed.)
+// Plan M3 CI-7: the Mac app's feed, latest-mac.yml, in exactly latest.yml's schema, for the ditto zip of the signed app.
+describe("latest-mac.yml", () => {
+  it("is written by the command with --platform macos from the zip's own bytes, in latest.yml's schema", () => {
+    const dir = temp();
+    const zip = join(dir, "Tjommie-0.9.0-arm64.zip");
+    const bytes = Buffer.from("not a real app zip, only bytes to hash\n".repeat(50));
+    writeFileSync(zip, bytes);
+    const out = join(dir, "latest-mac.yml");
+    const result = run(["--platform", "macos", "--installer", zip, "--version", "0.9.0", "--out", out, "--release-date", "2026-12-15T10:00:00.000Z"]);
+    expect(result.status, result.stderr).toBe(0);
+    const expected = createHash("sha512").update(bytes).digest("base64");
+    const text = readFileSync(out, "utf8");
+    expect(text).toBe(renderLatestYml({ version: "0.9.0", installerName: "Tjommie-0.9.0-arm64.zip", sha512: expected, size: bytes.length, releaseDate: "2026-12-15T10:00:00.000Z" }));
+    expect(fieldsOf(text)).toEqual({ version: "0.9.0", installerName: "Tjommie-0.9.0-arm64.zip", sha512: expected, size: bytes.length, releaseDate: "2026-12-15T10:00:00.000Z" });
+    // Read as the real v0.5.1 file is: the same keys, one file entry.
+    const url = new URL("https://example.com/latest-mac.yml");
+    expect(Object.keys(parseUpdateInfo(text, "latest-mac.yml", url)).sort()).toEqual(Object.keys(parseUpdateInfo(real, "latest.yml", url)).sort());
+  });
+
+  it("refuses an installer or a disk image in place of the zip", () => {
+    const dir = temp();
+    const out = join(dir, "latest-mac.yml");
+    for (const name of ["Tjommie-Setup-0.9.0.exe", "Tjommie-0.9.0-arm64.dmg", "Tjommie-0.9.0-macos-symbols.zip"]) {
+      const file = join(dir, name);
+      writeFileSync(file, "x");
+      const result = run(["--platform", "macos", "--installer", file, "--version", "0.9.0", "--out", out]);
+      expect(result.status, name).not.toBe(0);
+      expect(result.stderr).toMatch(/must be named Tjommie-0\.9\.0-arm64\.zip/);
+    }
+  });
+});
+
+// A release is the installer, the update feed, the Mac disk image, the Android APK, the debug symbols, and (plan M3 CI-7) the Mac update zip and
+// its feed, latest-mac.yml. Only the installer is in latest.yml, which is what both Windows updaters read, and only the zip is in
+// latest-mac.yml, so the symbols, the APK and the disk image are never offered to an update, and neither platform is offered the other's.
+// (The text of release.yml is read as it is; the workflow test checks the same step with the workflow parsed.)
 describe("the release's assets", () => {
   const workflow = readFileSync(join(repo, ".github", "workflows", "release.yml"), "utf8").replaceAll("\r\n", "\n");
   const published = [...(/gh release create[\s\S]*?--title/.exec(workflow)?.[0] ?? "").matchAll(/"?(release-assets\/[^"\s\\]+)"?\s*\\\n/g)].map((match) => match[1]);
 
-  it("are the installer, latest.yml, the Mac disk image, the APK and the Windows and Mac symbols zips, named for the version", () => {
+  it("are the installer, latest.yml, the Mac disk image, the APK, the Windows and Mac symbols zips, the Mac update zip and latest-mac.yml, named for the version", () => {
     expect(published).toEqual([
       "release-assets/Tjommie-Setup-$version.exe",
       "release-assets/latest.yml",
@@ -140,6 +174,8 @@ describe("the release's assets", () => {
       "release-assets/Tjommie-Android-$version.apk",
       "release-assets/Tjommie-$version-symbols.zip",
       "release-assets/Tjommie-$version-macos-symbols.zip",
+      "release-assets/Tjommie-$version-arm64.zip",
+      "release-assets/latest-mac.yml",
     ]);
   });
 
@@ -147,6 +183,13 @@ describe("the release's assets", () => {
     const text = renderLatestYml({ version: "0.6.0", installerName: "Tjommie-Setup-0.6.0.exe", sha512: "AAAA==", size: 1, releaseDate: "2026-12-01T10:00:00.000Z" });
     const info = parseUpdateInfo(text, "latest.yml", new URL("https://example.com/latest.yml"));
     expect(info.files.map((file) => file.url)).toEqual(["Tjommie-Setup-0.6.0.exe"]);
-    expect(text).not.toMatch(/symbols|\.pdb|\.apk|\.dmg|arm64/i);
+    expect(text).not.toMatch(/symbols|\.pdb|\.apk|\.dmg|\.zip|arm64|macos|dSYM/i);
+  });
+
+  it("leave the installer, the APK, the symbols and the disk image out of latest-mac.yml, whose one file is the Mac update zip", () => {
+    const text = renderLatestYml({ version: "0.9.0", installerName: "Tjommie-0.9.0-arm64.zip", sha512: "AAAA==", size: 1, releaseDate: "2026-12-15T10:00:00.000Z" });
+    const info = parseUpdateInfo(text, "latest-mac.yml", new URL("https://example.com/latest-mac.yml"));
+    expect(info.files.map((file) => file.url)).toEqual(["Tjommie-0.9.0-arm64.zip"]);
+    expect(text).not.toMatch(/symbols|\.pdb|dSYM|\.apk|\.exe|Setup|\.dmg/i);
   });
 });
