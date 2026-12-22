@@ -11,6 +11,8 @@ use super::files;
 use super::protocol::{
     ArgValue, DispatchDragParams, DragData, DragEventType, DragItem, InputDispatchDragEvent, Scalar,
 };
+#[cfg(target_os = "macos")]
+use super::reply::ToolContent;
 use super::reply::{TEXT_LIMIT, ToolError, ToolReply, bounded};
 use super::run::{Run, by_value, js_round, left_button, mouse_event, target_of};
 use crate::browser::cdp::MouseEventType;
@@ -63,7 +65,11 @@ impl Run<'_> {
                     .engine
                     .sleep(std::time::Duration::from_millis(20))
                     .await;
-                self.shown().await
+                if args.key == "Enter" {
+                    self.navigated().await
+                } else {
+                    self.shown().await
+                }
             }
             ToolCall::Evaluate(args) => self.evaluate_tool(&args).await,
             ToolCall::ConsoleMessages(args) => self.console_tool(&args),
@@ -92,6 +98,19 @@ impl Run<'_> {
     /// The snapshot every acting tool answers with.
     pub async fn shown(&self) -> Result<ToolReply, ToolError> {
         Ok(ToolReply::text(&self.snapshot(None, None, false).await?))
+    }
+
+    /// What input that can navigate answers with: on a Mac, the page once the navigation settled, address, title
+    /// and tree read together.
+    #[cfg(target_os = "macos")]
+    pub async fn navigated(&self) -> Result<ToolReply, ToolError> {
+        self.settle().await?;
+        Ok(ToolReply::text(&self.settled_snapshot().await?))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub async fn navigated(&self) -> Result<ToolReply, ToolError> {
+        self.shown().await
     }
 
     /// `text` as the answer, or saved in the bot's `browser-files` folder if the call named a file.
@@ -137,6 +156,10 @@ impl Run<'_> {
         } else {
             1
         };
+        #[cfg(target_os = "macos")]
+        {
+            self.page.state.borrow_mut().landed = None;
+        }
         self.click(
             target,
             args.button.unwrap_or(Button::Left),
@@ -144,7 +167,18 @@ impl Run<'_> {
             modifiers,
         )
         .await?;
-        self.shown().await
+        // A click that lands on a link of the target's own card says so first.
+        #[cfg(target_os = "macos")]
+        let landed = self.page.state.borrow_mut().landed.take();
+        #[cfg(target_os = "macos")]
+        if let Some(name) = landed {
+            let mut reply = self.navigated().await?;
+            if let Some(ToolContent::Text { text }) = reply.content.first_mut() {
+                *text = format!("The click landed on a link ({name}).\n{text}");
+            }
+            return Ok(reply);
+        }
+        self.navigated().await
     }
 
     async fn hover_tool(&self, args: &TargetArgs) -> Result<ToolReply, ToolError> {
@@ -172,6 +206,7 @@ impl Run<'_> {
         self.fill(target, &args.text, slowly).await?;
         if args.submit == Some(true) {
             self.key("Enter").await?;
+            return self.navigated().await;
         }
         self.shown().await
     }
@@ -334,7 +369,12 @@ impl Run<'_> {
             let declaration = format!(
                 "async function() {{ const fn = ({function}); const value = typeof fn === 'function' ? await fn(this) : fn; {serialize} }}"
             );
-            self.call(&object, &declaration, Vec::new()).await?
+            #[cfg(not(target_os = "macos"))]
+            let value = self.call(&object, &declaration, Vec::new()).await?;
+            // The person's own script: what it throws is theirs to read.
+            #[cfg(target_os = "macos")]
+            let value = self.call_raw(&object, &declaration, Vec::new()).await?;
+            value
         } else {
             let expression = format!(
                 "(async () => {{ const fn = ({function}); const value = typeof fn === 'function' ? await fn() : fn; {serialize} }})()"

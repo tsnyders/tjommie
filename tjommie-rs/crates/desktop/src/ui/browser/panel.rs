@@ -94,7 +94,14 @@ pub struct BrowserPanel {
     trap: FocusHandle,
     /// The keyboard goes in when the panel starts covering the chat, and back to its opener when it closes.
     sheet_focus: crate::ui::shell::SheetFocus,
+    /// macOS without the live page (no private calls, or the Chrome engine): refreshes the page's picture.
+    #[cfg(target_os = "macos")]
+    fallback: Option<Task<Option<()>>>,
 }
+
+/// macOS: how often the picture stands in for the page is taken when the panel can't show it live.
+#[cfg(target_os = "macos")]
+const FALLBACK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl BrowserPanel {
     /// The panel for `window`, closed, its keys and the page's focus return wired to it.
@@ -131,6 +138,8 @@ impl BrowserPanel {
                 scale: window.scale_factor(),
                 trap: cx.focus_handle(),
                 sheet_focus: Default::default(),
+                #[cfg(target_os = "macos")]
+                fallback: None,
             }
         });
         panel.update(cx, |this, cx| {
@@ -266,6 +275,12 @@ impl BrowserPanel {
     ) {
         match event {
             InputEvent::Change => draft.set(true),
+            // The bar lost the keyboard (the person clicked into the page): what was typed and not sent goes, and the
+            // bar shows the page's address again.
+            InputEvent::Blur => {
+                draft.set(false);
+                cx.notify();
+            }
             InputEvent::PressEnter { .. } => {
                 let typed = input.read(cx).value().to_string();
                 draft.set(false);
@@ -403,6 +418,56 @@ impl BrowserPanel {
             })
             .await
         }));
+    }
+
+    /// macOS without the live page: the page's picture is taken every [`FALLBACK_EVERY`] while the panel shows it.
+    #[cfg(target_os = "macos")]
+    fn follow_fallback(&mut self, cx: &mut Context<Self>) {
+        let wanted =
+            self.mounted.is_some() && !LocalBrowser::live_panel(cx) && !LocalBrowser::painted(cx);
+        if !wanted {
+            self.fallback = None;
+            return;
+        }
+        if self.fallback.is_some() {
+            return;
+        }
+        self.fallback = Some(cx.spawn(async move |this, cx| {
+            guarded_async("refresh the page's picture", async move {
+                loop {
+                    cx.background_executor().timer(FALLBACK_EVERY).await;
+                    let refreshed = this.update(cx, |this, cx| {
+                        if this.snapshot_task.is_none() {
+                            this.refresh_snapshot(cx);
+                        }
+                        cx.notify();
+                    });
+                    if refreshed.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await
+        }));
+    }
+
+    /// macOS: "Open in window" for the live page in the panel, or back to the panel.
+    #[cfg(target_os = "macos")]
+    fn window_button(&self, bot: &Bot, pane: Pane, cx: &App) -> Option<IconButton> {
+        let shown = pane == Pane::Browser
+            && self.mounted.as_deref() == Some(bot.id.as_str())
+            && LocalBrowser::live_panel(cx);
+        shown.then(|| {
+            let in_window = LocalBrowser::in_window(&bot.id, cx);
+            let label = if in_window {
+                "Back to the panel"
+            } else {
+                "Open in window"
+            };
+            let bot_id = bot.id.clone();
+            IconButton::new("browser.window", "monitor", label)
+                .on_press(move |_, cx| LocalBrowser::open_in_window(&bot_id, !in_window, cx))
+        })
     }
 
     /// The page in the panel is in a private interaction: the panel takes no picture of it and keeps none (review F6).
@@ -562,6 +627,8 @@ impl Render for BrowserPanel {
             self.drop_image(ImageSlot::Snapshot, cx);
         }
         self.follow_shield(window, cx);
+        #[cfg(target_os = "macos")]
+        self.follow_fallback(cx);
         let streams = bot.as_ref().is_some_and(|bot| {
             self.motion.width.value > 0.
                 && pane == Pane::Browser
@@ -719,6 +786,8 @@ impl BrowserPanel {
                 })
             })
         });
+        #[cfg(target_os = "macos")]
+        let expand = expand.into_iter().chain(self.window_button(bot, pane, cx));
         let settings = {
             let id = bot.id.clone();
             IconButton::new("browser.settings", "settings", "Agent settings")
@@ -974,6 +1043,13 @@ impl BrowserPanel {
             _ if snapshot_move => self.snapshot.clone(),
             _ => None,
         };
+        // macOS without the live page: its picture, refreshed (`follow_fallback`).
+        #[cfg(target_os = "macos")]
+        let picture = picture.or_else(|| {
+            (!remote && !LocalBrowser::live_panel(cx) && !LocalBrowser::painted(cx))
+                .then(|| self.snapshot.clone())
+                .flatten()
+        });
         let placing = (!remote && self.mounted.as_deref() == Some(bot.id.as_str())).then(|| {
             let (bot_id, panel_bounds) = (bot.id.clone(), self.panel_bounds.clone());
             let live_move = moving && !snapshot_move;
@@ -1007,7 +1083,12 @@ impl BrowserPanel {
         });
         let waiting = view.state.is_none() && view.error.is_none();
         let private = chrome::private(view.state.as_ref());
-        let remote_picture = remote
+        // macOS on Chrome: this PC's page is painted from its screencast, as another PC's is.
+        #[cfg(target_os = "macos")]
+        let painted = !remote && LocalBrowser::painted(cx);
+        #[cfg(not(target_os = "macos"))]
+        let painted = false;
+        let remote_picture = (remote || painted)
             .then(|| {
                 self.picture.take(view.frame.as_ref(), private, window, cx);
                 let entity = cx.entity();
@@ -1018,6 +1099,31 @@ impl BrowserPanel {
                 })
             })
             .flatten();
+        // macOS on Chrome: the page was fitted to the panel, so its frame is drawn pixel for pixel, not rescaled.
+        #[cfg(target_os = "macos")]
+        let remote_picture = {
+            let scale = window.scale_factor();
+            let native = self
+                .picture
+                .frame()
+                .filter(|_| painted)
+                .and_then(|frame| super::mac_layer_host::native_size(frame, scale));
+            remote_picture.map(|picture| match native {
+                Some((width, height)) => div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(gpui::px(width))
+                    .h(gpui::px(height))
+                    .child(picture)
+                    .into_any_element(),
+                None => picture,
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let remote_picture = remote_picture.or_else(|| {
+            (!remote && LocalBrowser::in_window(&bot.id, cx)).then(|| in_window_note(&bot.id, cx))
+        });
         let theme = theme(cx);
         let colors = palette(cx);
         // While the page asks something (its own dialog, above), the page gives up its minimum so the question and its
@@ -1058,6 +1164,29 @@ impl BrowserPanel {
             })
             .into_any_element()
     }
+}
+
+/// macOS: the panel's page is in a window of its own; it can come back.
+#[cfg(target_os = "macos")]
+fn in_window_note(bot_id: &str, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let bot_id = bot_id.to_owned();
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .gap(r(theme.space.s12))
+        .items_center()
+        .justify_center()
+        .type_style(&theme.typography.desktop.small)
+        .text_color(hsla(palette(cx).text.secondary))
+        .child("The page is open in its own window.")
+        .child(
+            crate::ui::primitives::button::Pill::new("browser.window.back", "Back to the panel")
+                .on_press(move |_, cx| LocalBrowser::open_in_window(&bot_id, false, cx)),
+        )
+        .into_any_element()
 }
 
 /// One choice of the Details | Browser switch: the chosen one raised.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { browserEvents, browserMethods } from "./browser.ts";
+import { browserEvents, browserMacEvents, browserMacMethods, browserMethods } from "./browser.ts";
 
 const target = { botId: "b1", generation: "generation", pageId: "page" };
 describe("browser wire bounds", () => {
@@ -47,5 +47,58 @@ describe("browser live stream wire", () => {
     const { streamId: _streamId, ...unnamed } = frame;
     expect(browserEvents["browser.streamFrame"].safeParse({ botId: "b1", frame: unnamed }).success).toBe(false);
     expect(browserEvents["browser.streamFrame"].safeParse({ botId: "b1", frame: { ...frame, mime: "image/png" } }).success).toBe(false);
+  });
+});
+
+describe("the phone page mirror wire (a Mac daemon)", () => {
+  const input = browserMacMethods["browser.input"].params;
+  it("takes taps, drags and scrolls on replica nodes, and every input the base takes", () => {
+    expect(input.parse({ ...target, input: { kind: "tap", nodeId: 42, fx: 0.5, fy: 1 } })).toHaveProperty("input.nodeId", 42);
+    expect(input.parse({ ...target, input: { kind: "pointer", nodeId: 7, phase: "move", fx: 0, fy: 0.25 } })).toHaveProperty("input.phase", "move");
+    expect(input.parse({ ...target, input: { kind: "scroll", x: 0, y: 1200, seq: 3 } })).toHaveProperty("input.seq", 3);
+    expect(input.parse({ ...target, input: { kind: "scroll", nodeId: 9, frac: 0.4, x: -20, y: 30, seq: 4 } })).toHaveProperty("input.frac", 0.4);
+    expect(input.parse({ ...target, input: { kind: "text", text: "hello" } })).toHaveProperty("input.text", "hello");
+    for (const bad of [
+      { kind: "tap", nodeId: -1, fx: 0, fy: 0 }, { kind: "tap", nodeId: 1.5, fx: 0, fy: 0 }, { kind: "tap", nodeId: 1, fx: 1.01, fy: 0 },
+      { kind: "tap", nodeId: 1, fx: NaN, fy: 0 }, { kind: "pointer", nodeId: 1, phase: "drag", fx: 0, fy: 0 }, { kind: "scroll", x: 0, y: 0 },
+      { kind: "scroll", x: Infinity, y: 0, seq: 1 }, { kind: "scroll", x: 0, y: 0, seq: 1, frac: 2 },
+    ]) expect(input.safeParse({ ...target, input: bad }).success).toBe(false);
+    // Every daemon's schema still refuses them: a Windows PC answers bad_params.
+    expect(browserMethods["browser.input"].params.safeParse({ ...target, input: { kind: "tap", nodeId: 1, fx: 0, fy: 0 } }).success).toBe(false);
+  });
+  it("asks for the DOM stream by kind; pictures when left out", () => {
+    const stream = browserMacMethods["browser.stream"].params;
+    expect(stream.parse({ botId: "b1", on: true, kind: "dom" })).toEqual({ botId: "b1", on: true, kind: "dom" });
+    expect(stream.parse({ botId: "b1", on: true })).toEqual({ botId: "b1", on: true });
+    expect(stream.safeParse({ botId: "b1", on: true, kind: "video" }).success).toBe(false);
+  });
+  it("acknowledges DOM batches and region pictures", () => {
+    const ack = browserMacMethods["browser.streamAck"].params;
+    expect(ack.parse({ botId: "b1", sequence: 4, kind: "dom" })).toHaveProperty("kind", "dom");
+    expect(ack.parse({ botId: "b1", sequence: 2, kind: "region", regionId: "r1" })).toHaveProperty("regionId", "r1");
+    expect(ack.parse({ botId: "b1", sequence: 9 })).toEqual({ botId: "b1", sequence: 9 });
+    expect(ack.safeParse({ botId: "b1", sequence: 2, kind: "region", regionId: "" }).success).toBe(false);
+  });
+  it("asks for a snapshot and fetches only bounded resources", () => {
+    expect(browserMacMethods["browser.domSnapshot"].params.parse({ botId: "b1" })).toEqual({ botId: "b1" });
+    const resource = browserMacMethods["browser.resource"];
+    expect(resource.params.safeParse({ botId: "b1", url: `https://example.test/${"a".repeat(8192)}` }).success).toBe(false);
+    expect(resource.params.safeParse({ botId: "b1", url: "" }).success).toBe(false);
+    expect(resource.result.parse({ contentType: "image/png", data: "aGk=" })).toEqual({ contentType: "image/png", data: "aGk=" });
+    expect(resource.result.safeParse({ contentType: "image/png", data: "not base64!" }).success).toBe(false);
+  });
+  it("carries DOM batches in order and region pictures that a null removes", () => {
+    const batch = { botId: "b1", streamId: "s1", seq: 0, snapshot: true, events: [{ type: 4, timestamp: 1, data: { href: "https://example.test/" } }, { type: 2, timestamp: 2, data: {} }] };
+    expect(browserMacEvents["browser.domEvent"].parse(batch)).toEqual(batch);
+    expect(browserMacEvents["browser.domEvent"].safeParse({ ...batch, events: [{ timestamp: 1 }] }).success).toBe(false);
+    expect(browserMacEvents["browser.domEvent"].safeParse({ ...batch, snapshot: undefined }).success).toBe(false);
+    const region = { botId: "b1", streamId: "s1", regionId: "r1", nodeId: 12, seq: 3, rect: { x: -4, y: 10, width: 300, height: 150 }, width: 600, height: 300, jpeg: "aGk=" };
+    expect(browserMacEvents["browser.regionFrame"].parse(region)).toEqual(region);
+    expect(browserMacEvents["browser.regionFrame"].parse({ ...region, jpeg: null })).toHaveProperty("jpeg", null);
+    expect(browserMacEvents["browser.regionFrame"].safeParse({ ...region, jpeg: "x".repeat(1_400_000) }).success).toBe(false);
+    expect(browserMacEvents["browser.regionFrame"].safeParse({ ...region, rect: { ...region.rect, width: -1 } }).success).toBe(false);
+  });
+  it("leaves the picture stream event every daemon sends as it was", () => {
+    expect(Object.keys(browserEvents)).toEqual(["browser.streamFrame"]);
   });
 });

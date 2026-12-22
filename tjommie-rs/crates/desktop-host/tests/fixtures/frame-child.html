@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Frame child</title>
+<body style="font: 16px monospace">
+<button id="accept">Accept</button>
+<input id="field">
+<input id="secret" type="password" value="FRAME-NEVER-EXPOSE">
+<script>
+  // The frame names its controls after itself, and tells the page around it what reached them.
+  const name = new URLSearchParams(location.search).get('name') || 'local';
+  const tell = (what) => parent.postMessage(name + ':' + what, '*');
+  const accept = document.getElementById('accept');
+  accept.textContent = 'Accept ' + name;
+  accept.addEventListener('click', () => tell('clicked'));
+  accept.addEventListener('mouseenter', () => tell('hovered'));
+  const field = document.getElementById('field');
+  field.setAttribute('aria-label', 'Field ' + name);
+  field.addEventListener('input', () => tell('value ' + field.value));
+  field.addEventListener('keydown', (event) => { if (event.key === 'Enter') tell('enter'); });
+  const secret = document.getElementById('secret');
+  secret.setAttribute('aria-label', 'Password ' + name);
+  secret.addEventListener('input', () => tell('secret changed'));
+</script>
+</body>

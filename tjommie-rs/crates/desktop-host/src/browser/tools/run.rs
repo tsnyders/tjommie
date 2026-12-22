@@ -40,6 +40,213 @@ const PROBE: &str = r#"function(editable) {
   return {ok:true};
 }"#;
 const CONTAINS: &str = "function(hit) { return this === hit || this.contains(hit) || (hit && hit.getRootNode && hit.getRootNode().host === this); }";
+/// Where input to the element lands, worked out in the page on the element itself (`this`, no other page object, so
+/// nothing crosses into another frame's JavaScript world): the middle of the first of its line boxes that shows in the
+/// viewport (a link that wraps onto two lines has two), and whether something else is on top there. The hit test goes
+/// down through open shadow roots, and a hit inside the element (its svg icon, its shadow tree, a slotted child) counts
+/// as the element. No visible box gives `null`; no hit at the point gives `covered: false`, and the click goes there.
+/// An element in a frame says so (`framed`): its point is the frame's, and the browser turns it into the page's.
+/// A hit on a link of the target's own card is no cover (`card`, the link's name or `null`): the hit is, or is in, a
+/// link or button that is in no dialog, banner, aside or fixed or sticky layer, and the nearest element it and the
+/// target share is no `body`, `html` or `main` and at most 8 steps up from each (or the link has the target's name or
+/// address). A person's click there lands on that link too, so the click goes there and says which link.
+#[cfg(target_os = "macos")]
+const AIM: &str = r#"function(text) {
+  const card = (self, hit) => {
+    const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+    const words = (element) => (element.getAttribute('aria-label') || element.innerText || element.textContent || '').trim().replace(/\s+/g, ' ');
+    let link = null;
+    for (let at = hit; at && at.nodeType === 1; at = up(at)) {
+      if (at.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true], [role=banner], [role=complementary], aside')) return null;
+      if (['fixed', 'sticky'].includes(getComputedStyle(at).position)) return null;
+      if (!link && at.matches('a[href], button, [role=link], [role=button]')) link = at;
+    }
+    if (!link) return null;
+    const steps = (start) => { const list = []; for (let at = start; at && list.length <= 8; at = up(at)) list.push(at); return list; };
+    const theirs = steps(hit);
+    const common = steps(self).find((at) => theirs.includes(at));
+    const near = common && !['body', 'html', 'main'].includes(common.localName) && common.getAttribute('role') !== 'main';
+    const own = self.closest('a[href]');
+    const name = words(link);
+    const same = (name && (name === words(self) || (own && name === words(own)))) || (own && link.href && link.href === own.href);
+    if (!near && !same) return null;
+    return name.slice(0, 60) || link.getAttribute('href') || link.localName;
+  };
+  const width = innerWidth, height = innerHeight, framed = window !== window.top;
+  const fits = (box) => {
+    const left = Math.max(box.left, 0), right = Math.min(box.right, width), top = Math.max(box.top, 0), bottom = Math.min(box.bottom, height);
+    return right - left >= 1 && bottom - top >= 1 ? {x: (left + right) / 2, y: (top + bottom) / 2} : null;
+  };
+  const first = (boxes) => { for (const box of boxes) { const point = fits(box); if (point) return point; } return null; };
+  let point = null;
+  if (text) { const range = document.createRange(); range.selectNodeContents(text); point = first(range.getClientRects()); }
+  if (!point) point = first(this.getClientRects());
+  if (!point) { for (const inner of [...this.querySelectorAll('*')].slice(0, 50)) { point = first(inner.getClientRects()); if (point) break; } }
+  if (!point) return null;
+  let hit = document.elementFromPoint(point.x, point.y);
+  while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(point.x, point.y); if (!inner || inner === hit) break; hit = inner; }
+  if (!hit) return {x: point.x, y: point.y, covered: false, framed};
+  for (let node = hit; node; node = node.assignedSlot || node.parentNode || node.host || null) {
+    if (node === this || (this.control && node === this.control)) return {x: point.x, y: point.y, covered: false, framed};
+  }
+  const link = card(this, hit);
+  if (link) return {x: point.x, y: point.y, covered: false, framed, landed: link};
+  const name = hit.localName + (hit.id ? '#' + hit.id : '') + (typeof hit.className === 'string' && hit.className.trim() ? '.' + hit.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
+  return {x: point.x, y: point.y, covered: true, by: name};
+}"#;
+/// What [`AIM`] answers.
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Deserialize)]
+pub struct Aim {
+    x: f64,
+    y: f64,
+    covered: bool,
+    by: Option<String>,
+    #[serde(default)]
+    framed: bool,
+    /// The name of the card's own link the click lands on, not the target itself.
+    #[serde(default)]
+    landed: Option<String>,
+}
+/// What covers an element (`this`) at its point `x`, `y`: of what is on top there (through open shadow roots), the
+/// outermost container of the hit that is a dialog, a banner, an aside or a fixed or sticky overlay, else the hit. A
+/// plain backdrop (no text, no role, as big as the window) gives way to the open dialog it shades: of the dialogs that
+/// show and are stacked at or above it (the top layer, a higher `z-index` where their stacking first parts, or later
+/// in the page at an equal one), the topmost. A dialog under the backdrop is never named; with none above, the
+/// backdrop is.
+#[cfg(target_os = "macos")]
+const COVER: &str = r#"function(x, y) {
+  const top = document.documentElement, body = document.body, self = this;
+  const deep = (hit, px, py) => { while (hit && hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(px, py); if (!inner || inner === hit) break; hit = inner; } return hit; };
+  const up = (node) => node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  const dialog = 'dialog, [role=dialog], [role=alertdialog], [aria-modal=true]';
+  const meaningful = (at) => at.matches(dialog + ', [role=banner], [role=complementary], aside') || ['fixed', 'sticky'].includes(getComputedStyle(at).position);
+  const container = (hit) => { let found = null; for (let at = hit; at && at !== body && at !== top; at = up(at)) { if (at.nodeType === 1 && meaningful(at)) found = at; } return found || hit; };
+  const words = (element) => (element.innerText || element.textContent || '').trim();
+  const backdrop = (element) => {
+    if (words(element) || element.getAttribute('role') || element.localName === 'iframe' || element.querySelector('iframe')) return false;
+    const box = element.getBoundingClientRect();
+    return box.width >= 0.9 * innerWidth && box.height >= 0.9 * innerHeight;
+  };
+  const under = (px, py) => document.elementsFromPoint(px, py).map((hit) => deep(hit, px, py))
+    .filter((hit) => hit && hit !== top && hit !== body && !hit.contains(self) && !self.contains(hit));
+  const list = under(x, y);
+  if (!list.length) return null;
+  const cover = container(list[0]);
+  if (!backdrop(cover)) return cover;
+  const modal = (element) => { try { return element.matches(':modal') ? 1 : 0; } catch (error) { return 0; } };
+  const layers = (element) => {
+    const list = [];
+    for (let at = element; at && at.nodeType === 1; at = up(at)) {
+      const style = getComputedStyle(at);
+      if (style.zIndex !== 'auto' && (style.position !== 'static' || /flex|grid/.test(style.display))) list.unshift({at, z: Number(style.zIndex) || 0});
+    }
+    return list;
+  };
+  const above = (a, b) => {
+    const layer = modal(a) - modal(b);
+    if (layer) return layer;
+    const left = layers(a), right = layers(b);
+    for (let at = 0; at < Math.max(left.length, right.length); at++) {
+      if (left[at] && right[at] && left[at].at === right[at].at) continue;
+      const step = (left[at] ? left[at].z : 0) - (right[at] ? right[at].z : 0);
+      if (step) return step;
+      break;
+    }
+    if (a.contains(b) || b.contains(a)) return 0;
+    return b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1;
+  };
+  const shows = (element) => {
+    const box = element.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return false;
+    return element.checkVisibility ? element.checkVisibility({opacityProperty: true, visibilityProperty: true}) : getComputedStyle(element).visibility !== 'hidden';
+  };
+  const shaded = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')]
+    .filter((element) => !element.contains(self) && shows(element) && above(element, cover) >= 0)
+    .sort((a, b) => above(b, a));
+  return shaded.length ? shaded[0] : cover;
+}"#;
+/// What [`COVER`] found (`this`), in words.
+#[cfg(target_os = "macos")]
+const ABOUT: &str = r#"function() {
+  const tag = this.localName + (this.id ? '#' + this.id : '');
+  const role = this.getAttribute('role') || '';
+  const classes = typeof this.className === 'string' ? this.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.') : '';
+  const frame = this.localName === 'iframe' || this.localName === 'frame' ? this : this.querySelector('iframe, frame');
+  const label = this.getAttribute('aria-label') || this.getAttribute('title') || this.innerText || this.textContent || (frame && frame.title) || '';
+  const name = label.trim().replace(/\s+/g, ' ').slice(0, 40);
+  let kind = '';
+  if (this.matches('dialog, [role=dialog], [role=alertdialog], [aria-modal=true]')) kind = 'a dialog';
+  else if (frame === this) kind = 'a frame';
+  else {
+    const position = getComputedStyle(this).position, box = this.getBoundingClientRect();
+    const layer = position === 'fixed' || position === 'sticky';
+    if (layer && !name && !role && box.width >= 0.9 * innerWidth && box.height >= 0.9 * innerHeight) kind = 'an overlay';
+    else if (layer || ['banner', 'complementary'].includes(role) || this.localName === 'aside') kind = 'a banner';
+  }
+  if (frame && frame !== this) kind = kind ? kind + ' holding a frame' : 'holding a frame';
+  return {tag, role, name, kind, classes};
+}"#;
+/// The refusal for a cover a person would dismiss first, named by `cover`.
+#[cfg(target_os = "macos")]
+fn dismiss(cover: &str) -> String {
+    format!(
+        "Another element ({cover}) covers the target; input was not sent. Dismiss or answer it first, then retry."
+    )
+}
+/// What [`ABOUT`] answers.
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Deserialize)]
+struct Cover {
+    tag: String,
+    role: String,
+    name: String,
+    kind: String,
+    classes: String,
+}
+/// A point of the frame an element is in, as a point of the page's viewport (Google Chrome's backend answers it).
+#[cfg(target_os = "macos")]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FramePointParams {
+    object_id: String,
+    x: f64,
+    y: f64,
+}
+#[cfg(target_os = "macos")]
+crate::browser::cdp::method!(TjFramePoint, "Tj.framePoint", FramePointParams, Aim);
+/// The element a node stands for: an element itself, a text node its parent element (or shadow host).
+#[cfg(target_os = "macos")]
+const HOST: &str = "function() { if (this.nodeType === 1) return this; const parent = this.parentElement || (this.parentNode && this.parentNode.host); if (!parent) throw new Error('That text has no element to act on; take a fresh snapshot.'); return parent; }";
+/// Whether a node is a text node.
+#[cfg(target_os = "macos")]
+const IS_TEXT: &str = "function() { return this.nodeType === 3; }";
+/// What a click on a checkbox or radio (`this`) that does not show (no size, transparent, clipped, hidden) does:
+/// `'label'` if a label of it shows (a click goes there), `'clicked'` if none does (the input is clicked in the page),
+/// `''` for anything else.
+#[cfg(target_os = "macos")]
+const TOGGLE: &str = r#"function() {
+  if (!(this instanceof HTMLInputElement) || !['checkbox', 'radio'].includes(this.type)) return '';
+  const shows = (element) => {
+    const box = element.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return false;
+    for (let at = element; at && at.nodeType === 1; at = at.parentElement || (at.parentNode && at.parentNode.host)) {
+      const style = getComputedStyle(at);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+      if (at === element && ((style.clip && style.clip !== 'auto') || (style.clipPath && style.clipPath !== 'none'))) return false;
+    }
+    return true;
+  };
+  if (shows(this)) return '';
+  if ([...(this.labels || [])].some(shows)) return 'label';
+  this.click();
+  return 'clicked';
+}"#;
+/// The first label of a checkbox or radio (`this`) that shows.
+#[cfg(target_os = "macos")]
+const LABEL: &str = r#"function() {
+  return [...(this.labels || [])].find((label) => { const box = label.getBoundingClientRect(); return box.width >= 2 && box.height >= 2 && Number(getComputedStyle(label).opacity) !== 0; }) || null;
+}"#;
 const FOCUS: &str = r#"function(clear) {
   this.focus(); if (!clear) return;
   if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) { this.select(); }
@@ -213,6 +420,7 @@ impl Run<'_> {
     }
 
     /// A page function called on `object_id` as `this`, with the value it returns.
+    #[cfg(not(target_os = "macos"))]
     pub async fn call<T: DeserializeOwned>(
         &self,
         object_id: &str,
@@ -230,6 +438,136 @@ impl Run<'_> {
             })
             .await?;
         Ok(remote(reply)?.value)
+    }
+
+    /// A tool's own page function called on `object_id` as `this`, with the value it returns. What it throws on purpose
+    /// (`new Error(...)`) is said as it is; any other failure is logged and said plainly.
+    #[cfg(target_os = "macos")]
+    pub async fn call<T: DeserializeOwned>(
+        &self,
+        object_id: &str,
+        declaration: &str,
+        arguments: Vec<CallArgument>,
+    ) -> Result<Option<T>, ToolError> {
+        let reply = self
+            .cdp::<CallFunctionOn<T>>(&CallFunctionOnParams {
+                object_id: object_id.to_string(),
+                function_declaration: declaration.to_string(),
+                arguments,
+                await_promise: Some(true),
+                return_by_value: Some(true),
+                user_gesture: Some(true),
+            })
+            .await?;
+        Ok(remote(reply).map_err(helper_error)?.value)
+    }
+
+    /// A page function called on `object_id` as `this`, with the value it returns and the page's own words if it
+    /// throws (for the person's script).
+    #[cfg(target_os = "macos")]
+    pub async fn call_raw<T: DeserializeOwned>(
+        &self,
+        object_id: &str,
+        declaration: &str,
+        arguments: Vec<CallArgument>,
+    ) -> Result<Option<T>, ToolError> {
+        let reply = self
+            .cdp::<CallFunctionOn<T>>(&CallFunctionOnParams {
+                object_id: object_id.to_string(),
+                function_declaration: declaration.to_string(),
+                arguments,
+                await_promise: Some(true),
+                return_by_value: Some(true),
+                user_gesture: Some(true),
+            })
+            .await?;
+        Ok(remote(reply)?.value)
+    }
+
+    /// A page expression's value as a page object (in the tools' group); `None` for a primitive.
+    #[cfg(target_os = "macos")]
+    pub async fn eval_object(&self, expression: &str) -> Result<Option<String>, ToolError> {
+        let reply = self
+            .cdp::<Evaluate<Scalar>>(&EvaluateParams {
+                expression: expression.to_string(),
+                await_promise: None,
+                return_by_value: Some(false),
+                timeout: Some(u32::try_from(ACTION.as_millis()).unwrap_or(10_000)),
+                user_gesture: None,
+                object_group: Some(GROUP.to_string()),
+            })
+            .await?;
+        Ok(remote(reply)?.object_id)
+    }
+
+    /// A page function called on `object_id` as `this`, with what it returns as a page object; `None` for a primitive.
+    #[cfg(target_os = "macos")]
+    pub async fn call_object(
+        &self,
+        object_id: &str,
+        declaration: &str,
+        arguments: Vec<CallArgument>,
+    ) -> Result<Option<String>, ToolError> {
+        let reply = self
+            .cdp::<CallFunctionOn<Scalar>>(&CallFunctionOnParams {
+                object_id: object_id.to_string(),
+                function_declaration: declaration.to_string(),
+                arguments,
+                await_promise: None,
+                return_by_value: Some(false),
+                user_gesture: None,
+            })
+            .await?;
+        Ok(remote(reply).map_err(helper_error)?.object_id)
+    }
+
+    /// The refusal for an element covered at its point `x`, `y` (of its own frame): the covering element's tag, name
+    /// or role, what it is (a dialog, a banner, an overlay, a frame) and a ref a click takes. Something that is none of
+    /// those (part of the page's own layout) has nothing to dismiss, and the refusal says so. `by` is what the aim
+    /// saw, for a page that cannot say more.
+    #[cfg(target_os = "macos")]
+    async fn cover(&self, object_id: &str, x: f64, y: f64, by: String) -> String {
+        let point = vec![by_value(ArgValue::Number(x)), by_value(ArgValue::Number(y))];
+        let about = match self.call_object(object_id, COVER, point).await {
+            Ok(Some(cover)) => match self.call::<Cover>(&cover, ABOUT, Vec::new()).await {
+                Ok(Some(about)) => Some((cover, about)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((cover, about)) = about else {
+            return dismiss(&by);
+        };
+        let reference = match self.backend_node(&cover).await {
+            Ok(backend) => self.reference(backend),
+            Err(_) => String::new(),
+        };
+        let reference = if reference.is_empty() {
+            reference
+        } else {
+            format!(" [ref={reference}]")
+        };
+        let name = serde_json::to_string(&about.name).unwrap_or_default();
+        if about.kind.is_empty() {
+            let what = match (about.name.is_empty(), about.classes.is_empty()) {
+                (false, _) => name,
+                (true, false) => format!(".{}", about.classes),
+                (true, true) if !about.role.is_empty() => format!("role={}", about.role),
+                (true, true) => "no name".to_string(),
+            };
+            return format!(
+                "Something non-interactive sits over the target ({}, {what}{reference}); try its own ref or scroll the target elsewhere.",
+                about.tag
+            );
+        }
+        let mut text = about.tag;
+        match (about.name.is_empty(), about.role.is_empty()) {
+            (false, _) => text.push_str(&format!(" {name}")),
+            (true, false) => text.push_str(&format!(" role={}", about.role)),
+            (true, true) => {}
+        }
+        text.push_str(&format!(", {}{reference}", about.kind));
+        dismiss(&text)
     }
 
     /// The page object of an element named by a ref of the last snapshot, or by a CSS target that matches exactly one.
@@ -270,9 +608,37 @@ impl Run<'_> {
                 }
             }
         };
+        // A ref to text (a snapshot's StaticText) acts on the element the text is in.
+        #[cfg(target_os = "macos")]
+        let object = match (backend, object.object_id) {
+            (Some(_), Some(node)) => RemoteObjectRef {
+                object_id: self
+                    .call_object(&node, HOST, Vec::new())
+                    .await?
+                    .or(Some(node)),
+            },
+            (_, object_id) => RemoteObjectRef { object_id },
+        };
         object.object_id.ok_or_else(|| {
             ToolError::new("The element is no longer available. Take a fresh snapshot.")
         })
+    }
+
+    /// The text node a ref of the last snapshot names, if it names text (a click aims at the text's own line box).
+    #[cfg(target_os = "macos")]
+    async fn text_node(&self, value: &str) -> Option<String> {
+        let backend_node_id = self.page.state.borrow().refs.get(value).copied()?;
+        let node = self
+            .cdp::<DomResolveNode>(&ResolveNodeParams {
+                backend_node_id,
+                object_group: GROUP.to_string(),
+            })
+            .await
+            .ok()?
+            .object
+            .object_id?;
+        let text = self.call::<bool>(&node, IS_TEXT, Vec::new()).await.ok()??;
+        text.then_some(node)
     }
 
     /// An element's box (the bounds of its content quad).
@@ -310,6 +676,12 @@ impl Run<'_> {
     pub async fn actionable(&self, value: &str, editable: bool) -> Result<Actionable, ToolError> {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut message = "The element is not ready for input.".to_string();
+        #[cfg(target_os = "macos")]
+        let text: Vec<CallArgument> = self
+            .text_node(value)
+            .await
+            .map(|object_id| vec![CallArgument::Object { object_id }])
+            .unwrap_or_default();
         while Instant::now() < deadline {
             let object_id = self.element(value).await?;
             let readiness: Option<Readiness> = self
@@ -327,6 +699,51 @@ impl Run<'_> {
                     + (first.y - last.y).abs()
                     + (first.width - last.width).abs()
                     + (first.height - last.height).abs();
+                // The page aims, on the element itself; one without a visible line box is aimed at as before.
+                #[cfg(target_os = "macos")]
+                {
+                    let aim = if moved < 1.0 {
+                        self.call::<Aim>(&object_id, AIM, text.clone()).await?
+                    } else {
+                        None
+                    };
+                    if let Some(mut aim) = aim {
+                        let landed = aim.landed.take();
+                        // A frame's point is lifted into the page; covered then, it is covered above the frame.
+                        let lifted = !aim.covered && aim.framed;
+                        if lifted {
+                            aim = self
+                                .cdp::<TjFramePoint>(&FramePointParams {
+                                    object_id: object_id.clone(),
+                                    x: aim.x,
+                                    y: aim.y,
+                                })
+                                .await?;
+                        }
+                        if !aim.covered {
+                            let (x, y) = (aim.x, aim.y);
+                            self.page.state.borrow_mut().landed = landed;
+                            return Ok(Actionable { object_id, x, y });
+                        }
+                        let by = aim.by.unwrap_or_default();
+                        // Covered in a document above the frame: what covers it is named only.
+                        message = if lifted {
+                            dismiss(&by)
+                        } else {
+                            self.cover(&object_id, aim.x, aim.y, by).await
+                        };
+                        self.ctx.delay(70).await?;
+                        continue;
+                    }
+                    // No point of it shows in the window: the page's own hit test found nothing to aim at.
+                    if moved < 1.0 {
+                        message =
+                            "The element has no visible point in the window; input was not sent."
+                                .to_string();
+                        self.ctx.delay(70).await?;
+                        continue;
+                    }
+                }
                 if moved < 1.0 {
                     let (x, y) = (last.x + last.width / 2.0, last.y + last.height / 2.0);
                     // `DOM.getNodeForLocation` takes a point of the page, not of the window: where the page is scrolled to
@@ -473,6 +890,32 @@ impl Run<'_> {
         times: u32,
         modifiers: u32,
     ) -> Result<(), ToolError> {
+        // A checkbox or radio that does not show is clicked through a label that does, or else in the page.
+        #[cfg(target_os = "macos")]
+        if button == Button::Left && times == 1 {
+            let object_id = self.element(value).await?;
+            match self
+                .call::<String>(&object_id, TOGGLE, Vec::new())
+                .await?
+                .as_deref()
+            {
+                Some("clicked") => return self.ctx.delay(40).await,
+                Some("label") => {
+                    let label = self.call_object(&object_id, LABEL, Vec::new()).await?;
+                    let reference = match label {
+                        Some(label) => self.reference(self.backend_node(&label).await?),
+                        None => String::new(),
+                    };
+                    if !reference.is_empty() {
+                        let point = self.actionable(&reference, false).await?;
+                        return self
+                            .click_at(point.x, point.y, button, times, modifiers)
+                            .await;
+                    }
+                }
+                _ => {}
+            }
+        }
         let point = self.actionable(value, false).await?;
         self.click_at(point.x, point.y, button, times, modifiers)
             .await
@@ -569,6 +1012,7 @@ impl Run<'_> {
     }
 
     /// Sets a checkbox or radio to `checked` by clicking it, if it is not already.
+    #[cfg(not(target_os = "macos"))]
     pub async fn check(&self, value: &str, checked: bool) -> Result<(), ToolError> {
         let element = self.actionable(value, false).await?;
         let current: Option<Scalar> = self.call(&element.object_id, CHECKED, Vec::new()).await?;
@@ -576,6 +1020,34 @@ impl Run<'_> {
             self.click(value, Button::Left, 1, 0).await?;
         }
         Ok(())
+    }
+
+    /// Sets a checkbox or radio to `checked` by clicking it, if it is not already (one that does not show is clicked
+    /// through its label).
+    #[cfg(target_os = "macos")]
+    pub async fn check(&self, value: &str, checked: bool) -> Result<(), ToolError> {
+        let object_id = self.element(value).await?;
+        let current: Option<Scalar> = self.call(&object_id, CHECKED, Vec::new()).await?;
+        if current != Some(Scalar::Bool(checked)) {
+            self.click(value, Button::Left, 1, 0).await?;
+        }
+        Ok(())
+    }
+}
+
+/// A tool's own page function failed: what it threw on purpose (`Error: ...`) is said without the stack; anything
+/// else (a page that broke the helper) is logged and said plainly.
+#[cfg(target_os = "macos")]
+fn helper_error(error: ToolError) -> ToolError {
+    let first = error.0.lines().next().unwrap_or_default();
+    match first.strip_prefix("Error: ") {
+        Some(said) if !said.is_empty() => ToolError(said.to_string()),
+        _ => {
+            log::warn!("browser tool helper failed: {}", error.0);
+            ToolError::new(
+                "The page did not let that step finish; take a fresh snapshot and retry.",
+            )
+        }
     }
 }
 

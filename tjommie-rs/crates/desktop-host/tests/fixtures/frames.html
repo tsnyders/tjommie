@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Frames</title>
+<style>
+  body { margin: 40px 0 0 60px; font: 16px monospace; }
+  iframe { display: block; width: 360px; height: 160px; margin-bottom: 30px; border: 1px solid #888; }
+</style>
+<p>The page around two frames</p>
+<iframe id="local" title="Local frame" src="frame-child.html?name=local"></iframe>
+<iframe id="remote" title="Remote frame"></iframe>
+<script>
+  // What the frames tell the page, in order.
+  window.said = [];
+  addEventListener('message', (event) => said.push(String(event.data)));
+  // The second frame comes from another origin (localhost against 127.0.0.1): Chrome may run it in a process of its own.
+  const port = new URLSearchParams(location.search).get('port');
+  document.getElementById('remote').src = 'http://localhost:' + port + '/frame-child.html?name=remote';
+</script>

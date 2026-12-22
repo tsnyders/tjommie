@@ -3,8 +3,8 @@
 //! the page gets the refusal, and the person is told. If one were shown it would block its page, so each test also
 //! has a bound: a prompt left open fails it.
 
-// WebView2 is Windows-only; freed by the macOS plan's M3.5 (embedded browser on Mac).
-#![cfg(windows)]
+// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+#![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
@@ -13,6 +13,7 @@
     clippy::indexing_slicing
 )]
 
+#[cfg_attr(target_os = "macos", path = "common_mac/mod.rs")]
 mod common;
 
 use std::io::{Read as _, Write as _};
@@ -75,6 +76,9 @@ fn start_tls_server() -> u16 {
 
 #[test]
 fn screen_capture_is_denied_so_a_hidden_page_never_raises_the_screen_picker() {
+    if common::skip() {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "blank.html");
@@ -92,6 +96,16 @@ fn screen_capture_is_denied_so_a_hidden_page_never_raises_the_screen_picker() {
     let reply = answered
         .expect("a screen picker would hold the page; it must be refused at once")
         .expect("evaluate");
+    if cfg!(target_os = "macos") {
+        // WebKit refuses screen capture before any delegate is asked, so there is no notice; the Duet run checks no
+        // picker shows.
+        assert!(
+            !reply.contains("granted"),
+            "the page must be refused: {reply}"
+        );
+        awake.end();
+        return;
+    }
     assert!(
         reply.contains("NotAllowedError"),
         "the page must be refused: {reply}"
@@ -105,6 +119,9 @@ fn screen_capture_is_denied_so_a_hidden_page_never_raises_the_screen_picker() {
 
 #[test]
 fn a_basic_auth_prompt_is_cancelled_and_the_page_reports_the_401() {
+    if common::skip() {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "blank.html");
@@ -156,15 +173,27 @@ fn a_basic_auth_prompt_is_cancelled_and_the_page_reports_the_401() {
         "unauthorized",
         "the page shows the server's 401 body: the browser is on {seen:?} (navigate said {reported:?})"
     );
-    assert_eq!(
-        rig.wait_notice("password"),
-        "A page asked for a password, which Tjommie's browser never gives."
-    );
+    if !(cfg!(target_os = "macos")
+        && common::gap("WebKit refuses a password challenge itself, without telling the person"))
+    {
+        assert_eq!(
+            rig.wait_notice("password"),
+            "A page asked for a password, which Tjommie's browser never gives."
+        );
+    }
     awake.end();
 }
 
 #[test]
 fn a_client_certificate_request_is_declined_and_the_page_still_loads() {
+    if common::skip()
+        || cfg!(target_os = "macos")
+            && common::gap(
+                "the helper cannot trust a self-signed test server, and WebKit declines a client-certificate request without a notice",
+            )
+    {
+        return;
+    }
     let mut rig = Rig::new();
     let port = start_tls_server();
     rig.open("alpha");
@@ -197,6 +226,9 @@ fn a_client_certificate_request_is_declined_and_the_page_still_loads() {
 
 #[test]
 fn a_link_to_another_app_is_stopped_by_the_address_policy_before_any_launch_prompt() {
+    if common::skip() {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "blank.html");
@@ -226,6 +258,12 @@ fn a_link_to_another_app_is_stopped_by_the_address_policy_before_any_launch_prom
 
 #[test]
 fn notifications_are_denied_like_every_other_permission() {
+    if common::skip()
+        || cfg!(target_os = "macos")
+            && common::gap("WKWebView has no Notification API, so there is nothing to deny")
+    {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "blank.html");

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Long page</title>
+<ul id="items"></ul>
+<button id="last" onclick="note('last')">Last item</button>
+<div role="dialog" aria-label="Consent" id="consent">
+  <p>We use cookies</p>
+  <button id="agree" onclick="note('agree')">Agree</button>
+</div>
+<input id="log" value="">
+<script>
+  function note(what) { document.getElementById('log').value += what + ' '; }
+  // Five thousand nodes of page before the dialog and the last button.
+  const items = document.getElementById('items');
+  for (let index = 1; index <= 5200; index++) {
+    const item = document.createElement('li');
+    item.textContent = 'Item ' + index;
+    items.appendChild(item);
+  }
+</script>

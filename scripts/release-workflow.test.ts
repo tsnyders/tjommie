@@ -944,7 +944,7 @@ describe("release.yml", () => {
       const builders = everyStep().filter(({ step }) => /\bcargo(?:\.exe)?\s+(?:build|install|run|rustc|test|check|clippy|doc)\b/.test(step.run ?? ""));
       expect(builders.map(({ job, step }) => `${job}: ${step.run}`)).toEqual([
         "windows: cargo build --release --locked -p daemon -p desktop",
-        "macos: cargo build --release --locked -p daemon -p desktop",
+        "macos: cargo build --release --locked -p daemon -p desktop -p desktop-host",
       ]);
       for (const { step } of builders) expect(step.env?.TJOMMIE_IDENTITY).toBe("production");
       // No identity is set anywhere but there: not at a job, so a step cannot quietly depend on it, and not to anything else.

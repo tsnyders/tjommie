@@ -1,8 +1,8 @@
 //! `navigate` reports on its own navigation. A bot's browser opens with its start page still loading; a navigation made at once
 //! cancels that one, and the cancelled one's completion reaches WebView2's event first.
 
-// WebView2 is Windows-only; freed by the macOS plan's M3.5 (embedded browser on Mac).
-#![cfg(windows)]
+// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+#![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
     clippy::expect_used,
@@ -11,6 +11,7 @@
     clippy::indexing_slicing
 )]
 
+#[cfg_attr(target_os = "macos", path = "common_mac/mod.rs")]
 mod common;
 
 use std::time::Duration;
@@ -23,6 +24,9 @@ use common::Rig;
 /// same task, straight after the call returns, so no wait can hide an early return.
 #[test]
 fn a_navigation_made_straight_after_open_reports_its_own_page_and_its_own_success() {
+    if common::skip() {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     let url = rig.server.url("tools.html");
@@ -48,6 +52,9 @@ fn a_navigation_made_straight_after_open_reports_its_own_page_and_its_own_succes
 /// says which round.
 #[test]
 fn a_navigation_to_the_start_page_straight_after_open_still_finishes() {
+    if common::skip() {
+        return;
+    }
     for round in 0..6 {
         let mut rig = Rig::new();
         rig.open("alpha");
@@ -71,6 +78,9 @@ fn a_navigation_to_the_start_page_straight_after_open_still_finishes() {
 /// A navigation that really fails still says so: the new rule must not turn a failure into a success.
 #[test]
 fn a_navigation_that_fails_still_reports_failure() {
+    if common::skip() {
+        return;
+    }
     let mut rig = Rig::new();
     rig.open("alpha");
     rig.load("alpha", "blank.html");

@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Backdrop</title>
+<button id="under" onclick="note('read')">Read on</button>
+<div id="shade" style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 10"></div>
+<div id="settings" role="dialog" aria-label="Cookie settings" style="position: fixed; top: 40%; left: 40%; width: 260px; height: 220px; padding: 16px; background: white; z-index: 11">
+  <p>Choose what the site keeps.</p>
+  <button id="allow" style="position: absolute; bottom: 16px; left: 16px" onclick="document.getElementById('shade').remove(); document.getElementById('settings').remove(); note('allowed')">Allow</button>
+</div>
+<input id="log" value="">
+<script>
+  function note(what) { document.getElementById('log').value += what + ' '; }
+</script>

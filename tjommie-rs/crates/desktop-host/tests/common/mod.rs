@@ -715,3 +715,13 @@ impl Rig {
         }
     }
 }
+
+/// The Mac rig's gate (`common_mac`); on Windows every browser test runs.
+pub fn skip() -> bool {
+    false
+}
+
+/// The Mac rig's known WebKit gaps (`common_mac`); on Windows there are none.
+pub fn gap(_reason: &str) -> bool {
+    false
+}

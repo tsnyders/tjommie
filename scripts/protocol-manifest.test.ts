@@ -4,16 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { events, methods } from "../packages/protocol/src/index.ts";
-import { manifestText, protocolManifest } from "./protocol-manifest.ts";
+import { browserMacEvents, browserMacMethods, browserMethods, events, methods } from "../packages/protocol/src/index.ts";
+import { macManifest, macManifestText, manifestText, protocolManifest } from "./protocol-manifest.ts";
 
 const script = fileURLToPath(new URL("./protocol-manifest.ts", import.meta.url));
 const run = (args: string[]) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", windowsHide: true });
 
 it("names every protocol method and event, in order", () => {
   const manifest = protocolManifest();
-  expect(manifest.methods.map((entry) => entry.name)).toEqual(Object.keys(methods));
-  expect(manifest.events.map((entry) => entry.name)).toEqual(Object.keys(events));
+  const macOnly = (name: string) => (name in browserMacMethods && !(name in browserMethods)) || name in browserMacEvents;
+  expect(manifest.methods.map((entry) => entry.name)).toEqual(Object.keys(methods).filter((name) => !macOnly(name)));
+  expect(manifest.events.map((entry) => entry.name)).toEqual(Object.keys(events).filter((name) => !macOnly(name)));
   expect(manifest.methods).toHaveLength(115);
   expect(manifest.events).toHaveLength(28);
 });
@@ -38,12 +39,23 @@ it("exports the standalone schemas parsed outside method calls", () => {
   expect(protocolManifest().types.every((entry) => entry.schema !== "custom")).toBe(true);
 });
 
+it("keeps the Mac's browser additions out of the manifest every daemon reads", () => {
+  const stream = protocolManifest().methods.find((entry) => entry.name === "browser.stream");
+  expect(JSON.stringify(stream?.params)).not.toContain('"kind"');
+  const mac = macManifest();
+  expect(mac.methods.map((entry) => entry.name)).toEqual(["browser.input", "browser.stream", "browser.streamAck", "browser.domSnapshot", "browser.resource"]);
+  expect(mac.events.map((entry) => entry.name)).toEqual(["browser.domEvent", "browser.regionFrame"]);
+  expect(mac.types.map((entry) => entry.name)).toEqual(["NativeBrowserCommand", "NativeBrowserStreamMessage"]);
+  expect(JSON.stringify(mac.types)).not.toContain('"custom"');
+});
+
 // Each check runs the script in a fresh node process, which exports every schema again: slow on a busy machine.
 const check = (text: string) => {
   const dir = mkdtempSync(join(tmpdir(), "protocol-manifest-"));
   try {
     const file = join(dir, "manifest.json");
     writeFileSync(file, text);
+    writeFileSync(join(dir, "manifest-macos.json"), macManifestText());
     return run(["--check", file]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

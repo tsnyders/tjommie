@@ -193,9 +193,42 @@ jobs:
           security default-keychain -d user -s login.keychain-db || true
           security delete-keychain "$RUNNER_TEMP/tjommie-ci.keychain-db" 2>/dev/null || true
 
+  # The WebKit browser helper's integration tests (0.9.0 plan, B1 and CI-10): crates/desktop-host/tests/webkit_helper.rs drives the
+  # real tjommie-browser-helper and its WKWebViews, which need a Mac with a window server, so they skip unless TJOMMIE_WEBKIT_IT=1.
+  # client-crates runs them skipped; this job runs them for real, one at a time (each starts its own helper). macos-15, where the
+  # app is built and the floor the app sets.
+  webkit-helper:
+    name: The WebKit browser helper
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        # Inside tjommie-rs so rustup applies rust-toolchain.toml.
+        working-directory: tjommie-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        run: rustup toolchain install
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.9.3
+        with:
+          workspaces: tjommie-rs -> target
+          key: mac-dev-webkit-helper
+          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+      # --nocapture shows each failure as it happens (a cancelled run prints no summary); the step limit stops a hung test.
+      - if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1 --nocapture
+        env:
+          TJOMMIE_WEBKIT_IT: '1'
+
   # The Mac app's bundler on every mac/** push, without waiting for the real app (macOS plan M1.8):
-  # installer/macos/smoke-bundle.sh bundles a stand-in binary and daemon with the real tools and checks the result, the
-  # daemon at Contents/Resources/daemon and signed. rust-dev.yml's dev-macos bundles the real app the same way.
+  # installer/macos/smoke-bundle.sh bundles a stand-in binary, daemon and browser helper with the real tools and checks the
+  # result, the daemon at Contents/Resources/daemon and the helper at Contents/Helpers/Tjommie Browser.app, each signed. rust-dev.yml's dev-macos bundles the real app the same way.
   bundle-smoke:
     name: The Mac app bundler
     runs-on: macos-latest

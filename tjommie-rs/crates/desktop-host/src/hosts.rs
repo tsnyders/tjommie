@@ -330,6 +330,14 @@ pub struct Running {
     isolation: Arc<RemoteWorkerIsolation>,
 }
 
+#[cfg(target_os = "macos")]
+impl Running {
+    /// Where the engine posts the page mirror's batches to this daemon.
+    pub fn stream_sender(&self) -> crate::browser::host_bridge::StreamSender {
+        self.bridge.stream_sender()
+    }
+}
+
 /// The vault, its gate and the clients' lifecycle. Built once per run; `Send + Sync`, so any thread may ask.
 pub struct Hosts {
     vault: Option<Arc<NativeLoginVault>>,
