@@ -71,7 +71,8 @@ done
 case $identity in
     dev) product='Tjommie RS' executable='TjommieRS' identifier='dev.tjommie.app.dev' ;;
     production) product='Tjommie' executable='Tjommie' identifier='dev.tjommie.app' ;;
-    *) fail "--identity is dev or production, not '$identity'." ;;
+    updatetest) product='Tjommie Update Test' executable='Tjommie Update Test' identifier='dev.tjommie.app.updatetest' ;;
+    *) fail "--identity is dev, production or updatetest, not '$identity'." ;;
 esac
 # CFBundleShortVersionString is numbers and dots only.
 case $version in

@@ -32,9 +32,6 @@ pub const MAC_NOT_YET: &str =
     "Start at login is only available in Tjommie installed in Applications.";
 /// Why a dev or test build shows start at login as unavailable, on Windows and on a Mac alike.
 const NOT_INSTALLED: &str = "Start at login is only available in an installed build of Tjommie.";
-/// Plan 0.7.L1: why `SMAppServiceStatusNotFound` reads as unavailable, in words for the person.
-const SERVICE_NOT_FOUND: &str =
-    "macOS could not find this login item. Reinstall Tjommie, then try again.";
 
 /// `startsHidden`: NSIS relaunches an updated app with `--updated`; that restart stays in the tray too.
 pub fn starts_hidden(argv: &[String]) -> bool {
@@ -157,9 +154,10 @@ enum MacStatus {
 fn status_of(mac: MacStatus) -> LoginItemStatus {
     match mac {
         MacStatus::Enabled => LoginItemStatus::Enabled,
-        MacStatus::NotRegistered => LoginItemStatus::Disabled,
+        // macOS answers "not found", not "not registered", for an app it never had as a login item: off, and turning it
+        // on registers it (or says why it can't).
+        MacStatus::NotRegistered | MacStatus::NotFound => LoginItemStatus::Disabled,
         MacStatus::RequiresApproval => LoginItemStatus::RequiresApproval,
-        MacStatus::NotFound => LoginItemStatus::Unavailable(SERVICE_NOT_FOUND.to_owned()),
     }
 }
 
@@ -190,7 +188,7 @@ impl LaunchService for SMAppServiceLaunch {
             } else if status == SMAppServiceStatus::RequiresApproval {
                 MacStatus::RequiresApproval
             } else {
-                // Any future or unexpected value reads as "not found", i.e. unavailable, never a crash.
+                // Any future or unexpected value reads as "not found", i.e. off, never a crash.
                 MacStatus::NotFound
             }
         }
@@ -673,10 +671,7 @@ mod tests {
                 MacStatus::RequiresApproval,
                 LoginItemStatus::RequiresApproval,
             ),
-            (
-                MacStatus::NotFound,
-                LoginItemStatus::Unavailable(SERVICE_NOT_FOUND.to_owned()),
-            ),
+            (MacStatus::NotFound, LoginItemStatus::Disabled),
         ] {
             let launch = FakeLaunch::new(mac);
             let item = mac_item(&launch, true, bundle_exe());

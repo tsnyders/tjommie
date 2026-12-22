@@ -1852,6 +1852,8 @@ impl Engine {
                 }
             }
             bot.handover += 1;
+            // The agent may have copied something since: the person's next paste asks the Mac again.
+            bot.live.clipboard = None;
             Ok(Some(bot.handover))
         })??;
         let Some(handover) = handover else {

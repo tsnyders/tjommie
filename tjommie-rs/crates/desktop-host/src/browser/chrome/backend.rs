@@ -138,6 +138,57 @@ async fn call(
     .await?
 }
 
+/// The work of [`ChromeBackend::clipboard`] in its blank tab `target`.
+async fn scratch_clipboard(
+    chrome: &Arc<Chrome>,
+    target: &str,
+    write: Option<String>,
+) -> Result<String, String> {
+    let (attach, target) = (chrome.clone(), target.to_owned());
+    let session =
+        off_thread(move || attach.pipe().attach(&target).map_err(|e| e.to_string())).await??;
+    let run = |method: &'static str, params: Value| {
+        call(chrome.clone(), method, params, Some(session.clone()))
+    };
+    run(
+        "Emulation.setFocusEmulationEnabled",
+        json!({ "enabled": true }),
+    )
+    .await?;
+    let evaluate = |expression: String| {
+        run(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true, "userGesture": true }),
+        )
+    };
+    let value = Value::String(write.clone().unwrap_or_default());
+    let filled = evaluate(format!(
+        "(() => {{ const box = document.body.appendChild(document.createElement('textarea')); box.value = {value}; box.focus(); box.select(); return {}; }})()",
+        if write.is_some() {
+            "document.execCommand('copy')"
+        } else {
+            "true"
+        }
+    ))
+    .await?;
+    if filled.pointer("/result/value") != Some(&Value::Bool(true)) {
+        return Err("Chrome did not take the text for its clipboard".to_owned());
+    }
+    if write.is_some() {
+        return Ok(String::new());
+    }
+    run(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "rawKeyDown", "modifiers": 4, "key": "v", "code": "KeyV",
+            "windowsVirtualKeyCode": 86, "commands": ["paste"],
+        }),
+    )
+    .await?;
+    let read = evaluate("document.querySelector('textarea').value".to_owned()).await?;
+    Ok(text(&read, "/result/value"))
+}
+
 /// A call to a frame's session, given [`FRAME_WAIT`] at most and nothing past `deadline`.
 async fn within(
     chrome: &Arc<Chrome>,
@@ -823,6 +874,12 @@ impl Chromes {
         if method == "Tj.framePoint" {
             return self.frame_point(page, &params).await;
         }
+        if method == "Tj.readClipboard" {
+            return self.clipboard(page, None).await;
+        }
+        if method == "Tj.writeClipboard" {
+            return self.clipboard(page, Some(text(&params, "/text"))).await;
+        }
         if method.starts_with("Tj.") {
             return Err(format!("{method} is not supported on Google Chrome"));
         }
@@ -1057,6 +1114,33 @@ impl Chromes {
             at = frame.parent;
         }
         Err(STALE.to_owned())
+    }
+
+    /// Writes `write` to the clipboard of the page's Chrome, or answers with the text on it. An invisible Chrome has a
+    /// clipboard of its own, apart from the Mac's, and no DevTools call reaches it: a blank tab, opened for this alone,
+    /// copies or pastes the text. The page sees none of it, and what its own copy handlers or frames copied counts.
+    async fn clipboard(&self, page: &str, write: Option<String>) -> Result<String, String> {
+        let (chrome, _) = self.page_of(page)?;
+        let created = call(
+            chrome.clone(),
+            "Target.createTarget",
+            json!({ "url": "about:blank", "newWindow": true, "background": true }),
+            None,
+        )
+        .await?;
+        let target = text(&created, "/targetId");
+        let done = scratch_clipboard(&chrome, &target, write).await;
+        let closed = call(
+            chrome,
+            "Target.closeTarget",
+            json!({ "targetId": target }),
+            None,
+        )
+        .await;
+        if let Err(error) = closed {
+            log::warn!("the clipboard's tab did not close: {error}");
+        }
+        done
     }
 
     /// Downloads go to the bot's `browser-files` folder, under Chrome's own name (the download's id) until they finish.
