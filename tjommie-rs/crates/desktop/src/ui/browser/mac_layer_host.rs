@@ -140,7 +140,9 @@ impl MacPanel {
     /// Whether the page's view has the keyboard: GPUI must not keep a field (the address bar) focused then, or GPUI takes
     /// Cmd+A and the other shortcuts before the page sees them.
     pub fn page_has_keyboard(&self) -> bool {
-        self.host.as_ref().is_some_and(|(_, host)| host.has_keyboard())
+        self.host
+            .as_ref()
+            .is_some_and(|(_, host)| host.has_keyboard())
     }
 
     /// Whether the bot's page is in a window of its own.
