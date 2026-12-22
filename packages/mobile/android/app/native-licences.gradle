@@ -1,0 +1,51 @@
+// The native libraries in the release APK, for the Android third-party notices. Writes JSON to -PtjommieNativeLicencesOut=<file>:
+//
+//   { "modules": [{ "group", "name", "version", "poms": [the module's POM, then its parent's, ...] }], "projects": [project folders] }
+//
+// It lists what Gradle resolves for releaseRuntimeClasspath, the libraries the release APK is made from. The POMs are the ones Gradle
+// downloaded; scripts/make-third-party-notices.ts --native reads their licences, and fails on a licence it does not know. A jar dropped into
+// a libs folder has no POM, so it fails here. packages/mobile/scripts/package.ts runs this after cap sync, before the APK is built.
+tasks.register("tjommieNativeLicences") {
+    def out = project.providers.gradleProperty("tjommieNativeLicencesOut")
+    doLast {
+        if (!out.isPresent()) throw new GradleException("Pass -PtjommieNativeLicencesOut=<file>.")
+        def pomOf = { String group, String name, String version ->
+            def result = project.dependencies.createArtifactResolutionQuery().forModule(group, name, version).withArtifacts(MavenModule, MavenPomArtifact).execute()
+            def files = result.resolvedComponents.collectMany { component ->
+                component.getArtifacts(MavenPomArtifact).findAll { it instanceof org.gradle.api.artifacts.result.ResolvedArtifactResult }.collect { it.file }
+            }
+            if (files.size() != 1) throw new GradleException("Could not find the POM of ${group}:${name}:${version}.")
+            files[0]
+        }
+        def graph = project.configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult
+        def modules = []
+        def projects = []
+        graph.allComponents.each { component ->
+            def id = component.id
+            if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                def poms = [pomOf(id.group, id.module, id.version)]
+                // A POM without <licenses> takes them from its parent's; the chain stops at the first that names them, or after five.
+                while (poms.size() < 6) {
+                    def pom = new groovy.xml.XmlSlurper().parse(poms.last())
+                    if (pom.licenses.license.size() > 0 || pom.parent.size() == 0) break
+                    poms << pomOf(pom.parent.groupId.text(), pom.parent.artifactId.text(), pom.parent.version.text())
+                }
+                modules << [group: id.group, name: id.module, version: id.version, poms: poms*.absolutePath]
+            } else if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
+                def dependency = project.rootProject.project(id.projectPath)
+                projects << dependency.projectDir.absolutePath
+                // Jars in a libs folder (fileTree) are in the APK with no name, version or licence to list.
+                def classpath = dependency.configurations.findByName("releaseRuntimeClasspath")
+                classpath?.allDependencies?.withType(FileCollectionDependency)?.each { files ->
+                    if (!files.files.files.isEmpty()) throw new GradleException("${id.projectPath} links jars with no POM, which the third-party notices cannot list: ${files.files.files}")
+                }
+            } else {
+                throw new GradleException("The release classpath has a component the third-party notices cannot list: ${id.displayName}")
+            }
+        }
+        def file = new File(out.get())
+        file.parentFile.mkdirs()
+        file.text = groovy.json.JsonOutput.toJson([modules: modules, projects: projects])
+        println "Native libraries in the release APK: ${modules.size()} modules, ${projects.size()} projects, written to ${file}"
+    }
+}

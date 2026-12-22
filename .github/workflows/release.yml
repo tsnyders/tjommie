@@ -594,6 +594,34 @@ jobs:
           if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'ANDROID_CERT_SHA256 variable is missing or invalid.' }
           if ($actual.ToLowerInvariant() -ne $expected.ToLowerInvariant()) { throw 'APK signer does not match ANDROID_CERT_SHA256.' }
           Write-Output 'APK signature and signing certificate verified.'
+      # The third-party notices Settings → Third-party notices shows, read back from the APK, where the app loads them (/third-party-notices.txt
+      # is assets/public/third-party-notices.txt). package:android writes them while it packs the UI: the npm packages in the web bundle, from
+      # the build's source maps, each with its licence text, and the native libraries Gradle resolves for the release APK, open-source ones
+      # and Google's in their own part; a licence it does not accept fails it. This checks the APK holds them, both native parts included;
+      # a release fails without them, and a dry run records them as pending.
+      - name: Check the third-party notices in the APK
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $apk = "dist-mobile/Tjommie-Android-$version.apk"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $apk))
+          try {
+            $entry = $zip.GetEntry('assets/public/third-party-notices.txt')
+            $text = if ($entry) { $reader = [IO.StreamReader]::new($entry.Open()); try { $reader.ReadToEnd() } finally { $reader.Dispose() } } else { '' }
+          } finally { $zip.Dispose() }
+          $problem = $null
+          if (-not $entry) { $problem = 'The APK has no assets/public/third-party-notices.txt.' }
+          elseif (-not $text.StartsWith("Tjommie $version for Android - third-party notices`n")) { $problem = "The APK's third-party notices are not the Android notices for $version." }
+          elseif (-not $text.Contains("`n---- @capacitor/core ")) { $problem = "The APK's third-party notices do not list the web bundle's npm packages." }
+          elseif (-not $text.Contains("`n2. Android libraries, open source`n") -or -not $text.Contains("`n---- @capacitor/android ") -or -not $text.Contains("`nandroidx.core:core:")) { $problem = "The APK's third-party notices do not list its open-source native libraries." }
+          elseif (-not $text.Contains("`n3. Android libraries under Google's terms`n") -or -not $text.Contains("`ncom.google.android.gms:play-services-basement:")) { $problem = "The APK's third-party notices do not list its native libraries under Google's terms." }
+          # Anything but an exact 'true' is a release, so a missing mode output is the strict case.
+          if ($problem -and $env:DRY_RUN -ne 'true') { throw $problem }
+          if ($problem) { Write-Output "::warning::$problem A dry run records this as pending; a release fails on it." }
+          else { Write-Output "The APK holds the Android third-party notices ($($text.Length) characters)." }
       # A dry run keeps the facts about the APK and not the APK: the repository is public, and a release-signed build of unreleased code is not
       # left downloadable. This re-checks the signature and the recorded signer, then writes the manifest that the dry run uploads.
       - name: Write the APK manifest (a dry run uploads this and never the APK)

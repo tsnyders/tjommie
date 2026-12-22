@@ -1174,6 +1174,23 @@ describe("release.yml", () => {
       expect(names.indexOf(step.name ?? "")).toBeGreaterThan(names.indexOf("Verify APK signer"));
     });
 
+    // The Android notices are written by package:android (from the web bundle's source maps) and read back from the APK here: a release fails
+    // without them; a dry run records them as pending.
+    it("checks the APK holds the Android third-party notices, strict for a release", () => {
+      const step = findStep("android", /third-party-notices\.txt/);
+      expect(step.name).toBe("Check the third-party notices in the APK");
+      expect(step.if, "every run checks them").toBeUndefined();
+      expect(step.env).toEqual({ DRY_RUN: "${{ needs.verify.outputs.dry_run }}" });
+      expect(step.run).toContain("$zip.GetEntry('assets/public/third-party-notices.txt')");
+      expect(step.run).toContain('$text.StartsWith("Tjommie $version for Android - third-party notices`n")');
+      expect(step.run).toContain("$text.Contains(\"`n2. Android libraries, open source`n\")");
+      expect(step.run).toContain("$text.Contains(\"`n3. Android libraries under Google's terms`n\")");
+      expect(step.run).toContain("if ($problem -and $env:DRY_RUN -ne 'true') { throw $problem }");
+      const names = stepsOf("android").map((candidate) => candidate.name ?? candidate.uses ?? "");
+      expect(names.indexOf(step.name ?? "")).toBeGreaterThan(names.indexOf("Build signed release APK"));
+      expect(readFileSync(join(repo, "packages", "mobile", "scripts", "package.ts"), "utf8")).toMatch(/TJOMMIE_UI_SOURCE_MAPS: "1"[\s\S]*web-bundle-packages\.ts[\s\S]*"\.map"[\s\S]*android:sync[\s\S]*:app:tjommieNativeLicences[\s\S]*make-third-party-notices\.ts"\), "--android"[\s\S]*"--native"[\s\S]*assets\/public\/third-party-notices\.txt/);
+    });
+
     // Building the APK in a dry run must not open a way to publish it: the publish job is the only job with a write permission, it is the only
     // one that downloads the release's artifacts, and it asks for a v* tag and a release mode before it runs.
     it("lets nothing in a dry run publish the APK: only the release job downloads artifacts or writes, behind its unchanged tag guard", () => {

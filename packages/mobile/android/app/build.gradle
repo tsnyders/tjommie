@@ -64,6 +64,8 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+// tjommieNativeLicences: the native libraries in the release APK, for the third-party notices.
+apply from: 'native-licences.gradle'
 
 try {
     def servicesJSON = file('google-services.json')
