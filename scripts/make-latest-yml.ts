@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 //
 //   node scripts/make-latest-yml.ts --installer <Tjommie-Setup-x.y.z.exe> --version <x.y.z> --out <latest.yml> [--release-date <ISO time>]
 //
+// With `--platform macos` it writes the Mac app's feed, `latest-mac.yml`, in the same schema, for the ditto zip of the signed app that
+// installer/macos/bundle-app.sh makes (plan M3 CI-7): --installer is then <Tjommie-x.y.z-arm64.zip>. The default platform is windows.
+//
 // scripts/release-assets.test.ts holds this to the real file published with v0.5.1.
 
 export type LatestFields = { version: string; installerName: string; sha512: string; size: number; releaseDate: string };
@@ -42,13 +45,15 @@ export function makeLatestYml(args: string[]): string {
   const version = argument(args, "--version");
   const out = argument(args, "--out");
   const releaseDate = argument(args, "--release-date") ?? new Date().toISOString();
+  const platform = argument(args, "--platform") ?? "windows";
   if (!installer) throw new Error("--installer is required.");
   if (!version) throw new Error("--version is required.");
   if (!out) throw new Error("--out is required.");
   if (!VERSION.test(version)) throw new Error(`The version must be x.y.z, not '${version}'.`);
   if (!ISO.test(releaseDate)) throw new Error(`--release-date must be an ISO time like 2026-12-01T10:00:00.000Z, not '${releaseDate}'.`);
-  const expectedName = `Tjommie-Setup-${version}.exe`;
-  if (basename(installer) !== expectedName) throw new Error(`The installer must be named ${expectedName}, not ${basename(installer)}.`);
+  if (platform !== "windows" && platform !== "macos") throw new Error(`--platform must be windows or macos, not '${platform}'.`);
+  const expectedName = platform === "macos" ? `Tjommie-${version}-arm64.zip` : `Tjommie-Setup-${version}.exe`;
+  if (basename(installer) !== expectedName) throw new Error(`The ${platform === "macos" ? "update zip" : "installer"} must be named ${expectedName}, not ${basename(installer)}.`);
   if (!statSync(installer).isFile()) throw new Error(`${installer} is not a file.`);
   const bytes = readFileSync(installer);
   const sha512 = createHash("sha512").update(bytes).digest("base64");

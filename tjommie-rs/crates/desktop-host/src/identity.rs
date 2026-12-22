@@ -39,7 +39,7 @@ pub struct Identity {
     pub exe: &'static str,
     pub data_root: DataRoot,
     pub ports: Ports,
-    /// GitHub Releases `latest.yml` for the updater (T6.4); only production has one.
+    /// GitHub Releases `latest.yml` (a Mac: `latest-mac.yml`) for the updater (T6.4); only production has one.
     pub update_feed: Option<&'static str>,
     /// Start at login (T6.3).
     pub login_item: bool,
@@ -64,10 +64,12 @@ pub struct Ports {
 /// so a dev, e2e or update-test binary has no way to look for an update and doesn't even contain the address (spec
 /// §3.10). A `const` holding it in every build wouldn't reach the binary while nothing refers to it, but one non-test
 /// use (a comparison, a log line) would put it there; `tests/no_feed_in_binary.rs` and CI's binary scan are the
-/// backstop for that.
+/// backstop for that. A Mac reads the release's `latest-mac.yml` (plan M3 U1), which names the app's zip.
 #[cfg(tjommie_identity = "production")]
-const PRODUCTION_FEED: Option<&str> =
-    Some("https://github.com/tsnyders/tjommie/releases/latest/download/latest.yml");
+const PRODUCTION_FEED: Option<&str> = Some(per_os(
+    "https://github.com/tsnyders/tjommie/releases/latest/download/latest.yml",
+    "https://github.com/tsnyders/tjommie/releases/latest/download/latest-mac.yml",
+));
 #[cfg(not(tjommie_identity = "production"))]
 const PRODUCTION_FEED: Option<&str> = None;
 
