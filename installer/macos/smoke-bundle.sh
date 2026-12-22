@@ -130,4 +130,4 @@ if window.get("ShowToolbar") or window.get("ShowSidebar"):
 print("\n".join(problems) or f"Laid out: app {app}, Applications {applications}, window {window.get('WindowBounds')}")
 sys.exit(bool(problems))
 PY
-echo 'The bundle is whole and signed, its daemon and browser helper too, its zip and disk image keep it so, the disk image is laid out, and its executable runs.'
+echo 'The bundle is whole and signed, its daemon too, its zip and disk image keep it so, the disk image is laid out, and its executable runs.'

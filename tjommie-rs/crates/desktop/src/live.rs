@@ -682,7 +682,7 @@ pub fn start(identity: Identity, root: PathBuf, cx: &mut App) {
     // A device that reaches only saved PCs has none of them: only a bare control, which the quit asks and nothing starts.
     #[cfg(not(target_os = "macos"))]
     let hosts_local = windows_local;
-    // A Mac with its own daemon runs them too (0.9.0): its bots' browsers are the WebKit helper's.
+    // A Mac with its own daemon runs them too (0.9.0): its bots' browsers are the installed Chrome's.
     #[cfg(target_os = "macos")]
     let hosts_local = !remote_only;
     let local_hosts = hosts_local.then(|| crate::hosts::create(&root, runtime.handle(), cx));
