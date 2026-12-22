@@ -276,7 +276,7 @@ jobs:
 
   # The Mac app (macOS plan M1.10; the owner's decision of 2026-11-30): the production Tjommie for Apple silicon and macOS 15 or later, as a
   # disk image published beside the Windows installer and the APK. It is signed ad hoc, not with an Apple Developer ID (the owner's decision),
-  # so a user opens it once with Open Anyway, and it has no update feed of its own until the plan's M3: latest.yml stays the Windows
+  # so a user opens it once with Open Anyway. Its updater reads latest-mac.yml and takes the .zip beside it; latest.yml stays the Windows
   # installer's alone, and the Mac app never reads it. The app carries its own daemon (plan M3 CI-6) and its debug symbols are an asset of their
   # own, Tjommie-<version>-macos-symbols.zip (the dSYMs of the app and the daemon). Nothing secret signs the image, so a dry run uploads it for
   # inspection, as the Windows job does its installer (never install one: it is a production build of unreleased code). A release uploads the
@@ -482,7 +482,7 @@ jobs:
                         "rustc": os.environ["RUSTC"], "xcode": os.environ["XCODE"].strip()},
               "dmg": {"name": os.path.basename(dmg), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()},
               "app": {"bundleId": "dev.tjommie.app", "name": "Tjommie", "minimumSystemVersion": "15.0",
-                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": None,
+                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": os.path.basename(os.environ["FEED"]),
                       "notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}},
               "binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon", "bytes": len(daemon),
                                       "sha256": hashlib.sha256(daemon).hexdigest(), "uuid": os.environ["DAEMON_UUID"],

@@ -312,9 +312,9 @@ describe("the GitHub workflows", () => {
     it("names each bundle as crates/desktop-host/src/identity.rs names that identity on macOS", () => {
       const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
       const identity = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "identity.rs"), "utf8");
-      for (const [kind, constant] of [["dev", "DEV"], ["production", "PRODUCTION"]]) {
+      for (const [kind, constant] of [["dev", "DEV"], ["production", "PRODUCTION"], ["updatetest", "UPDATE_TEST"]]) {
         const block = new RegExp(`pub const ${constant}: Identity = Identity \\{([\\s\\S]*?)\\n\\};`).exec(identity)?.[1] ?? "";
-        const mac = (field: string): string | undefined => new RegExp(`${field}: per_os\\("[^"]*", "([^"]*)"\\)`).exec(block)?.[1];
+        const mac = (field: string): string | undefined => new RegExp(`${field}: per_os\\(\\s*"[^"]*",\\s*"([^"]*)",?\\s*\\)`).exec(block)?.[1];
         const product = /product: "([^"]*)"/.exec(block)?.[1];
         const line = new RegExp(`^\\s*${kind}\\) product='([^']*)' executable='([^']*)' identifier='([^']*)' ;;$`, "m").exec(script);
         expect(line?.slice(1), kind).toEqual([product, mac("exe"), mac("app_id")]);

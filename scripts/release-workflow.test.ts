@@ -767,7 +767,7 @@ describe("release.yml", () => {
     for (const [event, ref] of others) expect(walk(contextFor(event, ref)).jobs, `${event} on ${ref}`).not.toContain("release");
   });
 
-  // The Mac app (macOS plan M1.10): the production Tjommie on a disk image, signed ad hoc, with no update feed of its own.
+  // The Mac app (macOS plan M1.10): the production Tjommie on a disk image, signed ad hoc, with its zip and update feed beside it.
   describe("the Mac job", () => {
     const macos = (): Step[] => stepsOf("macos");
     const runs = (): string => macos().map((step) => step.run ?? "").join("\n");
