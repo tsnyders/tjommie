@@ -43,15 +43,7 @@ export type Parts = {
   speech: { name: string; text: string }[];
   fonts: string;
   lucide: string;
-  // The Mac app's web browser (0.9.0): the page scripts it puts into the pages it opens, each with its licence text.
-  browser?: { name: string; text: string }[];
 };
-
-// The page scripts the Mac app's web browser puts into pages, and their licences under installer/third-party/mac.
-export const MAC_BROWSER_FILES = [
-  { name: "rrweb 2.4.0 (MIT)", file: "RRWEB-LICENSE.txt" },
-  { name: "dom-accessibility-api 0.7.1 (MIT)", file: "DOM-ACCESSIBILITY-API-LICENSE.txt" },
-] as const;
 
 export const SPEECH_FILES = ["WHISPER-LICENSE.txt", "GGML-LICENSE.txt", "OPENAI-WHISPER-LICENSE.txt", "MODEL-NOTICE.txt"] as const;
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -95,15 +87,6 @@ export function renderNotices(parts: Parts): string {
       "The icons in the app are from the Lucide icon set, used under the ISC licence (and, for the icons derived from Feather, the MIT licence).\n\n" +
         lf(parts.lucide),
     ],
-    ...(parts.mac
-      ? [[
-          "Web browser (rrweb, dom-accessibility-api and objc2-web-kit)",
-          "Web browser (rrweb, dom-accessibility-api, objc2-web-kit)",
-          "The web browser runs on the system's WebKit through the objc2-web-kit crate (Zlib OR Apache-2.0 OR MIT), listed with the " +
-            "Rust crates above. It puts the page scripts below into the pages it opens.\n\n" +
-            (parts.browser ?? []).map((file) => `---- ${file.name} ----\n\n${lf(file.text)}`).join("\n\n"),
-        ] satisfies [string, string, string]]
-      : []),
   ];
   return [
     `Tjommie ${parts.version} - third-party notices`,
@@ -391,8 +374,6 @@ export function makeThirdPartyNotices(args: string[], repo = resolve(import.meta
   const crates = read(cratesFile, "The cargo-about output");
   // A file with no crates in it is cargo-about having failed quietly, not a notice: every licence section names who uses it.
   if (!/^Used by:$/m.test(crates.replaceAll("\r\n", "\n"))) throw new Error(`The cargo-about output has no crates in it: ${cratesFile}`);
-  // The Mac app's web browser is WebKit through objc2-web-kit: a Mac crate list without it is not the Mac app's.
-  if (mac && !/^\s+objc2-web-kit /m.test(crates)) throw new Error(`The Mac app's crates must include objc2-web-kit (its web browser): ${cratesFile}`);
 
   let pdfium: Parts["pdfium"];
   if (pdfiumDir) {
@@ -411,7 +392,6 @@ export function makeThirdPartyNotices(args: string[], repo = resolve(import.meta
     speech: speechDir ? SPEECH_FILES.map((name) => ({ name, text: read(join(speechDir, name), `The speech bundle's ${name}`) })) : [],
     fonts: read(join(repo, "tjommie-rs", "design", "fonts", "OFL.txt"), "The fonts' licence (OFL.txt)"),
     lucide: read(join(repo, "installer", "third-party", "LUCIDE-LICENSE.txt"), "The Lucide licence"),
-    browser: mac ? MAC_BROWSER_FILES.map(({ name, file }) => ({ name, text: read(join(repo, "installer", "third-party", "mac", file), `${name}'s licence`) })) : undefined,
   };
   const text = renderNotices(parts);
   mkdirSync(dirname(resolve(out)), { recursive: true });

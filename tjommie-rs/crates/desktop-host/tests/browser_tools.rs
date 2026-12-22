@@ -3,7 +3,7 @@
 //! flag). The cases are those of `native-browser-automation.test.ts` and of `native-browser.real.test.ts` that are about
 //! the tools.
 
-// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+// WebView2 on Windows; the installed Chrome on the Mac.
 #![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
@@ -524,10 +524,7 @@ fn evaluate_runs_page_javascript_with_or_without_an_element_and_can_save_its_out
 
 #[test]
 fn a_hung_evaluation_times_out_and_is_ended_and_a_dialog_interrupts_one() {
-    if common::skip()
-        || cfg!(target_os = "macos")
-            && common::gap("WebKit has no Runtime.terminateExecution: a hung script holds its page")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -781,7 +778,7 @@ fn console_and_network_observations_are_bounded_redacted_and_only_from_the_bots_
         "browser_network_request",
         json!({ "index": index, "part": "response-body" }),
     );
-    // A fetch's body is kept on the Mac too; only other subresources' bodies are not (WebKit gap, plan §2).
+    // A fetch's body is kept on the Mac too; only other subresources' bodies are not.
     assert!(body.contains("Second page"), "{body}");
     assert!(
         tools
@@ -931,7 +928,7 @@ fn screenshots_are_bounded_typed_and_saved_only_as_new_plain_files() {
     assert!(!reply.is_error, "{}", reply.words());
     assert!(image_of(&reply).starts_with("iVBOR"), "a PNG by default");
     let kinds: &[(&str, &str)] = if cfg!(target_os = "macos") {
-        // WebKit takes PNG or JPEG pictures only; WebP is refused in words.
+        // The Mac takes PNG or JPEG pictures only; WebP is refused in words.
         assert!(
             tools
                 .refused("browser_take_screenshot", json!({ "type": "webp" }))
@@ -1020,9 +1017,6 @@ fn resize_and_emulated_media_hold_across_calls_and_reset_with_null() {
         "{words}"
     );
     assert_eq!(tools.page("innerWidth + 'x' + innerHeight"), "800x600");
-    if cfg!(target_os = "macos") && common::gap("WebKit cannot emulate reduced motion") {
-        return;
-    }
     let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
     let both = "matchMedia('(prefers-color-scheme: dark)').matches + '|' + matchMedia('(prefers-reduced-motion: reduce)').matches";
     // What the PC itself prefers is the baseline a reset goes back to (it may well be dark).
@@ -1209,11 +1203,12 @@ fn an_unknown_tool_or_bad_arguments_are_refused_in_words() {
 
 /// The Duet run's end-to-end session on real sites (plan B2): the Duet agent plays the model. Each tool call is one JSON
 /// line (`{"name": "browser_snapshot", "args": {}}`) appended to `<dir>/steps.jsonl`; its answer goes to `<dir>/<n>.txt`
-/// with how long it took. A line `"done"` ends the session (so does 30 minutes). Only with `TJOMMIE_WEBKIT_DRIVE=<dir>`.
+/// with how long it took. A line `"done"` ends the session (so does 30 minutes). Only with `TJOMMIE_MAC_BROWSER_DRIVE=<dir>`.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_session_driven_step_by_step_for_the_duet_run() {
-    let Some(dir) = std::env::var_os("TJOMMIE_WEBKIT_DRIVE").map(std::path::PathBuf::from) else {
+    let Some(dir) = std::env::var_os("TJOMMIE_MAC_BROWSER_DRIVE").map(std::path::PathBuf::from)
+    else {
         return;
     };
     if common::skip() {
@@ -1402,7 +1397,7 @@ fn ref_in(text: &str, label: &str) -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_snapshot_lists_frames_and_their_refs_reach_inside_them_wherever_chrome_runs_them() {
-    if common::skip() || common::gap("WebKit snapshots leave out frames") {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1478,9 +1473,7 @@ fn a_snapshot_lists_frames_and_their_refs_reach_inside_them_wherever_chrome_runs
 #[cfg(target_os = "macos")]
 #[test]
 fn a_cut_snapshot_lists_a_late_dialog_first_and_find_reaches_past_the_cut() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1512,9 +1505,7 @@ fn a_cut_snapshot_lists_a_late_dialog_first_and_find_reaches_past_the_cut() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_covered_click_names_the_cover_with_a_ref_that_dismisses_it() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1546,9 +1537,7 @@ fn a_covered_click_names_the_cover_with_a_ref_that_dismisses_it() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_click_that_moves_within_the_document_answers_with_the_new_address_title_and_tree() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1575,9 +1564,7 @@ fn ref_on(text: &str, parts: &[&str]) -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_text_ref_acts_on_its_element_and_a_block_in_a_link_takes_a_click() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1609,9 +1596,7 @@ fn a_text_ref_acts_on_its_element_and_a_block_in_a_link_takes_a_click() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_moved_up_dialog_lists_its_buttons_before_its_long_text_and_one_in_a_frame_too() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1655,9 +1640,7 @@ fn a_moved_up_dialog_lists_its_buttons_before_its_long_text_and_one_in_a_frame_t
 #[cfg(target_os = "macos")]
 #[test]
 fn a_checkbox_that_does_not_show_is_clicked_through_its_label_or_in_the_page() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1691,9 +1674,7 @@ fn a_checkbox_that_does_not_show_is_clicked_through_its_label_or_in_the_page() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_backdrop_cover_is_named_by_its_dialog_with_a_ref_a_click_takes() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1733,9 +1714,7 @@ fn cover_ref(words: &str) -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_click_under_a_link_of_its_own_card_lands_on_that_link_and_says_so() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1760,9 +1739,7 @@ fn a_click_under_a_link_of_its_own_card_lands_on_that_link_and_says_so() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_fixed_bar_over_a_link_of_the_same_card_is_still_a_cover_to_dismiss() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();
@@ -1782,9 +1759,7 @@ fn a_fixed_bar_over_a_link_of_the_same_card_is_still_a_cover_to_dismiss() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_backdrop_is_named_by_the_dialog_stacked_above_it_never_one_below() {
-    if common::skip()
-        || common::gap("WebKit is not checked for cut snapshots, named covers and settled answers")
-    {
+    if common::skip() {
         return;
     }
     let mut tools = Tools::on_tools_page();

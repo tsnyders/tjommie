@@ -1,7 +1,7 @@
 //! `navigate` reports on its own navigation. A bot's browser opens with its start page still loading; a navigation made at once
 //! cancels that one, and the cancelled one's completion reaches WebView2's event first.
 
-// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+// WebView2 on Windows; the installed Chrome on the Mac, where a known gap is skipped with its reason.
 #![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

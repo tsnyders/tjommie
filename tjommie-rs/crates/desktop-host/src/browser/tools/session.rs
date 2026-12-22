@@ -212,7 +212,7 @@ impl Context {
 }
 
 /// What a failed DevTools command means, said plainly: Google Chrome's errors (`message (-32000)`) are put in words a
-/// person can act on and logged as they were; others (the WebKit helper's, the backend's own) are kept.
+/// person can act on and logged as they were; others (the Chrome backend's own) are kept.
 #[cfg(target_os = "macos")]
 fn protocol_error(method: &str, error: &str) -> ToolError {
     let coded = error

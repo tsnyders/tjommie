@@ -1,6 +1,6 @@
 //! The Mac browser built into the panel, with Chrome as the engine: a phone that watches gets live JPEG frames, and once
 //! it takes control its clicks, typing and keys land on the page over CDP. Needs a Mac with Chrome installed; runs only
-//! with `TJOMMIE_WEBKIT_IT=1 TJOMMIE_BROWSER_ENGINE=chrome` (the Duet run), otherwise each test returns at once.
+//! with `TJOMMIE_MAC_BROWSER_IT=1` (the Duet run), otherwise each test returns at once.
 
 #![cfg(target_os = "macos")]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
@@ -19,9 +19,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use common::Rig;
 use desktop_host::browser::Bounds;
+use desktop_host::browser::chrome::wire::PersonInput;
 use desktop_host::browser::engine::{Panel, Reply};
 use desktop_host::browser::stream::jpeg_size;
-use desktop_host::browser::webkit::wire::PersonInput;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::NSString;
 use protocol::browser::{BrowserControl, BrowserState};
@@ -33,18 +33,6 @@ const PC: &str = "rpc:pc";
 /// A corner of the page that changes every 50 ms, out of the controls' way: Chrome's screencast sends a frame only
 /// when the page changes, so a stream of several frames needs a page that moves.
 const TICKER: &str = "(() => { const t = document.createElement('div'); t.style.cssText = 'position:fixed;right:0;bottom:0;font:12px monospace'; document.body.appendChild(t); let n = 0; setInterval(() => { n += 1; t.textContent = String(n); }, 50); return 'ticking'; })()";
-
-/// `true` (and says why) unless this run drives Chrome.
-fn skip() -> bool {
-    if common::skip() {
-        return true;
-    }
-    let chrome = std::env::var("TJOMMIE_BROWSER_ENGINE").is_ok_and(|engine| engine == "chrome");
-    if !chrome {
-        eprintln!("skipped: set TJOMMIE_BROWSER_ENGINE=chrome to run the Chrome panel tests");
-    }
-    !chrome
-}
 
 fn state_of(reply: Reply) -> BrowserState {
     match reply {
@@ -77,7 +65,7 @@ fn center(rig: &mut Rig, id: &str) -> (f64, f64) {
 
 #[test]
 fn a_watching_phone_gets_frames_and_its_taps_and_typing_land() {
-    if skip() {
+    if common::skip() {
         return;
     }
     let mut rig = Rig::new();
@@ -169,7 +157,7 @@ fn a_watching_phone_gets_frames_and_its_taps_and_typing_land() {
 /// picture at once, though the page never changes (Chrome itself would send nothing more).
 #[test]
 fn a_controller_that_joins_a_still_page_the_panel_streams_gets_its_picture() {
-    if skip() {
+    if common::skip() {
         return;
     }
     let mut rig = Rig::new();
@@ -193,8 +181,7 @@ fn a_controller_that_joins_a_still_page_the_panel_streams_gets_its_picture() {
             }),
         )
         .expect("show the panel");
-    rig.engine
-        .place_page("alpha", [0.0, 0.0, 800.0, 600.0], 2.0);
+    rig.engine.fit_panel("alpha", 800.0, 600.0, 2.0);
     let engine = rig.engine.clone();
     rig.ui
         .wait_until("a panel frame", Duration::from_secs(20), move || {
@@ -286,7 +273,7 @@ fn command_key(rig: &Rig, letter: &str, code: u16) {
     for down in [true, false] {
         rig.engine.person_input(
             "alpha",
-            PersonInput::Key {
+            &PersonInput::Key {
                 down,
                 chars: letter.to_owned(),
                 chars_ign: letter.to_owned(),
@@ -301,7 +288,7 @@ fn command_key(rig: &Rig, letter: &str, code: u16) {
 /// Copy, cut and paste between the panel's page and the Mac, whose clipboard Chrome does not share.
 #[test]
 fn copy_cut_and_paste_reach_the_mac_clipboard() {
-    if skip() {
+    if common::skip() {
         return;
     }
     let _restore = Restore(mac_text());

@@ -92,7 +92,7 @@ pub fn run(identity: Identity, root: PathBuf, after_crash: bool, instance: Optio
         }
         let options = window_options(&identity, shell::Chrome::default(), cx);
         match gpui_kit::open_window(options, cx, |window, cx| {
-            // This PC's bots' browsers live under the window; nothing of WebView2 (or a Mac's WebKit helper) starts until
+            // This PC's bots' browsers live under the window; nothing of WebView2 (or a Mac's Chrome) starts until
             // a page is shown. A device that reaches only saved PCs has no bots of its own: their PC's browsers stream to it.
             if (cfg!(windows) || cfg!(target_os = "macos")) && !crate::live::remote_only() {
                 LocalBrowser::start(window, identity, cx);

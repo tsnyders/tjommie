@@ -1,17 +1,14 @@
-//! The Mac engine (plan B1): each bot's pages live in the WebKit browser helper, driven through
-//! [`webkit::client::Client`]. B1 gives the tool path: opening a bot's browser, a tool's tab with DevTools-shaped calls
-//! (`TabHandle::call` and `cdp`, the same shape as on Windows), navigation, closing and deleting, plus the helper's crash
-//! restart and recycle. B2 adds who controls the browser, the bot's and the person's page commands (navigation, history,
-//! tabs, dialogs), the automation session the tools run in, private interactions and vault fills. The panel (B3) and the
-//! live stream (B5) answer [`NOT_YET`] until their slices land.
+//! The Mac engine: each bot's pages run in its own installed Google Chrome, driven over CDP ([`ChromeBackend`], plans B4
+//! and B9), invisibly. The panel paints the page's screencast and sends the person's input back, and the phone gets the
+//! same frames. Without Chrome the browser stays off with [`NEED_CHROME`].
 //!
-//! Each bot's pages run in its own installed Google Chrome over CDP ([`ChromeBackend`], plans B4 and B9), invisibly:
-//! the panel paints the page's screencast and sends the person's input back, and the phone gets the same frames
-//! ([`engine_select`]). Without Chrome the browser stays off with [`NEED_CHROME`]. `TJOMMIE_BROWSER_ENGINE=webkit`
-//! is a developer's override: the WebKit helper, whose start-up check picks full or degraded WebKit.
+//! This file has the tool path (opening a bot's browser, a tool's tab with DevTools-shaped calls: `TabHandle::call` and
+//! `cdp`, the same shape as on Windows), who controls the browser, the bot's and the person's page commands (navigation,
+//! history, tabs, dialogs), the automation session the tools run in, private interactions and vault fills. The panel and
+//! the live stream are in [`live`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -22,7 +19,6 @@ use futures::future::{Either, LocalBoxFuture};
 use protocol::browser::{
     BrowserControl, BrowserDialog, BrowserState, BrowserTab, HistoryAction, TabAction,
 };
-use protocol::native_browser::mirror::NativeBrowserMirrorAction;
 use protocol::native_browser::{
     NativeBrowserCommand, NativeBrowserHostCommand, NativeBrowserRemoteCommand,
     NativeBrowserStreamMessage, NativeBrowserUiCommand,
@@ -38,14 +34,11 @@ use super::{
 use crate::browser::access::{Access, Ticket};
 use crate::browser::cdp::{self, CdpError, Method};
 use crate::browser::chrome::backend::{self as chrome_backend, Chromes as ChromeBackend};
-use crate::browser::engine_select::{self, Forced, Selected};
+use crate::browser::chrome::launch;
+use crate::browser::chrome::stores::Stores;
+use crate::browser::chrome::wire::{Answer, Event, Nav, PageEvent, PersonInput, Request};
 use crate::browser::keyboard::Chord;
 use crate::browser::policy;
-use crate::browser::webkit::client::{self, Client, Event, Setup};
-use crate::browser::webkit::stores::Stores;
-use crate::browser::webkit::wire::{
-    FromHelper, HelperStats, MirrorOp, Nav, PageNeed, PersonInput, ToHelper, Viewport,
-};
 use crate::browser::{BotIdentity, ComError};
 use crate::vault::fill::{self, FillError, LoginFields};
 use crate::vault::storage::VaultSecret;
@@ -54,18 +47,13 @@ mod live;
 
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
-/// Picks the engine: `webkit` starts the WebKit helper; `chrome` runs each bot's pages in the installed Google Chrome.
-pub use crate::browser::engine_select::ENGINE_ENV;
 /// What the panel says when Google Chrome is not installed: the agent browser stays off.
 pub const NEED_CHROME: &str = "Google Chrome is needed for the agent browser on this Mac. Install Google Chrome, then restart Tjommie; Tjommie never downloads it.";
-/// What forcing Chrome says when it is not installed.
-pub const NO_CHROME: &str = "The agent browser was set to run on Google Chrome, but Google Chrome is not installed, and Tjommie never downloads it.";
-/// With no open bot for this long, the helper is shut down (it costs about 50 MB of shared WebKit processes).
+/// What asking for the page mirror says: only the Windows browser records its page.
+const NO_MIRROR: &str =
+    "This Mac has no page mirror of its agent browser; watch its picture stream instead.";
+/// With no open bot for this long, what is left of Chrome is shut down.
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
-/// More stray WebContent processes than this, and no tool running: the helper is replaced (plan B1 recycle rule).
-const STRAY_LIMIT: usize = 8;
-/// How long a closed page's WebContent process gets to exit before it counts as a stray.
-const STRAY_SETTLE: Duration = Duration::from_secs(10);
 /// The width of a preview picture, in points.
 const PREVIEW_WIDTH: u32 = 640;
 /// A browser may have this many tabs open at once.
@@ -78,59 +66,9 @@ const DIALOG_CHARS: usize = 10_000;
 /// Each step of entering a private interaction must answer within this.
 const PRIVATE_LIMIT: Duration = Duration::from_secs(1);
 
-/// The engine behind the bots' pages: the WebKit helper, or (B4) each bot's own Google Chrome.
-#[derive(Clone)]
-enum Backend {
-    WebKit(Rc<Client>),
-    Chrome(Rc<ChromeBackend>),
-}
-
-impl Backend {
-    async fn request(&self, body: ToHelper) -> Result<client::Answer, String> {
-        match self {
-            Self::WebKit(client) => client.request(body).await,
-            Self::Chrome(chrome) => chrome.request(body).await,
-        }
-    }
-
-    fn running(&self) -> bool {
-        match self {
-            Self::WebKit(client) => client.running(),
-            Self::Chrome(chrome) => chrome.running(),
-        }
-    }
-
-    fn pid(&self) -> Option<u32> {
-        match self {
-            Self::WebKit(client) => client.pid(),
-            Self::Chrome(chrome) => chrome.pid(),
-        }
-    }
-
-    async fn shutdown(&self) {
-        match self {
-            Self::WebKit(client) => client.shutdown().await,
-            Self::Chrome(chrome) => chrome.shutdown().await,
-        }
-    }
-}
-
-/// Which backend `new` starts, from `TJOMMIE_BROWSER_ENGINE` and the installed Chrome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Start {
-    WebKit,
-    Chrome(PathBuf),
-}
-
-/// The backend `new` starts: the installed Chrome unless WebKit is forced. Chrome is never downloaded: without it the
-/// engine is refused, with [`NEED_CHROME`] (or [`NO_CHROME`] when it was forced).
-fn start_for(forced: Option<Forced>, chrome: Option<PathBuf>) -> Result<Start, EngineError> {
-    match (forced, chrome) {
-        (Some(Forced::WebKit), _) => Ok(Start::WebKit),
-        (_, Some(path)) => Ok(Start::Chrome(path)),
-        (Some(Forced::Chrome), None) => Err(EngineError::refused(NO_CHROME)),
-        (None, None) => Err(EngineError::refused(NEED_CHROME)),
-    }
+/// The installed Chrome, or the refusal the panel shows: Chrome is never downloaded.
+fn need_chrome(chrome: Option<PathBuf>) -> Result<PathBuf, EngineError> {
+    chrome.ok_or_else(|| EngineError::refused(NEED_CHROME))
 }
 
 type Sink = Rc<dyn Fn(&'static str, String)>;
@@ -197,8 +135,6 @@ struct Bot {
     home: String,
     tabs: Vec<Tab>,
     active: usize,
-    /// Tool calls running on this bot.
-    tools: usize,
     /// A new id each time the bot's browser opens: commands aimed at an older one are refused.
     generation: String,
     access: Access,
@@ -213,10 +149,8 @@ struct Bot {
     login: Option<LoginState>,
     /// A bot's commands run one at a time, in the order they arrived.
     queue: Arc<QueueMutex<()>>,
-    /// The panel shows this bot's page (plan B3): it stays awake at full speed.
+    /// The panel shows this bot's page (plan B3): its frames keep coming.
     shown: bool,
-    /// Where the panel's page is on screen, in Cocoa global points (x, y, width, height), as last sent to the helper.
-    placed: Option<[f64; 4]>,
     /// The page's screencast, its watchers and the input held on it (Chrome).
     live: live::Live,
 }
@@ -229,52 +163,21 @@ struct LoginState {
     page_id: String,
 }
 
-/// What the Mac engine tells the panel about its live page (plan B3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MacNotice {
-    /// The page's layer is exported under this context id: the panel's `CALayerHost` shows it.
-    LayerContext(u32),
-    /// The pointer over the page wants this CSS cursor.
-    Cursor(String),
-    /// The person closed the page's "Open in window" window: the page is back in the panel.
-    WindowClosed,
-    /// A new frame of the page waits in `panel_frame` (Chrome): the panel paints it.
-    Frame,
-}
-
 pub struct Engine {
     weak: Weak<Self>,
     config: EngineConfig,
     /// Shared with the tabs' handles.
-    backend: Rc<RefCell<Backend>>,
-    forced: Option<Forced>,
+    backend: Rc<ChromeBackend>,
     spawn: Rc<dyn Fn(LocalBoxFuture<'static, ()>)>,
     stores: RefCell<Stores>,
     bots: RefCell<HashMap<String, Bot>>,
-    /// Page id → (bot id, page state), for the helper's events.
+    /// Page id → (bot id, page state), for the backend's events.
     pages: RefCell<HashMap<String, (String, Rc<TabState>)>>,
     last_used: Cell<Instant>,
-    choice: RefCell<Option<Selected>>,
-    /// Bots whose phone page mirror is on (plan B5a), each with the page it records: the tab the phone shows.
-    dom: RefCell<HashMap<String, String>>,
-    /// Mirror batches waiting for the daemon, sent one at a time so they stay in order.
-    dom_queue: RefCell<VecDeque<(String, NativeBrowserStreamMessage)>>,
-    dom_sending: Cell<bool>,
     /// Each remote controller that spoke to this engine, and until when it is refused after disconnecting.
     remotes: RefCell<HashMap<String, Option<Instant>>>,
     _events: async_channel::Sender<HostEvent>,
     notify: async_channel::Sender<Notification>,
-}
-
-/// What the bot's active page needs from the helper beyond sleeping: a tool's full speed or the panel's.
-fn need_of(bot: &Bot) -> Option<PageNeed> {
-    if bot.tools > 0 {
-        Some(PageNeed::Tool)
-    } else if bot.shown {
-        Some(PageNeed::Shown)
-    } else {
-        None
-    }
 }
 
 fn not_yet() -> EngineError {
@@ -305,7 +208,7 @@ fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// What the helper says when a page opens a JavaScript dialog.
+/// What Chrome says when a page opens a JavaScript dialog.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DialogOpening {
@@ -327,79 +230,41 @@ struct PageNotice {
 }
 
 impl Engine {
-    /// Starts the engine (not Chrome or the helper: they start with the first page), on the installed Chrome unless
-    /// `TJOMMIE_BROWSER_ENGINE` forces WebKit. Refused for an unknown `TJOMMIE_BROWSER_ENGINE`, no installed Chrome, a
-    /// root the build may not use, and without a UI task runner.
+    /// Starts the engine on the installed Chrome (not Chrome itself: it starts with the first page). Refused without an
+    /// installed Chrome, for a root the build may not use, and without a UI task runner.
     pub fn new(
         config: EngineConfig,
         events: async_channel::Sender<HostEvent>,
         notify: async_channel::Sender<Notification>,
     ) -> Result<Rc<Self>, EngineError> {
-        let forced = match std::env::var(ENGINE_ENV) {
-            Ok(value) => Some(Forced::parse(&value).map_err(EngineError::Refused)?),
-            Err(_) => None,
-        };
-        let chrome = match forced {
-            Some(Forced::WebKit) => None,
-            _ => engine_select::installed_chrome(),
-        };
-        if let Some(forced) = forced {
-            log::info!("browser engine: {forced:?} forced by {ENGINE_ENV} (Chrome: {chrome:?})");
-        }
-        let start = start_for(forced, chrome)?;
+        let chrome = need_chrome(launch::installed_chrome())?;
         crate::owner_safety::assert_root_allowed(&config.user_data_folder, &config.identity)
             .map_err(|refused| EngineError::Refused(refused.0))?;
         let spawn = config
             .spawn
             .clone()
             .ok_or_else(|| EngineError::refused("The Mac browser needs the app's task runner."))?;
-        let exe = match start {
-            Start::WebKit => Some(client::default_exe().map_err(|error| {
-                EngineError::Window(format!("Could not find the browser helper: {error}"))
-            })?),
-            Start::Chrome(_) => None,
-        };
+        log::info!("browser engine: Chrome, using {}", chrome.display());
         let stores = Stores::load(&stores_folder(&config));
         let now = (config.clock)();
+        let backend = ChromeBackend::new(chrome_backend::Setup {
+            chrome,
+            data_root: stores_folder(&config),
+            sleep: config.sleep.clone(),
+            clock: config.clock.clone(),
+            spawn: spawn.clone(),
+        });
         Ok(Rc::new_cyclic(|weak: &Weak<Self>| {
-            let listener = listener_of(weak);
-            let (backend, choice) = match (start, exe) {
-                (Start::Chrome(chrome), _) => {
-                    log::info!("browser engine: Chrome, using {}", chrome.display());
-                    let backend = chrome_of(&config, &spawn, chrome.clone(), listener);
-                    (Backend::Chrome(backend), Some(Selected::Chrome(chrome)))
-                }
-                (Start::WebKit, exe) => {
-                    let live = weak.clone();
-                    let client = Client::new(Setup {
-                        exe: exe.unwrap_or_default(),
-                        sleep: config.sleep.clone(),
-                        clock: config.clock.clone(),
-                        spawn: spawn.clone(),
-                        live_stores: Rc::new(move || {
-                            live.upgrade()
-                                .map(|engine| engine.stores.borrow().live())
-                                .unwrap_or_default()
-                        }),
-                    });
-                    client.listen(listener);
-                    (Backend::WebKit(client), None)
-                }
-            };
+            backend.listen(listener_of(weak));
             Self {
                 weak: weak.clone(),
                 config,
-                backend: Rc::new(RefCell::new(backend)),
-                forced,
+                backend,
                 spawn,
                 stores: RefCell::new(stores),
                 bots: RefCell::new(HashMap::new()),
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
-                choice: RefCell::new(choice),
-                dom: RefCell::new(HashMap::new()),
-                dom_queue: RefCell::new(VecDeque::new()),
-                dom_sending: Cell::new(false),
                 remotes: RefCell::new(HashMap::new()),
                 _events: events,
                 notify,
@@ -411,28 +276,13 @@ impl Engine {
         (self.config.clock)()
     }
 
-    /// The backend the run uses now.
-    fn backend(&self) -> Backend {
-        self.backend.borrow().clone()
-    }
-
     fn touch(&self) {
         self.last_used.set(self.now());
     }
 
-    /// The engine picked for this run (plan "Engine switch", B4), once the helper has started.
-    pub fn choice(&self) -> Option<Selected> {
-        self.choice.borrow().clone()
-    }
-
-    /// The panel's notice for this run's engine: degraded WebKit has one (owner Q2).
-    pub fn notice(&self) -> Option<&'static str> {
-        self.choice.borrow().as_ref().and_then(Selected::notice)
-    }
-
     fn heard(&self, event: Event) {
         match event {
-            Event::Helper(FromHelper::CdpEvent {
+            Event::Page(PageEvent::Cdp {
                 page,
                 method,
                 params,
@@ -442,17 +292,12 @@ impl Engine {
                     state.heard(&method, params);
                 }
             }
-            Event::Helper(FromHelper::Loading { page }) => {
-                if let Some(state) = self.state_of(&page) {
-                    state.loading.set(true);
-                }
-            }
-            Event::Helper(FromHelper::NewDocument { page }) => {
+            Event::Page(PageEvent::NewDocument { page }) => {
                 if let Some(state) = self.state_of(&page) {
                     state.new_document();
                 }
             }
-            Event::Helper(FromHelper::Navigated { page, url, title }) => {
+            Event::Page(PageEvent::Navigated { page, url, title }) => {
                 if let Some(state) = self.state_of(&page) {
                     *state.url.borrow_mut() = url;
                     *state.title.borrow_mut() = title;
@@ -462,24 +307,9 @@ impl Engine {
                     self.changed(&bot);
                 }
             }
-            Event::Helper(FromHelper::PageCrashed { page }) => {
-                log::warn!("a bot's page crashed in the browser helper and is reloading ({page})");
+            Event::Page(PageEvent::Crashed { page }) => {
+                log::warn!("a bot's page crashed and is reloading ({page})");
             }
-            Event::Helper(FromHelper::Recorder {
-                page,
-                snapshot,
-                events,
-            }) => self.recorded(&page, snapshot, events),
-            Event::Helper(FromHelper::LayerContext { page, context_id }) => {
-                self.tell(&page, MacNotice::LayerContext(context_id));
-            }
-            Event::Helper(FromHelper::Cursor { page, cursor }) => {
-                self.tell(&page, MacNotice::Cursor(cursor));
-            }
-            Event::Helper(FromHelper::WindowClosed { page }) => {
-                self.tell(&page, MacNotice::WindowClosed);
-            }
-            Event::Helper(_) => {}
             Event::Restarted => {
                 if let Some(engine) = self.weak.upgrade() {
                     (self.spawn)(Box::pin(async move { engine.reopen().await }));
@@ -493,7 +323,7 @@ impl Engine {
         self.pages.borrow().get(page).map(|(bot, _)| bot.clone())
     }
 
-    /// The helper's own page events: a dialog, a notice, a page that opens or closes a window.
+    /// The page's own events: a dialog, a notice, a page that opens or closes a window.
     fn page_event(&self, page: &str, method: &str, params: &str) {
         let Some(bot) = self.bot_of_page(page) else {
             return;
@@ -585,19 +415,6 @@ impl Engine {
         }
     }
 
-    /// Tells the panel about the bot's active page (another tab's layer is not the panel's).
-    fn tell(&self, page: &str, notice: MacNotice) {
-        let Some(bot_id) = self.pages.borrow().get(page).map(|(bot, _)| bot.clone()) else {
-            return;
-        };
-        if self
-            .active_page(&bot_id)
-            .is_some_and(|(active, _)| active == page)
-        {
-            let _ = self.notify.try_send(Notification::Mac { bot_id, notice });
-        }
-    }
-
     fn state_of(&self, page: &str) -> Option<Rc<TabState>> {
         self.pages
             .borrow()
@@ -605,27 +422,13 @@ impl Engine {
             .map(|(_, state)| state.clone())
     }
 
-    async fn request(&self, body: ToHelper) -> Result<client::Answer, ComError> {
+    async fn request(&self, body: Request) -> Result<Answer, ComError> {
         self.touch();
-        let backend = self.backend();
-        let answer = backend.request(body).await.map_err(ComError);
-        // Forced WebKit: the helper's start-up check says whether it runs at full speed or degraded.
-        if self.choice.borrow().is_none()
-            && let Backend::WebKit(client) = &backend
-            && let Some(report) = client.spi()
-        {
-            let selected = engine_select::select(self.forced, &report, None);
-            log::info!(
-                "{}",
-                engine_select::log_line(&selected, self.forced, &report, None)
-            );
-            *self.choice.borrow_mut() = Some(selected);
-        }
-        answer
+        self.backend.request(body).await.map_err(ComError)
     }
 
-    /// Opens a page in the helper and tells it the bot's download folder.
-    async fn open_page(&self, page: &str, store: &str, url: &str) -> Result<(), ComError> {
+    /// Opens a page in its bot's Chrome and tells it the bot's download folder.
+    async fn open_page(&self, page: &str, url: &str) -> Result<(), ComError> {
         let bot = self.bot_of_page(page).unwrap_or_default();
         let home = self
             .bots
@@ -633,18 +436,16 @@ impl Engine {
             .get(&bot)
             .map(|open| open.home.clone())
             .unwrap_or_default();
-        self.request(ToHelper::OpenPage {
+        self.request(Request::OpenPage {
             page: page.to_owned(),
             bot,
-            store: store.to_owned(),
-            viewport: Viewport::default(),
             url: url.to_owned(),
         })
         .await?;
         if home.is_empty() {
             return Ok(());
         }
-        self.request(ToHelper::Cdp {
+        self.request(Request::Cdp {
             page: page.to_owned(),
             method: "Tj.setDownloadFolder".to_owned(),
             params: serde_json::json!({ "home": home }).to_string(),
@@ -653,68 +454,21 @@ impl Engine {
         .map(|_| ())
     }
 
-    /// After a crash or a recycle: every bot's pages again, at their last addresses, in their stores (so still signed
-    /// in). A tool that was running got "browser restarted, try again".
+    /// After a crash: every bot's pages again, at their last addresses, in their profiles (so still signed in). A tool
+    /// that was running got "browser restarted, try again".
     async fn reopen(self: Rc<Self>) {
-        type Reopen = (
-            String,
-            String,
-            String,
-            bool,
-            Option<PageNeed>,
-            Option<[f64; 4]>,
-        );
-        let pages: Vec<Reopen> = self
+        let pages: Vec<(String, String)> = self
             .bots
             .borrow()
             .values()
-            .flat_map(|bot| {
-                bot.tabs.iter().enumerate().map(|(at, tab)| {
-                    let active = at == bot.active;
-                    (
-                        tab.page.clone(),
-                        bot.store.clone(),
-                        tab.state.url.borrow().clone(),
-                        active,
-                        need_of(bot),
-                        bot.placed,
-                    )
-                })
-            })
+            .flat_map(|bot| &bot.tabs)
+            .map(|tab| (tab.page.clone(), tab.state.url.borrow().clone()))
             .collect();
-        for (page, store, url, active, need, placed) in pages {
-            if let Err(error) = self.open_page(&page, &store, &url).await {
+        for (page, url) in pages {
+            if let Err(error) = self.open_page(&page, &url).await {
                 log::error!("could not reopen a bot's page after the browser restarted: {error}");
-                continue;
-            }
-            if !active {
-                continue;
-            }
-            // The panel's page comes back where it was, with a fresh layer context (its `LayerContext` reaches the panel).
-            if let Some([x, y, width, height]) = placed {
-                let _ = self
-                    .request(ToHelper::Place {
-                        page: page.clone(),
-                        x,
-                        y,
-                        width,
-                        height,
-                    })
-                    .await;
-            }
-            if let Some(need) = need {
-                let _ = self.set_need(&page, need).await;
             }
         }
-    }
-
-    async fn set_need(&self, page: &str, need: PageNeed) -> Result<(), ComError> {
-        self.request(ToHelper::SetNeed {
-            page: page.to_owned(),
-            need,
-        })
-        .await
-        .map(|_| ())
     }
 
     fn active_page(&self, bot: &str) -> Option<(String, Rc<TabState>)> {
@@ -761,14 +515,13 @@ impl Engine {
         self.bots.borrow_mut().insert(
             bot.id.clone(),
             Bot {
-                store: store.clone(),
+                store,
                 home: bot.home_folder.clone(),
                 tabs: vec![Tab {
                     page: page.clone(),
                     state,
                 }],
                 active: 0,
-                tools: 0,
                 generation: uuid::Uuid::new_v4().to_string(),
                 access: Access::default(),
                 revision: 0,
@@ -779,11 +532,10 @@ impl Engine {
                 login: None,
                 queue: Arc::new(QueueMutex::new(())),
                 shown: false,
-                placed: None,
                 live: live::Live::default(),
             },
         );
-        if let Err(error) = self.open_page(&page, &store, &url).await {
+        if let Err(error) = self.open_page(&page, &url).await {
             self.bots.borrow_mut().remove(&bot.id);
             self.pages.borrow_mut().remove(&page);
             return Err(EngineError::Com(error));
@@ -804,73 +556,36 @@ impl Engine {
         self.ensure_open(bot).await.map(|_| ())
     }
 
-    /// Opens the bot's browser if need be and keeps its page awake at full speed until the guard ends.
+    /// Opens the bot's browser if need be, for a tool.
     pub async fn begin_tool(self: &Rc<Self>, bot: &BotIdentity) -> Result<ToolGuard, EngineError> {
-        let page = self.ensure_open(bot).await?;
-        if let Some(open) = self.bots.borrow_mut().get_mut(&bot.id) {
-            open.tools += 1;
-        }
-        let guard = ToolGuard {
+        self.ensure_open(bot).await?;
+        Ok(ToolGuard {
             engine: self.clone(),
             bot: bot.id.clone(),
-        };
-        self.set_need(&page, PageNeed::Tool)
-            .await
-            .map_err(EngineError::Com)?;
-        Ok(guard)
-    }
-
-    fn end_tool(&self, bot: &str) {
-        let idle_page = {
-            let mut bots = self.bots.borrow_mut();
-            let Some(open) = bots.get_mut(bot) else {
-                return;
-            };
-            open.tools = open.tools.saturating_sub(1);
-            (open.tools == 0)
-                .then(|| open.tabs.get(open.active).map(|tab| tab.page.clone()))
-                .flatten()
-                .map(|page| (page, need_of(open).unwrap_or(PageNeed::None)))
-        };
-        if let Some((page, need)) = idle_page {
-            self.send_need(page, need);
-        }
+        })
     }
 
     pub fn set_streaming(&self, _id: &str, _on: bool) -> Result<(), EngineError> {
         Err(not_yet())
     }
 
-    /// When the idle helper is due to shut down.
+    /// When what is left of Chrome is due to shut down.
     pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
-        (self.bots.borrow().is_empty() && self.backend().running())
+        (self.bots.borrow().is_empty() && self.backend.running())
             .then(|| self.last_used.get() + IDLE_SHUTDOWN)
     }
 
-    /// Closes the bot's browser and clears every kind of website data from its store.
+    /// Closes the bot's browser and removes its Chrome profile folder.
     pub async fn delete_profile(self: &Rc<Self>, id: &str) -> Result<DeleteOutcome, EngineError> {
         self.close_bot(id).await?;
-        let store = self.stores.borrow_mut().kill(id).map_err(kept)?;
-        if let Backend::Chrome(chrome) = &self.backend() {
-            // The bot's Chrome closed with its last page; its profile folder goes now.
-            return Ok(match chrome.remove_profile(id).await {
-                Ok(()) => DeleteOutcome::Removed,
-                Err(error) => {
-                    log::error!("could not remove a deleted bot's Chrome profile: {error}");
-                    DeleteOutcome::Remains
-                }
-            });
-        }
-        let Some(store) = store else {
-            return Ok(DeleteOutcome::Removed);
-        };
-        match self.request(ToHelper::ClearStore { store }).await {
-            Ok(_) => Ok(DeleteOutcome::Removed),
+        self.stores.borrow_mut().kill(id).map_err(kept)?;
+        Ok(match self.backend.remove_profile(id).await {
+            Ok(()) => DeleteOutcome::Removed,
             Err(error) => {
-                log::error!("could not clear a deleted bot's browser data: {error}");
-                Ok(DeleteOutcome::Remains)
+                log::error!("could not remove a deleted bot's Chrome profile: {error}");
+                DeleteOutcome::Remains
             }
-        }
+        })
     }
 
     pub fn snapshot(&self, _id: &str) -> Option<BotSnapshot> {
@@ -887,137 +602,7 @@ impl Engine {
 
     pub fn set_occluded(&self, _value: bool) {}
 
-    /// The phone page mirror's commands (plan B5a).
-    async fn mirror(
-        self: &Rc<Self>,
-        bot: &BotIdentity,
-        mirror: protocol::native_browser::mirror::NativeBrowserMirrorCommand,
-    ) -> Result<Reply, EngineError> {
-        let (page, _) = self.active_page(&bot.id).ok_or(EngineError::NotOpen)?;
-        let op = match mirror.action {
-            NativeBrowserMirrorAction::Resource { url } => {
-                let text = self
-                    .request(ToHelper::Resource { page, url })
-                    .await?
-                    .text()
-                    .map_err(ComError)?;
-                let resource = serde_json::from_str(&text).map_err(|error| {
-                    ComError(format!("a bad resource from the browser: {error}"))
-                })?;
-                return Ok(Reply::Resource(Box::new(resource)));
-            }
-            NativeBrowserMirrorAction::Snapshot => MirrorOp::Snapshot,
-            NativeBrowserMirrorAction::Dom { on: true } => {
-                self.dom.borrow_mut().insert(bot.id.clone(), page.clone());
-                MirrorOp::Start
-            }
-            NativeBrowserMirrorAction::Dom { on: false } => {
-                self.dom.borrow_mut().remove(&bot.id);
-                MirrorOp::Stop
-            }
-        };
-        self.request(ToHelper::Mirror { page, op }).await?;
-        Ok(Reply::empty())
-    }
-
-    /// A batch of the recorder's events from a page: passed on, in order, if its bot's mirror is on and the page is
-    /// the one the phone sees.
-    fn recorded(
-        &self,
-        page: &str,
-        snapshot: bool,
-        events: Vec<serde_json::Map<String, serde_json::Value>>,
-    ) {
-        let Some(bot) = self.pages.borrow().get(page).map(|(bot, _)| bot.clone()) else {
-            return;
-        };
-        let active = self.active_page(&bot).map(|(active, _)| active);
-        let mirrored = self.dom.borrow().get(&bot).cloned();
-        if !forwards_dom(mirrored.as_deref(), active.as_deref(), page) {
-            return;
-        }
-        let message = NativeBrowserStreamMessage::DomBatch {
-            bot_id: bot.clone(),
-            snapshot,
-            events,
-        };
-        self.dom_queue.borrow_mut().push_back((bot, message));
-        if self.dom_sending.replace(true) {
-            return;
-        }
-        if let Some(engine) = self.weak.upgrade() {
-            (self.spawn)(Box::pin(async move { engine.send_dom().await }));
-        } else {
-            self.dom_sending.set(false);
-        }
-    }
-
-    /// The phone mirrors the tab it shows: when the bot's active tab changes, the old page's recorder stops and the new
-    /// one starts, which sends the phone a fresh snapshot.
-    fn follow_dom(&self, id: &str) {
-        let Some(old) = self.dom.borrow().get(id).cloned() else {
-            return;
-        };
-        let Some((new, _)) = self.active_page(id).filter(|(new, _)| *new != old) else {
-            return;
-        };
-        self.dom.borrow_mut().insert(id.to_owned(), new.clone());
-        let Some(engine) = self.weak.upgrade() else {
-            return;
-        };
-        (self.spawn)(Box::pin(async move {
-            // The old tab may be closed already; it has nothing left to stop then.
-            let _ = engine
-                .request(ToHelper::Mirror {
-                    page: old,
-                    op: MirrorOp::Stop,
-                })
-                .await;
-            if let Err(error) = engine
-                .request(ToHelper::Mirror {
-                    page: new,
-                    op: MirrorOp::Start,
-                })
-                .await
-            {
-                log::warn!("the page mirror could not follow the new tab: {error}");
-            }
-        }));
-    }
-
-    async fn send_dom(self: Rc<Self>) {
-        loop {
-            let Some((bot, message)) = self.dom_queue.borrow_mut().pop_front() else {
-                break;
-            };
-            if !self.dom.borrow().contains_key(&bot) {
-                continue;
-            }
-            let Some(on_stream) = self.config.on_stream.clone() else {
-                self.dom.borrow_mut().clear();
-                self.dom_queue.borrow_mut().clear();
-                break;
-            };
-            if !on_stream(message).await {
-                // Nobody watches this bot's mirror any more: the recorder stops.
-                self.dom.borrow_mut().remove(&bot);
-                self.dom_queue
-                    .borrow_mut()
-                    .retain(|(queued, _)| *queued != bot);
-                if let Some((page, _)) = self.active_page(&bot) {
-                    let _ = self
-                        .request(ToHelper::Mirror {
-                            page,
-                            op: MirrorOp::Stop,
-                        })
-                        .await;
-                }
-            }
-        }
-        self.dom_sending.set(false);
-    }
-
-    /// Opens the bot's browser for the panel. The panel places and hosts its page itself (`place_page`, `MacNotice`).
+    /// Opens the bot's browser for the panel. The panel then says its size (`fit_panel`).
     // ponytail: the state is the tabs only (control stays the bot's); B2 brings control, takeover and private.
     pub async fn mount(
         self: &Rc<Self>,
@@ -1058,79 +643,10 @@ impl Engine {
         })
     }
 
-    /// Whether the panel shows the page live through a `CALayerHost` (the start-up check passed). Otherwise it shows
-    /// the picture stream, as for another PC's browser.
-    pub fn live_panel(&self) -> bool {
-        matches!(*self.choice.borrow(), Some(Selected::WebKit))
-    }
-
-    /// Puts the panel's page at `rect` (Cocoa global points: x, y, width, height): the helper sizes the page to it
-    /// and exports its layer (plan B3). Sent only when it moved or changed size. On Chrome the page is sized to it at
-    /// the screen's `scale` instead.
-    pub fn place_page(&self, id: &str, rect: [f64; 4], scale: f64) {
-        if self.painted_panel() {
-            let [_, _, width, height] = rect;
-            self.fit_panel(id, width, height, scale);
-            return;
-        }
-        let page = {
-            let mut bots = self.bots.borrow_mut();
-            let Some(bot) = bots.get_mut(id) else {
-                return;
-            };
-            if bot.placed == Some(rect) {
-                return;
-            }
-            bot.placed = Some(rect);
-            bot.tabs.get(bot.active).map(|tab| tab.page.clone())
-        };
-        let [x, y, width, height] = rect;
-        if let Some(page) = page {
-            self.send(ToHelper::Place {
-                page,
-                x,
-                y,
-                width,
-                height,
-            });
-        }
-    }
-
-    /// The person's own mouse, wheel or key on the panel's page.
-    pub fn person_input(&self, id: &str, input: PersonInput) {
-        if self.painted_panel() {
-            self.panel_input(id, &input);
-        } else if let Some((page, _)) = self.active_page(id) {
-            self.send(ToHelper::Person { page, input });
-        }
-    }
-
-    /// "Open in window": the bot's page in a window of its own (`true`), or back in the panel.
-    pub fn open_in_window(&self, id: &str, show: bool) {
-        if let Some((page, _)) = self.active_page(id) {
-            self.send(ToHelper::ShowWindow { page, show });
-        }
-    }
-
-    /// A request whose answer nobody waits for.
-    fn send(&self, body: ToHelper) {
-        if let Some(engine) = self.weak.upgrade() {
-            (self.spawn)(Box::pin(async move {
-                if let Err(error) = engine.request(body).await {
-                    log::warn!("the browser helper refused a panel request: {error}");
-                }
-            }));
-        }
-    }
-
-    fn send_need(&self, page: String, need: PageNeed) {
-        self.send(ToHelper::SetNeed { page, need });
-    }
-
-    /// The panel shows the bot's page (`Some`, even under an overlay: it stays awake) or not. Its place on screen comes
-    /// from `place_page`.
+    /// The panel shows the bot's page (`Some`, even under an overlay: its frames keep coming) or not. Its size comes
+    /// from `fit_panel`.
     pub fn set_panel(&self, id: &str, panel: Option<Panel>) -> Result<(), EngineError> {
-        let change = {
+        {
             let mut bots = self.bots.borrow_mut();
             let bot = bots.get_mut(id).ok_or(EngineError::NotOpen)?;
             let shown = panel.is_some();
@@ -1139,20 +655,12 @@ impl Engine {
             }
             bot.shown = shown;
             if !shown {
-                bot.placed = None;
                 bot.live.sized = None;
                 bot.live.panel_frame = None;
                 bot.live.panel_pending = false;
             }
-            bot.tabs
-                .get(bot.active)
-                .map(|tab| (tab.page.clone(), need_of(bot).unwrap_or(PageNeed::None)))
-        };
-        if self.painted_panel() {
-            self.kick_stream(id);
-        } else if let Some((page, need)) = change {
-            self.send_need(page, need);
         }
+        self.kick_stream(id);
         Ok(())
     }
 
@@ -1164,14 +672,14 @@ impl Engine {
 
     pub async fn apply_event(self: &Rc<Self>, _event: HostEvent) {}
 
-    /// Shuts the helper down once no bot has been open for [`IDLE_SHUTDOWN`].
+    /// Shuts what is left of Chrome down once no bot has been open for [`IDLE_SHUTDOWN`].
     pub async fn tick(&self, now: Instant) {
         self.forget_remotes(now);
         if self.bots.borrow().is_empty()
-            && self.backend().running()
+            && self.backend.running()
             && now >= self.last_used.get() + IDLE_SHUTDOWN
         {
-            self.backend().shutdown().await;
+            self.backend.shutdown().await;
         }
     }
 
@@ -1187,7 +695,7 @@ impl Engine {
     /// A PNG of the bot's active page, 640 points wide.
     pub async fn capture_preview(&self, id: &str) -> Result<Vec<u8>, EngineError> {
         let (page, _) = self.active_page(id).ok_or(EngineError::NotOpen)?;
-        self.request(ToHelper::Snapshot {
+        self.request(Request::Snapshot {
             page,
             width: PREVIEW_WIDTH,
         })
@@ -1212,13 +720,10 @@ impl Engine {
 
     /// The daemon restarted: its viewers are gone, and a remote controller's hold on a browser ends.
     pub async fn daemon_restarted(self: &Rc<Self>) {
-        if self.painted_panel() {
-            self.forget_watchers().await;
-        }
+        self.forget_watchers().await;
     }
 
-    /// Closes every page of the bot. If closed pages leave their WebContent processes behind, the helper is
-    /// recycled once they have had [`STRAY_SETTLE`] to exit (plan B1 "Process check").
+    /// Closes every page of the bot; its Chrome closes with the last one.
     pub async fn close_bot(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
         let Some(bot) = self.bots.borrow_mut().remove(id) else {
             return Ok(());
@@ -1229,58 +734,14 @@ impl Engine {
         }
         for tab in bot.tabs {
             self.pages.borrow_mut().remove(&tab.page);
-            if self.backend().running() {
-                let closed = self.request(ToHelper::ClosePage { page: tab.page }).await;
+            if self.backend.running() {
+                let closed = self.request(Request::ClosePage { page: tab.page }).await;
                 if let Err(error) = closed {
                     log::warn!("could not close a bot's page: {error}");
                 }
             }
         }
-        if matches!(self.backend(), Backend::WebKit(_)) {
-            let engine = self.clone();
-            (self.spawn)(Box::pin(async move {
-                engine.sleep(STRAY_SETTLE).await;
-                engine.recycle_if_strays().await;
-            }));
-        }
         Ok(())
-    }
-
-    /// The helper's processes and memory.
-    pub async fn helper_stats(&self) -> Result<HelperStats, EngineError> {
-        let text = self
-            .request(ToHelper::Stats)
-            .await
-            .and_then(|answer| answer.text().map_err(ComError))
-            .map_err(EngineError::Com)?;
-        serde_json::from_str(&text).map_err(|error| {
-            EngineError::Window(format!("The browser's stats are unreadable: {error}"))
-        })
-    }
-
-    async fn recycle_if_strays(&self) {
-        let backend = self.backend();
-        let Backend::WebKit(client) = &backend else {
-            return;
-        };
-        let busy = self.bots.borrow().values().any(|bot| bot.tools > 0);
-        if busy || !client.running() {
-            return;
-        }
-        let Ok(stats) = self.helper_stats().await else {
-            return;
-        };
-        // Not while another request waits (a page opening): the recycle would fail it with "browser restarted".
-        // Nothing awaits between this check and the recycle's shutdown, so no request slips in.
-        if stats.strays.len() > STRAY_LIMIT && !client.busy() {
-            log::info!(
-                "{} closed pages left their processes behind; restarting the browser helper",
-                stats.strays.len()
-            );
-            if let Err(error) = client.recycle().await {
-                log::error!("could not restart the browser helper: {error}");
-            }
-        }
     }
 
     pub async fn close_all(self: &Rc<Self>) -> Result<(), EngineError> {
@@ -1324,11 +785,6 @@ impl Engine {
 
     pub fn sleep(&self, duration: Duration) -> LocalBoxFuture<'static, ()> {
         (self.config.sleep)(duration)
-    }
-
-    /// The helper's process id while it runs (the crash check kills it).
-    pub fn helper_pid(&self) -> Option<u32> {
-        self.backend().pid()
     }
 }
 
@@ -1383,7 +839,6 @@ impl Engine {
         if let Some(bot) = self.bots.borrow_mut().get_mut(id) {
             bot.revision += 1;
         }
-        self.follow_dom(id);
         if let Ok(state) = self.browser_state(id, LOCAL) {
             let _ = self.notify.try_send(Notification::State(Box::new(state)));
         }
@@ -1481,7 +936,7 @@ impl Engine {
     async fn add_tab(&self, id: &str, url: &str) -> Result<String, EngineError> {
         let page = uuid::Uuid::new_v4().to_string();
         let state = TabState::new(url);
-        let store = self.with_bot(id, |bot| {
+        self.with_bot(id, |bot| {
             if bot.tabs.len() >= TAB_LIMIT {
                 return Err(EngineError::refused("The browser tab limit is 30."));
             }
@@ -1489,12 +944,12 @@ impl Engine {
                 page: page.clone(),
                 state: state.clone(),
             });
-            Ok(bot.store.clone())
+            Ok(())
         })??;
         self.pages
             .borrow_mut()
             .insert(page.clone(), (id.to_owned(), state));
-        if let Err(error) = self.open_page(&page, &store, url).await {
+        if let Err(error) = self.open_page(&page, url).await {
             self.pages.borrow_mut().remove(&page);
             let _ = self.with_bot(id, |bot| bot.tabs.retain(|tab| tab.page != page));
             return Err(EngineError::Com(error));
@@ -1530,9 +985,9 @@ impl Engine {
                 .and_then(|active| bot.tabs.iter().position(|tab| tab.page == active))
                 .unwrap_or_else(|| bot.tabs.len().saturating_sub(1));
         });
-        if self.backend().running()
+        if self.backend.running()
             && let Err(error) = self
-                .request(ToHelper::ClosePage {
+                .request(Request::ClosePage {
                     page: page.to_owned(),
                 })
                 .await
@@ -1603,8 +1058,8 @@ impl Engine {
             NativeBrowserCommand::Host(NativeBrowserHostCommand::Remote(remote)) => {
                 self.remote(bot, &remote).await
             }
-            NativeBrowserCommand::Host(NativeBrowserHostCommand::Mirror(mirror)) => {
-                self.mirror(bot, mirror).await
+            NativeBrowserCommand::Host(NativeBrowserHostCommand::Mirror(_)) => {
+                Err(EngineError::refused(NO_MIRROR))
             }
             NativeBrowserCommand::Ui(ui) => Ok(Reply::state(
                 self.act(bot, &ui, Actor::Human, None, LOCAL).await?,
@@ -1790,7 +1245,7 @@ impl Engine {
                     HistoryAction::Reload => Nav::Reload,
                 };
                 if let Err(error) = self
-                    .request(ToHelper::Ui {
+                    .request(Request::Ui {
                         page: tab.page.clone(),
                         nav,
                     })
@@ -2219,29 +1674,10 @@ fn listener_of(weak: &Weak<Engine>) -> Rc<dyn Fn(Event)> {
     })
 }
 
-/// The bots' own Google Chrome at `chrome`, listened to by the engine (plan B4).
-fn chrome_of(
-    config: &EngineConfig,
-    spawn: &Rc<dyn Fn(LocalBoxFuture<'static, ()>)>,
-    chrome: PathBuf,
-    listener: Rc<dyn Fn(Event)>,
-) -> Rc<ChromeBackend> {
-    let backend = ChromeBackend::new(chrome_backend::Setup {
-        chrome,
-        data_root: stores_folder(config),
-        sleep: config.sleep.clone(),
-        clock: config.clock.clone(),
-        spawn: spawn.clone(),
-    });
-    backend.listen(listener);
-    backend
-}
-
-/// One page, for a tool: DevTools-shaped calls go to the helper's shim (plan B1).
+/// One page, for a tool: DevTools-shaped calls go to its bot's Chrome.
 #[derive(Clone)]
 pub struct TabHandle {
-    /// The engine's: a run that moves to Chrome takes its tabs' calls along.
-    backend: Rc<RefCell<Backend>>,
+    backend: Rc<ChromeBackend>,
     page: String,
     state: Rc<TabState>,
 }
@@ -2253,29 +1689,28 @@ impl TabHandle {
 
     /// One DevTools-shaped call, `params` and the reply as JSON text, as `ICoreWebView2::CallDevToolsProtocolMethod`.
     pub async fn call(&self, method: &str, params: &str) -> Result<String, ComError> {
-        let backend = self.backend.borrow().clone();
-        backend
-            .request(ToHelper::Cdp {
+        self.backend
+            .request(Request::Cdp {
                 page: self.page.clone(),
                 method: method.to_owned(),
                 params: params.to_owned(),
             })
             .await
-            .and_then(client::Answer::text)
+            .and_then(Answer::text)
             .map_err(ComError)
     }
 
     pub async fn navigate(&self, url: &str) -> Result<bool, ComError> {
-        let backend = self.backend.borrow().clone();
-        let answer = backend
-            .request(ToHelper::Ui {
+        let answer = self
+            .backend
+            .request(Request::Ui {
                 page: self.page.clone(),
                 nav: Nav::Navigate {
                     url: url.to_owned(),
                 },
             })
             .await
-            .and_then(client::Answer::text)
+            .and_then(Answer::text)
             .map_err(ComError)?;
         Ok(answer.trim() == "true")
     }
@@ -2338,7 +1773,7 @@ impl TabHandle {
     }
 }
 
-/// A tool call's hold on a bot's browser: its page stays awake at full speed until the guard ends or drops.
+/// A tool call's hold on a bot's browser: its tabs, for calls made while it runs.
 pub struct ToolGuard {
     engine: Rc<Engine>,
     bot: String,
@@ -2358,12 +1793,6 @@ impl ToolGuard {
     }
 
     pub fn end(self) {}
-}
-
-impl Drop for ToolGuard {
-    fn drop(&mut self) {
-        self.engine.end_tool(&self.bot);
-    }
 }
 
 /// A tool at work on a bot's active page. While it lives the page is awake, no other command of the bot runs, and the
@@ -2432,58 +1861,18 @@ impl Drop for AutomationSession {
     }
 }
 
-/// A recorder batch goes to the daemon only from the page the bot's mirror records, while it is still the tab shown.
-fn forwards_dom(mirrored: Option<&str>, active: Option<&str>, page: &str) -> bool {
-    mirrored == Some(page) && active == Some(page)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn dom_batches_come_only_from_the_shown_mirrored_tab() {
-        assert!(forwards_dom(Some("p1"), Some("p1"), "p1"));
-        // The phone shows another tab now: the old page's late batches are dropped.
-        assert!(!forwards_dom(Some("p1"), Some("p2"), "p1"));
-        assert!(!forwards_dom(Some("p2"), Some("p2"), "p1"));
-        // The mirror is off, or the bot has no tab.
-        assert!(!forwards_dom(None, Some("p1"), "p1"));
-        assert!(!forwards_dom(Some("p1"), None, "p1"));
-    }
     use crate::browser::ParentWindow;
 
     #[test]
-    fn with_no_engine_forced_chrome_is_the_engine_and_is_never_downloaded() {
+    fn the_engine_needs_an_installed_chrome_and_never_downloads_one() {
         let chrome = PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-        assert_eq!(
-            start_for(None, Some(chrome.clone())).ok(),
-            Some(Start::Chrome(chrome))
-        );
-        let refused = start_for(None, None).err().map(|error| error.to_string());
+        assert_eq!(need_chrome(Some(chrome.clone())).ok(), Some(chrome));
+        let refused = need_chrome(None).err().map(|error| error.to_string());
         assert_eq!(refused.as_deref(), Some(NEED_CHROME));
-    }
-
-    #[test]
-    fn forcing_an_engine_picks_its_backend() {
-        let chrome = PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-        assert_eq!(
-            start_for(Some(Forced::WebKit), None).ok(),
-            Some(Start::WebKit)
-        );
-        assert_eq!(
-            start_for(Some(Forced::WebKit), Some(chrome.clone())).ok(),
-            Some(Start::WebKit)
-        );
-        assert_eq!(
-            start_for(Some(Forced::Chrome), Some(chrome.clone())).ok(),
-            Some(Start::Chrome(chrome))
-        );
-        // Chrome is never downloaded: forcing it without one installed is refused.
-        let refused = start_for(Some(Forced::Chrome), None)
-            .err()
-            .map(|error| error.to_string());
-        assert_eq!(refused.as_deref(), Some(NO_CHROME));
     }
 
     #[test]

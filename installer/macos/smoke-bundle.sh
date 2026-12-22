@@ -22,7 +22,6 @@ mkdir -p -- "$scratch"
 printf 'int main(void) { return 0; }\n' >"$scratch/stub.c"
 cc -o "$scratch/tjommie-desktop" "$scratch/stub.c"
 cc -o "$scratch/tjommie-daemon" "$scratch/stub.c"
-cc -o "$scratch/tjommie-browser-helper" "$scratch/stub.c"
 "$repo/tjommie-rs/tools/fetch-pdfium.sh" "$scratch/pdfium/libpdfium.dylib" "$scratch/pdfium/licenses" >/dev/null
 version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/package.json")
 
@@ -42,7 +41,7 @@ printf 'Tjommie - third-party notices (a stand-in)\n' >"$scratch/notices.txt"
 "$here/bundle-app.sh" --identity dev --version "$version" --binary "$scratch/tjommie-desktop" \
     --pdfium "$scratch/pdfium/libpdfium.dylib" --pdfium-licenses "$scratch/pdfium/licenses" \
     --icon "$repo/assets/icon-256.png" --out "$scratch/out" --notices "$scratch/notices.txt" \
-    --daemon "$scratch/tjommie-daemon" --browser-helper "$scratch/tjommie-browser-helper"
+    --daemon "$scratch/tjommie-daemon"
 
 app="$scratch/out/Tjommie RS.app"
 plist() {
@@ -77,24 +76,6 @@ case $signed in
     *'Identifier=dev.tjommie.app.dev.daemon'*) ;;
     *) fail "The daemon is not signed under the dev identity: $signed" ;;
 esac
-# The browser helper's own app (Mac browser plan §3): where the app looks for it (bundled_exe), LSUIElement so it never
-# shows in the Dock or Cmd+Tab, its own bundle id, and signed on its own before the app sealed it.
-helper="$app/Contents/Helpers/Tjommie Browser.app"
-[ -x "$helper/Contents/MacOS/tjommie-browser-helper" ] || fail 'The browser helper is missing or not executable.'
-helper_plist() {
-    /usr/libexec/PlistBuddy -c "Print :$1" "$helper/Contents/Info.plist"
-}
-for pair in CFBundleIdentifier=dev.tjommie.app.dev.browser CFBundleExecutable=tjommie-browser-helper LSUIElement=true \
-    CFBundlePackageType=APPL "CFBundleShortVersionString=$version" LSMinimumSystemVersion=15.0; do
-    key=${pair%%=*}
-    [ "$(helper_plist "$key")" = "${pair#*=}" ] || fail "The helper's Info.plist $key is '$(helper_plist "$key")', not '${pair#*=}'."
-done
-codesign --verify --deep --strict --verbose=2 "$helper"
-signed=$(codesign -dv "$helper" 2>&1)
-case $signed in
-    *'Identifier=dev.tjommie.app.dev.browser'*) ;;
-    *) fail "The browser helper is not signed under its own bundle id: $signed" ;;
-esac
 codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Format|CDHash|Signature|CodeDirectory)'
 # Ad hoc, so Gatekeeper refuses it until the owner chooses Open Anyway: shown, not required.
 spctl --assess --type execute -vv "$app" 2>&1 || true
@@ -105,7 +86,6 @@ unzipped="$scratch/unzipped/Tjommie RS.app"
 [ -x "$unzipped/Contents/MacOS/TjommieRS" ] || fail 'The unzipped executable is not executable.'
 codesign --verify --deep --strict "$unzipped"
 codesign -v --strict "$unzipped/Contents/Resources/daemon/tjommie-daemon"
-codesign --verify --deep --strict "$unzipped/Contents/Helpers/Tjommie Browser.app"
 "$unzipped/Contents/MacOS/TjommieRS"
 
 # The disk image holds the same signed app beside a link to Applications.
@@ -118,8 +98,6 @@ ls "$mounted"
 [ -x "$mounted/Tjommie RS.app/Contents/MacOS/TjommieRS" ] || fail 'The disk image has no executable app.'
 codesign --verify --deep --strict "$mounted/Tjommie RS.app"
 [ -x "$mounted/Tjommie RS.app/Contents/Resources/daemon/tjommie-daemon" ] || fail 'The disk image has no daemon.'
-[ -x "$mounted/Tjommie RS.app/Contents/Helpers/Tjommie Browser.app/Contents/MacOS/tjommie-browser-helper" ] ||
-    fail 'The disk image has no browser helper.'
 cmp "$scratch/pdfium/libpdfium.dylib" "$mounted/Tjommie RS.app/Contents/Frameworks/libpdfium.dylib"
 cmp "$scratch/notices.txt" "$mounted/Tjommie RS.app/Contents/Resources/third-party-notices.txt"
 # The styled Finder window (installer/macos/dmg): dmgbuild's background (both sizes in one TIFF) and the .DS_Store that
