@@ -28,7 +28,8 @@ const RELEASES: &str = "https://github.com/tsnyders/tjommie/releases/latest";
 const PROJECT: &str = "https://github.com/tsnyders/tjommie";
 const LICENSE: &str = "https://github.com/tsnyders/tjommie/blob/main/LICENSE";
 /// Plan 0.7.U1: on a Mac, General checks GitHub Releases for a newer `.dmg`; Windows keeps its
-/// automatic updater wording.
+/// automatic updater wording. Plan M3 U3: with the app's controls a Mac shows the updater's state here, in General's
+/// words, so About, General and Check for Updates… agree; this is the fallback without them.
 const UPDATES_MAC: &str = "Tjommie checks for a newer version on GitHub; see Settings, General.";
 const UPDATES_WINDOWS: &str =
     "This device's automatic update state is in General. Update the host on that PC.";
@@ -73,13 +74,17 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
             .ruled()
     };
     let updates: AnyElement = if Chrome::of(cx) == Chrome::Mac {
+        let note = crate::app_controls::controls(cx).map_or_else(
+            || UPDATES_MAC.to_owned(),
+            |app| super::general::update_text(&app.update_state()),
+        );
         div()
             .semantic("settings.about.updates", Role::Group)
-            .aria_label(UPDATES_MAC)
-            .child(updates_row(UPDATES_MAC))
+            .aria_label(note.clone())
+            .child(updates_row(note))
             .into_any_element()
     } else {
-        updates_row(UPDATES_WINDOWS).into_any_element()
+        updates_row(UPDATES_WINDOWS.to_owned()).into_any_element()
     };
     super::frame(
         "about",
@@ -211,6 +216,8 @@ fn show_notices(read: fn() -> Result<String, ()>, window: &mut Window, cx: &mut 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gpui::TestAppContext;
     use protocol::diagnostics::HostDiagnostics;
     use protocol::wire::method;
@@ -340,6 +347,25 @@ mod tests {
         );
     }
 
+    /// A desktop app whose update is ready.
+    struct Updating;
+
+    impl crate::app_controls::DesktopApp for Updating {
+        fn login_item(&self) -> bool {
+            false
+        }
+        fn set_login_item(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn update_state(&self) -> desktop_host::updater::UpdateState {
+            desktop_host::updater::UpdateState::Ready {
+                version: "0.9.1".into(),
+            }
+        }
+        fn check_for_updates(&self) {}
+        fn restart_to_update(&self) {}
+    }
+
     /// Plan 0.7.U1: on a Mac the Updates row points to General's GitHub check; Windows keeps its 0.7.0 wording.
     #[gpui::test]
     fn updates_description_points_to_general_on_mac_and_keeps_windows_unchanged(
@@ -357,6 +383,17 @@ mod tests {
         });
         draw(cx);
         assert_eq!(text("settings.about.updates"), super::UPDATES_MAC);
+
+        // Plan M3 U3: with the app's controls, About shows the updater's state in General's words.
+        cx.update(|_, cx| {
+            cx.set_global(crate::app_controls::AppControls(Arc::new(Updating)));
+            cx.refresh_windows();
+        });
+        draw(cx);
+        assert_eq!(
+            text("settings.about.updates"),
+            "Ready: Restart to update to v0.9.1"
+        );
 
         cx.update(|_, cx| {
             cx.set_global(crate::ui::shell::Chrome::Windows);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On a Mac, Tjommie now updates itself: it downloads the new version, checks it is genuine and newer, and swaps it in when you choose Restart or next quit. It only does this from the Applications folder, and says so when it can't; Settings, About shows the same update status as Settings, General.
 - On the Android app, the browser pane now only lets you watch what the agent is doing. Taking control of the page and typing into it from the phone are gone for now; use Tjommie on your PC or Mac for that.
 - The Android app now lists the software it includes under Settings → Third-party notices: the open-source JavaScript and Android libraries, each with its licence, and Google's Play services, Firebase and ML Kit libraries with the terms they are under. It used to show only PDF.js.
 
