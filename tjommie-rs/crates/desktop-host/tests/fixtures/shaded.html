@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Shaded</title>
+<button id="under" style="position: absolute; top: 45%; left: 60%" onclick="note('read')">Read on</button>
+<div id="wrapper">
+  <div id="banner" role="dialog" aria-label="Site notice" style="position: fixed; left: 0; right: 0; bottom: 0; height: 120px; background: white; z-index: 100">
+    <p>A notice about this site.</p>
+    <button id="choices" onclick="note('choices')">Choices</button>
+  </div>
+  <div id="shade" class="dark-filter" style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 200"></div>
+  <div id="prefs" role="dialog" aria-modal="true" aria-label="Preference centre" style="position: fixed; top: 0; left: 0; bottom: 0; width: 280px; background: white; z-index: 300">
+    <p>Choose what is kept.</p>
+    <button id="save" onclick="note('saved')">Save choices</button>
+  </div>
+</div>
+<input id="log" value="">
+<script>
+  function note(what) { document.getElementById('log').value += what + ' '; }
+</script>

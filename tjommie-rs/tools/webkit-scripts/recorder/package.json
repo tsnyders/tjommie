@@ -1,0 +1,16 @@
+{
+  "name": "tjommie-webkit-recorder",
+  "private": true,
+  "description": "Page recorder for the Mac WebKit helper (phone page mirror). Bundles @rrweb/record 2.4.0 (MIT).",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@rrweb/record": "2.4.0",
+    "rrweb": "2.4.0",
+    "@rrweb/types": "2.4.0",
+    "@rrweb/utils": "2.4.0"
+  }
+}

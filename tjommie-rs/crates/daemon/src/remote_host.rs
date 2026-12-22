@@ -931,6 +931,7 @@ impl RemoteHost {
             // an unknown method falls through so the daemon answers `unknown_method` as usual.
             let decoded = match Request::decode(&method, params.clone()) {
                 Err(DecodeError::BadParams(_)) => {
+                    eprintln!("Remote request {method} failed: bad_params.");
                     Err(RpcError::new(ErrorCode::BadParams, UNAVAILABLE))
                 }
                 Err(DecodeError::UnknownMethod) => Ok(None),
@@ -955,12 +956,13 @@ impl RemoteHost {
                     )
                     .map(|()| json!({}))
                 }
-                Ok(_) => (self.0.options.dispatch)(method, params, context).await,
+                Ok(_) => (self.0.options.dispatch)(method.clone(), params, context).await,
             };
             let response = match result {
                 Ok(result) => usable().then(|| Response::ok(id, result)),
                 // Internal failures never carry their detail to a device.
                 Err(error) if error.code == ErrorCode::Internal => {
+                    eprintln!("Remote request {method} failed: internal.");
                     (!peer.writer.is_closed()).then(|| Response::error(id, error.code, UNAVAILABLE))
                 }
                 Err(error) => (!peer.writer.is_closed())

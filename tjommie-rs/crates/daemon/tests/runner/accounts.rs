@@ -371,9 +371,8 @@ async fn restores_a_failed_deletion_whose_exit_settled_before_the_session_close_
     let bot = codex_bot(&s, json!({ "accountId": "api" }));
     s.runner.submit(&bot.id, "First", &[]).unwrap();
     wait_for(|| s.sent(0) > 0).await;
-    s.session(0).emit(turn_done(true, None));
-    settle().await;
-    assert!(s.runtime.in_use("api"), "an idle session keeps its account");
+    // The turn stays open: an API account's session closes as soon as its turn ends, which would race this test.
+    assert!(s.runtime.in_use("api"), "a running turn holds its account");
 
     let (session_close_wait, _never) = gate();
     let (deletion_wait, exited) = gate();

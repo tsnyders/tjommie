@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Covered</title>
+<button id="target" onclick="note('read')">Read more</button>
+<div id="consent" style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 10" onclick="this.remove(); note('dismissed')">
+  <p style="background: white; margin: 30vh auto 0; width: 300px">We use cookies</p>
+</div>
+<input id="log" value="">
+<script>
+  function note(what) { document.getElementById('log').value += what + ' '; }
+</script>

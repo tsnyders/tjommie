@@ -51,10 +51,10 @@ pub struct Nothing {}
 pub struct NoParams {}
 
 /// Counts the bytes written to it and keeps none.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 struct Count(usize);
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 impl std::io::Write for Count {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0 += bytes.len();
@@ -68,8 +68,8 @@ impl std::io::Write for Count {
 
 /// The command's parameters as JSON, in memory that is wiped when it drops. A command may carry a secret (a login being
 /// filled), so the buffer is sized first and written once: a buffer that grew would leave copies behind that nothing wipes.
-/// Only WebView2's `call` sends one.
-#[cfg(any(windows, test))]
+/// WebView2's `call`, the Mac helper's `cdp` calls and the Mac's Chrome pipe send one.
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn encode<T: Serialize>(
     params: &T,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, serde_json::Error> {

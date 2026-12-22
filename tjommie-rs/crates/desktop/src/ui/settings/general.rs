@@ -773,7 +773,7 @@ fn updates_mac(window: &mut Window, app: Arc<dyn DesktopApp>, cx: &mut App) -> A
 
 /// The updater's state in words (`updateText`). A failed check shows the first line of its message, trimmed, at most
 /// 120 characters.
-fn update_text(update: &UpdateState) -> String {
+pub(super) fn update_text(update: &UpdateState) -> String {
     match update {
         UpdateState::Idle => "Not checked yet".to_owned(),
         UpdateState::Checking => "Checking".to_owned(),

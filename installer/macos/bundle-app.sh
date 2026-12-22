@@ -4,7 +4,8 @@
 #
 #   installer/macos/bundle-app.sh --identity dev --version 0.6.0 --binary target/release/tjommie-desktop \
 #       --pdfium <libpdfium.dylib> --pdfium-licenses <folder> --icon <a square PNG, 256 px or more> --out <folder> \
-#       [--notices <third-party-notices.txt>] [--daemon target/release/tjommie-daemon]
+#       [--notices <third-party-notices.txt>] [--daemon target/release/tjommie-daemon] \
+#       [--browser-helper target/release/tjommie-browser-helper]
 #
 # It writes <out>/<product>.app, <out>/Tjommie-macos-arm64.zip (made with ditto, which keeps the signature and the
 # executable's mode) and <out>/Tjommie-macos-arm64.dmg, the installer: the app beside a link to Applications, to drag it
@@ -22,6 +23,10 @@
 #                                           with --daemon: the daemon the app runs (mac_bundled_daemon_path in
 #                                           crates/desktop-host/src/daemon_process.rs); without it the app is a remote
 #                                           client only
+#   Contents/Helpers/Tjommie Browser.app/   with --browser-helper: the Mac agent browser's helper (Mac browser plan §3),
+#                                           its own app with LSUIElement (no Dock icon, never in Cmd+Tab) and the bundle
+#                                           id <app id>.browser, so WebKit keeps its stores apart from the app's; the app
+#                                           finds it there (bundled_exe in crates/desktop-host/src/browser/webkit/client.rs)
 # The names per identity are crates/desktop-host/src/identity.rs's macOS ones; scripts/workflows.test.ts compares them,
 # and pins this script's guards. The dylib's pin is tjommie-rs/tools/fetch-pdfium.sh's DYLIB_SHA256, which
 # scripts/tool-hashes.test.ts holds to pdf.rs and installer/tool-hashes.json. POSIX sh (pipefail is POSIX since 2024).
@@ -44,13 +49,14 @@ pins="$here/../../tjommie-rs/tools/fetch-pdfium.sh"
 pinned=$(sed -n "s/^DYLIB_SHA256='\([0-9a-f]\{64\}\)'\$/\1/p" "$pins")
 [ -n "$pinned" ] || fail "No DYLIB_SHA256 in $pins."
 
-identity='' version='' binary='' pdfium='' licenses='' icon='' out='' notices='' daemon=''
+identity='' version='' binary='' pdfium='' licenses='' icon='' out='' notices='' daemon='' helper=''
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "$1 needs a value."
     case $1 in
         --identity) identity=$2 ;;
         --notices) notices=$2 ;;
         --daemon) daemon=$2 ;;
+        --browser-helper) helper=$2 ;;
         --version) version=$2 ;;
         --binary) binary=$2 ;;
         --pdfium) pdfium=$2 ;;
@@ -65,7 +71,8 @@ done
 case $identity in
     dev) product='Tjommie RS' executable='TjommieRS' identifier='dev.tjommie.app.dev' ;;
     production) product='Tjommie' executable='Tjommie' identifier='dev.tjommie.app' ;;
-    *) fail "--identity is dev or production, not '$identity'." ;;
+    updatetest) product='Tjommie Update Test' executable='Tjommie Update Test' identifier='dev.tjommie.app.updatetest' ;;
+    *) fail "--identity is dev, production or updatetest, not '$identity'." ;;
 esac
 # CFBundleShortVersionString is numbers and dots only.
 case $version in
@@ -84,6 +91,7 @@ for file in "$binary" "$pdfium" "$icon"; do
     [ -f "$file" ] || fail "Missing: '$file'."
 done
 [ -z "$daemon" ] || [ -f "$daemon" ] || fail "Missing: '$daemon' (the daemon)."
+[ -z "$helper" ] || [ -f "$helper" ] || fail "Missing: '$helper' (the browser helper)."
 [ -f "$licenses/LICENSE" ] || fail "Missing: '$licenses/LICENSE' (fetch-pdfium.sh's licences folder)."
 # The app loads only the pinned build, so a bundle with any other would ship with PDF previews broken: refused here.
 [ "$(sha256 "$pdfium")" = "$pinned" ] || fail "'$pdfium' is not the pinned libpdfium.dylib ($pinned)."
@@ -112,6 +120,44 @@ if [ -n "$daemon" ]; then
     mkdir -p -- "$contents/Resources/daemon"
     cp -- "$daemon" "$contents/Resources/daemon/tjommie-daemon"
     chmod 755 "$contents/Resources/daemon/tjommie-daemon"
+fi
+
+if [ -n "$helper" ]; then
+    helper_app="$contents/Helpers/Tjommie Browser.app"
+    mkdir -p -- "$helper_app/Contents/MacOS"
+    cp -- "$helper" "$helper_app/Contents/MacOS/tjommie-browser-helper"
+    chmod 755 "$helper_app/Contents/MacOS/tjommie-browser-helper"
+    cat >"$helper_app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>tjommie-browser-helper</string>
+	<key>CFBundleIdentifier</key>
+	<string>$identifier.browser</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$product Browser</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$version</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+EOF
+    plutil -lint "$helper_app/Contents/Info.plist"
 fi
 
 # The icon, at each size the source has pixels for: the 256 px sources stop at 256, and macOS scales above that.
@@ -166,9 +212,10 @@ plutil -lint "$contents/Info.plist"
 # Ad hoc: no Apple Developer ID yet (plan Decision 3), so macOS asks once per build (Open Anyway) and the Keychain asks
 # again after each new build. Not --deep: that would re-sign libpdfium.dylib, and the app loads only the dylib whose
 # SHA-256 it pins (crates/desktop-host/src/pdf.rs). The dylib keeps the ad-hoc signature it ships with, which the
-# bundle's seal records; the check below is deep. The daemon is signed first (inside out), so the app's seal records
-# the daemon as signed.
+# bundle's seal records; the check below is deep. The daemon and the browser helper's app are signed first (inside
+# out), so the app's seal records them as signed; the helper's app takes its identifier from its own Info.plist.
 [ -z "$daemon" ] || codesign --force --sign - --identifier "$identifier.daemon" "$contents/Resources/daemon/tjommie-daemon"
+[ -z "$helper" ] || codesign --force --sign - "$contents/Helpers/Tjommie Browser.app"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 [ "$(sha256 "$contents/Frameworks/libpdfium.dylib")" = "$pinned" ] ||

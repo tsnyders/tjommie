@@ -176,3 +176,138 @@ fn carries_a_frame_with_its_stream_id_and_ends_the_stream_with_a_null_frame() {
         json!({ "botId": "b1", "frame": with(streamed(), json!({ "mime": "image/png" })) }),
     );
 }
+
+/// `the phone page mirror wire (a Mac daemon)`: a Mac reads `manifest-macos.json` over `manifest.json`.
+#[cfg(target_os = "macos")]
+mod mirror {
+    use super::{invalid, params, rejects, round_trip, target, with};
+    use protocol::browser::mirror::{BrowserDomEvent, BrowserRegionFrame, BrowserResource};
+    use protocol::wire::Empty;
+    use serde_json::json;
+
+    #[test]
+    fn takes_taps_drags_and_scrolls_on_replica_nodes_and_every_input_the_base_takes() {
+        let input = |input| params("browser.input", with(target(), json!({ "input": input })));
+        assert_eq!(
+            input(json!({ "kind": "tap", "nodeId": 42, "fx": 0.5, "fy": 1 }))["input"]["nodeId"],
+            42
+        );
+        assert_eq!(
+            input(json!({ "kind": "pointer", "nodeId": 7, "phase": "move", "fx": 0, "fy": 0.25 }))
+                ["input"]["phase"],
+            "move"
+        );
+        assert_eq!(
+            input(json!({ "kind": "scroll", "x": 0, "y": 1200, "seq": 3 }))["input"]["seq"],
+            3
+        );
+        assert_eq!(
+            input(
+                json!({ "kind": "scroll", "nodeId": 9, "frac": 0.4, "x": -20, "y": 30, "seq": 4 })
+            )["input"]["frac"],
+            0.4
+        );
+        assert_eq!(
+            input(json!({ "kind": "text", "text": "hello" }))["input"]["text"],
+            "hello"
+        );
+        for bad in [
+            json!({ "kind": "tap", "nodeId": -1, "fx": 0, "fy": 0 }),
+            json!({ "kind": "tap", "nodeId": 1.5, "fx": 0, "fy": 0 }),
+            json!({ "kind": "tap", "nodeId": 1, "fx": 1.01, "fy": 0 }),
+            json!({ "kind": "pointer", "nodeId": 1, "phase": "drag", "fx": 0, "fy": 0 }),
+            json!({ "kind": "scroll", "x": 0, "y": 0 }),
+            json!({ "kind": "scroll", "x": 0, "y": 0, "seq": 1, "frac": 2 }),
+        ] {
+            rejects("browser.input", with(target(), json!({ "input": bad })));
+        }
+    }
+
+    #[test]
+    fn asks_for_the_dom_stream_by_kind_and_pictures_when_left_out() {
+        let on = json!({ "botId": "b1", "on": true });
+        assert_eq!(
+            params("browser.stream", with(on.clone(), json!({ "kind": "dom" }))),
+            json!({ "botId": "b1", "on": true, "kind": "dom" })
+        );
+        assert_eq!(params("browser.stream", on.clone()), on);
+        rejects("browser.stream", with(on, json!({ "kind": "video" })));
+    }
+
+    #[test]
+    fn acknowledges_dom_batches_and_region_pictures() {
+        let ack = json!({ "botId": "b1", "sequence": 2 });
+        assert_eq!(
+            params(
+                "browser.streamAck",
+                with(ack.clone(), json!({ "kind": "dom" }))
+            )["kind"],
+            "dom"
+        );
+        assert_eq!(
+            params(
+                "browser.streamAck",
+                with(ack.clone(), json!({ "kind": "region", "regionId": "r1" }))
+            )["regionId"],
+            "r1"
+        );
+        assert_eq!(params("browser.streamAck", ack.clone()), ack);
+        rejects(
+            "browser.streamAck",
+            with(ack, json!({ "kind": "region", "regionId": "" })),
+        );
+    }
+
+    #[test]
+    fn asks_for_a_snapshot_and_fetches_only_bounded_resources() {
+        assert_eq!(
+            params("browser.domSnapshot", json!({ "botId": "b1" })),
+            json!({ "botId": "b1" })
+        );
+        round_trip::<Empty>("browser.domSnapshot", json!({}));
+        let long = format!("https://example.test/{}", "a".repeat(8192));
+        rejects("browser.resource", json!({ "botId": "b1", "url": long }));
+        rejects("browser.resource", json!({ "botId": "b1", "url": "" }));
+        let resource = json!({ "contentType": "image/png", "data": "aGk=" });
+        round_trip::<BrowserResource>("browser.resource", resource);
+        invalid(
+            "browser.resource",
+            json!({ "contentType": "image/png", "data": "not base64!" }),
+        );
+    }
+
+    #[test]
+    fn carries_dom_batches_in_order_and_region_pictures_that_a_null_removes() {
+        let batch = json!({
+            "botId": "b1", "streamId": "s1", "seq": 0, "snapshot": true,
+            "events": [{ "type": 4, "timestamp": 1, "data": { "href": "https://example.test/" } }, { "type": 2, "timestamp": 2, "data": {} }],
+        });
+        round_trip::<BrowserDomEvent>("browser.domEvent", batch.clone());
+        invalid(
+            "browser.domEvent",
+            with(batch.clone(), json!({ "events": [{ "timestamp": 1 }] })),
+        );
+        invalid("browser.domEvent", super::without(batch, "snapshot"));
+        let region = json!({
+            "botId": "b1", "streamId": "s1", "regionId": "r1", "nodeId": 12, "seq": 3,
+            "rect": { "x": -4, "y": 10, "width": 300, "height": 150 }, "width": 600, "height": 300, "jpeg": "aGk=",
+        });
+        round_trip::<BrowserRegionFrame>("browser.regionFrame", region.clone());
+        let removed = round_trip::<BrowserRegionFrame>(
+            "browser.regionFrame",
+            with(region.clone(), json!({ "jpeg": null })),
+        );
+        assert!(removed.jpeg.is_none());
+        invalid(
+            "browser.regionFrame",
+            with(region.clone(), json!({ "jpeg": "x".repeat(1_400_000) })),
+        );
+        invalid(
+            "browser.regionFrame",
+            with(
+                region,
+                json!({ "rect": { "x": 0, "y": 0, "width": -1, "height": 1 } }),
+            ),
+        );
+    }
+}

@@ -87,17 +87,21 @@ mod commands;
 mod events;
 #[cfg(windows)]
 mod input;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod stream;
 mod timer;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod unsupported;
 #[cfg(windows)]
 mod vault;
 
 #[cfg(windows)]
 pub use automation::AutomationSession;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use mac::{AutomationSession, Engine, MacNotice, TabHandle, ToolGuard};
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub use unsupported::{AutomationSession, Engine, TabHandle, ToolGuard};
 
 /// Where a page that a tool or a stream keeps awake sits while no panel shows it: outside the window's client
@@ -303,6 +307,9 @@ pub enum Reply {
     Tool(Box<ToolReply>),
     /// A picture of the page, with the state it was taken in.
     Frame(Box<BrowserFrameResult>),
+    /// A subresource of the phone page mirror (a Mac only).
+    #[cfg(target_os = "macos")]
+    Resource(Box<protocol::browser::mirror::BrowserResource>),
     Empty(Empty),
 }
 
@@ -402,6 +409,12 @@ pub enum Notification {
     Shortcut {
         bot_id: String,
         chord: Chord,
+    },
+    /// The Mac panel's live page: its layer context, its cursor, its window closing (plan B3).
+    #[cfg(target_os = "macos")]
+    Mac {
+        bot_id: String,
+        notice: MacNotice,
     },
 }
 

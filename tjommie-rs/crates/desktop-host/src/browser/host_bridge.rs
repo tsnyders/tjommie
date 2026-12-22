@@ -274,6 +274,29 @@ pub struct HostBridge {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
+/// [`HostBridge::send`], apart from the bridge.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct StreamSender {
+    runtime: tokio::runtime::Handle,
+    shared: Arc<Shared>,
+}
+
+#[cfg(target_os = "macos")]
+impl StreamSender {
+    pub async fn send(&self, message: &NativeBrowserStreamMessage) -> bool {
+        let Ok(body) = serde_json::to_vec(message) else {
+            return false;
+        };
+        let shared = self.shared.clone();
+        let posted = self
+            .runtime
+            .spawn(async move { shared.post(body, Some(STREAM_POST_TIMEOUT)).await })
+            .await;
+        matches!(posted, Ok(Ok(status)) if status == reqwest::StatusCode::NO_CONTENT)
+    }
+}
+
 impl HostBridge {
     /// Starts the two lanes. `on_error` runs when the daemon cannot be reached or refuses (the app locks the vault).
     pub fn start(
@@ -343,6 +366,16 @@ impl HostBridge {
             .await;
         // 204 is the only acceptance; anything else (404: nobody is subscribed) has nothing to read.
         matches!(posted, Ok(Ok(status)) if status == reqwest::StatusCode::NO_CONTENT)
+    }
+
+    /// What posts the page mirror's batches for the engine on the UI thread. Once the bridge is closed it posts nothing
+    /// and answers `false`.
+    #[cfg(target_os = "macos")]
+    pub fn stream_sender(&self) -> StreamSender {
+        StreamSender {
+            runtime: self.runtime.clone(),
+            shared: self.shared.clone(),
+        }
     }
 
     /// How many answers the daemon refused so far: they were not delivered.

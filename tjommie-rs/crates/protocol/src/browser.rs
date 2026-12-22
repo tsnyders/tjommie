@@ -104,6 +104,33 @@ pub enum BrowserInput {
     Text {
         text: String,
     },
+    /// The phone page mirror (a Mac only): a tap on a replica node or region picture, at a fraction of its box.
+    #[cfg(target_os = "macos")]
+    Tap {
+        node_id: u32,
+        fx: f64,
+        fy: f64,
+    },
+    /// A drag on a region picture.
+    #[cfg(target_os = "macos")]
+    Pointer {
+        node_id: u32,
+        phase: mirror::PointerPhase,
+        fx: f64,
+        fy: f64,
+    },
+    /// The phone's scroll position of the page (no node) or a replica node in CSS px, or a wheel delta on a region picture;
+    /// `frac` is the vertical position as a fraction of the range. The newest `seq` owns the position.
+    #[cfg(target_os = "macos")]
+    Scroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frac: Option<f64>,
+        x: f64,
+        y: f64,
+        seq: u64,
+    },
 }
 
 /// The literal `"image/jpeg"`.
@@ -156,6 +183,10 @@ pub struct BrowserStreamParams {
     /// 1 to 60.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fps: Option<u32>,
+    /// Pictures when left out. Only a Mac knows `kind`; any other daemon ignores it and streams pictures.
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<mirror::BrowserStreamKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +194,14 @@ pub struct BrowserStreamParams {
 pub struct BrowserStreamAckParams {
     pub bot_id: String,
     pub sequence: u64,
+    /// A picture frame when left out. A DOM ack covers every batch up to `sequence`.
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<mirror::AckKind>,
+    /// The region a `region` ack is for.
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,4 +328,89 @@ pub struct BrowserDialogParams {
     pub accept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_text: Option<String>,
+}
+
+/// The phone page mirror (0.9.0, `browserMacMethods` and `browserMacEvents`): a Mac daemon streams the page as rrweb DOM
+/// events, plus pictures of the regions rrweb cannot copy. `manifest-macos.json` holds their schemas.
+#[cfg(target_os = "macos")]
+pub mod mirror {
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Map, Value};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum BrowserStreamKind {
+        Frames,
+        Dom,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum AckKind {
+        Frames,
+        Dom,
+        Region,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum PointerPhase {
+        Down,
+        Move,
+        Up,
+    }
+
+    /// One rrweb event: `type`, `timestamp` and whatever else it carries. Untrusted page data, relayed as is.
+    pub type DomEvent = Map<String, Value>;
+
+    /// `browser.domEvent`: a batch of the DOM stream, in `seq` order. `snapshot` starts the page over from a full snapshot.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BrowserDomEvent {
+        pub bot_id: String,
+        pub stream_id: String,
+        pub seq: u64,
+        pub snapshot: bool,
+        pub events: Vec<DomEvent>,
+    }
+
+    /// Viewport CSS px.
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+    pub struct RegionRect {
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+    }
+
+    /// `browser.regionFrame`: the newest picture of a region over the replica node `node_id`. `jpeg: None` removes it.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BrowserRegionFrame {
+        pub bot_id: String,
+        pub stream_id: String,
+        pub region_id: String,
+        pub node_id: u32,
+        pub seq: u64,
+        pub rect: RegionRect,
+        pub width: u32,
+        pub height: u32,
+        /// Standard base64.
+        pub jpeg: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BrowserResourceParams {
+        pub bot_id: String,
+        pub url: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BrowserResource {
+        pub content_type: String,
+        /// Standard base64.
+        pub data: String,
+    }
 }

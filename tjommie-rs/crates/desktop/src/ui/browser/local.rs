@@ -23,6 +23,10 @@ use protocol::native_browser::NativeBrowserUiCommand;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
+#[cfg(target_os = "macos")]
+use super::chrome;
+#[cfg(target_os = "macos")]
+use super::mac_layer_host::{MacPanel, Shown};
 use super::{BrowserCommand, BrowserView};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap;
@@ -43,6 +47,9 @@ pub struct LocalBrowser {
     chords: Vec<(Chord, Keystroke)>,
     /// Where the keyboard goes when it leaves a page: set by the panel as it draws its controls.
     pub focus_return: Option<FocusReturn>,
+    /// macOS: the panel's live page (plan B3).
+    #[cfg(target_os = "macos")]
+    mac: MacPanel,
 }
 
 /// Puts the keyboard where it goes when it leaves a page, by the direction it left in.
@@ -124,7 +131,31 @@ fn engine_config(parent: ParentWindow, root: &Path, identity: Identity, cx: &App
         // unguarded: a future, not a closure; guarded_async wraps it on the line above
         executor.spawn(task).detach();
     }));
+    #[cfg(target_os = "macos")]
+    {
+        config.on_stream = Some(Rc::new(|message| {
+            Box::pin(async move {
+                let Some(sender) = STREAM.with_borrow(Clone::clone) else {
+                    return false;
+                };
+                sender.send(&message).await
+            })
+        }));
+    }
     config
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The running daemon's bridge, where the engine posts the phone page mirror's batches; none between daemons.
+    static STREAM: std::cell::RefCell<Option<desktop_host::browser::host_bridge::StreamSender>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// macOS: the daemon the engine's page mirror goes to (`None` while no daemon's clients run). UI thread only.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_stream(sender: Option<desktop_host::browser::host_bridge::StreamSender>) {
+    STREAM.set(sender);
 }
 
 #[cfg(windows)]
@@ -146,8 +177,8 @@ pub(crate) fn parent_of(window: &Window) -> Option<ParentWindow> {
     window_hwnd(window)
 }
 
-/// macOS: the engine has no pages of its own until the macOS plan's M3 (it refuses to start, and the panel says so),
-/// so the parent is only a marker. The remote PC's browsers are drawn by `remote.rs`, which needs none.
+/// macOS: the parent is only a marker: the pages live in the WebKit helper (or the bots' Chrome) and the panel shows
+/// them through its layer host (`mac_layer_host`). The remote PC's browsers are drawn by `remote.rs`, which needs none.
 #[cfg(not(windows))]
 pub(crate) fn parent_of(_window: &Window) -> Option<ParentWindow> {
     Some(ParentWindow)
@@ -158,6 +189,9 @@ impl LocalBrowser {
     /// until a bot's page is first shown. Without it (no window handle, a refused root) the panel says so.
     pub fn start(window: &mut Window, identity: Identity, cx: &mut App) {
         let started = Self::create(window, identity, cx);
+        // macOS: the panel says why the browser is off (Google Chrome is not installed).
+        #[cfg(target_os = "macos")]
+        cx.set_global(BrowserOff(started.as_ref().err().cloned()));
         if let Err(error) = started {
             log::error!("The bots' browsers are off: {error}");
         }
@@ -182,6 +216,8 @@ impl LocalBrowser {
             errors: HashMap::new(),
             chords,
             focus_return: None,
+            #[cfg(target_os = "macos")]
+            mac: MacPanel::default(),
         });
         let applying = engine.clone();
         cx.spawn(async move |_| {
@@ -236,6 +272,14 @@ impl LocalBrowser {
     /// What the panel shows of a bot's browser: its state and what went wrong; the page itself is WebView2's.
     pub fn view(bot_id: &str, cx: &App) -> BrowserView {
         let Some(local) = cx.try_global::<LocalBrowser>() else {
+            // macOS: why the browser is off (Google Chrome is not installed), instead of a host that is not there.
+            #[cfg(target_os = "macos")]
+            if let Some(off) = cx.try_global::<BrowserOff>().and_then(|off| off.0.clone()) {
+                return BrowserView {
+                    error: Some(off),
+                    ..BrowserView::default()
+                };
+            }
             return BrowserView {
                 error: Some(
                     "The browser host is offline. Reconnect to watch or take control.".into(),
@@ -243,10 +287,24 @@ impl LocalBrowser {
                 ..BrowserView::default()
             };
         };
+        let state = local.states.get(bot_id).cloned();
+        let error = local.errors.get(bot_id).cloned();
+        // macOS: degraded WebKit's one line (owner Q2), under a shown page when nothing else is wrong.
+        #[cfg(target_os = "macos")]
+        let error = error.or_else(|| state.as_ref().and(local.engine.notice()).map(str::to_owned));
+        // macOS on Chrome: the panel paints the page's newest screencast frame.
+        #[cfg(target_os = "macos")]
+        let frame = local
+            .engine
+            .painted_panel()
+            .then(|| local.engine.panel_frame(bot_id))
+            .flatten();
+        #[cfg(not(target_os = "macos"))]
+        let frame = None;
         BrowserView {
-            state: local.states.get(bot_id).cloned(),
-            frame: None,
-            error: local.errors.get(bot_id).cloned(),
+            state,
+            frame,
+            error,
             busy: false,
         }
     }
@@ -271,6 +329,8 @@ impl LocalBrowser {
 
     /// Puts the open page where the panel's page area is this frame. Win32 work, so after the draw.
     pub fn place(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        place_live(bot_id, panel, window, cx);
         let Some(engine) = Self::engine(cx) else {
             return;
         };
@@ -286,6 +346,10 @@ impl LocalBrowser {
     /// The panel left the bot's page: a page dialog the person left open is dismissed, the page goes, and the browser
     /// goes back to the bot (`native-browser-session.ts` `#handBack`).
     pub fn hide(bot_id: &str, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(local) = local_mut(cx) {
+            local.mac.hide(bot_id);
+        }
         let Some(local) = cx.try_global::<LocalBrowser>() else {
             return;
         };
@@ -372,7 +436,7 @@ impl LocalBrowser {
                     prompt_text,
                 })
             }),
-            // This PC's page is WebView2's own: nothing is drawn by the app.
+            // This PC's page is WebView2's own, and a Mac's Chrome frames need no answer: nothing to tell the engine.
             BrowserCommand::Drawn(_) => None,
             // The panel places and hides this PC's page itself (`mount`, `place`, `hide`).
             BrowserCommand::Show | BrowserCommand::Hide => None,
@@ -422,6 +486,10 @@ impl LocalBrowser {
 
     /// The keyboard belongs to the app: a click landed outside the page.
     pub fn focus_app(window: &Window, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(local) = cx.try_global::<LocalBrowser>() {
+            local.mac.focus_app();
+        }
         let Some(engine) = Self::engine(cx) else {
             return;
         };
@@ -439,6 +507,71 @@ impl LocalBrowser {
             guarded("place the pages again", || engine.dpi_changed());
         });
     }
+}
+
+/// macOS: whether the panel shows this PC's pages live (the start-up check passed); otherwise it shows their pictures.
+#[cfg(target_os = "macos")]
+impl LocalBrowser {
+    pub fn live_panel(cx: &App) -> bool {
+        Self::engine(cx).is_some_and(|engine| engine.live_panel())
+    }
+
+    /// Whether the panel paints this PC's pages from their screencast and sends input back (Chrome).
+    pub fn painted(cx: &App) -> bool {
+        Self::engine(cx).is_some_and(|engine| engine.painted_panel())
+    }
+
+    /// Whether the bot's page is in a window of its own.
+    pub fn in_window(bot_id: &str, cx: &App) -> bool {
+        cx.try_global::<LocalBrowser>()
+            .is_some_and(|local| local.mac.in_window(bot_id))
+    }
+
+    /// "Open in window" (`true`), or the page back in the panel.
+    pub fn open_in_window(bot_id: &str, show: bool, cx: &mut App) {
+        if let Some(local) = local_mut(cx) {
+            let engine = local.engine.clone();
+            local.mac.open_in_window(&engine, bot_id, show);
+            cx.refresh_windows();
+        }
+    }
+}
+
+/// macOS: why this PC's agent browser is off, if it is (Google Chrome is not installed): the panel says so.
+#[cfg(target_os = "macos")]
+struct BrowserOff(Option<String>);
+
+#[cfg(target_os = "macos")]
+impl Global for BrowserOff {}
+
+/// macOS: the panel's live page follows the page area, after the draw (AppKit work). On Chrome only its input view
+/// does: the page is painted from its frames.
+#[cfg(target_os = "macos")]
+fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
+    let Some(panel) = panel else {
+        return;
+    };
+    let bot_id = bot_id.to_owned();
+    window.defer(cx, move |window, cx| {
+        guarded("place the panel's live page", || {
+            let Some(local) = local_mut(cx)
+                .filter(|local| local.engine.live_panel() || local.engine.painted_panel())
+            else {
+                return;
+            };
+            let state = local.states.get(&bot_id);
+            let shown = Shown {
+                human: chrome::human(state),
+                private: chrome::private(state),
+            };
+            let engine = local.engine.clone();
+            local.mac.place(&engine, &bot_id, &panel, shown, window);
+            // The person clicked into the page: GPUI's own focus (the address bar) lets go, so Cmd+A reaches the page.
+            if local.mac.page_has_keyboard() && window.focused(cx).is_some() {
+                window.blur(cx);
+            }
+        });
+    });
 }
 
 fn local_mut(cx: &mut App) -> Option<&mut LocalBrowser> {
@@ -504,6 +637,14 @@ fn hear(notification: Notification, handle: AnyWindowHandle, cx: &mut App) {
             });
             if let Some(keystroke) = keystroke {
                 let _ = handle.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Notification::Mac { bot_id, notice } => {
+            if let Some(local) = local_mut(cx)
+                && local.mac.heard(&bot_id, notice)
+            {
+                cx.refresh_windows();
             }
         }
     }

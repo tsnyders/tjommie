@@ -94,6 +94,8 @@ impl Automation {
             flag: flag.clone(),
         };
         let ctx = Context::new(self.engine.clone(), bot.clone(), flag);
+        #[cfg(target_os = "macos")]
+        let ctx = ctx.for_tool(&command.name);
         match self.execute(&ctx, command).await {
             Ok(reply) => reply,
             Err(error) => {
@@ -448,6 +450,14 @@ impl Automation {
             } else {
                 ""
             };
+            #[cfg(target_os = "macos")]
+            let snapshot = if loading.is_empty() {
+                run.settle().await?;
+                run.settled_snapshot().await?
+            } else {
+                run.snapshot(None, None, false).await?
+            };
+            #[cfg(not(target_os = "macos"))]
             let snapshot = run.snapshot(None, None, false).await?;
             Ok(ToolReply::text(&format!("{loading}{snapshot}")))
         })

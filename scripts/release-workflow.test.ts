@@ -420,14 +420,14 @@ describe("release.yml", () => {
       });
     });
 
-    // Six assets: the installer, the update feed, the Mac disk image, the APK and the debug symbols of Windows and of the Mac (separate assets,
-    // never in the installer or the app).
-    it("publishes the installer, latest.yml, the Mac disk image, the APK and the debug symbols, with no block map", () => {
+    // Eight assets: the installer, the update feed, the Mac disk image, the APK, the debug symbols of Windows and of the Mac (separate assets,
+    // never in the installer or the app), and the Mac update zip with its feed, latest-mac.yml (plan M3 CI-7).
+    it("publishes the installer, latest.yml, the Mac disk image, the APK, the debug symbols, the Mac update zip and latest-mac.yml, with no block map", () => {
       const script = findStep("release", /Publish GitHub release/).run ?? "";
-      const assets = ['"release-assets/Tjommie-Setup-$version.exe"', "release-assets/latest.yml", '"release-assets/Tjommie-$version-arm64.dmg"', '"release-assets/Tjommie-Android-$version.apk"', '"release-assets/Tjommie-$version-symbols.zip"', '"release-assets/Tjommie-$version-macos-symbols.zip"'];
+      const assets = ['"release-assets/Tjommie-Setup-$version.exe"', "release-assets/latest.yml", '"release-assets/Tjommie-$version-arm64.dmg"', '"release-assets/Tjommie-Android-$version.apk"', '"release-assets/Tjommie-$version-symbols.zip"', '"release-assets/Tjommie-$version-macos-symbols.zip"', '"release-assets/Tjommie-$version-arm64.zip"', "release-assets/latest-mac.yml"];
       for (const asset of assets) expect(script).toContain(asset);
-      // Exactly those six are handed to `gh release create`: nothing else is published by accident.
-      expect([...script.matchAll(/^\s+"?(release-assets\/[^"\s\\]+)"?\s*\\$/gm)].map((match) => match[1])).toHaveLength(6);
+      // Exactly those eight are handed to `gh release create`: nothing else is published by accident.
+      expect([...script.matchAll(/^\s+"?(release-assets\/[^"\s\\]+)"?\s*\\$/gm)].map((match) => match[1])).toHaveLength(8);
       expect(script).not.toMatch(/blockmap/i);
     });
 
@@ -767,7 +767,7 @@ describe("release.yml", () => {
     for (const [event, ref] of others) expect(walk(contextFor(event, ref)).jobs, `${event} on ${ref}`).not.toContain("release");
   });
 
-  // The Mac app (macOS plan M1.10): the production Tjommie on a disk image, signed ad hoc, with no update feed of its own.
+  // The Mac app (macOS plan M1.10): the production Tjommie on a disk image, signed ad hoc, with its zip and update feed beside it.
   describe("the Mac job", () => {
     const macos = (): Step[] => stepsOf("macos");
     const runs = (): string => macos().map((step) => step.run ?? "").join("\n");
@@ -861,9 +861,20 @@ describe("release.yml", () => {
       expect(manifest).toContain('"notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}');
     });
 
-    // No Mac update feed until the plan's M3: latest.yml stays the Windows installer's alone, and the Mac job never writes a feed.
-    it("writes no update feed", () => {
-      expect(runs()).not.toMatch(/latest(?:-mac)?\.yml|make-latest-yml/);
+    // Plan M3 CI-7: the Mac job writes latest-mac.yml for the ditto zip bundle-app.sh made, after the app is signed and before the manifest
+    // records both. It never writes latest.yml, which stays the Windows installer's alone.
+    it("writes latest-mac.yml for Tjommie-<version>-arm64.zip and no latest.yml", () => {
+      const bundle = findStep("macos", /bundle-app\.sh/);
+      expect(bundle.run).toContain('mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"');
+      const feed = findStep("macos", /make-latest-yml\.ts/);
+      expect(feed.name).toBe("Write the Mac update feed");
+      expect(feed.run).toContain('node scripts/make-latest-yml.ts --platform macos --installer "dist-macos/Tjommie-$VERSION-arm64.zip" --version "$VERSION" \\\n  --out dist-macos/latest-mac.yml');
+      expect(runs()).not.toMatch(/\blatest\.yml/);
+      const manifest = findStep("macos", /Write the Mac release manifest/);
+      expect(macos().indexOf(bundle)).toBeLessThan(macos().indexOf(feed));
+      expect(macos().indexOf(feed)).toBeLessThan(macos().indexOf(manifest));
+      expect(manifest.run).toContain('"zip": {"name": os.path.basename(os.environ["ZIP"]), "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()}');
+      expect(manifest.run).toContain('"feed": {"name": os.path.basename(os.environ["FEED"]), "bytes": len(feed), "sha256": hashlib.sha256(feed).hexdigest()}');
     });
 
     it("uploads the disk image under macos-assets only for a release, and the dry run's image and manifest under their own name", () => {
@@ -872,10 +883,17 @@ describe("release.yml", () => {
         ["macos-assets", "${{ needs.verify.outputs.dry_run == 'false' }}"],
         ["release-dryrun-macos", "${{ needs.verify.outputs.dry_run == 'true' }}"],
       ]);
-      expect(String(uploads[0]?.with?.path).trim().split("\n")).toEqual(["dist-macos/Tjommie-*-arm64.dmg", "dist-macos/Tjommie-*-macos-symbols.zip"]);
+      expect(String(uploads[0]?.with?.path).trim().split("\n")).toEqual([
+        "dist-macos/Tjommie-*-arm64.dmg",
+        "dist-macos/Tjommie-*-macos-symbols.zip",
+        "dist-macos/Tjommie-*-arm64.zip",
+        "dist-macos/latest-mac.yml",
+      ]);
       expect(String(uploads[1]?.with?.path).trim().split("\n")).toEqual([
         "dist-macos/Tjommie-*-arm64.dmg",
         "dist-macos/Tjommie-*-macos-symbols.zip",
+        "dist-macos/Tjommie-*-arm64.zip",
+        "dist-macos/latest-mac.yml",
         "dist-macos/macos-release-manifest.json",
       ]);
     });
@@ -926,7 +944,7 @@ describe("release.yml", () => {
       const builders = everyStep().filter(({ step }) => /\bcargo(?:\.exe)?\s+(?:build|install|run|rustc|test|check|clippy|doc)\b/.test(step.run ?? ""));
       expect(builders.map(({ job, step }) => `${job}: ${step.run}`)).toEqual([
         "windows: cargo build --release --locked -p daemon -p desktop",
-        "macos: cargo build --release --locked -p daemon -p desktop",
+        "macos: cargo build --release --locked -p daemon -p desktop -p desktop-host",
       ]);
       for (const { step } of builders) expect(step.env?.TJOMMIE_IDENTITY).toBe("production");
       // No identity is set anywhere but there: not at a job, so a step cannot quietly depend on it, and not to anything else.
@@ -1154,6 +1172,23 @@ describe("release.yml", () => {
       expect(step.run).toContain('-Apk "dist-mobile/Tjommie-Android-$version.apk" -Out dist-mobile/apk-manifest.json -ExpectedSigner $env:ANDROID_CERT_SHA256');
       const names = stepsOf("android").map((candidate) => candidate.name ?? candidate.uses ?? "");
       expect(names.indexOf(step.name ?? "")).toBeGreaterThan(names.indexOf("Verify APK signer"));
+    });
+
+    // The Android notices are written by package:android (from the web bundle's source maps) and read back from the APK here: a release fails
+    // without them; a dry run records them as pending.
+    it("checks the APK holds the Android third-party notices, strict for a release", () => {
+      const step = findStep("android", /third-party-notices\.txt/);
+      expect(step.name).toBe("Check the third-party notices in the APK");
+      expect(step.if, "every run checks them").toBeUndefined();
+      expect(step.env).toEqual({ DRY_RUN: "${{ needs.verify.outputs.dry_run }}" });
+      expect(step.run).toContain("$zip.GetEntry('assets/public/third-party-notices.txt')");
+      expect(step.run).toContain('$text.StartsWith("Tjommie $version for Android - third-party notices`n")');
+      expect(step.run).toContain("$text.Contains(\"`n2. Android libraries, open source`n\")");
+      expect(step.run).toContain("$text.Contains(\"`n3. Android libraries under Google's terms`n\")");
+      expect(step.run).toContain("if ($problem -and $env:DRY_RUN -ne 'true') { throw $problem }");
+      const names = stepsOf("android").map((candidate) => candidate.name ?? candidate.uses ?? "");
+      expect(names.indexOf(step.name ?? "")).toBeGreaterThan(names.indexOf("Build signed release APK"));
+      expect(readFileSync(join(repo, "packages", "mobile", "scripts", "package.ts"), "utf8")).toMatch(/TJOMMIE_UI_SOURCE_MAPS: "1"[\s\S]*web-bundle-packages\.ts[\s\S]*"\.map"[\s\S]*android:sync[\s\S]*:app:tjommieNativeLicences[\s\S]*make-third-party-notices\.ts"\), "--android"[\s\S]*"--native"[\s\S]*assets\/public\/third-party-notices\.txt/);
     });
 
     // Building the APK in a dry run must not open a way to publish it: the publish job is the only job with a write permission, it is the only

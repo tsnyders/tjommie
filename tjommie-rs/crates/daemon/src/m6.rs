@@ -110,6 +110,18 @@ pub fn install(handlers: &mut Handlers, routes: &mut Routes, deps: M6Deps) -> Re
         );
         let watchers = streams.clone();
         broker.on_stream(Arc::new(move |message| watchers.ingest(message)));
+        // The page mirror's tail grew too long: the desktop sends a fresh snapshot.
+        #[cfg(target_os = "macos")]
+        {
+            let request = native_request.clone();
+            streams.on_snapshot(Arc::new(move |bot: &str| {
+                let (request, bot) = (request.clone(), bot.to_owned());
+                tokio::spawn(async move {
+                    let job = json!({ "kind": "mirror", "action": { "kind": "snapshot" } });
+                    let _ = request(bot, job, None).await;
+                });
+            }));
+        }
         mounted = mounted.route("/browser-host", broker.route());
     }
     if let Some(broker) = &vault_broker {

@@ -406,3 +406,39 @@ fn import_types_match_the_manifest() {
         .is_err()
     );
 }
+
+/// A Mac daemon also speaks the page mirror's methods and events, from `manifest-macos.json`.
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_method_and_event_names_equal_the_mac_manifest() {
+    #[derive(Deserialize)]
+    struct Overlay {
+        methods: Vec<Named>,
+        events: Vec<Named>,
+    }
+    let macos: Overlay =
+        serde_json::from_str(include_str!("../../../protocol/manifest-macos.json")).unwrap();
+    let base = manifest();
+    let mut methods: Vec<&str> = base.methods.iter().map(|m| m.name.as_str()).collect();
+    methods.extend(macos.methods.iter().map(|m| m.name.as_str()));
+    methods.sort_unstable();
+    methods.dedup();
+    let mut ours: Vec<&str> = METHODS
+        .iter()
+        .chain(protocol::wire::MACOS_METHODS)
+        .copied()
+        .collect();
+    ours.sort_unstable();
+    assert_eq!(ours, methods);
+    let mut events: Vec<&str> = base.events.iter().map(|e| e.name.as_str()).collect();
+    events.extend(macos.events.iter().map(|e| e.name.as_str()));
+    events.sort_unstable();
+    events.dedup();
+    let mut ours: Vec<&str> = EVENTS
+        .iter()
+        .chain(protocol::wire::MACOS_EVENTS)
+        .copied()
+        .collect();
+    ours.sort_unstable();
+    assert_eq!(ours, events);
+}

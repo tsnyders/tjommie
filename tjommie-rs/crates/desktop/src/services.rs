@@ -51,10 +51,10 @@ use desktop_host::shell::registry::Registry;
 use desktop_host::shell::registry::Windows;
 use desktop_host::shell::tray::{self, Tray, TrayConfig, TrayEvent};
 use desktop_host::updater::{
-    DaemonStop, DetachedLauncher, Http, Policy, QuitHost, QuitOutcome, ReleaseCheckConfig,
-    ReleaseHttp, ReleaseResponse, ReqwestHttp, ReqwestReleaseHttp, UpdateEnv, UpdateState, Updater,
-    UpdaterConfig, UpdaterDeps, VersionResource, resolve_feed, resolve_release_check, run_quit,
-    this_version,
+    DaemonStop, Http, Inspector, InstallerLauncher, Policy, QuitHost, QuitOutcome,
+    ReleaseCheckConfig, ReleaseHttp, ReleaseResponse, ReqwestHttp, ReqwestReleaseHttp, UpdateEnv,
+    UpdateState, Updater, UpdaterConfig, UpdaterDeps, resolve_feed, resolve_release_check,
+    run_quit, this_version,
 };
 use futures::FutureExt as _;
 use futures::StreamExt as _;
@@ -399,8 +399,8 @@ fn build_updater(
         },
         UpdaterDeps {
             http,
-            inspector: Arc::new(VersionResource),
-            launcher: Arc::new(DetachedLauncher),
+            inspector: platform_inspector(),
+            launcher: platform_launcher(app_id),
             quit,
             before_restart: None,
         },
@@ -408,6 +408,33 @@ fn build_updater(
     );
     updater.start();
     updater
+}
+
+/// What checks a download is this app's: the installer's `AppId`.
+#[cfg(not(target_os = "macos"))]
+fn platform_inspector() -> Arc<dyn Inspector> {
+    Arc::new(desktop_host::updater::VersionResource)
+}
+
+/// What checks a download is this app's: the zipped app's bundle id and version (plan M3 U2).
+#[cfg(target_os = "macos")]
+fn platform_inspector() -> Arc<dyn Inspector> {
+    Arc::new(desktop_host::updater::mac_swap::BundleInspector)
+}
+
+/// What installs it: the installer, started detached.
+#[cfg(not(target_os = "macos"))]
+fn platform_launcher(_app_id: &str) -> Arc<dyn InstallerLauncher> {
+    Arc::new(desktop_host::updater::DetachedLauncher)
+}
+
+/// What installs it: a swap of the `.app` in /Applications once the app has quit (plan M3 U2).
+#[cfg(target_os = "macos")]
+fn platform_launcher(app_id: &str) -> Arc<dyn InstallerLauncher> {
+    Arc::new(desktop_host::updater::mac_swap::SwapLauncher::new(
+        app_id,
+        this_version(),
+    ))
 }
 
 /// An updater with no feed: nothing is ever fetched or installed, and its quit is a plain one. What the quit asks when the
@@ -526,7 +553,14 @@ fn updater_for_on(
             Arc::new(quit),
         );
     };
-    if let Some(config) = release_check_for(identity, env, is_mac) {
+    let feed = resolve_feed(identity, env).unwrap_or_else(|error| {
+        log::warn!("Updates are off: {error}");
+        None
+    });
+    // A Mac build with a feed (plan M3 U1) downloads and installs; without one it only checks GitHub (plan 0.7.U1).
+    if feed.is_none()
+        && let Some(config) = release_check_for(identity, env, is_mac)
+    {
         let http: Arc<dyn ReleaseHttp> = Arc::new(LazyReleaseHttp {
             client: OnceLock::new(),
         });
@@ -534,10 +568,6 @@ fn updater_for_on(
         updater.start();
         return updater;
     }
-    let feed = resolve_feed(identity, env).unwrap_or_else(|error| {
-        log::warn!("Updates are off: {error}");
-        None
-    });
     let http: Arc<dyn Http> = match feed.as_ref().map(Policy::for_feed) {
         Some(Ok(policy)) => Arc::new(LazyHttp {
             policy,

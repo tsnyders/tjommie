@@ -332,8 +332,14 @@ pub fn serve(app: AppHosts, orders: Receiver<Order>, requests: Receiver<Request>
                             }
                         }
                         running = cx.update(|cx| start(&app, local, engine.as_ref(), notices, cx));
+                        #[cfg(target_os = "macos")]
+                        crate::ui::browser::local::set_stream(
+                            running.as_ref().map(Running::stream_sender),
+                        );
                     }
                     Order::Stop { browsers, done } => {
+                        #[cfg(target_os = "macos")]
+                        crate::ui::browser::local::set_stream(None);
                         if let Some(old) = running.take() {
                             app.hosts.stop(old).await;
                         }

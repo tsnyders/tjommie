@@ -7,8 +7,8 @@ name: Release
 # Two ways in:
 #   - a push of a v* tag publishes, exactly as before: the tag must match package.json and sit on main, and the release job needs both builds.
 #   - anything else is a DRY RUN. It builds everything the release builds, the Android APK included, runs every check, and uploads the
-#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows), the Mac disk image, its symbols and its manifest
-#     (release-dryrun-macos) and a manifest of the APK (release-dryrun-apk-manifest:
+#     installer, latest.yml, the symbols and a release-manifest.json (release-dryrun-windows), the Mac disk image, its update zip and
+#     latest-mac.yml, its symbols and its manifest (release-dryrun-macos) and a manifest of the APK (release-dryrun-apk-manifest:
 #     its name, size, SHA-256, signer and version, never the APK, which is signed with the release key) as workflow ARTIFACTS ONLY. It never
 #     creates a release, never pushes a tag and never touches a latest.yml on any release. Start one with
 #     `gh workflow run release.yml --ref <branch>` (workflow_dispatch), or by pushing a branch named release-dryrun-<anything>.
@@ -276,7 +276,7 @@ jobs:
 
   # The Mac app (macOS plan M1.10; the owner's decision of 2026-11-30): the production Tjommie for Apple silicon and macOS 15 or later, as a
   # disk image published beside the Windows installer and the APK. It is signed ad hoc, not with an Apple Developer ID (the owner's decision),
-  # so a user opens it once with Open Anyway, and it has no update feed of its own until the plan's M3: latest.yml stays the Windows
+  # so a user opens it once with Open Anyway. Its updater reads latest-mac.yml and takes the .zip beside it; latest.yml stays the Windows
   # installer's alone, and the Mac app never reads it. The app carries its own daemon (plan M3 CI-6) and its debug symbols are an asset of their
   # own, Tjommie-<version>-macos-symbols.zip (the dSYMs of the app and the daemon). Nothing secret signs the image, so a dry run uploads it for
   # inspection, as the Windows job does its installer (never install one: it is a production build of unreleased code). A release uploads the
@@ -305,11 +305,12 @@ jobs:
         run: rustup toolchain install
       # The production identity: bundle id dev.tjommie.app, named Tjommie, its data in ~/Library/Application Support/Tjommie. No test driver.
       # One invocation for both crates, so the daemon is built under the production identity too (the provider-fixtures review's F2).
+      # desktop-host in the same one, for the browser helper (tjommie-browser-helper): one build of desktop-host, so one build output below.
       - name: Build the production Mac app and the daemon
         working-directory: tjommie-rs
         env:
           TJOMMIE_IDENTITY: production
-        run: cargo build --release --locked -p daemon -p desktop
+        run: cargo build --release --locked -p daemon -p desktop -p desktop-host
       # What cargo compiled, not what the build step asked for (the M1.10 review's I1): desktop-host's build script prints the identity it
       # compiled in (crates/desktop-host/build.rs; the app's names, bundle id and data folder follow it), once per build of it, so this fresh
       # runner has exactly one, and it has to be production. Then no test driver (the M0 review's N3), in the raw file cargo just wrote.
@@ -390,6 +391,7 @@ jobs:
       # Tjommie.app, signed ad hoc, on a disk image beside a link to Applications; the version is package.json's (the verify job's output).
       # bundle-app.sh refuses a production app without the notices. --daemon puts the daemon at Contents/Resources/daemon/tjommie-daemon,
       # where the app looks for it, and signs it ad hoc before the app. (Notarisation would want it in Contents/MacOS or Contents/Helpers.)
+      # --browser-helper puts the web browser's helper at Contents/Helpers/Tjommie Browser.app (no Dock icon), signed before the app too.
       - name: Assemble, sign and image Tjommie.app
         run: |
           installer/macos/bundle-app.sh --identity production --version "$VERSION" \
@@ -397,9 +399,18 @@ jobs:
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
             --icon assets/icon-256.png --out "$RUNNER_TEMP/app" \
             --notices "$RUNNER_TEMP/third-party-notices.txt" \
-            --daemon tjommie-rs/target/release/tjommie-daemon
+            --daemon tjommie-rs/target/release/tjommie-daemon \
+            --browser-helper tjommie-rs/target/release/tjommie-browser-helper
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
+          mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"
+      # The Mac app's update feed (plan M3 CI-7): latest-mac.yml, in latest.yml's schema, names the ditto zip of the signed app (ditto keeps
+      # the ad-hoc signature and the modes), its SHA-512 in base64 and its size. Only the zip is in it: never the disk image or the symbols.
+      - name: Write the Mac update feed
+        run: |
+          node scripts/make-latest-yml.ts --platform macos --installer "dist-macos/Tjommie-$VERSION-arm64.zip" --version "$VERSION" \
+            --out dist-macos/latest-mac.yml
+          cat dist-macos/latest-mac.yml
       # What was built, read back from the app it holds: the bundle's id, name, version and floor are checked against the release, and the
       # image's name, size and SHA-256 recorded with the toolchain. dryRun says which run this is; published is always false here.
       - name: Write the Mac release manifest
@@ -435,11 +446,22 @@ jobs:
             echo "::error::The bundled daemon is not the one cargo built (UUID '$DAEMON_UUID')."
             exit 1
           fi
+          # The browser helper the app holds: its own app, signed ad hoc and sealed, as the whole app is.
+          HELPER="$RUNNER_TEMP/app/Tjommie.app/Contents/Helpers/Tjommie Browser.app"
+          test -x "$HELPER/Contents/MacOS/tjommie-browser-helper"
+          codesign --verify --strict "$HELPER"
+          HELPER_SIGNATURE=$(codesign -dv "$HELPER" 2>&1 | sed -n 's/^Signature=//p')
+          if [ "$HELPER_SIGNATURE" != adhoc ]; then
+            echo "::error::The bundled browser helper's signature is '$HELPER_SIGNATURE', not adhoc."
+            exit 1
+          fi
           RUSTC=$(cd tjommie-rs && rustc --version)
           XCODE=$(xcodebuild -version | tr '\n' ' ')
           DMG="dist-macos/Tjommie-$VERSION-arm64.dmg"
           SYMBOLS="dist-macos/Tjommie-$VERSION-macos-symbols.zip"
-          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS
+          ZIP="dist-macos/Tjommie-$VERSION-arm64.zip"
+          FEED=dist-macos/latest-mac.yml
+          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS ZIP FEED
           python3 -I - <<'PY' > dist-macos/macos-release-manifest.json
           import hashlib, json, os, platform
           dmg = os.environ["DMG"]
@@ -447,6 +469,8 @@ jobs:
           notices = open(os.environ["NOTICES"], "rb").read()
           daemon = open(os.environ["DAEMON"], "rb").read()
           symbols = open(os.environ["SYMBOLS"], "rb").read()
+          zipped = open(os.environ["ZIP"], "rb").read()
+          feed = open(os.environ["FEED"], "rb").read()
           print(json.dumps({
               "schema": 1,
               "dryRun": os.environ["DRY_RUN"] == "true",
@@ -458,13 +482,15 @@ jobs:
                         "rustc": os.environ["RUSTC"], "xcode": os.environ["XCODE"].strip()},
               "dmg": {"name": os.path.basename(dmg), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()},
               "app": {"bundleId": "dev.tjommie.app", "name": "Tjommie", "minimumSystemVersion": "15.0",
-                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": None,
+                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": os.path.basename(os.environ["FEED"]),
                       "notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}},
               "binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon", "bytes": len(daemon),
                                       "sha256": hashlib.sha256(daemon).hexdigest(), "uuid": os.environ["DAEMON_UUID"],
                                       "signature": os.environ["DAEMON_SIGNATURE"]}},
               "symbols": {"name": os.path.basename(os.environ["SYMBOLS"]), "bytes": len(symbols),
                           "sha256": hashlib.sha256(symbols).hexdigest()},
+              "zip": {"name": os.path.basename(os.environ["ZIP"]), "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()},
+              "feed": {"name": os.path.basename(os.environ["FEED"]), "bytes": len(feed), "sha256": hashlib.sha256(feed).hexdigest()},
           }, indent=2))
           PY
           cat dist-macos/macos-release-manifest.json
@@ -475,6 +501,8 @@ jobs:
           path: |
             dist-macos/Tjommie-*-arm64.dmg
             dist-macos/Tjommie-*-macos-symbols.zip
+            dist-macos/Tjommie-*-arm64.zip
+            dist-macos/latest-mac.yml
           if-no-files-found: error
       # A dry run's artifact has its own name, so nothing downstream can mistake it for the release's.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -484,6 +512,8 @@ jobs:
           path: |
             dist-macos/Tjommie-*-arm64.dmg
             dist-macos/Tjommie-*-macos-symbols.zip
+            dist-macos/Tjommie-*-arm64.zip
+            dist-macos/latest-mac.yml
             dist-macos/macos-release-manifest.json
           if-no-files-found: error
           retention-days: 14
@@ -576,6 +606,34 @@ jobs:
           if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw 'ANDROID_CERT_SHA256 variable is missing or invalid.' }
           if ($actual.ToLowerInvariant() -ne $expected.ToLowerInvariant()) { throw 'APK signer does not match ANDROID_CERT_SHA256.' }
           Write-Output 'APK signature and signing certificate verified.'
+      # The third-party notices Settings → Third-party notices shows, read back from the APK, where the app loads them (/third-party-notices.txt
+      # is assets/public/third-party-notices.txt). package:android writes them while it packs the UI: the npm packages in the web bundle, from
+      # the build's source maps, each with its licence text, and the native libraries Gradle resolves for the release APK, open-source ones
+      # and Google's in their own part; a licence it does not accept fails it. This checks the APK holds them, both native parts included;
+      # a release fails without them, and a dry run records them as pending.
+      - name: Check the third-party notices in the APK
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $apk = "dist-mobile/Tjommie-Android-$version.apk"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $apk))
+          try {
+            $entry = $zip.GetEntry('assets/public/third-party-notices.txt')
+            $text = if ($entry) { $reader = [IO.StreamReader]::new($entry.Open()); try { $reader.ReadToEnd() } finally { $reader.Dispose() } } else { '' }
+          } finally { $zip.Dispose() }
+          $problem = $null
+          if (-not $entry) { $problem = 'The APK has no assets/public/third-party-notices.txt.' }
+          elseif (-not $text.StartsWith("Tjommie $version for Android - third-party notices`n")) { $problem = "The APK's third-party notices are not the Android notices for $version." }
+          elseif (-not $text.Contains("`n---- @capacitor/core ")) { $problem = "The APK's third-party notices do not list the web bundle's npm packages." }
+          elseif (-not $text.Contains("`n2. Android libraries, open source`n") -or -not $text.Contains("`n---- @capacitor/android ") -or -not $text.Contains("`nandroidx.core:core:")) { $problem = "The APK's third-party notices do not list its open-source native libraries." }
+          elseif (-not $text.Contains("`n3. Android libraries under Google's terms`n") -or -not $text.Contains("`ncom.google.android.gms:play-services-basement:")) { $problem = "The APK's third-party notices do not list its native libraries under Google's terms." }
+          # Anything but an exact 'true' is a release, so a missing mode output is the strict case.
+          if ($problem -and $env:DRY_RUN -ne 'true') { throw $problem }
+          if ($problem) { Write-Output "::warning::$problem A dry run records this as pending; a release fails on it." }
+          else { Write-Output "The APK holds the Android third-party notices ($($text.Length) characters)." }
       # A dry run keeps the facts about the APK and not the APK: the repository is public, and a release-signed build of unreleased code is not
       # left downloadable. This re-checks the signature and the recorded signer, then writes the manifest that the dry run uploads.
       - name: Write the APK manifest (a dry run uploads this and never the APK)
@@ -716,6 +774,8 @@ jobs:
             "release-assets/Tjommie-Android-$version.apk" \
             "release-assets/Tjommie-$version-symbols.zip" \
             "release-assets/Tjommie-$version-macos-symbols.zip" \
+            "release-assets/Tjommie-$version-arm64.zip" \
+            release-assets/latest-mac.yml \
             --title "Tjommie $version" --notes-file release-notes/notes.md \
             --generate-notes --verify-tag
 
