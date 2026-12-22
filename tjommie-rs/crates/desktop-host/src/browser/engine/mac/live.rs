@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+use objc2_foundation::NSString;
 use protocol::browser::{
     BrowserFrame, BrowserFrameResult, BrowserInput, FrameMime, KeyAction, MouseAction, MouseButton,
 };
@@ -44,6 +46,10 @@ method!(
     EmulationSetScaledMetrics, "Emulation.setDeviceMetricsOverride", ScaledMetricsParams, Nothing
 );
 
+/// On Chrome's clipboard before a page copies: still there after, the page copied no text.
+const NOTHING_COPIED: &str = "\u{2063}tjommie: nothing copied\u{2063}";
+/// A picture that is not in device pixels is asked for again at most this often after the panel was fitted.
+const REFETCH_LIMIT: u8 = 3;
 /// How long the screencast may take to start, and to stop.
 const START_LIMIT: Duration = Duration::from_secs(5);
 const STOP_LIMIT: Duration = Duration::from_millis(500);
@@ -84,6 +90,8 @@ pub(super) struct Source {
     last: Option<Frame>,
     /// The controllers that have had a frame of this source, or will have its first.
     greeted: HashSet<String>,
+    /// Its picture is not in device pixels ([`unsettled`]): the screencast starts anew, for a new one.
+    stale: bool,
 }
 
 impl Source {
@@ -96,6 +104,7 @@ impl Source {
             panel_only: controllers.is_empty(),
             last: None,
             greeted: controllers.keys().cloned().collect(),
+            stale: false,
         }
     }
 
@@ -130,6 +139,11 @@ pub(super) struct Live {
     pub(super) sized: Option<(String, [u32; 2], f64)>,
     /// The panel was fitted anew: the next panel frame logs its size.
     pub(super) report_size: bool,
+    /// How often the panel's picture was asked for again since the fit ([`REFETCH_LIMIT`]).
+    pub(super) refetched: u8,
+    /// The Mac clipboard's `changeCount` when Chrome's own clipboard last held the same: a paste then needs no text
+    /// from the Mac, and keeps what only Chrome's holds (the formatting, a picture).
+    pub(super) clipboard: Option<isize>,
     /// The newest frame for the panel, and whether the panel was told of it and has not taken it yet.
     pub(super) panel_frame: Option<BrowserFrame>,
     pub(super) panel_pending: bool,
@@ -176,6 +190,26 @@ fn to_css(frame: &mut Frame, sized: Option<&(String, [u32; 2], f64)>, page: &str
         frame.device_width = *width;
         frame.device_height = *height;
     }
+}
+
+/// Whether a frame told in the fitted CSS size is a picture of another size than that in device pixels (`scale` is
+/// Chrome's own). Chrome can send one right after the fit, taken before its surface had the new size; a still page
+/// would then keep it.
+fn unsettled(
+    frame: &Frame,
+    sized: Option<&(String, [u32; 2], f64)>,
+    page: &str,
+    scale: f64,
+) -> bool {
+    let Some((fitted, [width, height], _)) = sized else {
+        return false;
+    };
+    let [wide, high] = [f64::from(*width) * scale, f64::from(*height) * scale];
+    fitted == page
+        && (frame.device_width, frame.device_height) == (*width, *height)
+        && wide <= f64::from(PANEL_SCREENCAST.max_width)
+        && high <= f64::from(PANEL_SCREENCAST.max_height)
+        && (f64::from(frame.width) - wide).abs() > 2.0
 }
 
 /// Makes `frame` the panel's newest picture (logging its size once after a fit); `true` if the panel must be told.
@@ -337,6 +371,30 @@ fn editing_commands(key: &str, mods: u64) -> &'static [&'static str] {
     }
 }
 
+/// What a shortcut's press does with the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Clipboard {
+    /// Copy or cut: the page's text goes to the Mac.
+    ToMac,
+    /// Paste: the Mac's text goes to the page.
+    FromMac,
+}
+
+fn clipboard_use(event: &PanelEvent) -> Option<Clipboard> {
+    let BrowserInput::Key {
+        action: KeyAction::Down,
+        ..
+    } = event.input
+    else {
+        return None;
+    };
+    match event.commands {
+        ["copy" | "cut"] => Some(Clipboard::ToMac),
+        ["paste"] => Some(Clipboard::FromMac),
+        _ => None,
+    }
+}
+
 /// The CDP events for a person's event on the panel's page.
 pub(super) fn panel_events(input: &PersonInput) -> Vec<PanelEvent> {
     let event = |input: BrowserInput,
@@ -450,6 +508,18 @@ pub(super) fn panel_events(input: &PersonInput) -> Vec<PanelEvent> {
     }
 }
 
+/// Puts `text` on the clipboard of the page's Chrome.
+async fn write_clipboard(tab: &TabHandle, text: &str) -> bool {
+    let params = serde_json::json!({ "text": text }).to_string();
+    match tab.call("Tj.writeClipboard", &params).await {
+        Ok(_) => true,
+        Err(error) => {
+            log::warn!("could not write the browser page's clipboard: {error}");
+            false
+        }
+    }
+}
+
 impl Engine {
     /// The panel paints the page's frames and sends input back (Chrome), rather than hosting its layer (WebKit).
     pub fn painted_panel(&self) -> bool {
@@ -516,7 +586,9 @@ impl Engine {
             let run = bot.live.run;
             let live = &mut bot.live;
             match live.source.as_mut() {
-                Some(source) if source.page == page && source.panel_only == panel_only => {
+                Some(source)
+                    if source.page == page && source.panel_only == panel_only && !source.stale =>
+                {
                     source.throttle.set_max_fps(max_fps);
                     Some(source.greet(&live.controllers).map(|frame| (run, frame)))
                 }
@@ -640,7 +712,7 @@ impl Engine {
         let Some(mut valid) = validate(&frame) else {
             return;
         };
-        let (tell, shoot, work) = {
+        let (tell, shoot, work, refetch) = {
             let mut bots = self.bots.borrow_mut();
             let Some(bot) = bots.get_mut(id) else {
                 return;
@@ -658,6 +730,15 @@ impl Engine {
             bot.live.viewport = Some((valid.device_width, valid.device_height));
             if let Some(source) = bot.live.source.as_mut() {
                 source.last = Some(valid.clone());
+            }
+            let refetch = bot.live.refetched < REFETCH_LIMIT
+                && matches!(scale_mode(), (ScaleMode::Flag, scale)
+                    if unsettled(&valid, bot.live.sized.as_ref(), page, scale))
+                && bot.live.source.as_mut().is_some_and(|source| {
+                    source.panel_only && !std::mem::replace(&mut source.stale, true)
+                });
+            if refetch {
+                bot.live.refetched += 1;
             }
             // The panel shows the page also during a private interaction: that is the person's own, on this Mac.
             let (mut tell, mut shoot) = (false, false);
@@ -683,10 +764,14 @@ impl Engine {
                 }
                 _ => None,
             };
-            (tell, shoot, work)
+            (tell, shoot, work, refetch)
         };
         if tell {
             self.tell_panel(id);
+        }
+        if refetch {
+            log::info!("the browser panel's picture was not in device pixels; asking again");
+            self.kick_stream(id);
         }
         if shoot && let Some(engine) = self.weak.upgrade() {
             let (id, page) = (id.to_owned(), page.to_owned());
@@ -863,6 +948,7 @@ impl Engine {
                         bot.viewport_revision += 1;
                         bot.live.viewport = None;
                         bot.live.report_size = true;
+                        bot.live.refetched = 0;
                     });
                     engine.changed(&id);
                 }
@@ -896,7 +982,17 @@ impl Engine {
         let id = id.to_owned();
         (self.spawn)(Box::pin(async move {
             let _turn = lock.lock_owned().await;
-            for event in events {
+            for mut event in events {
+                let clipboard = clipboard_use(&event);
+                let ready = match clipboard {
+                    Some(Clipboard::ToMac) => engine.expect_copy(&id, &tab).await,
+                    Some(Clipboard::FromMac) => engine.lend_clipboard(&id, &tab).await,
+                    None => true,
+                };
+                // Chrome's clipboard is not the Mac's now: pasting would put in something else.
+                if clipboard == Some(Clipboard::FromMac) && !ready {
+                    event.commands = &[];
+                }
                 let sent = engine
                     .inject(
                         &id,
@@ -911,8 +1007,53 @@ impl Engine {
                     log::warn!("the browser page refused the person's input: {error}");
                     break;
                 }
+                if clipboard == Some(Clipboard::ToMac) && ready {
+                    engine.take_copied(&id, &tab).await;
+                }
             }
         }));
+    }
+
+    /// Before the page copies: marks Chrome's clipboard, so that [`Self::take_copied`] can tell whether it did.
+    async fn expect_copy(&self, id: &str, tab: &TabHandle) -> bool {
+        let _ = self.with_bot(id, |bot| bot.live.clipboard = None);
+        write_clipboard(tab, NOTHING_COPIED).await
+    }
+
+    /// After the page copied: its text goes on the Mac's clipboard, which stays as it is if there is none.
+    async fn take_copied(&self, id: &str, tab: &TabHandle) {
+        match tab.call("Tj.readClipboard", "{}").await {
+            Ok(text) if text == NOTHING_COPIED || text.is_empty() => {}
+            Ok(text) => {
+                let mac = NSPasteboard::generalPasteboard();
+                mac.clearContents();
+                // SAFETY: a constant string AppKit defines, never changed.
+                let kind = unsafe { NSPasteboardTypeString };
+                if mac.setString_forType(&NSString::from_str(&text), kind) {
+                    let count = mac.changeCount();
+                    let _ = self.with_bot(id, |bot| bot.live.clipboard = Some(count));
+                } else {
+                    log::warn!("the Mac's clipboard did not take the page's text");
+                }
+            }
+            Err(error) => log::warn!("could not read what the browser page copied: {error}"),
+        }
+    }
+
+    /// Before the page pastes: Chrome's clipboard gets the Mac's text. `false` if it could not, or there is no text.
+    async fn lend_clipboard(&self, id: &str, tab: &TabHandle) -> bool {
+        let mac = NSPasteboard::generalPasteboard();
+        let count = mac.changeCount();
+        if self.with_bot(id, |bot| bot.live.clipboard).ok().flatten() == Some(count) {
+            return true;
+        }
+        // SAFETY: a constant string AppKit defines, never changed.
+        let Some(text) = mac.stringForType(unsafe { NSPasteboardTypeString }) else {
+            return false;
+        };
+        let lent = write_clipboard(tab, &text.to_string()).await;
+        let _ = self.with_bot(id, |bot| bot.live.clipboard = lent.then_some(count));
+        lent
     }
 
     /// Input for a page through the DevTools protocol: the same events a person's hands would make. `extra` adds
@@ -1842,6 +1983,41 @@ mod tests {
             })
         );
         assert!(key(true, "\u{1}", "\u{1}", 0, CONTROL).is_empty());
+    }
+
+    #[test]
+    fn only_the_press_of_a_clipboard_shortcut_uses_the_mac_clipboard() {
+        let used = |down, letter, mods| {
+            key(down, letter, letter, 0, mods)
+                .first()
+                .and_then(clipboard_use)
+        };
+        assert_eq!(used(true, "c", COMMAND), Some(Clipboard::ToMac));
+        assert_eq!(used(true, "x", COMMAND), Some(Clipboard::ToMac));
+        assert_eq!(used(true, "v", COMMAND), Some(Clipboard::FromMac));
+        assert_eq!(used(false, "v", COMMAND), None);
+        assert_eq!(used(true, "a", COMMAND), None);
+        assert_eq!(used(true, "v", 0), None);
+    }
+
+    #[test]
+    fn a_picture_taken_before_the_fit_is_unsettled() {
+        let sized = ("page".to_owned(), [800, 600], 2.0);
+        let frame = |width, height| Frame {
+            data: String::new(),
+            width,
+            height,
+            device_width: 800,
+            device_height: 600,
+        };
+        // Seen on a Mac: 800x600 fitted into the 1426 px height the surface had before.
+        assert!(unsettled(&frame(1901, 1426), Some(&sized), "page", 2.0));
+        assert!(!unsettled(&frame(1600, 1200), Some(&sized), "page", 2.0));
+        assert!(!unsettled(&frame(1901, 1426), Some(&sized), "other", 2.0));
+        assert!(!unsettled(&frame(1901, 1426), None, "page", 2.0));
+        // Larger than the screencast's limits: scaled down on purpose.
+        let large = ("page".to_owned(), [800, 600], 6.0);
+        assert!(!unsettled(&frame(3200, 2400), Some(&large), "page", 6.0));
     }
 
     #[test]

@@ -119,6 +119,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSTextInputClient",
   "NSMenu",
   "NSMenuItem",
+  # B9: copy and paste between the panel's page and the Mac.
+  "NSPasteboard",
   "NSResponder",
   "NSStatusBar",
   "NSStatusBarButton",

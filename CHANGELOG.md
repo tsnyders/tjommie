@@ -5,7 +5,7 @@
 ## 0.9.0 — 2026-12-22
 
 - On a Mac, agents now have a browser. They can open pages, read them, click, type, fill in forms, upload and download files, and sign in from the vault without seeing the password. It runs on the Google Chrome you already have, which stays invisible: no Chrome window, Dock icon or Cmd+Tab entry. Each agent gets a Chrome profile of its own, apart from yours. Without Chrome, the browser stays off and the panel says Chrome is needed; Tjommie never downloads it.
-- On a Mac, the browser panel shows the agent's page live and sharp. Choose Take control to click, scroll and type in the page yourself, then Return to agent.
+- On a Mac, the browser panel shows the agent's page live and sharp. Choose Take control to click, scroll and type in the page yourself, and to copy and paste text between the page and your other apps, then Return to agent.
 - On a Mac, agents' browsers are built to cope with real sites: pages that never stop loading ads, cookie banners, long pages, and links or buttons that are partly covered.
 - On a Mac, Tjommie now updates itself: it downloads the new version, checks it is genuine and newer, and swaps it in when you choose Restart or next quit. It only does this from the Applications folder, and says so when it can't. Settings, About shows the same update status as Settings, General. Version 0.8.2 can't do this yet, so install 0.9.0 by hand from the disk image.
 - On the Android app, the browser pane now only lets you watch what the agent is doing. Taking control of the page and typing into it from the phone are gone for now; use Tjommie on your PC or Mac for that.

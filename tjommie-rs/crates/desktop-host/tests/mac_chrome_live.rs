@@ -21,7 +21,10 @@ use common::Rig;
 use desktop_host::browser::Bounds;
 use desktop_host::browser::engine::{Panel, Reply};
 use desktop_host::browser::stream::jpeg_size;
-use protocol::browser::BrowserState;
+use desktop_host::browser::webkit::wire::PersonInput;
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+use objc2_foundation::NSString;
+use protocol::browser::{BrowserControl, BrowserState};
 use serde_json::{Value, json};
 
 const PHONE: &str = "rpc:phone";
@@ -251,4 +254,104 @@ fn a_controller_that_joins_a_still_page_the_panel_streams_gets_its_picture() {
             .expect("a stream to stop");
     }
     rig.engine.set_panel("alpha", None).expect("hide the panel");
+}
+
+fn mac_text() -> Option<String> {
+    // SAFETY: a constant string AppKit defines, never changed.
+    NSPasteboard::generalPasteboard()
+        .stringForType(unsafe { NSPasteboardTypeString })
+        .map(|text| text.to_string())
+}
+
+fn set_mac_text(text: &str) {
+    let mac = NSPasteboard::generalPasteboard();
+    mac.clearContents();
+    // SAFETY: as in `mac_text`.
+    assert!(mac.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString }));
+}
+
+/// The text that was on the person's clipboard, put back when the test ends, passed or not.
+struct Restore(Option<String>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if let Some(text) = &self.0 {
+            set_mac_text(text);
+        }
+    }
+}
+
+/// The person presses Command and `letter` (key code `code`) on the panel's page.
+fn command_key(rig: &Rig, letter: &str, code: u16) {
+    for down in [true, false] {
+        rig.engine.person_input(
+            "alpha",
+            PersonInput::Key {
+                down,
+                chars: letter.to_owned(),
+                chars_ign: letter.to_owned(),
+                code,
+                mods: 1 << 20,
+                repeat: false,
+            },
+        );
+    }
+}
+
+/// Copy, cut and paste between the panel's page and the Mac, whose clipboard Chrome does not share.
+#[test]
+fn copy_cut_and_paste_reach_the_mac_clipboard() {
+    if skip() {
+        return;
+    }
+    let _restore = Restore(mac_text());
+    let mut rig = Rig::new();
+    rig.open("alpha");
+    rig.load("alpha", "controls.html");
+    let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+    rig.ui
+        .run(async move {
+            engine
+                .control(&bot, BrowserControl::Human, "local", true, None)
+                .await
+        })
+        .expect("take control on the Mac");
+    let on_mac = |rig: &mut Rig, expected: &'static str| {
+        rig.ui.wait_until(
+            &format!("{expected:?} on the Mac's clipboard"),
+            Duration::from_secs(10),
+            move || mac_text().as_deref() == Some(expected),
+        );
+    };
+    let value = "document.getElementById('person').value";
+
+    // Copy: the page's selected text reaches the Mac.
+    set_mac_text("from the Mac");
+    rig.eval("alpha", "(() => { getSelection().selectAllChildren(document.getElementById('copy')); return ''; })()");
+    command_key(&rig, "c", 8);
+    on_mac(&mut rig, "copy-me-4417");
+
+    // Paste: what the Mac holds now, not what the page copied before.
+    set_mac_text("déjà vu from the Mac");
+    rig.eval(
+        "alpha",
+        "(() => { document.getElementById('person').focus(); return ''; })()",
+    );
+    command_key(&rig, "v", 9);
+    rig.eval_until(
+        "alpha",
+        value,
+        "déjà vu from the Mac",
+        Duration::from_secs(10),
+    );
+
+    // Copy with nothing selected leaves the Mac's clipboard alone; the cut after it takes the text along.
+    set_mac_text("kept");
+    command_key(&rig, "c", 8);
+    rig.ui.settle(Duration::from_secs(2));
+    assert_eq!(mac_text().as_deref(), Some("kept"));
+    command_key(&rig, "a", 0);
+    command_key(&rig, "x", 7);
+    on_mac(&mut rig, "déjà vu from the Mac");
+    rig.eval_until("alpha", value, "", Duration::from_secs(5));
 }
