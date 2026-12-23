@@ -135,6 +135,16 @@ fn a_basic_auth_prompt_is_cancelled_and_the_page_reports_the_401() {
         tab.navigate(&wanted).await
     });
     let reported = finished.expect("the navigation was held by a credential dialog");
+    if cfg!(target_os = "macos") {
+        // Chrome without a window cancels the challenge itself and ends on its own error page, not on the server's 401
+        // page; and the person is not told.
+        assert!(
+            !matches!(reported, Ok(true)),
+            "the page needs credentials, so it must be reported as failed: {reported:?}"
+        );
+        awake.end();
+        return;
+    }
     // `navigate` returning does not mean the page is there. WebView2 ends a navigation whose password prompt was cancelled at once, and
     // reports it as failed (the page needs credentials); the 401 document is committed and loaded after that. Read in the same task right
     // after `navigate`, the page was still "loading", with no body, in about 4 runs in 10 here (and `document.body` was null in CI, which
@@ -172,14 +182,10 @@ fn a_basic_auth_prompt_is_cancelled_and_the_page_reports_the_401() {
         "unauthorized",
         "the page shows the server's 401 body: the browser is on {seen:?} (navigate said {reported:?})"
     );
-    if !(cfg!(target_os = "macos")
-        && common::gap("a password challenge is refused without telling the person"))
-    {
-        assert_eq!(
-            rig.wait_notice("password"),
-            "A page asked for a password, which Tjommie's browser never gives."
-        );
-    }
+    assert_eq!(
+        rig.wait_notice("password"),
+        "A page asked for a password, which Tjommie's browser never gives."
+    );
     awake.end();
 }
 

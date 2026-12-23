@@ -487,6 +487,28 @@ async fn kills_the_tree_when_the_child_outlives_close_by_five_seconds() {
     fake.exit_with(Some(1), None);
 }
 
+/// Pause closes the session and drops it at once: the tree is still killed, and the exit is not reported before it (#71).
+#[tokio::test(start_paused = true)]
+async fn kills_the_tree_of_a_session_dropped_right_after_close() {
+    let host = Arc::new(FakeHost::default());
+    let root = temp_root();
+    let (child, fake) = fake_child(4321);
+    host.push_child(child);
+    let claude = session(&host, base(root.path()));
+    claude.start().await.unwrap();
+    claude.close();
+    let exited = tokio::spawn(claude.wait_for_exit());
+    drop(claude);
+    settle().await;
+    assert!(!exited.is_finished(), "the process is still running");
+    tokio::time::sleep(Duration::from_millis(5000)).await;
+    settle().await;
+    assert_eq!(fake.kills(), 1);
+    assert!(!exited.is_finished(), "the exit is not confirmed yet");
+    fake.exit_with(Some(1), None);
+    exited.await.unwrap().unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancels_the_delayed_interrupt_kill_when_that_child_exits() {
     let host = Arc::new(FakeHost::default());
