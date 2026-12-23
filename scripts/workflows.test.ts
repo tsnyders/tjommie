@@ -355,65 +355,6 @@ describe("the GitHub workflows", () => {
       expect(check).toContain('grep -qaF "$marker" "$RUNNER_TEMP/planted.bin"');
       expect(check).toContain('if grep -qaF "$marker" target/release/tjommie-daemon; then');
     });
-
-    // The 0.9.0 Mac browser (CI-10): the WebKit helper is its own app in Contents/Helpers, LSUIElement so it never shows in the
-    // Dock, under the bundle id <app id>.browser, signed before the app; every Mac build that bundles the app builds and ships it.
-    it("bundles the browser helper as its own app where the app looks for it, signed inside out, in every Mac build", () => {
-      const host = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "src", "browser", "webkit", "client.rs"), "utf8");
-      expect(host).toContain('pub const EXE_NAME: &str = "tjommie-browser-helper";');
-      expect(host).toContain('pub const BUNDLE: &str = "Tjommie Browser.app";');
-      expect(host).toMatch(/\.join\("Helpers"\)\s*\.join\(BUNDLE\)\s*\.join\("Contents"\)\s*\.join\("MacOS"\)\s*\.join\(EXE_NAME\)/);
-      const script = readFileSync(join(repo, "installer", "macos", "bundle-app.sh"), "utf8");
-      const lines = script.split("\n").map((line) => line.trim());
-      const at = (line: string): number => {
-        const index = lines.indexOf(line);
-        expect(index, line).toBeGreaterThan(-1);
-        return index;
-      };
-      expect(at(`[ -z "$helper" ] || [ -f "$helper" ] || fail "Missing: '$helper' (the browser helper)."`)).toBeLessThan(at('rm -rf -- "$app" "$zip" "$dmg"'));
-      const copy = at('cp -- "$helper" "$helper_app/Contents/MacOS/tjommie-browser-helper"');
-      expect(at('helper_app="$contents/Helpers/Tjommie Browser.app"')).toBeLessThan(copy);
-      const sign = at('[ -z "$helper" ] || codesign --force --sign - "$contents/Helpers/Tjommie Browser.app"');
-      expect(copy).toBeLessThan(sign);
-      expect(sign).toBeLessThan(at('codesign --force --sign - "$app"'));
-      const plist = script.slice(script.indexOf('cat >"$helper_app/Contents/Info.plist"'));
-      expect(plist).toMatch(/<key>LSUIElement<\/key>\s*<true\/>/);
-      expect(plist).toMatch(/<key>CFBundleIdentifier<\/key>\s*<string>\$identifier\.browser<\/string>/);
-      const smoke = readFileSync(join(repo, "installer", "macos", "smoke-bundle.sh"), "utf8");
-      expect(smoke).toContain('--browser-helper "$scratch/tjommie-browser-helper"');
-      expect(smoke).toContain('codesign --verify --deep --strict --verbose=2 "$helper"');
-      expect(smoke).toContain("LSUIElement=true");
-
-      const builds: [string, string, string, string][] = [
-        ["rust-dev.yml", "dev-macos", "cargo build --release --locked -p desktop -p desktop-host", "--browser-helper target/release/tjommie-browser-helper"],
-        ["dev-drive-builds.yml", "mac", "cargo build --release --locked -p desktop -p daemon -p desktop-host", "--browser-helper target/release/tjommie-browser-helper"],
-        ["release.yml", "macos", "cargo build --release --locked -p daemon -p desktop -p desktop-host", "--browser-helper tjommie-rs/target/release/tjommie-browser-helper"],
-      ];
-      for (const [file, id, build, flag] of builds) {
-        const steps = workflow(file).jobs[id].steps;
-        expect(steps.filter((step) => step.run === build), `${file}: ${build}`).toHaveLength(1);
-        expect(steps.filter((step) => /bundle-app\.sh/.test(step.run ?? "") && (step.run ?? "").includes(flag)), `${file}: ${flag}`).toHaveLength(1);
-      }
-    });
-
-    // B1's integration tests skip unless TJOMMIE_WEBKIT_IT=1, so the client crates run them skipped; this job runs them for real.
-    it("runs the WebKit helper's integration tests for real on macOS 15 for every mac/** push", () => {
-      const job = workflow("mac-dev.yml").jobs["webkit-helper"];
-      expect(job["runs-on"]).toBe("macos-15");
-      expect(job).not.toHaveProperty("continue-on-error");
-      const reportsFailure = "${{ !cancelled() && steps.toolchain.outcome == 'success' }}";
-      for (const step of job.steps) {
-        const label = step.name ?? step.run ?? step.uses ?? "";
-        expect(step, `${label}: continue-on-error`).not.toHaveProperty("continue-on-error");
-        if (step.if !== undefined) expect(step.if, `${label}: if`).toBe(reportsFailure);
-      }
-      const run = job.steps.filter((step) => step.run === "cargo test --locked -p desktop-host --test webkit_helper -- --test-threads=1 --nocapture");
-      expect(run).toHaveLength(1);
-      expect(run[0].env?.TJOMMIE_WEBKIT_IT).toBe("1");
-      const test = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "tests", "webkit_helper.rs"), "utf8");
-      expect(test).toContain('std::env::var("TJOMMIE_WEBKIT_IT")');
-      pinned(job);
-    });
   });
 
   // The check has teeth: the very line GitHub rejected is refused by the parser, and its quoted form is not.

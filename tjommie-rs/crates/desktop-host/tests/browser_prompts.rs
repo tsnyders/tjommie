@@ -3,7 +3,7 @@
 //! the page gets the refusal, and the person is told. If one were shown it would block its page, so each test also
 //! has a bound: a prompt left open fails it.
 
-// WebView2 on Windows; the WebKit helper on the Mac (plan B2), where a known gap is skipped with its reason.
+// WebView2 on Windows; the installed Chrome on the Mac, where a known gap is skipped with its reason.
 #![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(
@@ -97,8 +97,7 @@ fn screen_capture_is_denied_so_a_hidden_page_never_raises_the_screen_picker() {
         .expect("a screen picker would hold the page; it must be refused at once")
         .expect("evaluate");
     if cfg!(target_os = "macos") {
-        // WebKit refuses screen capture before any delegate is asked, so there is no notice; the Duet run checks no
-        // picker shows.
+        // The Mac gives no notice for screen capture, so only the refusal is checked.
         assert!(
             !reply.contains("granted"),
             "the page must be refused: {reply}"
@@ -174,7 +173,7 @@ fn a_basic_auth_prompt_is_cancelled_and_the_page_reports_the_401() {
         "the page shows the server's 401 body: the browser is on {seen:?} (navigate said {reported:?})"
     );
     if !(cfg!(target_os = "macos")
-        && common::gap("WebKit refuses a password challenge itself, without telling the person"))
+        && common::gap("a password challenge is refused without telling the person"))
     {
         assert_eq!(
             rig.wait_notice("password"),
@@ -189,7 +188,7 @@ fn a_client_certificate_request_is_declined_and_the_page_still_loads() {
     if common::skip()
         || cfg!(target_os = "macos")
             && common::gap(
-                "the helper cannot trust a self-signed test server, and WebKit declines a client-certificate request without a notice",
+                "the engine cannot trust a self-signed test server, and gives no notice of a client-certificate request",
             )
     {
         return;
@@ -259,8 +258,7 @@ fn a_link_to_another_app_is_stopped_by_the_address_policy_before_any_launch_prom
 #[test]
 fn notifications_are_denied_like_every_other_permission() {
     if common::skip()
-        || cfg!(target_os = "macos")
-            && common::gap("WKWebView has no Notification API, so there is nothing to deny")
+        || cfg!(target_os = "macos") && common::gap("a denied permission gives no notice")
     {
         return;
     }

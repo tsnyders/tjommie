@@ -1,29 +1,23 @@
-//! macOS (plan B3): the panel's live page. The helper exports the bot's page layer (variant A of the B3-0 verdict) and
-//! a `LayerHost` view over the panel's page area shows it, kept at the panel's rectangle every frame and hidden while a
-//! GPUI overlay covers it, the page is private or it is open in its own window. The person's mouse, wheel and keys go
-//! back to the page as their own input, only while they have control. On Chrome the view hosts no layer: the panel
-//! paints the page's screencast under it, and the view only takes the person's input.
+//! macOS (plans B3 and B9): the person's hands on the panel's page. The panel paints the page's screencast; an
+//! [`InputView`] over the page area, kept at the panel's rectangle every frame, takes the mouse, wheel and keys and
+//! hands them to the page, only while the person has control. It is hidden while a GPUI overlay covers the page or the
+//! page is private.
 
-use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use desktop_host::browser::Bounds as PageBounds;
-use desktop_host::browser::engine::{Engine, MacNotice, Panel};
-use desktop_host::browser::webkit::host::{LayerHost, OnInput};
+use desktop_host::browser::engine::{Engine, Panel};
+use desktop_host::browser::mac_input_view::{InputView, OnInput};
 use gpui::Window;
 use protocol::browser::BrowserFrame;
 
-/// The live page in the panel, and what the helper last said about each bot's page.
+/// The input view over the panel's page.
 #[derive(Default)]
 pub struct MacPanel {
     /// The bot whose page the panel shows, and its view.
-    host: Option<(String, LayerHost)>,
-    /// Each bot's exported page layer, newest first after a crash or a restart.
-    contexts: HashMap<String, u32>,
-    /// The bots whose page is in a window of its own ("Open in window").
-    in_window: HashSet<String>,
+    host: Option<(String, InputView)>,
 }
 
 /// What the panel knows of the page this frame.
@@ -61,7 +55,7 @@ pub fn points(panel: &Panel, scale: f64) -> ([f64; 4], Option<[f64; 4]>) {
     (rect, clip)
 }
 
-/// On Chrome, the logical size to draw a panel frame at, pixel for pixel: the page was fitted to the panel, so a frame
+/// The logical size to draw a panel frame at, pixel for pixel: the page was fitted to the panel, so a frame
 /// that holds its device pixels at `scale` would only be rescaled by the rounding of the fit if drawn contained, which
 /// softens the text. `None` for any other frame (a capped or CSS-pixel one): it is drawn contained, as before.
 pub fn native_size(frame: &BrowserFrame, scale: f32) -> Option<(f32, f32)> {
@@ -76,7 +70,7 @@ pub fn native_size(frame: &BrowserFrame, scale: f32) -> Option<(f32, f32)> {
 }
 
 impl MacPanel {
-    /// Keeps the bot's page at the panel's rectangle (made on its first frame) and tells the helper where that is.
+    /// Keeps the bot's page at the panel's rectangle (made on its first frame) and the page at its size.
     pub fn place(
         &mut self,
         engine: &Rc<Engine>,
@@ -85,15 +79,14 @@ impl MacPanel {
         shown: Shown,
         window: &Window,
     ) {
-        let in_window = self.in_window.contains(bot_id);
         let Some(host) = self.host_for(engine, bot_id, window) else {
             return;
         };
-        let (rect, clip) = points(panel, f64::from(window.scale_factor()));
-        if let Some(on_screen) = host.place(rect, clip) {
-            engine.place_page(bot_id, on_screen, f64::from(window.scale_factor()));
-        }
-        let hidden = panel.occluded || shown.private || in_window;
+        let scale = f64::from(window.scale_factor());
+        let (rect, clip) = points(panel, scale);
+        host.place(rect, clip);
+        engine.fit_panel(bot_id, rect[2], rect[3], scale);
+        let hidden = panel.occluded || shown.private;
         host.set_hidden(hidden);
         host.set_accepting(shown.human && !hidden);
     }
@@ -103,21 +96,18 @@ impl MacPanel {
         engine: &Rc<Engine>,
         bot_id: &str,
         window: &Window,
-    ) -> Option<&LayerHost> {
+    ) -> Option<&InputView> {
         if self.host.as_ref().is_none_or(|(shown, _)| shown != bot_id) {
             self.host = None;
             let parent = ns_view(window)?;
             let (weak, bot) = (Rc::downgrade(engine), bot_id.to_owned());
             let on_input: OnInput = Rc::new(move |input| {
                 if let Some(engine) = weak.upgrade() {
-                    engine.person_input(&bot, input);
+                    engine.person_input(&bot, &input);
                 }
             });
             // SAFETY: GPUI's own content view of a live window, and this runs on the main thread (a deferred draw call).
-            let host = unsafe { LayerHost::new(parent, on_input) }?;
-            if let Some(id) = self.contexts.get(bot_id) {
-                host.set_context(*id);
-            }
+            let host = unsafe { InputView::new(parent, on_input) }?;
             self.host = Some((bot_id.to_owned(), host));
         }
         self.host.as_ref().map(|(_, host)| host)
@@ -144,52 +134,9 @@ impl MacPanel {
             .as_ref()
             .is_some_and(|(_, host)| host.has_keyboard())
     }
-
-    /// Whether the bot's page is in a window of its own.
-    pub fn in_window(&self, bot_id: &str) -> bool {
-        self.in_window.contains(bot_id)
-    }
-
-    /// "Open in window" (`true`) or back in the panel.
-    pub fn open_in_window(&mut self, engine: &Engine, bot_id: &str, show: bool) {
-        if show {
-            self.in_window.insert(bot_id.to_owned());
-        } else {
-            self.in_window.remove(bot_id);
-        }
-        engine.open_in_window(bot_id, show);
-    }
-
-    /// What the helper said about the bot's page. Answers whether the panel must draw again.
-    pub fn heard(&mut self, bot_id: &str, notice: MacNotice) -> bool {
-        let host = self
-            .host
-            .as_ref()
-            .filter(|(shown, _)| shown == bot_id)
-            .map(|(_, host)| host);
-        match notice {
-            MacNotice::LayerContext(id) => {
-                self.contexts.insert(bot_id.to_owned(), id);
-                if let Some(host) = host {
-                    host.set_context(id);
-                }
-                false
-            }
-            MacNotice::Cursor(css) => {
-                if let Some(host) = host {
-                    host.set_cursor(&css);
-                }
-                false
-            }
-            // The person closed the page's window: the page is back in the panel.
-            MacNotice::WindowClosed => self.in_window.remove(bot_id),
-            // A new screencast frame (Chrome): the panel paints it.
-            MacNotice::Frame => true,
-        }
-    }
 }
 
-/// The app window's `NSView`, the live page's parent.
+/// The app window's `NSView`, the input view's parent.
 fn ns_view(window: &Window) -> Option<NonNull<c_void>> {
     match raw_window_handle::HasWindowHandle::window_handle(window)
         .ok()?

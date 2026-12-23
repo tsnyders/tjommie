@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, the app is smaller: the older built-in browser it no longer used is gone. Agents keep browsing in the Google Chrome you already have.
+
 ## 0.9.0 — 2026-12-22
 
 - On a Mac, agents now have a browser. They can open pages, read them, click, type, fill in forms, upload and download files, and sign in from the vault without seeing the password. It runs on the Google Chrome you already have, which stays invisible: no Chrome window, Dock icon or Cmd+Tab entry. Each agent gets a Chrome profile of its own, apart from yours. Without Chrome, the browser stays off and the panel says Chrome is needed; Tjommie never downloads it.

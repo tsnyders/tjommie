@@ -26,7 +26,7 @@ use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "macos")]
 use super::chrome;
 #[cfg(target_os = "macos")]
-use super::mac_layer_host::{MacPanel, Shown};
+use super::mac_panel::{MacPanel, Shown};
 use super::{BrowserCommand, BrowserView};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap;
@@ -177,8 +177,8 @@ pub(crate) fn parent_of(window: &Window) -> Option<ParentWindow> {
     window_hwnd(window)
 }
 
-/// macOS: the parent is only a marker: the pages live in the WebKit helper (or the bots' Chrome) and the panel shows
-/// them through its layer host (`mac_layer_host`). The remote PC's browsers are drawn by `remote.rs`, which needs none.
+/// macOS: the parent is only a marker: the pages live in the bots' own Chrome and the panel paints them. The remote PC's
+/// browsers are drawn by `remote.rs`, which needs none.
 #[cfg(not(windows))]
 pub(crate) fn parent_of(_window: &Window) -> Option<ParentWindow> {
     Some(ParentWindow)
@@ -289,16 +289,9 @@ impl LocalBrowser {
         };
         let state = local.states.get(bot_id).cloned();
         let error = local.errors.get(bot_id).cloned();
-        // macOS: degraded WebKit's one line (owner Q2), under a shown page when nothing else is wrong.
+        // macOS: the panel paints the page's newest screencast frame.
         #[cfg(target_os = "macos")]
-        let error = error.or_else(|| state.as_ref().and(local.engine.notice()).map(str::to_owned));
-        // macOS on Chrome: the panel paints the page's newest screencast frame.
-        #[cfg(target_os = "macos")]
-        let frame = local
-            .engine
-            .painted_panel()
-            .then(|| local.engine.panel_frame(bot_id))
-            .flatten();
+        let frame = local.engine.panel_frame(bot_id);
         #[cfg(not(target_os = "macos"))]
         let frame = None;
         BrowserView {
@@ -509,34 +502,6 @@ impl LocalBrowser {
     }
 }
 
-/// macOS: whether the panel shows this PC's pages live (the start-up check passed); otherwise it shows their pictures.
-#[cfg(target_os = "macos")]
-impl LocalBrowser {
-    pub fn live_panel(cx: &App) -> bool {
-        Self::engine(cx).is_some_and(|engine| engine.live_panel())
-    }
-
-    /// Whether the panel paints this PC's pages from their screencast and sends input back (Chrome).
-    pub fn painted(cx: &App) -> bool {
-        Self::engine(cx).is_some_and(|engine| engine.painted_panel())
-    }
-
-    /// Whether the bot's page is in a window of its own.
-    pub fn in_window(bot_id: &str, cx: &App) -> bool {
-        cx.try_global::<LocalBrowser>()
-            .is_some_and(|local| local.mac.in_window(bot_id))
-    }
-
-    /// "Open in window" (`true`), or the page back in the panel.
-    pub fn open_in_window(bot_id: &str, show: bool, cx: &mut App) {
-        if let Some(local) = local_mut(cx) {
-            let engine = local.engine.clone();
-            local.mac.open_in_window(&engine, bot_id, show);
-            cx.refresh_windows();
-        }
-    }
-}
-
 /// macOS: why this PC's agent browser is off, if it is (Google Chrome is not installed): the panel says so.
 #[cfg(target_os = "macos")]
 struct BrowserOff(Option<String>);
@@ -544,8 +509,7 @@ struct BrowserOff(Option<String>);
 #[cfg(target_os = "macos")]
 impl Global for BrowserOff {}
 
-/// macOS: the panel's live page follows the page area, after the draw (AppKit work). On Chrome only its input view
-/// does: the page is painted from its frames.
+/// macOS: the page's size and its input view follow the page area, after the draw (AppKit work).
 #[cfg(target_os = "macos")]
 fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App) {
     let Some(panel) = panel else {
@@ -554,9 +518,7 @@ fn place_live(bot_id: &str, panel: Option<Panel>, window: &Window, cx: &mut App)
     let bot_id = bot_id.to_owned();
     window.defer(cx, move |window, cx| {
         guarded("place the panel's live page", || {
-            let Some(local) = local_mut(cx)
-                .filter(|local| local.engine.live_panel() || local.engine.painted_panel())
-            else {
+            let Some(local) = local_mut(cx) else {
                 return;
             };
             let state = local.states.get(&bot_id);
@@ -640,13 +602,7 @@ fn hear(notification: Notification, handle: AnyWindowHandle, cx: &mut App) {
             }
         }
         #[cfg(target_os = "macos")]
-        Notification::Mac { bot_id, notice } => {
-            if let Some(local) = local_mut(cx)
-                && local.mac.heard(&bot_id, notice)
-            {
-                cx.refresh_windows();
-            }
-        }
+        Notification::PanelFrame => cx.refresh_windows(),
     }
 }
 

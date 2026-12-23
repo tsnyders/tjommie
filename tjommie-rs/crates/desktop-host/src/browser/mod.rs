@@ -4,8 +4,8 @@
 //! Threading: the engine and everything that touches WebView2 lives on the UI thread, the one that owns the parent
 //! window and pumps its messages. Nothing here is `Send`.
 //!
-//! WebView2 is Windows-only: on macOS `com` is not built and [`engine::Engine`] runs the bots' pages in the WebKit
-//! helper (or their installed Google Chrome). Everything else here builds and is tested on both, because the Mac also
+//! WebView2 is Windows-only: on macOS `com` is not built and [`engine::Engine`] runs the bots' pages in the
+//! installed Google Chrome. Everything else here builds and is tested on both, because the Mac also
 //! draws and drives a Windows PC's bot browsers through the same protocol, stream and tool types.
 
 use serde::Deserialize;
@@ -18,8 +18,6 @@ pub mod chrome;
 pub mod com;
 pub mod downloads;
 pub mod engine;
-#[cfg(target_os = "macos")]
-pub mod engine_select;
 pub mod flags;
 pub mod host;
 pub mod host_bridge;
@@ -27,13 +25,13 @@ pub mod keyboard;
 pub mod keys;
 pub mod lifecycle;
 pub mod login;
+#[cfg(target_os = "macos")]
+pub mod mac_input_view;
 pub mod permissions;
 pub mod policy;
 pub mod profiles;
 pub mod stream;
 pub mod tools;
-#[cfg(target_os = "macos")]
-pub mod webkit;
 
 /// The bot a browser belongs to, as the daemon names it in a `/browser-host` job (`native-browser-host.ts:6`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

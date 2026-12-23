@@ -9,7 +9,7 @@ pub mod chrome;
 pub mod local;
 pub mod logins;
 #[cfg(target_os = "macos")]
-pub mod mac_layer_host;
+pub mod mac_panel;
 pub mod motion;
 pub mod panel;
 pub mod panel_variant;

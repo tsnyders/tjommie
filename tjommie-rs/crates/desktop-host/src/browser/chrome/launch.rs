@@ -67,6 +67,12 @@ pub fn find_chrome(home: Option<&Path>) -> Option<PathBuf> {
     find_in(std::iter::once(system).chain(user))
 }
 
+/// The installed Google Chrome for the person running Tjommie.
+pub fn installed_chrome() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    find_chrome(home.as_deref())
+}
+
 /// The first of these Applications folders that holds Chrome's executable.
 pub fn find_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     folders

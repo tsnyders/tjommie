@@ -21,6 +21,7 @@ use crate::browser::cdp::{
     Nothing, PointerButton, SetDeviceMetricsParams, method,
 };
 use crate::browser::chrome::launch::{ScaleMode, scale_mode};
+use crate::browser::chrome::wire::MouseEvent;
 use crate::browser::keys;
 use crate::browser::stream::{
     AckParams, Frame, Newest, PageScreencastFrameAck, PageStartScreencast, PageStopScreencast,
@@ -29,7 +30,6 @@ use crate::browser::stream::{
 use crate::browser::tools::protocol::{
     CaptureScreenshotParams, Clip, PageCaptureScreenshot, PageGetLayoutMetrics,
 };
-use crate::browser::webkit::wire::MouseEvent;
 
 /// `Emulation.setDeviceMetricsOverride` with the `scale` of its view image ([`ScaleMode::Emulation`]).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -521,16 +521,8 @@ async fn write_clipboard(tab: &TabHandle, text: &str) -> bool {
 }
 
 impl Engine {
-    /// The panel paints the page's frames and sends input back (Chrome), rather than hosting its layer (WebKit).
-    pub fn painted_panel(&self) -> bool {
-        matches!(*self.choice.borrow(), Some(Selected::Chrome(_)))
-    }
-
     /// Looks at the screencast again after a change (on the task runner, as nothing here may wait).
     pub(super) fn kick_stream(&self, id: &str) {
-        if !self.painted_panel() {
-            return;
-        }
         let busy = self.bots.borrow().get(id).is_some_and(|bot| {
             bot.live.source.is_some() || bot.shown || !bot.live.controllers.is_empty()
         });
@@ -791,10 +783,7 @@ impl Engine {
 
     /// Tells the panel a new picture waits.
     fn tell_panel(&self, id: &str) {
-        let told = self.notify.try_send(Notification::Mac {
-            bot_id: id.to_owned(),
-            notice: MacNotice::Frame,
-        });
+        let told = self.notify.try_send(Notification::PanelFrame);
         if told.is_err() {
             // Told of the next frame instead.
             let _ = self.with_bot(id, |bot| bot.live.panel_pending = false);
@@ -882,7 +871,7 @@ impl Engine {
     }
 
     /// Sizes the bot's page to the panel (in points, at the screen's `scale`), so the page follows the panel.
-    pub(super) fn fit_panel(&self, id: &str, width: f64, height: f64, scale: f64) {
+    pub fn fit_panel(&self, id: &str, width: f64, height: f64, scale: f64) {
         if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
             return;
         }
@@ -961,7 +950,7 @@ impl Engine {
     }
 
     /// The person's own input on the panel's page, once they control the browser here.
-    pub(super) fn panel_input(&self, id: &str, input: &PersonInput) {
+    pub fn person_input(&self, id: &str, input: &PersonInput) {
         let allowed = self.bots.borrow().get(id).is_some_and(|bot| {
             bot.access.owner() == Some(LOCAL) && bot.access.control() == BrowserControl::Human
         });
@@ -1186,9 +1175,6 @@ impl Engine {
         bot: &BotIdentity,
         command: &NativeBrowserRemoteCommand,
     ) -> Result<Reply, EngineError> {
-        if !self.painted_panel() {
-            return Err(not_yet());
-        }
         let owner = command.controller_id.as_str();
         let id = bot.id.as_str();
         self.remotes
@@ -1914,7 +1900,6 @@ mod tests {
         let wheel = panel_events(&PersonInput::Wheel {
             x: 5.0,
             y: 6.0,
-            cg: Vec::new(),
             dx: 0.0,
             dy: 40.0,
         });

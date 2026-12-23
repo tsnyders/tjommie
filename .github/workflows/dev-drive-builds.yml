@@ -93,8 +93,7 @@ jobs:
           key: dev-drive-builds-mac
           # Only dev and main write the cache; other branches restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
-      # desktop-host too, for the Mac app's browser helper (tjommie-browser-helper, in Contents/Helpers).
-      - run: cargo build --release --locked -p desktop -p daemon -p desktop-host
+      - run: cargo build --release --locked -p desktop -p daemon
       - name: The build has no test driver or update feed
         run: |
           for needle in tjommie-ui- tjommie-test-path-answer tsnyders/tjommie/releases/latest/download; do
@@ -123,8 +122,7 @@ jobs:
             --binary target/release/tjommie-desktop \
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
             --icon ../assets/icon-256.png --out "$RUNNER_TEMP/app" \
-            --daemon target/release/tjommie-daemon \
-            --browser-helper target/release/tjommie-browser-helper
+            --daemon target/release/tjommie-daemon
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: drive-Mac

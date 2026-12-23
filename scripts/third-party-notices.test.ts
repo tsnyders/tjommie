@@ -58,7 +58,6 @@ describe("the third-party notices", () => {
     expect(made.status, made.output).toBe(0);
     const text = readFileSync(s.out, "utf8");
     expect(text).toContain("Tjommie 0.6.0 - third-party notices");
-    expect(text, "the Mac browser's part is the Mac app's alone").not.toMatch(/rrweb|Web browser/);
     // 1. the crates, as cargo-about wrote them
     expect(text).toContain("serde 1.0.0 - https://example.test/serde");
     expect(text).toContain("Permission is hereby granted, free of charge.");
@@ -128,11 +127,6 @@ describe("the third-party notices", () => {
   it("writes the Mac app's with --mac: no speech part, the parts after it numbered on, pdfium's folder inside the app", () => {
     const s = stub();
     const mac = ["--mac", "--strict", "--version", "0.7.0", "--crates", s.crates, "--pdfium-licenses", s.pdfium, "--out", s.out];
-    // The Mac app's crates always include objc2-web-kit (its web browser); a list without it is not the Mac app's.
-    const without = run(mac);
-    expect(without.status).not.toBe(0);
-    expect(without.output).toContain("must include objc2-web-kit");
-    writeFileSync(s.crates, `${CRATES}  objc2-web-kit 0.3.2 - https://example.test/objc2\n`);
     const made = run(mac);
     expect(made.status, made.output).toBe(0);
     const text = readFileSync(s.out, "utf8");
@@ -144,16 +138,11 @@ describe("the third-party notices", () => {
     expect(text).not.toContain("resources\\pdfium-licenses");
     expect(text).not.toMatch(/Speech recognition|whisper|ggml/i);
     const rule = "*".repeat(80);
-    const at = ["1. Rust crates\n", "2. pdfium\n", "3. Fonts", "4. Icons", "5. Web browser"].map((heading) => text.indexOf(`${rule}\n${heading}`));
+    const at = ["1. Rust crates\n", "2. pdfium\n", "3. Fonts", "4. Icons"].map((heading) => text.indexOf(`${rule}\n${heading}`));
     expect(at.every((index) => index > 0)).toBe(true);
     expect(at).toEqual([...at].sort((a, b) => a - b));
-    expect(text).not.toContain(`${rule}\n6. `);
-    for (const line of ["  2. pdfium (the PDF viewer)", "  3. Fonts (Archivo and JetBrains Mono)", "  4. Icons (Lucide)", "  5. Web browser (rrweb, dom-accessibility-api and objc2-web-kit)"]) expect(text).toContain(line);
-    // The browser's page scripts, each with its whole licence text from installer/third-party/mac.
-    expect(text).toContain("---- rrweb 2.4.0 (MIT) ----\n\nMIT License\n\nCopyright (c) 2018 Contributors");
-    expect(text).toContain("---- dom-accessibility-api 0.7.1 (MIT) ----");
-    expect(text).toContain("Copyright (c) 2020 Sebastian Silbermann");
-    expect(text).toContain("objc2-web-kit crate (Zlib OR Apache-2.0 OR MIT)");
+    expect(text).not.toContain(`${rule}\n5. `);
+    for (const line of ["  2. pdfium (the PDF viewer)", "  3. Fonts (Archivo and JetBrains Mono)", "  4. Icons (Lucide)"]) expect(text).toContain(line);
     // Never a speech folder with --mac, and still always one without it.
     const both = run(["--mac", "--version", "0.7.0", "--crates", s.crates, "--speech", s.speech, "--out", s.out]);
     expect(both.status).not.toBe(0);
