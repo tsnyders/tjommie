@@ -765,6 +765,23 @@ impl Chromes {
             Some(session.clone()),
         )
         .await?;
+        // A link to another app leaves the page as it was, and the person is told. The profile's preferences are what
+        // stop the link (`launch::write_preferences`); without this, Chrome's error page would take the page's place.
+        call(
+            chrome.clone(),
+            "Runtime.enable",
+            json!({}),
+            Some(session.clone()),
+        )
+        .await?;
+        bind_app_link(chrome.clone(), session.clone()).await?;
+        call(
+            chrome.clone(),
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": APP_LINK_GUARD, "worldName": APP_LINK }),
+            Some(session.clone()),
+        )
+        .await?;
         // Frames of other sites run in processes of their own: Chrome attaches to each, so snapshots reach into them.
         if let Err(error) = call(
             chrome.clone(),
@@ -880,7 +897,7 @@ impl Chromes {
             .map_err(str::to_owned)?;
         let (chrome, main) = self.page_of(page)?;
         let framed = session != main;
-        let mut reply = match call(chrome, method, params, Some(session.clone())).await {
+        let mut reply = match call(chrome.clone(), method, params, Some(session.clone())).await {
             Ok(reply) => reply,
             Err(_)
                 if framed
@@ -891,6 +908,10 @@ impl Chromes {
             }
             Err(error) => return Err(error),
         };
+        // A private interaction turned the domain off, and the binding went with it.
+        if method == "Runtime.enable" {
+            bind_app_link(chrome, main).await?;
+        }
         self.frames(page, |frames, main, _| {
             frames.answered(method, frame, main, &mut reply)
         });
@@ -1298,6 +1319,29 @@ fn real_enter(mut params: Value) -> Value {
     params
 }
 
+/// The isolated world of [`APP_LINK_GUARD`], and the function it calls there: the page's own scripts see neither.
+const APP_LINK: &str = "tjommieAppLink";
+
+/// Stops a page's navigation to an address the browser does not load (`mailto:`, another app's scheme), and says so.
+const APP_LINK_GUARD: &str = r"globalThis.navigation?.addEventListener('navigate', (event) => {
+  if (!/^(https?|about|blob|data|file|filesystem|javascript|chrome[a-z-]*):/i.test(event.destination.url)) {
+    event.preventDefault();
+    globalThis.tjommieAppLink?.('');
+  }
+});";
+
+/// Gives [`APP_LINK_GUARD`] its function. Chrome keeps it only while the session's Runtime domain is on.
+async fn bind_app_link(chrome: Arc<Chrome>, session: String) -> Result<(), String> {
+    call(
+        chrome,
+        "Runtime.addBinding",
+        json!({ "name": APP_LINK, "executionContextName": APP_LINK }),
+        Some(session),
+    )
+    .await
+    .map(|_| ())
+}
+
 fn notice(page: &str, message: &str) -> PageEvent {
     PageEvent::Cdp {
         page: page.to_owned(),
@@ -1688,6 +1732,12 @@ impl Router {
                 routed.loading = false;
                 vec![forward, Step::Loaded(page)]
             }
+            "Runtime.bindingCalled" if text(params, "/name") == APP_LINK => {
+                vec![Step::Tell(notice(
+                    &page,
+                    "That page tried to open an unsupported browser address.",
+                ))]
+            }
             _ => vec![forward],
         }
     }
@@ -1910,6 +1960,20 @@ mod tests {
                 Step::Saved { guid, name, page } => format!("{page} saved {guid} as {name}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_link_to_another_app_is_told_and_another_binding_is_passed_on() {
+        let mut router = router();
+        let mut called = |name: &str| {
+            router.route(&event(
+                "Runtime.bindingCalled",
+                Some("S1"),
+                json!({ "name": name, "payload": "" }),
+            ))
+        };
+        assert_eq!(told(&called(APP_LINK)), ["p1 Tj.notice"]);
+        assert_eq!(told(&called("other")), ["p1 Runtime.bindingCalled"]);
     }
 
     #[test]

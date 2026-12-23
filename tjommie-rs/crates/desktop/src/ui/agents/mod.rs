@@ -382,6 +382,8 @@ impl AgentsScreen {
         };
         let row = div()
             .flex()
+            // In a narrow window the controls go under the title instead of squeezing it.
+            .flex_wrap()
             .items_end()
             .gap(r(theme.space.s16))
             .child(
@@ -389,7 +391,7 @@ impl AgentsScreen {
                 // handle; the filter, search and New agent controls are its flex siblings, never inside it.
                 crate::ui::shell::drags_the_window(div(), chrome, "agents.drag")
                     .flex_1()
-                    .min_w_0()
+                    .min_w(r(160.))
                     .child(
                         div()
                             .semantic("screen.agents", Role::Heading)

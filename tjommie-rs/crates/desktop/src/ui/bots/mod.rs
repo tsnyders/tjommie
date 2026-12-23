@@ -56,8 +56,9 @@ fn page(
                         .pb(r(theme.space.s24))
                         .px(r(theme.space.s40))
                         .pt(r(theme.space.s8))
-                        .child(div().w(r(640.)).min_w(r(532.)).child(form))
-                        .child(div().w(r(340.)).flex_none().child(aside)),
+                        // Each column narrows once it has the row to itself, so a narrow window cuts nothing off.
+                        .child(div().w(r(640.)).min_w_0().child(form))
+                        .child(div().w(r(340.)).min_w_0().child(aside)),
                 ),
         ))
         .child(footer)
