@@ -262,7 +262,7 @@ fn identity(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let _ = window;
+    let narrow = crate::ui::shell::narrow(window);
     let (form, name) = {
         let state = state.read(cx);
         (state.form.clone(), state.name.clone())
@@ -310,6 +310,8 @@ fn identity(
     let colors = palette(cx);
     div()
         .flex()
+        // In a narrow window the avatar goes above the name instead of beside it.
+        .when(narrow, |identity| identity.flex_col())
         .gap(r(theme.space.s24))
         .child(
             div()
@@ -324,7 +326,7 @@ fn identity(
         )
         .child(
             div()
-                .flex_1()
+                .when(!narrow, |fields| fields.flex_1())
                 .min_w_0()
                 .flex()
                 .flex_col()

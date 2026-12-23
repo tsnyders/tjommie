@@ -326,7 +326,8 @@ impl Render for BotSettings {
             ),
             fields,
             about,
-            footer(failed, actions, cx),
+            footer(failed, actions, window, cx),
+            window,
             cx,
         )
     }

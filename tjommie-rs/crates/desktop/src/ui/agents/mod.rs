@@ -277,7 +277,11 @@ impl Render for AgentsScreen {
             .flex_col()
             .gap(r(theme.space.s24))
             .pt(r(theme.space.s32))
-            .px(r(theme.space.s32))
+            .px(r(if crate::ui::shell::narrow(window) {
+                theme.space.s16
+            } else {
+                theme.space.s32
+            }))
             .child(header)
             .child(follow_focus(
                 &scroll,
@@ -412,7 +416,9 @@ impl AgentsScreen {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(r(theme.space.s8))
                     .child(filter)

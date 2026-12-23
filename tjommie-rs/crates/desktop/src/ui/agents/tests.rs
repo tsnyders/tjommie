@@ -356,6 +356,46 @@ fn the_needs_you_count_shows_on_arrival_and_rolls_when_it_changes(cx: &mut TestA
     assert!(next_frame(cx), "a change rolls");
 }
 
+/// In the narrowest window the title keeps one line and the filter, the search and New agent go under it, whole.
+#[test]
+fn the_narrowest_window_shows_the_whole_agents_header() {
+    use crate::ui::primitives::painted::PaintedText;
+    use crate::ui::shell::Chrome;
+    use gpui::{px, size};
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        PaintedText::test(move |cx, _| {
+            cx.update(|cx| cx.set_global(chrome));
+            let (cx, _) = app(cx, Route::Agents, three(), FakeRpc::new());
+            cx.simulate_resize(size(px(1440.), px(900.)));
+            draw(cx);
+            let line = node("screen.agents").expect("the title").bounds.height;
+            cx.simulate_resize(size(px(chrome.min_width()), px(900.)));
+            draw(cx);
+            let title = node("screen.agents").expect("the title").bounds;
+            assert_eq!(title.height, line, "{chrome:?}: one line");
+            let main = node("main").expect("the page").bounds;
+            for id in [
+                "agents.filter.all",
+                "agents.filter.working",
+                "agents.filter.waiting",
+                "agents.filter.paused",
+                "agents.search.open",
+                "agents.new",
+            ] {
+                let b = node(id).unwrap_or_else(|| panic!("{id}")).bounds;
+                assert!(
+                    b.x >= main.x && b.x + b.width <= main.x + main.width + 0.5,
+                    "{chrome:?}: {id} is cut off: {b:?} in {main:?}"
+                );
+                assert!(
+                    b.y >= title.y + title.height,
+                    "{chrome:?}: {id} is under the title"
+                );
+            }
+        });
+    }
+}
+
 /// Three agents: Forge waiting, Scout working, Ledger idle.
 fn three() -> crate::model::state::AppState {
     state(
