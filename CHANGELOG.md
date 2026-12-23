@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-23
+
 - On a Mac, the app is smaller: the older built-in browser it no longer used is gone. Agents keep browsing in the Google Chrome you already have.
 - Pausing an agent that uses Claude now also stops what it started in the background, such as a running command. Before, that work could carry on after Pause.
 - On a Mac, a web page in an agent's browser can no longer open your mail app or any other app. The page stays where it is and the panel says what happened. Pages that ask to record the screen are refused at once.
