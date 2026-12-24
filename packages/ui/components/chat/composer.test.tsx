@@ -41,4 +41,14 @@ describe("canStop", () => {
     expect(canStop(bot("idle"), [tool])).toBe(false);
     expect(canStop(bot("paused"), [tool])).toBe(false);
   });
+
+  it("shows an update message instead of a message box for an unknown provider agent", () => {
+    const html = renderToStaticMarkup(
+      <Composer bot={{ id: "future", name: "FutureBot", provider: "unknown", state: "needs_setup" } as Bot} messages={[]} />,
+    );
+    expect(html).toContain("Update Tjommie to manage this agent");
+    expect(html).not.toContain("<textarea");
+    expect(html).not.toContain('aria-label="Send"');
+    expect(html).not.toContain('aria-label="Stop"');
+  });
 });

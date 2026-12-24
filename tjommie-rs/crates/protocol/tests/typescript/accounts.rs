@@ -265,3 +265,34 @@ fn cancels_that_sign_in_by_its_attempt() {
         json!({ "attemptId": "attempt-1", "id": "claude-main" }),
     );
 }
+
+#[test]
+fn maps_unknown_providers_to_unknown_in_accounts_while_keeping_requests_strict() {
+    use protocol::accounts::{AccountInput, UsageQuery};
+    use protocol::model::{Provider, ProviderSetup};
+
+    let list: Vec<AccountInfo> = serde_json::from_value(json!([with(
+        account(),
+        json!({
+            "id": "future-main",
+            "provider": "future",
+            "setup": { "provider": "future", "installed": true }
+        })
+    )]))
+    .unwrap();
+    assert_eq!(list[0].provider, Provider::Unknown);
+    assert_eq!(list[0].setup, Some(ProviderSetup::Unknown));
+
+    let range = json!({ "from": "2026-10-01T00:00:00.000Z", "to": "2026-11-01T00:00:00.000Z" });
+    for provider in ["future", "unknown"] {
+        let sub = json!({ "provider": provider, "label": "Work", "kind": "subscription" });
+        let key = json!({ "provider": provider, "label": "API", "kind": "api_key", "apiKey": "synthetic", "spendingCapUsd": 1 });
+        let query = with(range.clone(), json!({ "provider": provider }));
+        rejects("accounts.create", sub.clone());
+        rejects("accounts.create", key.clone());
+        rejects("usage.query", query.clone());
+        assert!(serde_json::from_value::<AccountInput>(sub).is_err());
+        assert!(serde_json::from_value::<AccountInput>(key).is_err());
+        assert!(serde_json::from_value::<UsageQuery>(query).is_err());
+    }
+}

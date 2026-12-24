@@ -258,6 +258,9 @@ pub fn when(value: &str, now: &Zoned) -> String {
 
 /// The provider's accounts: the default first, then the oldest (`accountsOf`).
 pub fn accounts_of(accounts: &[AccountInfo], provider: Provider) -> Vec<&AccountInfo> {
+    if provider == Provider::Unknown {
+        return Vec::new();
+    }
     let mut listed: Vec<&AccountInfo> = accounts
         .iter()
         .filter(|account| account.provider == provider)
@@ -272,6 +275,9 @@ pub fn accounts_of(accounts: &[AccountInfo], provider: Provider) -> Vec<&Account
 }
 
 pub fn default_account(accounts: &[AccountInfo], provider: Provider) -> Option<&AccountInfo> {
+    if provider == Provider::Unknown {
+        return None;
+    }
     accounts
         .iter()
         .find(|account| account.provider == provider && account.is_default)
@@ -279,6 +285,9 @@ pub fn default_account(accounts: &[AccountInfo], provider: Provider) -> Option<&
 
 /// The account a bot runs on: the one it is using now, else its pin, else its provider's default (`accountFor`).
 pub fn account_for<'a>(bot: &Bot, accounts: &'a [AccountInfo]) -> Option<&'a AccountInfo> {
+    if bot.provider == Provider::Unknown {
+        return None;
+    }
     let id = bot
         .effective_account_id
         .clone()
@@ -481,14 +490,13 @@ pub fn status_line(account: &AccountInfo, now: &Zoned, flags: StatusFlags) -> St
         }
     }
     if account.kind == AccountKind::Subscription {
-        let Some(setup) = &account.setup else {
+        let Some(report) = account.setup.as_ref().and_then(report_of) else {
             return if flags.stuck {
                 line(Tone::Muted, "Couldn't check yet", vec![StatusAction::Check])
             } else {
                 line(Tone::Busy, "Checking", vec![])
             };
         };
-        let report = report_of(setup);
         if let Some(error) = non_empty(report.error.as_deref()) {
             return line(Tone::Problem, error, vec![StatusAction::Check]);
         }
@@ -551,7 +559,8 @@ pub fn picker_state(account: &AccountInfo, now: &Zoned) -> String {
             && account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| !report_of(setup).signed_in) =>
+                .and_then(report_of)
+                .is_some_and(|report| !report.signed_in) =>
         {
             "Not signed in".to_owned()
         }
@@ -584,7 +593,8 @@ pub fn account_help(account: Option<&AccountInfo>, now: &Zoned, changed: bool) -
             && account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| !report_of(setup).signed_in)
+                .and_then(report_of)
+                .is_some_and(|report| !report.signed_in)
         {
             return Some(format!("{} isn't signed in.", account.label));
         }
@@ -610,7 +620,7 @@ pub fn account_help(account: Option<&AccountInfo>, now: &Zoned, changed: bool) -
 
 /// "Subscription · Max plan · name". Only a missing plan or account is left out (`subscriptionLabel`).
 pub fn subscription_label(account: &AccountInfo) -> String {
-    let report = account.setup.as_ref().map(report_of);
+    let report = account.setup.as_ref().and_then(report_of);
     let mut parts = vec!["Subscription".to_owned()];
     parts.extend(plan_label(report.and_then(|report| report.plan.as_deref())));
     parts.extend(report.and_then(|report| report.account.clone()));
@@ -685,7 +695,8 @@ pub fn provider_view(account: &AccountInfo, now: &Zoned) -> ProviderView {
         account
             .setup
             .as_ref()
-            .and_then(|setup| report_of(setup).plan.clone())
+            .and_then(report_of)
+            .and_then(|report| report.plan.clone())
     });
     if let Some(live) = live.filter(|live| !live.windows.is_empty()) {
         let rows = live
@@ -766,10 +777,9 @@ pub fn quota_card(account: &AccountInfo) -> QuotaCard {
     {
         return QuotaCard::Checking;
     }
-    let Some(setup) = &account.setup else {
+    let Some(report) = account.setup.as_ref().and_then(report_of) else {
         return QuotaCard::Checking;
     };
-    let report = report_of(setup);
     if let Some(error) = non_empty(report.error.as_deref()) {
         return QuotaCard::Problem {
             text: error.to_owned(),
@@ -793,6 +803,9 @@ pub fn quota_card(account: &AccountInfo) -> QuotaCard {
 
 /// Whether the account could take a bot's work now (`canTakeWork`).
 fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
+    if account.provider == Provider::Unknown {
+        return false;
+    }
     !account.spending.blocked
         && limit_state(account, now).is_none()
         && match account.kind {
@@ -800,7 +813,8 @@ fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
             AccountKind::Subscription => account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| report_of(setup).signed_in),
+                .and_then(report_of)
+                .is_some_and(|report| report.signed_in),
         }
 }
 
@@ -822,8 +836,7 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
         && account.kind == AccountKind::Subscription
         && reason == CHECK_REASON
     {
-        let setup = account.setup.as_ref()?;
-        let report = report_of(setup);
+        let report = account.setup.as_ref().and_then(report_of)?;
         if report.signed_in
             || account
                 .sign_in
@@ -878,6 +891,9 @@ pub fn banner_for<'a>(
     accounts: Option<&'a [AccountInfo]>,
     now: &Zoned,
 ) -> Option<Banner<'a>> {
+    if bot.provider == Provider::Unknown {
+        return None;
+    }
     let account = accounts.and_then(|accounts| account_for(bot, accounts));
     if bot.state == BotState::NeedsSetup {
         return setup_banner(bot, account);

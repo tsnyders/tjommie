@@ -51,8 +51,9 @@ fn bad_params(message: &str) -> RpcError {
 fn default_setups(accounts: &[AccountInfo]) -> Vec<ProviderSetup> {
     accounts
         .iter()
-        .filter(|account| account.is_default)
+        .filter(|account| account.is_default && account.provider != Provider::Unknown)
         .filter_map(|account| account.setup.clone())
+        .filter(|setup| !matches!(setup, ProviderSetup::Unknown))
         .collect()
 }
 
@@ -126,7 +127,7 @@ impl Feed {
     fn log_version_drift(&self, setup: &[ProviderSetup]) {
         let version = setup.iter().find_map(|status| match status {
             ProviderSetup::Codex(codex) => codex.setup.version.clone(),
-            _ => None,
+            ProviderSetup::Claude(_) | ProviderSetup::Unknown => None,
         });
         // The ACL recipe is a Windows one; a Mac has no ACL pass to measure (#65).
         let Some(version) = version.filter(|_| !cfg!(target_os = "macos")) else {
@@ -149,7 +150,9 @@ impl Feed {
     ) -> Result<Vec<ProviderSetup>, RpcError> {
         self.protect(force_acl, None).await?;
         let accounts = list_accounts(&lock(&self.db), false)?;
-        let defaults = accounts.iter().filter(|account| account.is_default);
+        let defaults = accounts
+            .iter()
+            .filter(|account| account.is_default && account.provider != Provider::Unknown);
         try_join_all(defaults.map(|account| runtime.check(&account.id))).await?;
         let setup = default_setups(&runtime.list()?);
         self.log_version_drift(&setup);
@@ -393,6 +396,9 @@ impl Accounts {
         provider: Provider,
         requested: Option<&str>,
     ) -> Result<(), RpcError> {
+        if provider == Provider::Unknown {
+            return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         let id = match requested {
             Some(id) => id.to_string(),
             None => get_default_account(db, provider)?.id,
@@ -450,9 +456,6 @@ impl Accounts {
     }
 
     async fn create(&self, input: NewAccount) -> Result<AccountInfo, RpcError> {
-        let id = new_id();
-        let folder = self.accounts_dir.join(&id);
-        std::fs::create_dir_all(&folder)?;
         let (provider, label, kind, key, cap, fallback) = match input {
             NewAccount::Subscription { provider, label } => (
                 provider,
@@ -477,6 +480,12 @@ impl Accounts {
                 is_fallback.unwrap_or(false),
             ),
         };
+        if provider == Provider::Unknown {
+            return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        let id = new_id();
+        let folder = self.accounts_dir.join(&id);
+        std::fs::create_dir_all(&folder)?;
         let input = AccountInput {
             id: Some(id.clone()),
             provider,

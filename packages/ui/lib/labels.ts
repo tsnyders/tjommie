@@ -2,6 +2,7 @@ import type { Autonomy, Bot, BotState } from "@tjommie/protocol";
 import { clock } from "./format";
 
 export const DELETED_BOT = "A deleted agent";
+export const UNKNOWN_PROVIDER_MESSAGE = "Update Tjommie to manage this agent";
 
 export function botName(bots: Pick<Bot, "id" | "name">[], id: string): string {
   return bots.find((bot) => bot.id === id)?.name ?? DELETED_BOT;
@@ -24,7 +25,14 @@ export const AUTONOMY_HINT: Record<Autonomy, string> = {
 const CLAUDE_MODELS: Record<string, string> = { sonnet: "Sonnet (latest)", opus: "Opus (latest)", haiku: "Haiku (latest)" };
 
 export function modelLabel(bot: Pick<Bot, "provider" | "model">): string {
-  return bot.provider === "claude" ? `Claude · ${CLAUDE_MODELS[bot.model] ?? bot.model}` : `Codex · ${bot.model}`;
+  switch (bot.provider) {
+    case "claude":
+      return `Claude · ${CLAUDE_MODELS[bot.model] ?? bot.model}`;
+    case "codex":
+      return `Codex · ${bot.model}`;
+    case "unknown":
+      return UNKNOWN_PROVIDER_MESSAGE;
+  }
 }
 
 export function stateLabel(bot: Pick<Bot, "state" | "limitedUntil">): string {

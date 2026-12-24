@@ -35,7 +35,10 @@ fn rate(model: &str) -> Option<Rate> {
 }
 
 pub fn has_pricing(provider: Provider, model: &str) -> bool {
-    provider == Provider::Codex && rate(model).is_some()
+    match provider {
+        Provider::Codex => rate(model).is_some(),
+        Provider::Claude | Provider::Unknown => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

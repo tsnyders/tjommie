@@ -9,6 +9,7 @@ use protocol::model::{Autonomy, Bot, BotState, Provider};
 use super::format::clock;
 
 pub const DELETED_BOT: &str = "A deleted agent";
+pub const UNKNOWN_PROVIDER_MESSAGE: &str = "Update Tjommie to manage this agent";
 
 /// The bot's name, or [`DELETED_BOT`] when `id` is no longer in `bots`.
 pub fn bot_name<'a>(bots: &'a [Bot], id: &str) -> &'a str {
@@ -48,6 +49,7 @@ pub fn model_label(provider: Provider, model: &str) -> String {
             format!("Claude · {name}")
         }
         Provider::Codex => format!("Codex · {model}"),
+        Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE.to_owned(),
     }
 }
 

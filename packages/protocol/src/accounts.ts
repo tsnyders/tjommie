@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Provider, ProviderSetup } from "./model.ts";
+import { KnownProvider, Provider, ProviderSetup } from "./model.ts";
 
 export const AccountKind = z.enum(["subscription", "api_key"]);
 export type AccountKind = z.infer<typeof AccountKind>;
@@ -89,7 +89,7 @@ export const AccountInfo = z.object({
 });
 export type AccountInfo = z.infer<typeof AccountInfo>;
 
-const createFields = { provider: Provider, label: z.string().trim().min(1).max(60) };
+const createFields = { provider: KnownProvider, label: z.string().trim().min(1).max(60) };
 export const AccountInput = z.discriminatedUnion("kind", [
   z.strictObject({ ...createFields, kind: z.literal("subscription") }),
   z.strictObject({ ...createFields, kind: z.literal("api_key"), apiKey: ApiKey, spendingCapUsd: Cap, isFallback: z.boolean().optional() }),
@@ -127,7 +127,7 @@ export const UsageQuery = z.strictObject({
   timeZone: TimeZone.default("UTC"),
   botId: Id.optional(),
   accountId: Id.optional(),
-  provider: Provider.optional(),
+  provider: KnownProvider.optional(),
   model: z.string().min(1).max(256).optional(),
 }).refine((value) => {
   const duration = Date.parse(value.to) - Date.parse(value.from);

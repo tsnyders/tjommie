@@ -64,6 +64,11 @@ impl ReviewAccountResolver for Resolver {
                 }
                 AccountSelection::Ready(identity) => identity,
             };
+            if identity.provider == Provider::Unknown {
+                return Ok(ReviewAccountSelection::Unavailable(
+                    crate::bots::UNKNOWN_PROVIDER_ERROR.into(),
+                ));
+            }
             if identity.provider != Provider::Claude
                 || identity.kind != AccountKind::ApiKey
                 || identity.using_fallback

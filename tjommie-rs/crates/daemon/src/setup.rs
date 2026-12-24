@@ -20,7 +20,9 @@ use crate::account_quota::{
     AccountUsageRead, ClaudeUsageOptions, LimitSnapshot, UsageFetch, normalize_codex_usage, now_ms,
     read_claude_account_usage,
 };
-use crate::accounts_store::{bind_legacy_bots, get_default_account, list_accounts, provider_name};
+use crate::accounts_store::{
+    bind_legacy_bots, get_default_account, list_accounts, try_provider_name,
+};
 use crate::cli::{BoxFuture, CliExit, CliHost, Env, LaunchOptions, process_env};
 use crate::ids::{new_id, now_iso};
 use crate::providers::codex_rpc::{CodexServer, JsonRpcLines};
@@ -216,6 +218,7 @@ fn provider_title(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Unknown => "Unknown provider",
     }
 }
 
@@ -230,6 +233,7 @@ fn setup_of(
             setup: fields,
             sandbox,
         }),
+        Provider::Unknown => ProviderSetup::Unknown,
     }
 }
 
@@ -513,21 +517,29 @@ impl Setup {
             {
                 continue;
             }
-            let id = format!("{}-main", provider_name(provider));
+            let name = try_provider_name(provider)?;
+            let id = format!("{name}-main");
             let folder = accounts_dir.join(&id);
             std::fs::create_dir_all(&folder)?;
             db.execute(
                 "INSERT OR IGNORE INTO accounts (id, provider, label, kind, folder, created_at) VALUES (?1, ?2, ?3, 'subscription', ?4, ?5)",
                 rusqlite::params![
                     id,
-                    provider_name(provider),
-                    if provider == Provider::Claude { "Claude" } else { "Codex" },
+                    name,
+                    match provider {
+                        Provider::Claude => "Claude",
+                        Provider::Codex => "Codex",
+                        Provider::Unknown => return Err(RpcError::new(ErrorCode::BadParams, crate::bots::UNKNOWN_PROVIDER_ERROR)),
+                    },
                     folder.to_string_lossy(),
                     now_iso()
                 ],
             )?;
         }
         for account in list_accounts(db, false)? {
+            if account.provider == Provider::Unknown {
+                continue;
+            }
             let account = Account {
                 id: account.id,
                 provider: account.provider,
@@ -564,6 +576,9 @@ impl Setup {
     }
 
     pub fn prepare_account_folder(&self, account: &Account, data_root: &Path) -> io::Result<()> {
+        if account.provider == Provider::Unknown {
+            return Ok(());
+        }
         let account = self.mapped(account);
         let folder = Path::new(&account.folder);
         std::fs::create_dir_all(folder)?;
@@ -595,10 +610,10 @@ impl Setup {
     }
 
     pub fn account_env_from(&self, account: &Account, base: &Env) -> Env {
-        let key = if account.provider == Provider::Claude {
-            "CLAUDE_CONFIG_DIR"
-        } else {
-            "CODEX_HOME"
+        let key = match account.provider {
+            Provider::Claude => "CLAUDE_CONFIG_DIR",
+            Provider::Codex => "CODEX_HOME",
+            Provider::Unknown => return Env::new(),
         };
         let mut env = self.0.cli.cli_env_from(
             &Env::from([(key.to_string(), account.folder.clone())]),
@@ -643,6 +658,7 @@ impl Setup {
         match account.provider {
             Provider::Claude => self.claude_setup(account).await,
             Provider::Codex => self.codex_setup(account).await,
+            Provider::Unknown => Ok(ProviderSetup::Unknown),
         }
     }
 
@@ -801,19 +817,24 @@ impl Setup {
             .cli
             .worker_accounts_root()
             .unwrap_or_else(|| accounts_root.to_path_buf());
-        if account.provider == Provider::Claude {
-            let options = ClaudeUsageOptions {
-                accounts_root: root,
-                fetch: self.0.fetch.as_ref(),
-                now: &now_ms,
-            };
-            return read_claude_account_usage(&account, &options).await;
+        match account.provider {
+            Provider::Claude => {
+                let options = ClaudeUsageOptions {
+                    accounts_root: root,
+                    fetch: self.0.fetch.as_ref(),
+                    now: &now_ms,
+                };
+                read_claude_account_usage(&account, &options).await
+            }
+            Provider::Codex => {
+                let value = self
+                    .read_codex_account_limits(&account)
+                    .await
+                    .unwrap_or(Value::Null);
+                normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
+            }
+            Provider::Unknown => AccountUsageRead::Unavailable { error: None },
         }
-        let value = self
-            .read_codex_account_limits(&account)
-            .await
-            .unwrap_or(Value::Null);
-        normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
     }
 
     pub fn prepare_codex_sandbox(
@@ -899,6 +920,16 @@ impl Setup {
     /// Explicit owner removal only. The provider removes its own authentication using the selected account home;
     /// Tjommie never reads or copies a credential file.
     pub async fn logout_account(&self, account: &Account) -> Result<(), RpcError> {
+        let args: Vec<String> = match account.provider {
+            Provider::Claude => vec!["auth".into(), "logout".into()],
+            Provider::Codex => vec!["logout".into()],
+            Provider::Unknown => {
+                return Err(RpcError::new(
+                    ErrorCode::BadParams,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
+        };
         let account = self.mapped(account);
         let cmd = self.0.cli.find_cli(account.provider).ok_or_else(|| {
             RpcError::new(
@@ -906,11 +937,6 @@ impl Setup {
                 "Install this account's provider before removing its local sign-in.",
             )
         })?;
-        let args: Vec<String> = if account.provider == Provider::Claude {
-            vec!["auth".into(), "logout".into()]
-        } else {
-            vec!["logout".into()]
-        };
         match self
             .0
             .cli
@@ -971,15 +997,20 @@ impl Setup {
     ) -> Result<SignInStart, RpcError> {
         let account = self.mapped(account);
         let provider = account.provider;
+        let name = match provider {
+            Provider::Claude => "Claude",
+            Provider::Codex => "Codex",
+            Provider::Unknown => {
+                return Err(RpcError::new(
+                    ErrorCode::BadParams,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
+        };
         let attempt = {
             let mut sign_ins = self.0.sign_ins.lock().expect("sign-ins lock");
             if let Some(running) = sign_ins.get(&account.folder) {
                 let url = running.url.lock().expect("url lock").clone();
-                let name = if provider == Provider::Claude {
-                    "Claude"
-                } else {
-                    "Codex"
-                };
                 let Some(url) = url.filter(|_| running.provider == provider) else {
                     return Err(RpcError::new(
                         ErrorCode::Busy,
@@ -1011,6 +1042,10 @@ impl Setup {
         let started = match provider {
             Provider::Claude => self.start_claude_sign_in(&account, &attempt).await,
             Provider::Codex => self.start_codex_sign_in(&account, &attempt).await,
+            Provider::Unknown => Err(RpcError::new(
+                ErrorCode::BadParams,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            )),
         };
         if started.is_err() {
             attempt.finish(false);
@@ -1268,8 +1303,17 @@ impl Setup {
         db: &Connection,
         provider: Provider,
     ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
-        if provider == Provider::Claude {
-            return Box::pin(async { Ok(crate::models::claude_models()) });
+        match provider {
+            Provider::Claude => return Box::pin(async { Ok(crate::models::claude_models()) }),
+            Provider::Unknown => {
+                return Box::pin(async {
+                    Err(RpcError::new(
+                        ErrorCode::BadParams,
+                        crate::bots::UNKNOWN_PROVIDER_ERROR,
+                    ))
+                });
+            }
+            Provider::Codex => {}
         }
         let account = self.account_for(db, Provider::Codex);
         let setup = self.clone();

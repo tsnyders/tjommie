@@ -518,20 +518,24 @@ impl Runtime {
     }
 }
 
-fn npm_entry(name: Provider) -> PathBuf {
+fn npm_entry(name: Provider) -> Option<PathBuf> {
     let parts: &[&str] = match name {
         Provider::Claude => &["@anthropic-ai", "claude-code", "cli.js"],
         Provider::Codex => &["@openai", "codex", "bin", "codex.js"],
+        Provider::Unknown => return None,
     };
-    parts
-        .iter()
-        .fold(PathBuf::from("node_modules"), |path, part| path.join(part))
+    Some(
+        parts
+            .iter()
+            .fold(PathBuf::from("node_modules"), |path, part| path.join(part)),
+    )
 }
 
-fn cli_name(name: Provider) -> &'static str {
+fn cli_name(name: Provider) -> Option<&'static str> {
     match name {
-        Provider::Claude => "claude",
-        Provider::Codex => "codex",
+        Provider::Claude => Some("claude"),
+        Provider::Codex => Some("codex"),
+        Provider::Unknown => None,
     }
 }
 
@@ -698,7 +702,8 @@ impl SystemCli {
 
     /// `resolveCli`: the native executable on PATH, else an npm install. Inside a worker, only its protected runtime.
     pub fn resolve_cli(&self, name: Provider, env: &Env, runtime: Runtime) -> Option<CliCommand> {
-        let cli = cli_name(name);
+        let cli = cli_name(name)?;
+        let npm = npm_entry(name)?;
         let command = |file: &Path, args: Vec<String>| CliCommand {
             file: text(file),
             args,
@@ -714,7 +719,7 @@ impl SystemCli {
                     return Some(command(&file, vec![]));
                 }
             }
-            let entry = root.join(npm_entry(name));
+            let entry = root.join(&npm);
             if !entry.exists() {
                 return None;
             }
@@ -771,7 +776,7 @@ impl SystemCli {
             (None, Some(file)) => return Some(command(&file, vec![])),
             (None, None) => dirs
                 .iter()
-                .map(|dir| dir.join(npm_entry(name)))
+                .map(|dir| dir.join(&npm))
                 .find(|entry| entry.exists())?,
         };
         if name == Provider::Codex

@@ -776,6 +776,7 @@ impl daemon::account_runtime::AccountOps for HealthyOps {
                 setup: fields("0.160.0"),
                 sandbox: CodexSandboxReadiness::Ready,
             }),
+            Provider::Unknown => ProviderSetup::Unknown,
         };
         Box::pin(async move { Ok(setup) })
     }

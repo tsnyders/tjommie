@@ -16,11 +16,12 @@ use protocol::migration::{
     ImportAgent, ImportAgentStatus, ImportChoice, ImportChoose, ImportFolder, ImportPreview,
     ImportRun, ImportSummary,
 };
+use protocol::model::Provider;
 use protocol::wire::{Empty, method};
 
 use crate::guard::guarded_async;
 use crate::model::format::file_size;
-use crate::model::labels::error_text;
+use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, error_text};
 use crate::model::setup::provider_name;
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::problem;
@@ -89,7 +90,10 @@ impl Picked {
         let agents = preview
             .agents
             .iter()
-            .filter(|agent| agent.status != ImportAgentStatus::AlreadyHere)
+            .filter(|agent| {
+                agent.status != ImportAgentStatus::AlreadyHere
+                    && agent.provider != Provider::Unknown
+            })
             .map(|agent| agent.id.clone())
             .collect();
         Picked {
@@ -472,6 +476,12 @@ pub(crate) fn agent_line(agent: &ImportAgent) -> String {
         ImportAgentStatus::AlreadyHere => "Already here, left as it is".to_owned(),
         ImportAgentStatus::Renamed { to } => format!("Will be renamed to {to}"),
     };
+    if agent.provider == Provider::Unknown {
+        return format!(
+            "{UNKNOWN_PROVIDER_MESSAGE} · {messages} · {} · {status}",
+            size(agent.bytes)
+        );
+    }
     format!(
         "{} · {} · {messages} · {} · {status}",
         provider_name(agent.provider),
@@ -508,7 +518,7 @@ fn preview(picked: &Picked, _window: &mut Window, cx: &mut App) -> AnyElement {
     let mut agents = crate::ui::settings::card(cx);
     for (index, agent) in picked.preview.agents.iter().enumerate() {
         let mut row = SettingsRow::new(agent.name.clone()).description(agent_line(agent));
-        if agent.status != ImportAgentStatus::AlreadyHere {
+        if agent.status != ImportAgentStatus::AlreadyHere && agent.provider != Provider::Unknown {
             let id = agent.id.clone();
             row = row.control(
                 Toggle::new(
@@ -808,12 +818,13 @@ fn running(done: u64, total: u64, cancelling: bool, cx: &App) -> AnyElement {
 /// What's left to do after an import, one line each.
 pub(crate) fn checklist(summary: &ImportSummary, computer: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    if !summary.needs_sign_in.is_empty() {
-        let names: Vec<&str> = summary
-            .needs_sign_in
-            .iter()
-            .map(|provider| provider_name(*provider))
-            .collect();
+    let names: Vec<&str> = summary
+        .needs_sign_in
+        .iter()
+        .filter(|provider| **provider != Provider::Unknown)
+        .map(|provider| provider_name(*provider))
+        .collect();
+    if !names.is_empty() {
         lines.push(format!(
             "Sign in to {} on {computer}, in Settings, Accounts.",
             names.join(" and ")

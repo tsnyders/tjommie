@@ -54,10 +54,11 @@ pub(crate) fn bad(message: &str) -> RpcError {
     RpcError::new(ErrorCode::BadParams, message)
 }
 
-pub fn provider_name(provider: Provider) -> &'static str {
+pub fn try_provider_name(provider: Provider) -> Result<&'static str, RpcError> {
     match provider {
-        Provider::Claude => "claude",
-        Provider::Codex => "codex",
+        Provider::Claude => Ok("claude"),
+        Provider::Codex => Ok("codex"),
+        Provider::Unknown => Err(bad(crate::bots::UNKNOWN_PROVIDER_ERROR)),
     }
 }
 
@@ -65,11 +66,7 @@ pub(crate) fn provider_from(name: &str) -> rusqlite::Result<Provider> {
     match name {
         "claude" => Ok(Provider::Claude),
         "codex" => Ok(Provider::Codex),
-        other => Err(rusqlite::Error::InvalidColumnType(
-            0,
-            format!("provider {other}"),
-            rusqlite::types::Type::Text,
-        )),
+        _ => Ok(Provider::Unknown),
     }
 }
 
@@ -163,6 +160,16 @@ pub fn get_account(
 }
 
 pub fn get_default_account(db: &Connection, provider: Provider) -> Result<StoredAccount, RpcError> {
+    let name = match provider {
+        Provider::Claude => "claude",
+        Provider::Codex => "codex",
+        Provider::Unknown => {
+            return Err(RpcError::new(
+                ErrorCode::NoAccount,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            ));
+        }
+    };
     let found: Vec<StoredAccount> = list_accounts(db, false)?
         .into_iter()
         .filter(|entry| entry.provider == provider)
@@ -172,18 +179,16 @@ pub fn get_default_account(db: &Connection, provider: Provider) -> Result<Stored
         .find(|entry| entry.is_default)
         .or(found.first())
         .cloned();
-    selected.ok_or_else(|| {
-        RpcError::new(
-            ErrorCode::NoAccount,
-            format!("No {} account", provider_name(provider)),
-        )
-    })
+    selected.ok_or_else(|| RpcError::new(ErrorCode::NoAccount, format!("No {name} account")))
 }
 
 pub fn get_fallback_account(
     db: &Connection,
     provider: Provider,
 ) -> Result<Option<StoredAccount>, RpcError> {
+    if provider == Provider::Unknown {
+        return Ok(None);
+    }
     Ok(list_accounts(db, false)?
         .into_iter()
         .find(|entry| entry.provider == provider && entry.is_fallback))
@@ -244,7 +249,7 @@ pub fn create_account(db: &Connection, input: AccountInput) -> Result<StoredAcco
         input.credential_ref.as_deref(),
     )?;
     let transaction = db.unchecked_transaction()?;
-    let provider = provider_name(input.provider);
+    let provider = try_provider_name(input.provider)?;
     let is_default = input.is_default
         || !list_accounts(&transaction, false)?
             .iter()
@@ -309,7 +314,7 @@ pub fn update_account(
         credential_ref.as_deref(),
     )?;
     let transaction = db.unchecked_transaction()?;
-    let provider = provider_name(current.provider);
+    let provider = try_provider_name(current.provider)?;
     if is_default {
         transaction.execute(
             "UPDATE accounts SET is_default = 0 WHERE provider = ?1",
@@ -356,6 +361,7 @@ pub fn remove_account(db: &Connection, id: &str) -> Result<(), RpcError> {
         params![now_iso(), id],
     )?;
     if current.is_default
+        && current.provider != Provider::Unknown
         && let Some(replacement) = list_accounts(&transaction, false)?
             .into_iter()
             .find(|entry| entry.provider == current.provider)

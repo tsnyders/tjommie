@@ -1092,7 +1092,11 @@ impl ProjectReviewRuntime {
         };
         run.account = Some(account.clone());
         if account.provider() != Provider::Claude {
-            return Ok(unavailable(CODEX_REASON));
+            return Ok(match account.provider() {
+                Provider::Codex => unavailable(CODEX_REASON),
+                Provider::Unknown => unavailable(crate::bots::UNKNOWN_PROVIDER_ERROR),
+                Provider::Claude => unreachable!(),
+            });
         }
         if account.kind() != AccountKind::ApiKey || account.api_key().is_none() {
             return Ok(unavailable(SUBSCRIPTION_REASON));

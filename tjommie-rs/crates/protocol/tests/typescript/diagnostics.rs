@@ -63,3 +63,59 @@ fn bounds_byte_length_before_json_parsing_including_multibyte_input() {
         );
     }
 }
+
+#[test]
+fn maps_unknown_providers_and_allows_up_to_16_provider_entries() {
+    use protocol::diagnostics::HostDiagnostics;
+    use protocol::model::Provider;
+
+    let three = json!([
+        { "provider": "claude", "version": null },
+        { "provider": "codex", "version": null },
+        { "provider": "future", "version": "1.2.3" }
+    ]);
+    let diag: HostDiagnostics = serde_json::from_value(json!({
+        "appVersion": null,
+        "daemonVersion": "0.10.0",
+        "providers": three.clone(),
+        "relay": "off",
+        "storage": "ok"
+    }))
+    .unwrap();
+    assert_eq!(diag.providers[2].provider, Provider::Unknown);
+    assert_eq!(diag.providers[2].version.as_deref(), Some("1.2.3"));
+    assert!(
+        serde_json::from_value::<HostDiagnostics>(json!({
+            "appVersion": null, "daemonVersion": "0.10.0",
+            "providers": [{ "provider": 123, "version": null }],
+            "relay": "off", "storage": "ok"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<HostDiagnostics>(json!({
+            "appVersion": null, "daemonVersion": "0.10.0",
+            "providers": [{ "version": null }],
+            "relay": "off", "storage": "ok"
+        }))
+        .is_err()
+    );
+
+    let mut report: Value = serde_json::from_str(&valid()).unwrap();
+    report["host"]["providers"] = three;
+    let normalized: Value =
+        serde_json::from_str(&parse_diagnostic_report(&report.to_string()).unwrap()).unwrap();
+    assert_eq!(normalized["host"]["providers"][2]["provider"], "unknown");
+    assert_eq!(normalized["host"]["providers"][2]["version"], "1.2.3");
+
+    report["host"]["providers"] = json!(vec![json!({ "provider": "future", "version": null }); 16]);
+    assert!(parse_diagnostic_report(&report.to_string()).is_ok());
+
+    report["host"]["providers"] = json!(vec![json!({ "provider": "future", "version": null }); 17]);
+    assert_eq!(
+        parse_diagnostic_report(&report.to_string())
+            .unwrap_err()
+            .to_string(),
+        INVALID
+    );
+}

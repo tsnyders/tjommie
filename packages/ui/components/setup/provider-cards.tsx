@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { CircleCheck, Loader, Sparkles, Terminal } from "lucide-react";
-import type { Provider, ProviderSetup } from "@tjommie/protocol";
+import type { ClaudeProviderSetup, CodexProviderSetup, KnownProvider } from "@tjommie/protocol";
 import { request } from "@/lib/connection";
 import { errorText } from "@/lib/labels";
 import { cardView, liveSignIns, planLabel, PROVIDER_NAME, type CardView, type SignIns } from "@/lib/setup";
@@ -10,7 +10,7 @@ import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Pill } from "../pill";
 
-const PROVIDERS: Provider[] = ["claude", "codex"];
+const PROVIDERS: KnownProvider[] = ["claude", "codex"];
 
 type Handlers = { onSignIn: () => void; onCancel: () => void; onPrepare: () => void; onCheck: () => void };
 
@@ -20,18 +20,19 @@ export function ProviderCards() {
   const setup = useApp((state) => state.setup);
   const signInsEnded = useApp((state) => state.signInsEnded);
   const [signing, setSigning] = useState<SignIns>({});
-  const [pending, setPending] = useState<Provider[]>([]); // setup.signIn calls still waiting for the daemon
+  const [pending, setPending] = useState<KnownProvider[]>([]); // setup.signIn calls still waiting for the daemon
   const [preparing, setPreparing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [problem, setProblem] = useState<{ provider: Provider; text: string } | null>(null);
-  const setupFor = (provider: Provider): ProviderSetup | undefined => setup?.find((entry) => entry.provider === provider);
+  const [problem, setProblem] = useState<{ provider: KnownProvider; text: string } | null>(null);
+  const setupFor = (provider: KnownProvider): ClaudeProviderSetup | CodexProviderSetup | undefined =>
+    setup?.find((entry): entry is ClaudeProviderSetup | CodexProviderSetup => entry.provider === provider);
   // Signing in lasts until the daemon reports the provider signed in (or signed in as another account), or says the
   // sign-in ended: a closed window, the time running out or a failed login change nothing else. Once it's over it
   // stays over, even if a later report reads like the one before it (the account signed out elsewhere).
   const live = liveSignIns(signing, signInsEnded, setup);
   if (live !== signing) setSigning(live);
 
-  async function run(provider: Provider, action: () => Promise<unknown>): Promise<boolean> {
+  async function run(provider: KnownProvider, action: () => Promise<unknown>): Promise<boolean> {
     setProblem((current) => (current?.provider === provider ? null : current));
     try {
       await action();
@@ -44,7 +45,7 @@ export function ProviderCards() {
 
   // The daemon can take seconds to answer (Codex starts its app server first). Until it does, Sign in and "Use a
   // different account" stay disabled, so a second click can't open a second sign-in.
-  async function signIn(provider: Provider): Promise<void> {
+  async function signIn(provider: KnownProvider): Promise<void> {
     const since = setupFor(provider);
     setPending((list) => [...list, provider]);
     const started: { attempt?: string } = {};
@@ -63,7 +64,7 @@ export function ProviderCards() {
   }
 
   // setup.status runs both CLIs' checks, so only this button asks for it.
-  async function checkAgain(provider: Provider): Promise<void> {
+  async function checkAgain(provider: KnownProvider): Promise<void> {
     setChecking(true);
     await run(provider, () => request("setup.status", {}));
     setChecking(false);

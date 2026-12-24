@@ -23,7 +23,7 @@ use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{account_help, accounts_of, chosen_account, picker_state};
 use crate::model::attachments::file_name;
 use crate::model::bot_form::{BotForm, LeftChoice, can_message_summary, switch_provider};
-use crate::model::labels::{error_text, model_label};
+use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, error_text, model_label};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, label, problem};
 use crate::ui::primitives::avatar::{BotAvatar, bot_color};
@@ -446,6 +446,25 @@ fn model_row(
     cx: &mut App,
 ) -> AnyElement {
     const ID: &str = "bot_form.model";
+    if state.read(cx).form.provider == Provider::Unknown {
+        let colors = palette(cx);
+        let theme = theme(cx);
+        return div()
+            .semantic("bot_form.model.unknown", Role::Paragraph)
+            .aria_label(UNKNOWN_PROVIDER_MESSAGE)
+            .flex()
+            .items_center()
+            .gap(r(theme.space.s12))
+            .h(r(56.))
+            .px(r(theme.space.s16))
+            .rounded(r(theme.radius.card))
+            .bg(hsla(colors.surface.raised))
+            .type_style(&theme.typography.desktop.ui)
+            .text_color(hsla(colors.text.secondary))
+            .child(div().flex_1().child("Account and model"))
+            .child(UNKNOWN_PROVIDER_MESSAGE)
+            .into_any_element();
+    }
     let open = rows::is_open(ID, false, window, cx);
     let accounts = store::state(cx).accounts.clone();
     let now = jiff::Zoned::now();
@@ -505,6 +524,9 @@ fn model_row(
 }
 
 fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
+    if tab == Provider::Unknown {
+        return;
+    }
     {
         let state = state.read(cx);
         if state.models.contains_key(&tab)
@@ -599,10 +621,10 @@ fn model_controls(
     let account_rows: AnyElement = match accounts {
         None => note("Loading the accounts", cx),
         Some(_) if here.is_empty() => note(
-            if tab == Provider::Codex {
-                "No Codex accounts. Add one in Settings → Accounts."
-            } else {
-                "No Claude accounts. Add one in Settings → Accounts."
+            match tab {
+                Provider::Codex => "No Codex accounts. Add one in Settings → Accounts.",
+                Provider::Claude => "No Claude accounts. Add one in Settings → Accounts.",
+                Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE,
             },
             cx,
         ),

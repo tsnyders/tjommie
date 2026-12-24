@@ -10,6 +10,7 @@
 - Settings, About shows the connected host's app version instead of "Unknown".
 - The message box no longer shows a microphone where dictation isn't available, such as on a Mac.
 - The browser panel's details say that each agent has a browser profile of its own, separate from yours.
+- If an agent uses an AI provider that only a newer Tjommie knows, it stays in your list with its chat readable, and says to update Tjommie, instead of stopping the lists from loading. This prepares the PC, Mac and Android apps for the new providers to come.
 
 ## 0.9.1 — 2026-12-23
 

@@ -171,4 +171,29 @@ describe("protocol for bots working together", () => {
     expect(() => Settings.parse({ chainLimit: 0, relayUrl: null })).toThrow();
     expect(() => Settings.parse({ chainLimit: 21, relayUrl: null })).toThrow();
   });
+
+  it("maps unknown providers to unknown on read while keeping requests strict", () => {
+    const base = { installed: true, version: "1.0.0", signedIn: true, account: null, plan: null, error: null };
+    const minimalBot = {
+      id: "b", ...bot, provider: "future", autonomy: "folder", homeFolder: "C:\\b", projectFolder: null, browser: false,
+      paused: false, canMessage: [], state: "needs_setup", setupReason: "Update", limitedUntil: null, createdAt: "t",
+    };
+    expect(methods["bots.list"].result.parse([minimalBot])[0].provider).toBe("unknown");
+    expect(methods["bots.list"].result.safeParse([{ ...minimalBot, provider: undefined }]).success).toBe(false);
+    expect(methods["bots.list"].result.safeParse([{ ...minimalBot, provider: 123 }]).success).toBe(false);
+
+    expect(methods["setup.status"].result.parse([{ provider: "future", installed: true, extra: 1 }])).toEqual([{ provider: "unknown" }]);
+    expect(events["setup.changed"].parse([{ provider: "future", installed: true }])).toEqual([{ provider: "unknown" }]);
+    expect(ProviderSetup.safeParse({ provider: "claude" }).success).toBe(false);
+    expect(ProviderSetup.safeParse({ ...base, provider: "codex" }).success).toBe(false);
+    expect(ProviderSetup.safeParse({ installed: true }).success).toBe(false);
+    expect(ProviderSetup.safeParse({ provider: 42 }).success).toBe(false);
+
+    for (const provider of ["future", "unknown"]) {
+      expect(methods["bots.create"].params.safeParse({ ...bot, provider }).success).toBe(false);
+      expect(methods["bots.update"].params.safeParse({ id: "b", patch: { provider } }).success).toBe(false);
+      expect(methods["setup.signIn"].params.safeParse({ provider }).success).toBe(false);
+      expect(methods["models.list"].params.safeParse({ provider }).success).toBe(false);
+    }
+  });
 });

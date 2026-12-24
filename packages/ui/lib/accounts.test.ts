@@ -216,13 +216,14 @@ describe("spending and the picker", () => {
 describe("bannerFor", () => {
   it("notifies for a checked signed-out subscription using the account runtime reason", () => {
     const waiting = bot({ state: "needs_setup", setupReason: "Check or sign in to this account in Accounts." });
-    const signedOut = account({ setup: { provider: "claude", installed: true, version: null, signedIn: false, account: null, plan: null, error: null } });
+    const signedOutSetup = { provider: "claude" as const, installed: true, version: null, signedIn: false, account: null, plan: null, error: null };
+    const signedOut = account({ setup: signedOutSetup });
     expect(bannerFor(waiting, [signedOut], NOW)).toMatchObject({ kind: "signIn", account: { id: "a1" } });
     expect(bannerFor(waiting, [account({ setup: null })], NOW)).toBeNull();
     expect(bannerFor(waiting, [account()], NOW)).toBeNull();
     expect(bannerFor(waiting, [account({ ...signedOut, signIn: { attempt: "pending", state: "waiting" } })], NOW)).toBeNull();
-    expect(bannerFor(waiting, [account({ setup: { ...signedOut.setup!, error: "This account could not be checked. Try again in Accounts." } })], NOW)).toMatchObject({ kind: "accountCheck", text: `${signedOut.label} could not be checked.` });
-    expect(bannerFor(waiting, [account({ setup: { ...signedOut.setup!, installed: false } })], NOW)).toMatchObject({ kind: "accountCheck", text: `${signedOut.label} needs setup.` });
+    expect(bannerFor(waiting, [account({ setup: { ...signedOutSetup, error: "This account could not be checked. Try again in Accounts." } })], NOW)).toMatchObject({ kind: "accountCheck", text: `${signedOut.label} could not be checked.` });
+    expect(bannerFor(waiting, [account({ setup: { ...signedOutSetup, installed: false } })], NOW)).toMatchObject({ kind: "accountCheck", text: `${signedOut.label} needs setup.` });
     expect(bannerFor({ ...waiting, accountId: "k1" }, [key()], NOW)).toMatchObject({ kind: "setup", signIn: false });
   });
 

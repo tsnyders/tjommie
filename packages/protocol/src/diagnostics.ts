@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { Provider } from "./model.ts";
 
 export const DiagnosticVersion = z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc)(?:\.\d{1,4})?)?$/).nullable();
 export const HostDiagnostics = z.strictObject({
   appVersion: DiagnosticVersion,
   daemonVersion: DiagnosticVersion,
-  providers: z.array(z.strictObject({ provider: z.enum(["claude", "codex"]), version: DiagnosticVersion })).max(2),
+  providers: z.array(z.strictObject({ provider: Provider, version: DiagnosticVersion })).max(16),
   relay: z.enum(["off", "connecting", "online", "error"]),
   storage: z.enum(["ok", "unavailable", "error"]),
 });
@@ -15,7 +16,7 @@ export const DiagnosticReport = z.strictObject({
   device: z.strictObject({ platform: z.enum(["windows", "macos", "linux", "android", "browser", "unknown"]), appVersion: DiagnosticVersion, fileBridge: z.enum(["present", "unavailable"]) }),
   host: z.strictObject({
     selection: z.enum(["paired", "this-device"]), appVersion: DiagnosticVersion, daemonVersion: DiagnosticVersion,
-    providers: z.array(z.strictObject({ provider: z.enum(["claude", "codex"]), version: DiagnosticVersion })).max(2),
+    providers: z.array(z.strictObject({ provider: Provider, version: DiagnosticVersion })).max(16),
     relay: z.enum(["off", "connecting", "online", "error", "unknown"]), storage: z.enum(["ok", "unavailable", "error", "unknown"]),
   }),
   connection: z.strictObject({
