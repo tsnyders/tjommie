@@ -62,6 +62,8 @@ describe("the GitHub workflows", () => {
     type Job = Record<string, unknown> & { "runs-on": string; env?: Record<string, string>; steps: Step[] };
     type Workflow = { on: Record<string, unknown>; permissions?: Record<string, string>; env?: Record<string, string>; jobs: Record<string, Job> };
     const workflow = (name: string): Workflow => parse(join(folder, name)).json as Workflow;
+    type CodemagicWorkflow = { instance_type: string; environment: Record<string, unknown>; scripts: { name: string; script: string }[] };
+    const codemagic = (name: string): CodemagicWorkflow => (parse(join(repo, "codemagic.yaml")).json as { workflows: Record<string, CodemagicWorkflow> }).workflows[name];
     const pinned = (job: Job): void => {
       for (const step of job.steps) {
         if (step.uses) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}( |$)/);
@@ -181,17 +183,17 @@ describe("the GitHub workflows", () => {
       expect(readFileSync(join(folder, "mac-dev.yml"), "utf8")).not.toContain("continue-on-error: true");
     });
 
-    // K0.7: the .dmg the owner tests must be built where the released one is. release.yml's macos job and ci.yml's gate both
-    // run on macos-15, and dev-macos joins them, so owner-tested builds link the shipping SDK (plan K0.7).
+    // K0.7: the .dmg the owner tests must be built where the released one is: codemagic.yaml's two workflows share one machine and
+    // one Xcode, the SDK of ci.yml's gate and dev-macos, which run on macos-15 (plan K0.7).
     // mac-dev.yml's client-crates and bundle-smoke stay on macos-latest on purpose: they are the newer-macOS test signal,
     // which relies on their tests pinning each OS capability rather than reading the runner's live version (plan §2 rule 8).
     // Its daemon job is the exception, below: the daemon ships beside the app, so it is built on macos-15.
     it("builds the owner-tested Mac app where the release is built, and keeps mac-dev on the newer macOS", () => {
-      const release = workflow("release.yml").jobs["macos"];
-      expect(release["runs-on"]).toBe("macos-15");
-      const dev = workflow("rust-dev.yml").jobs["dev-macos"];
-      expect(dev["runs-on"]).toBe("macos-15");
-      expect(dev["runs-on"]).toBe(release["runs-on"]);
+      const release = codemagic("mac-release");
+      expect(release.environment).toMatchObject({ xcode: "16.4" });
+      expect(codemagic("mac-dev").environment).toEqual(release.environment);
+      expect(codemagic("mac-dev").instance_type).toBe(release.instance_type);
+      for (const [file, id] of [["rust-dev.yml", "dev-macos"], ["ci.yml", "rust-macos-client"]]) expect(workflow(file).jobs[id]["runs-on"], id).toBe("macos-15");
       const mac = workflow("mac-dev.yml");
       for (const id of ["client-crates", "bundle-smoke"]) expect(mac.jobs[id]["runs-on"], id).toBe("macos-latest");
     });
@@ -344,13 +346,15 @@ describe("the GitHub workflows", () => {
       expect(smoke).toContain('codesign -v --strict --verbose=2 "$daemon"');
 
       const job = workflow("dev-drive-builds.yml").jobs.mac;
-      const runs = job.steps.map((step) => step.run ?? "").join("\n");
+      expect(job.steps.map((step) => step.run ?? "").join("\n").trim()).toBe('scripts/codemagic-build.sh mac-dev tag "$LABEL" "$GITHUB_SHA" dist-macos');
+      const steps = codemagic("mac-dev").scripts;
+      const runs = steps.map((step) => step.script).join("\n");
       expect(runs).toContain("cargo build --release --locked -p desktop -p daemon");
       expect(runs).toContain("--daemon target/release/tjommie-daemon");
       const fixtures = readFileSync(join(repo, "tjommie-rs", "crates", "daemon", "src", "provider_fixtures.rs"), "utf8");
       const marker = /pub const BUILD_MARKER: &str = "([^"]+)";/.exec(fixtures)?.[1];
       expect(marker).toBeDefined();
-      const check = job.steps.find((step) => step.name === "The daemon is not the provider-fixtures build")?.run ?? "";
+      const check = steps.find((step) => step.name === "The daemon is not the provider-fixtures build")?.script ?? "";
       expect(check).toContain(`marker=${marker}`);
       expect(check).toContain('grep -qaF "$marker" "$RUNNER_TEMP/planted.bin"');
       expect(check).toContain('if grep -qaF "$marker" target/release/tjommie-daemon; then');

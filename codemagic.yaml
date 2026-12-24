@@ -1,0 +1,297 @@
+# The Mac app is built on Codemagic: mac-dev for dev-drive-builds.yml and mac-release for release.yml. Those GitHub workflows start a build
+# here (scripts/codemagic-build.sh), wait for it and take its mac-build.zip; everything else, tests and publishing too, stays on GitHub.
+# Nothing here starts a build by itself (no triggering section), holds a secret or publishes anything.
+definitions:
+  mac: &mac
+    instance_type: mac_mini_m2
+    # The free plan has 250 minutes a month, so a build that hangs is stopped early.
+    max_build_duration: 45
+    environment:
+      # The SDK of the macos-15 runner the required gate (ci.yml's rust-macos-client) tests on: a newer one changes how the app looks.
+      xcode: '16.4'
+      # The notices and update feed generators are TypeScript run by Node itself, with no packages.
+      node: '24'
+      vars:
+        # The Mac app's floor (LSMinimumSystemVersion 15.0): rustc's link step and every cc build read it.
+        MACOSX_DEPLOYMENT_TARGET: '15.0'
+    artifacts:
+      - mac-build.zip
+  steps:
+    # A build started by hand on Codemagic says nothing about the mode, so it is a dry run.
+    - &variables
+      name: Set the variables the steps share
+      script: |
+        #!/usr/bin/env bash
+        set -eo pipefail
+        version=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$CM_BUILD_DIR/package.json")
+        temp=$(mktemp -d)
+        printf '%s\n' "VERSION=$version" "RUNNER_TEMP=$temp" "DRY_RUN=${DRY_RUN:-true}" >> "$CM_ENV"
+    # rustup at a pinned version, checked by SHA-256; then the toolchain, inside tjommie-rs so rustup applies rust-toolchain.toml.
+    - &rust
+      name: Install the pinned Rust toolchain
+      script: |
+        #!/usr/bin/env bash
+        set -eo pipefail
+        init="$RUNNER_TEMP/rustup-init"
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$init" \
+          https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init
+        echo "217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8  $init" | shasum -a 256 -c -
+        chmod +x "$init"
+        "$init" -y --no-modify-path --profile minimal --default-toolchain none
+        cd "$CM_BUILD_DIR/tjommie-rs"
+        "$HOME/.cargo/bin/rustup" toolchain install
+
+workflows:
+  # The dev identity: no update feed, no login item, its own data folder, so it never touches an installed Tjommie.
+  mac-dev:
+    <<: *mac
+    name: Mac dev build
+    working_directory: tjommie-rs
+    scripts:
+      - *variables
+      - *rust
+      - name: Build the dev Mac app and the daemon
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --locked -p desktop -p daemon
+      - name: The build has no test driver or update feed
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          for needle in tjommie-ui- tjommie-test-path-answer tsnyders/tjommie/releases/latest/download; do
+            if grep -qaF "$needle" target/release/tjommie-desktop; then
+              echo "::error::The build contains $needle."
+              exit 1
+            fi
+          done
+      # As installer/check-production-binaries.ps1 checks the Windows daemon: no provider-fixtures build marker
+      # (provider_fixtures.rs's BUILD_MARKER), after showing the search finds it among binary bytes.
+      - name: The daemon is not the provider-fixtures build
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          marker=TJOMMIE-PROVIDER-FIXTURES-BUILD-7f3a9c41
+          printf '\000\377%s\000\303(' "$marker" > "$RUNNER_TEMP/planted.bin"
+          grep -qaF "$marker" "$RUNNER_TEMP/planted.bin" || { echo "::error::The search cannot find a planted marker."; exit 1; }
+          if grep -qaF "$marker" target/release/tjommie-daemon; then
+            echo "::error::The daemon is the provider-fixtures build."
+            exit 1
+          fi
+      - name: Fetch the pinned libpdfium.dylib and its licences
+        script: ./tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib" "$RUNNER_TEMP/pdfium/licenses"
+      - name: Assemble and sign Tjommie RS.app
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          ../installer/macos/bundle-app.sh --identity dev --version "$VERSION" \
+            --binary target/release/tjommie-desktop \
+            --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
+            --icon ../assets/icon-256.png --out "$RUNNER_TEMP/app" \
+            --daemon target/release/tjommie-daemon
+      - name: Pack the disk image for GitHub
+        script: zip -qj0 "$CM_BUILD_DIR/mac-build.zip" "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg"
+
+  # The app a release ships, and a dry run of it: the disk image, the update zip, latest-mac.yml, the debug symbols and a manifest.
+  mac-release:
+    <<: *mac
+    name: Mac release build
+    scripts:
+      - *variables
+      - *rust
+      # The production identity: bundle id dev.tjommie.app, named Tjommie, its data in ~/Library/Application Support/Tjommie. No test driver.
+      # One invocation for both crates, so the daemon is built under the production identity too (the provider-fixtures review's F2).
+      - name: Build the production Mac app and the daemon
+        working_directory: tjommie-rs
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          TJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop
+      # What cargo compiled, not what the build step asked for (the M1.10 review's I1): desktop-host's build script prints the identity it
+      # compiled in (crates/desktop-host/build.rs; the app's names, bundle id and data folder follow it), once per build of it, so this fresh
+      # machine has exactly one, and it has to be production. Then no test driver (the M0 review's N3), in the raw file cargo just wrote.
+      # Unlike Windows' check, this one does not look for the update feed's address: the Mac app checks no feed (desktop-host's updater returns
+      # before reading one on any OS but Windows), so nothing keeps that string in the binary. Its own updates are the plan's M3.
+      - name: The Mac app was compiled as production, with no test driver
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          app=tjommie-rs/target/release/tjommie-desktop
+          test -f "$app"
+          set -- tjommie-rs/target/release/build/desktop-host-*/output
+          if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then
+            echo "::error::The Mac app was not compiled as production (desktop-host build output: $*)."
+            exit 1
+          fi
+          for needle in tjommie-ui- tjommie-test-path-answer; do
+            if grep -qaF "$needle" "$app"; then
+              echo "::error::The production Mac app contains $needle."
+              exit 1
+            fi
+          done
+      # As installer/check-production-binaries.ps1 checks the Windows daemon (and dev-drive-builds.yml the Mac one): no provider-fixtures
+      # build marker (provider_fixtures.rs's BUILD_MARKER) in the raw file cargo wrote, after showing the search finds it among binary bytes.
+      - name: The daemon is not the provider-fixtures build
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          daemon=tjommie-rs/target/release/tjommie-daemon
+          test -f "$daemon"
+          marker=TJOMMIE-PROVIDER-FIXTURES-BUILD-7f3a9c41
+          printf '\000\377%s\000\303(' "$marker" > "$RUNNER_TEMP/planted.bin"
+          grep -qaF "$marker" "$RUNNER_TEMP/planted.bin" || { echo "::error::The search cannot find a planted marker."; exit 1; }
+          if grep -qaF "$marker" "$daemon"; then
+            echo "::error::The daemon is the provider-fixtures build."
+            exit 1
+          fi
+      # The debug symbols are a release asset of their own and are never in the app: a dSYM of the desktop app and of the daemon, made from the
+      # raw files cargo wrote (ad hoc signing keeps their LC_UUID). Each dSYM has to carry its binary's UUID and the line tables of its own
+      # crate's sources, or the step fails, so a release never ships symbols that cannot symbolicate its crash logs.
+      - name: Pack the debug symbols
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/symbols" dist-macos
+          for pair in tjommie-desktop=crates/desktop/src tjommie-daemon=crates/daemon/src; do
+            bin="tjommie-rs/target/release/${pair%%=*}"
+            dsym="$RUNNER_TEMP/symbols/${pair%%=*}.dSYM"
+            dsymutil "$bin" -o "$dsym"
+            if [ "$(dwarfdump --uuid "$bin" | awk '{print $2}')" != "$(dwarfdump --uuid "$dsym" | awk '{print $2}')" ]; then
+              echo "::error::${pair%%=*}.dSYM does not carry the binary's UUID."
+              exit 1
+            fi
+            if ! dwarfdump --debug-line "$dsym" | grep -F "${pair#*=}" > /dev/null; then
+              echo "::error::${pair%%=*}.dSYM has no line tables for ${pair#*=}."
+              exit 1
+            fi
+          done
+          (cd "$RUNNER_TEMP/symbols" && zip -qry "$CM_BUILD_DIR/dist-macos/Tjommie-$VERSION-macos-symbols.zip" tjommie-desktop.dSYM tjommie-daemon.dSYM)
+      # pdfium for the PDF viewer, with its licences: the pinned build, checked by SHA-256 (archive, then the dylib inside it), which
+      # bundle-app.sh checks again against the same pin before and after signing.
+      - name: Fetch pdfium and check it against the recorded hash
+        script: ./tjommie-rs/tools/fetch-pdfium.sh "$RUNNER_TEMP/pdfium/libpdfium.dylib" "$RUNNER_TEMP/pdfium/licenses"
+      # The third-party notices the About screen shows, in Contents/Resources. cargo-about is fetched at the version and SHA-256 recorded in
+      # installer/tool-hashes.json (cargo-about-mac-arm64: the archive is checked, then the tool inside it), by a script, so this job runs no
+      # download of its own.
+      - name: Fetch cargo-about at the pinned version
+        script: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"
+      # Only what is in the Mac app: the desktop crate's dependencies for Apple silicon (--target overrides about.toml's Windows target; its
+      # accepted licences are the same list, and a licence not on it fails the build). Then make-third-party-notices.ts --mac adds pdfium, the
+      # fonts and the icon set (no speech runtime: the Mac app ships none), and refuses to write a shorter file if any of them is missing.
+      - name: Write the third-party notices
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          # Inside tjommie-rs, so the pinned toolchain and Cargo.lock are the ones cargo-about reads.
+          (cd tjommie-rs && "$RUNNER_TEMP/cargo-about/cargo-about" generate --manifest-path crates/desktop/Cargo.toml \
+            --target aarch64-apple-darwin --locked --fail --config ../installer/about.toml \
+            -o "$RUNNER_TEMP/crates-licenses.txt" ../installer/about.hbs)
+          node scripts/make-third-party-notices.ts --mac --strict --version "$VERSION" --crates "$RUNNER_TEMP/crates-licenses.txt" \
+            --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" --out "$RUNNER_TEMP/third-party-notices.txt"
+      # Tjommie.app, signed ad hoc, on a disk image beside a link to Applications; the version is package.json's (the verify job's output).
+      # bundle-app.sh refuses a production app without the notices. --daemon puts the daemon at Contents/Resources/daemon/tjommie-daemon,
+      # where the app looks for it, and signs it ad hoc before the app. (Notarisation would want it in Contents/MacOS or Contents/Helpers.)
+      - name: Assemble, sign and image Tjommie.app
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          installer/macos/bundle-app.sh --identity production --version "$VERSION" \
+            --binary tjommie-rs/target/release/tjommie-desktop \
+            --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
+            --icon assets/icon-256.png --out "$RUNNER_TEMP/app" \
+            --notices "$RUNNER_TEMP/third-party-notices.txt" \
+            --daemon tjommie-rs/target/release/tjommie-daemon
+          mkdir -p dist-macos
+          mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
+          mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"
+      # The Mac app's update feed (plan M3 CI-7): latest-mac.yml, in latest.yml's schema, names the ditto zip of the signed app (ditto keeps
+      # the ad-hoc signature and the modes), its SHA-512 in base64 and its size. Only the zip is in it: never the disk image or the symbols.
+      - name: Write the Mac update feed
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          node scripts/make-latest-yml.ts --platform macos --installer "dist-macos/Tjommie-$VERSION-arm64.zip" --version "$VERSION" \
+            --out dist-macos/latest-mac.yml
+          cat dist-macos/latest-mac.yml
+      # What was built, read back from the app it holds: the bundle's id, name, version and floor are checked against the release, and the
+      # image's name, size and SHA-256 recorded with the toolchain. dryRun says which run this is; published is always false here.
+      - name: Write the Mac release manifest
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          plist="$RUNNER_TEMP/app/Tjommie.app/Contents/Info.plist"
+          read_key() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
+          for pair in CFBundleIdentifier=dev.tjommie.app CFBundleName=Tjommie CFBundleExecutable=Tjommie \
+            "CFBundleShortVersionString=$VERSION" LSMinimumSystemVersion=15.0; do
+            if [ "$(read_key "${pair%%=*}")" != "${pair#*=}" ]; then
+              echo "::error::Info.plist ${pair%%=*} is '$(read_key "${pair%%=*}")', not '${pair#*=}'."
+              exit 1
+            fi
+          done
+          # The notices the app was sealed with are the ones just written, where the About screen reads them.
+          NOTICES="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/third-party-notices.txt"
+          cmp "$RUNNER_TEMP/third-party-notices.txt" "$NOTICES"
+          # The signature as codesign reads it from the app, not as this job believes it.
+          SIGNATURE=$(codesign -dv "$RUNNER_TEMP/app/Tjommie.app" 2>&1 | sed -n 's/^Signature=//p')
+          if [ "$SIGNATURE" != adhoc ]; then
+            echo "::error::Tjommie.app's signature is '$SIGNATURE', not adhoc."
+            exit 1
+          fi
+          # The daemon the app holds: signed ad hoc, and the very build cargo wrote (its UUID) whose dSYM is in the symbols zip.
+          DAEMON="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/daemon/tjommie-daemon"
+          test -x "$DAEMON"
+          DAEMON_SIGNATURE=$(codesign -dv "$DAEMON" 2>&1 | sed -n 's/^Signature=//p')
+          if [ "$DAEMON_SIGNATURE" != adhoc ]; then
+            echo "::error::The bundled daemon's signature is '$DAEMON_SIGNATURE', not adhoc."
+            exit 1
+          fi
+          DAEMON_UUID=$(dwarfdump --uuid "$DAEMON" | awk '{print $2}')
+          if [ -z "$DAEMON_UUID" ] || [ "$DAEMON_UUID" != "$(dwarfdump --uuid tjommie-rs/target/release/tjommie-daemon | awk '{print $2}')" ]; then
+            echo "::error::The bundled daemon is not the one cargo built (UUID '$DAEMON_UUID')."
+            exit 1
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUSTC=$(cd tjommie-rs && rustc --version)
+          XCODE=$(xcodebuild -version | tr '\n' ' ')
+          DMG="dist-macos/Tjommie-$VERSION-arm64.dmg"
+          SYMBOLS="dist-macos/Tjommie-$VERSION-macos-symbols.zip"
+          ZIP="dist-macos/Tjommie-$VERSION-arm64.zip"
+          FEED=dist-macos/latest-mac.yml
+          export RUSTC XCODE DMG NOTICES SIGNATURE DAEMON DAEMON_SIGNATURE DAEMON_UUID SYMBOLS ZIP FEED
+          python3 -I - <<'PY' > dist-macos/macos-release-manifest.json
+          import hashlib, json, os, platform
+          dmg = os.environ["DMG"]
+          data = open(dmg, "rb").read()
+          notices = open(os.environ["NOTICES"], "rb").read()
+          daemon = open(os.environ["DAEMON"], "rb").read()
+          symbols = open(os.environ["SYMBOLS"], "rb").read()
+          zipped = open(os.environ["ZIP"], "rb").read()
+          feed = open(os.environ["FEED"], "rb").read()
+          print(json.dumps({
+              "schema": 1,
+              "dryRun": os.environ["DRY_RUN"] == "true",
+              "published": False,
+              "version": os.environ["VERSION"],
+              "commit": os.environ["CM_COMMIT"],
+              "runner": "macOS " + platform.mac_ver()[0],
+              "build": {"identity": "production", "profile": "release", "locked": True,
+                        "rustc": os.environ["RUSTC"], "xcode": os.environ["XCODE"].strip()},
+              "dmg": {"name": os.path.basename(dmg), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+              "app": {"bundleId": "dev.tjommie.app", "name": "Tjommie", "minimumSystemVersion": "15.0",
+                      "signature": os.environ["SIGNATURE"], "notarised": False, "updateFeed": os.path.basename(os.environ["FEED"]),
+                      "notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}},
+              "binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon", "bytes": len(daemon),
+                                      "sha256": hashlib.sha256(daemon).hexdigest(), "uuid": os.environ["DAEMON_UUID"],
+                                      "signature": os.environ["DAEMON_SIGNATURE"]}},
+              "symbols": {"name": os.path.basename(os.environ["SYMBOLS"]), "bytes": len(symbols),
+                          "sha256": hashlib.sha256(symbols).hexdigest()},
+              "zip": {"name": os.path.basename(os.environ["ZIP"]), "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()},
+              "feed": {"name": os.path.basename(os.environ["FEED"]), "bytes": len(feed), "sha256": hashlib.sha256(feed).hexdigest()},
+          }, indent=2))
+          PY
+          cat dist-macos/macos-release-manifest.json
+      - name: Pack what was built for GitHub
+        script: zip -qj0 mac-build.zip dist-macos/*
