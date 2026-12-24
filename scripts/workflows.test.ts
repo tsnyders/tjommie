@@ -54,6 +54,20 @@ describe("the GitHub workflows", () => {
     }
   });
 
+  it("start on a push only for a v* tag, dev and the named work branches, so a push to main builds nothing", () => {
+    const pushes = workflows.flatMap((name) => {
+      const parsed = parse(join(folder, name)).json;
+      return isRecord(parsed) && isRecord(parsed.on) && "push" in parsed.on ? [[name, parsed.on.push]] : [];
+    });
+    expect(Object.fromEntries(pushes)).toEqual({
+      "dev-drive-builds.yml": { branches: ["dev"] },
+      "mac-dev.yml": { branches: ["mac/**"] },
+      "readme-shots.yml": { branches: ["readme-shots-*"] },
+      "release.yml": { tags: ["v*"], branches: ["release-dryrun-*"] },
+      "rust-dev.yml": { branches: ["rust-rewrite"] },
+    });
+  });
+
   // The Mac app (macOS plan M1.8). ci.yml's rust-macos-client is a pull-request job of its own that nothing may switch off or let
   // fail; it also runs the bundler on a stand-in app. rust-dev.yml's dev-macos builds the ad-hoc signed app with
   // installer/macos/bundle-app.sh and uploads only its disk image, the Mac installer.
@@ -88,7 +102,6 @@ describe("the GitHub workflows", () => {
     it("checks the client crates on macOS 15 for every pull request, and nothing can switch it off", () => {
       const ci = workflow("ci.yml");
       expect(ci.on).toHaveProperty("pull_request", null);
-      expect(ci.on).toHaveProperty("push");
       expect(ci.permissions).toEqual({ contents: "read" });
       const job = ci.jobs["rust-macos-client"];
       expect(job["runs-on"]).toBe("macos-15");

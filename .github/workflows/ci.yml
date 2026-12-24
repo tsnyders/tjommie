@@ -1,8 +1,7 @@
 name: CI
 
+# A push to main starts nothing: its pull request already passed these checks, and only a v* tag builds (release.yml).
 on:
-  push:
-    branches: [main]
   pull_request:
   # For a branch before its pull request, e.g. the macOS port's integration branch (macOS plan M1.8).
   workflow_dispatch:
@@ -63,7 +62,7 @@ jobs:
         with:
           workspaces: tjommie-rs -> target
           key: ci-rust
-          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          # Only a run started by hand on dev or main writes the cache; pull requests restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -158,7 +157,7 @@ jobs:
         with:
           workspaces: tjommie-rs -> target
           key: ci-rust-macos-client
-          # Only dev and main write the cache; other branches restore it (10 GB repository limit).
+          # Only a run started by hand on dev or main writes the cache; pull requests restore it (10 GB repository limit).
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
       # No Metal toolchain step: the pinned gpui-kit builds GPUI's shaders at run time, so the build never runs
       # `xcrun metal` (M1.0 spike S1).
