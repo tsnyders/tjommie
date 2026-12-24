@@ -1,15 +1,18 @@
 //! Pure decoding of the ACP messages OpenCode and Antigravity send.
 
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
+use super::acp::AcpKind;
 use super::activity_labels::plain_activity_text;
 use super::{ApprovalAnswer, TokenUsage, js};
 use protocol::model::Autonomy;
 
-/// OpenCode's permission rules. Every key it knows is named: a `"*"` alone would leave a more specific
-/// `allow` from the user's or the project's own config standing.
+/// OpenCode's permission rules. The keys named here replace a more specific `allow` from the user's own
+/// config, which a `"*"` alone would leave standing; a key not named (`write`, `execute`) falls under `"*"`.
+/// Subagents are denied in every mode: they run in the background and start turns Tjommie never sees end.
 pub fn permissions(autonomy: Autonomy) -> Value {
-    const KEYS: [&str; 17] = [
+    const KEYS: [&str; 18] = [
         "*",
         "read",
         "glob",
@@ -20,6 +23,7 @@ pub fn permissions(autonomy: Autonomy) -> Value {
         "shell",
         "external_directory",
         "task",
+        "subagent",
         "skill",
         "lsp",
         "question",
@@ -30,9 +34,16 @@ pub fn permissions(autonomy: Autonomy) -> Value {
     ];
     KEYS.into_iter()
         .map(|key| {
+            if matches!(key, "task" | "subagent") {
+                return (key.to_string(), "deny".into());
+            }
+            // Inside a git repository OpenCode counts the whole repository as inside. The order matters.
+            if autonomy == Autonomy::Folder && matches!(key, "read" | "edit") {
+                return (key.to_string(), json!({ "*": "allow", "../*": "ask" }));
+            }
             let allowed = match autonomy {
                 Autonomy::Full => true,
-                Autonomy::Folder => matches!(key, "read" | "glob" | "grep" | "list" | "edit"),
+                Autonomy::Folder => matches!(key, "glob" | "grep" | "list"),
                 Autonomy::Ask => false,
             };
             (
@@ -102,8 +113,8 @@ impl ToolCall {
 /// The MCP tool a permission request is for, when the request is for exactly one call of one tool.
 /// Antigravity names it. OpenCode sends code, which may hold anything: only `tools.<server>.<tool>(JSON)`,
 /// optionally returned or awaited, counts.
-pub fn mcp_call(call: &ToolCall, servers: &[&str]) -> Option<(String, String)> {
-    if call.name == "call_mcp_tool" {
+pub fn mcp_call(call: &ToolCall, kind: AcpKind, servers: &[&str]) -> Option<(String, String)> {
+    if kind == AcpKind::Antigravity && call.name == "call_mcp_tool" {
         let server = call.input.get("ServerName")?.as_str()?;
         let tool = call.input.get("ToolName")?.as_str()?;
         return Some((server.into(), tool.into()));
@@ -148,9 +159,21 @@ pub fn permission_outcome(option: Option<String>) -> Value {
     }
 }
 
-/// The approval card: summary, detail and the rule "Always allow" remembers.
+fn same_folder(a: &str, b: &str) -> bool {
+    let real = |path: &str| {
+        let path = Path::new(path);
+        path.is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()
+    };
+    Path::new(a) == Path::new(b) || real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// The approval card: summary, detail and the rule "Always allow" remembers. A command for another folder than
+/// the bot's says which, and gets no rule: the rule names only the command, so it would run anywhere.
 pub fn approval_text(
     call: &ToolCall,
+    folder: &str,
     mcp: Option<&(String, String)>,
 ) -> (String, String, String, Option<String>) {
     if let Some((server, tool)) = mcp {
@@ -163,6 +186,17 @@ pub fn approval_text(
         );
     }
     if let Some(command) = call.command() {
+        let elsewhere = call
+            .input_text(&["cwd", "Cwd"])
+            .filter(|cwd| !same_folder(cwd, folder));
+        if let Some(cwd) = elsewhere {
+            return (
+                "Shell".into(),
+                format!("Run {} in {cwd}", js::slice(command, 200)),
+                format!("{command}\n\nIn folder: {cwd}"),
+                None,
+            );
+        }
         return (
             "Shell".into(),
             format!("Run {}", js::slice(command, 200)),
@@ -180,6 +214,24 @@ pub fn approval_text(
 fn details(input: &Map<String, Value>) -> String {
     let text = serde_json::to_string_pretty(input).unwrap_or_default();
     js::slice(&text, 4000).to_string()
+}
+
+/// `agy` reports a failed turn as a text chunk and still says it ended well.
+pub fn agy_failure(chunk: &str) -> Option<String> {
+    let text = chunk.trim();
+    let failed = ["⚠ agent executor error:", "⚠ There was a network issue"]
+        .iter()
+        .any(|start| text.starts_with(start));
+    let status = |code: &str| text.contains(&format!("Error {code},"));
+    failed.then(|| {
+        if status("401") || status("403") {
+            "The provider refused the sign-in or key.".into()
+        } else if status("429") {
+            "The provider's limit was reached. Try again later.".into()
+        } else {
+            text.into()
+        }
+    })
 }
 
 /// `session/prompt`'s `usage`. Its `inputTokens` leaves out what came from the cache.

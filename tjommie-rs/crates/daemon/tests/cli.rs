@@ -235,6 +235,39 @@ fn does_not_run_a_bundled_executable_for_the_wrong_architecture() {
 }
 
 #[test]
+fn runs_the_program_inside_an_npm_installed_opencode_never_the_cmd_shim() {
+    for (main, platform) in [
+        ("@opencode/cli", "@opencode/cli-windows-x64"),
+        ("opencode-ai", "opencode-windows-x64"),
+    ] {
+        let temp = dir();
+        std::fs::write(temp.path().join("opencode.cmd"), "").unwrap();
+        let package = temp.path().join("node_modules").join(main);
+        let resolve = || {
+            SystemCli::new().resolve_cli(
+                Provider::Openrouter,
+                &env(&[("PATH", &text(temp.path()))]),
+                win("x64"),
+            )
+        };
+        let program = |package: &Path| {
+            let bin = package.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            bin.join("opencode.exe")
+        };
+        // Install script not run: the main package holds only a text stub.
+        let stub = program(&package);
+        std::fs::write(&stub, "echo not installed").unwrap();
+        assert_eq!(resolve(), None, "{main}");
+        let native = program(&package.join("node_modules").join(platform));
+        std::fs::write(&native, "MZ").unwrap();
+        assert_eq!(resolve(), Some(command(&text(&native))), "{main}");
+        std::fs::write(&stub, "MZ").unwrap();
+        assert_eq!(resolve(), Some(command(&text(&stub))), "{main}");
+    }
+}
+
+#[test]
 fn prefers_a_native_executable_on_path() {
     let bin = dir();
     let exe = bin.path().join("codex.exe");
@@ -655,6 +688,7 @@ async fn gives_a_session_cli_its_own_stdin_pipe() {
                 cwd: text(&std::env::current_dir().unwrap()),
                 env: with_system_root(&[("TJOMMIE_DAEMON_TOKEN", &token)]),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -965,6 +999,7 @@ async fn terminates_an_owned_parent_and_descendant() {
                 cwd: text(work.path()),
                 env: SystemCli::new().cli_env(&Env::new()),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -994,6 +1029,7 @@ async fn stops_a_shell_and_its_sleeping_grandchild() {
                 cwd: text(work.path()),
                 env: SystemCli::new().cli_env(&Env::new()),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -1028,6 +1064,7 @@ async fn injects_only_an_explicitly_selected_claude_api_key_and_requests_child_t
                 cwd: text(work.path()),
                 env: base,
                 claude_api_key: Some(ApiKey("synthetic-explicit-key".into())),
+                provider_key: None,
             },
         )
         .await
@@ -1086,4 +1123,37 @@ fn finds_the_acp_providers_programs_on_path() {
         );
         assert_eq!(found.map(|command| command.file), Some(text(&file)));
     }
+}
+
+#[tokio::test]
+async fn keeps_only_the_selected_providers_key_and_never_lets_prompt_caching_be_switched_off() {
+    let script = "process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k])=>/KEY|TOKEN|PROMPT_CACHING/.test(k)))))";
+    let work = dir();
+    // What the daemon's own environment could hold.
+    let env = with_system_root(&[
+        ("ANTHROPIC_API_KEY", "ambient-secret"),
+        ("GEMINI_API_KEY", "ambient-secret"),
+        ("OPENROUTER_API_KEY", "ambient-secret"),
+        ("GITHUB_TOKEN", "ambient-secret"),
+        ("DISABLE_PROMPT_CACHING", "1"),
+        ("Disable_Prompt_Caching_Haiku", "1"),
+    ]);
+    let options = LaunchOptions {
+        cwd: text(work.path()),
+        env,
+        claude_api_key: None,
+        provider_key: Some(("OPENROUTER_API_KEY", ApiKey("made-up-router-key".into()))),
+    };
+    assert!(!format!("{:?}", options.provider_key).contains("made-up-router-key"));
+    let mut child = SystemCli::new()
+        .launch(&command(&node()), vec!["-e".into(), script.into()], options)
+        .await
+        .unwrap();
+    let mut output = String::new();
+    child.stdout.read_to_string(&mut output).await.unwrap();
+    child.exit.wait().await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+        serde_json::json!({ "OPENROUTER_API_KEY": "made-up-router-key" })
+    );
 }

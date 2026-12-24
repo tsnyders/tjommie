@@ -102,6 +102,7 @@ impl HostCheckRuntime {
             cwd: cwd.to_string(),
             env: scrubbed_environment(),
             claude_api_key: None,
+            provider_key: None,
         };
         let child = self
             .host

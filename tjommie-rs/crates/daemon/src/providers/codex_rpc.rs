@@ -266,6 +266,7 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
         cwd: cwd.into(),
         env: env.clone(),
         claude_api_key: None,
+        provider_key: None,
     };
     let CliChild {
         pid,

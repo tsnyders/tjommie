@@ -58,9 +58,10 @@ use crate::bots::{
 use crate::chat::{
     MessagePatch, NewMessage, add_message, build_recap, get_message, history, update_message,
 };
-use crate::cli::CliHost;
+use crate::cli::{CliCommand, CliHost};
 use crate::context::{BotView, Context, Db};
 use crate::ids::{new_id, now_iso};
+use crate::providers::acp::{AcpKind, AcpSession};
 use crate::providers::claude::ClaudeSession;
 use crate::providers::codex::CodexSession;
 use crate::providers::{
@@ -209,7 +210,16 @@ pub type SessionFactory =
 /// `console.error(context, error)`.
 pub type Log = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// `cliSessionFactory`: a Claude or Codex session whose CLI launches through `host`. The host also finds the CLI
+fn acp(
+    host: &Arc<dyn CliHost>,
+    cmd: CliCommand,
+    kind: AcpKind,
+    options: StartOptions,
+) -> Arc<dyn ProviderSession> {
+    Arc::new(AcpSession::new(host.clone(), cmd, kind, options))
+}
+
+/// `cliSessionFactory`: a provider session whose CLI launches through `host`. The host also finds the CLI
 /// (`find_cli`, TypeScript's `resolveCli`): a `SystemCli` with its worker boundary launches and finds inside the
 /// boundary when Windows isolation is on, and directly otherwise (`cli.ts:153-154`). A launch whose stop the boundary
 /// can't confirm ends as `CliExit::Failed`, which the providers report as an exit with an error: a crashed turn.
@@ -218,10 +228,9 @@ pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
         let title = match bot.provider {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
-            // WP1
-            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
-                return Err(crate::setup::not_ready_text(bot.provider));
-            }
+            // OpenRouter runs through OpenCode.
+            Provider::Opencode | Provider::Openrouter => "OpenCode",
+            Provider::Antigravity => "Antigravity",
             Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         };
         let Some(cmd) = host.find_cli(bot.provider) else {
@@ -232,10 +241,9 @@ pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
                 Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
             }
             Provider::Codex => Arc::new(CodexSession::new(host.clone(), cmd, options)),
-            // WP1
-            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
-                return Err(crate::setup::not_ready_text(bot.provider));
-            }
+            Provider::Opencode => acp(&host, cmd, AcpKind::Opencode, options),
+            Provider::Antigravity => acp(&host, cmd, AcpKind::Antigravity, options),
+            Provider::Openrouter => acp(&host, cmd, AcpKind::Openrouter, options),
             Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         })
     })
@@ -2407,6 +2415,17 @@ impl Core<'_> {
                 .and_then(|prepared| prepared.max_budget_usd),
             mcp_servers: Vec::new(),
         };
+        // A key account's `agy` gets Tjommie's own settings folder; the same one on every start, so resume works.
+        if bot.provider == Provider::Antigravity && options.api_key.is_some() {
+            // `<data>/antigravity/<account id>`; the account's folder is `<data>/accounts/<account id>`.
+            if let Some(data) = Path::new(&account.folder).ancestors().nth(2) {
+                let folder = data.join("antigravity").join(&account.id);
+                let folder = folder.to_string_lossy().into_owned();
+                options
+                    .env
+                    .insert(crate::providers::acp::GEMINI_DIR.into(), folder);
+            }
+        }
         let (bot, item) = (turn.bot.clone(), turn.item.clone());
         let built = self.mcp_servers(&bot, &item).and_then(|servers| {
             options.mcp_servers = servers;

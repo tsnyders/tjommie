@@ -1296,6 +1296,7 @@ impl Setup {
             cwd: account.folder.clone(),
             env,
             claude_api_key: None,
+            provider_key: None,
         };
         let child = self
             .0
