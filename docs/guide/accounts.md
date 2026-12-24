@@ -42,7 +42,7 @@ The sign-in belongs to the program. You sign out in the program, not in Tjommie.
 3. Set a **Spending cap in dollars**.
 4. Choose **Add key**.
 
-The key is stored in Windows Credential Manager, or on your Mac. It is given only to the provider's own program.
+The key is stored in Windows Credential Manager, or on your Mac. It is given only to the provider's own program. Commands that an OpenCode or OpenRouter agent runs can see that key, so set a spending limit with the provider too.
 
 ## Several accounts
 

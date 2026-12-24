@@ -10,7 +10,7 @@ There is nothing to switch on. Tjommie asks for caching, or the provider does it
 |---|---|
 | Claude | 1 hour |
 | OpenRouter | 1 hour is requested. What you get depends on the model behind it |
-| OpenCode with an Anthropic key | 1 hour, or the standard 5 minutes for a model whose price Tjommie does not know |
+| OpenCode with an Anthropic key | 1 hour, or the standard 5 minutes for Claude Haiku 5.5 and models whose price Tjommie does not know |
 | OpenCode Go, Codex, Antigravity | The provider decides |
 
 ## What to expect

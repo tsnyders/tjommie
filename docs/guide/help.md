@@ -22,7 +22,7 @@ Closing the window keeps Tjommie running, so agents and routines carry on. On Wi
 | "There is no credit left at the provider" | Add credit at the provider. OpenRouter can also refuse a request when your balance is very low |
 | "The provider is limiting requests" | Wait and choose **Retry** |
 | "The conversation is too long for this model" | Start a new one or pick a larger model |
-| A program is "not installed" | Install it from the link shown. An OpenCode installed with npm may not be found on Windows |
+| A program is "not installed" | Install it from the link shown |
 | The phone cannot connect | Check the computer is awake, then the **Relay** in **Devices** |
 | A routine did not run | The computer was off, or Tjommie was closed |
 
