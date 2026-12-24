@@ -6,6 +6,7 @@ import { CircleCheck, Ellipsis, Hourglass, Loader } from "lucide-react";
 import type { AccountInfo, Bot } from "@tjommie/protocol";
 import { RETRY_CAPTION, focusReady, spendingMeter, statusLine, subscriptionLabel, type StatusAction } from "@/lib/accounts";
 import { request } from "@/lib/connection";
+import { SHORT_NAME } from "@/lib/setup";
 import { errorText } from "@/lib/labels";
 import { useUsage } from "@/lib/use-usage";
 import { accountUsageText } from "@/lib/usage";
@@ -205,13 +206,13 @@ export function AccountCard({
       {account.kind === "api_key" && (
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "claude" ? "Claude" : "Codex"}</p>
+            <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}</p>
             <p className="text-[12px] leading-[18px] text-secondary">
-              When a {account.provider === "claude" ? "Claude" : "Codex"} subscription account hits its limit, agents carry on with this key until it resets.
+              When a {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]} subscription account hits its limit, agents carry on with this key until it resets.
               {!account.isFallback && replaces ? ` Replaces ${replaces.label}.` : ""}
             </p>
           </div>
-          <Switch label={`Fallback for ${account.provider === "claude" ? "Claude" : "Codex"}`} checked={account.isFallback} disabled={busy} onChange={(enabled) => void update({ isFallback: enabled })} />
+          <Switch label={`Fallback for ${account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}`} checked={account.isFallback} disabled={busy} onChange={(enabled) => void update({ isFallback: enabled })} />
         </div>
       )}
       {users.length > 0 && (

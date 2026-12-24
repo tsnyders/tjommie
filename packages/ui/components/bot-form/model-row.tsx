@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
 import type { KnownProvider, ModelInfo, Provider } from "@tjommie/protocol";
-import { accountHelp, accountsOf, chosenAccount, pickerState, providerName } from "@/lib/accounts";
+import { accountHelp, accountsOf, chosenAccount, pickerState } from "@/lib/accounts";
+import { SHORT_NAME } from "@/lib/setup";
 import { request } from "@/lib/connection";
 import { errorText, modelLabel, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { useApp } from "@/lib/store";
@@ -97,7 +98,7 @@ function KnownModelRow({ provider, model, accountId, saved, onChange }: { provid
                 {!accounts ? (
                   <p className="px-3 py-2 text-[13px] leading-[18px] text-secondary">Loading the accounts</p>
                 ) : here.length === 0 ? (
-                  <p className="px-3 py-2 text-[13px] leading-[18px] text-secondary">No {providerName(tab) === "Codex" ? "Codex" : "Claude"} accounts. Add one in Settings → Accounts.</p>
+                  <p className="px-3 py-2 text-[13px] leading-[18px] text-secondary">No {SHORT_NAME[tab]} accounts. Add one in Settings → Accounts.</p>
                 ) : (
                   here.map((each) => {
                     const selected = inTab?.id === each.id;
@@ -154,7 +155,7 @@ function KnownModelRow({ provider, model, accountId, saved, onChange }: { provid
                   })
                 )}
               </div>
-              <p className="px-3 pb-1 pt-2 text-[11px] leading-[16px] text-caption">{tab === "claude" ? "Latest versions are picked automatically." : "Models from Codex's own list."}</p>
+              <p className="px-3 pb-1 pt-2 text-[11px] leading-[16px] text-caption">{tab === "claude" ? "Latest versions are picked automatically." : tab === "codex" ? "Models from Codex's own list." : "Models from the provider's own list."}</p>
             </Popover.Popup>
           </Popover.Positioner>
         </Popover.Portal>

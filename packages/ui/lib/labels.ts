@@ -30,6 +30,12 @@ export function modelLabel(bot: Pick<Bot, "provider" | "model">): string {
       return `Claude · ${CLAUDE_MODELS[bot.model] ?? bot.model}`;
     case "codex":
       return `Codex · ${bot.model}`;
+    case "opencode":
+      return `OpenCode · ${bot.model}`;
+    case "antigravity":
+      return `Antigravity · ${bot.model}`;
+    case "openrouter":
+      return `OpenRouter · ${bot.model}`;
     case "unknown":
       return UNKNOWN_PROVIDER_MESSAGE;
   }

@@ -6,6 +6,7 @@ import { Eye, EyeOff } from "lucide-react";
 import type { AccountInfo, Bot, KnownProvider, Provider } from "@tjommie/protocol";
 import { botsOn, keyReady, money, parseCap, providerName, takeKey } from "@/lib/accounts";
 import { errorText } from "@/lib/labels";
+import { SHORT_NAME } from "@/lib/setup";
 import { Dialog } from "../dialog";
 import { FIELD, Label, Switch } from "../controls";
 import { IconButton } from "../icon-button";
@@ -126,7 +127,7 @@ export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: Kn
           onClose();
         }}
     >
-      <NameField value={label} onChange={setLabel} placeholder={`${provider === "claude" ? "Claude" : "Codex"} (Personal)`} />
+      <NameField value={label} onChange={setLabel} placeholder={`${SHORT_NAME[provider]} (Personal)`} />
       <p className="mt-3 text-[12px] leading-[18px] text-secondary">Signing in opens the provider&apos;s own page in your browser. Tjommie never sees your password.</p>
     </Form>
   );
@@ -160,15 +161,15 @@ export function KeyBody({ provider, onClose, onSubmit }: { provider: KnownProvid
           onClose();
         }}
     >
-      <NameField value={label} onChange={setLabel} placeholder={`${provider === "claude" ? "Claude" : "Codex"} (API key)`} />
+      <NameField value={label} onChange={setLabel} placeholder={`${SHORT_NAME[provider]} (API key)`} />
       <KeyField provider={provider} value={apiKey} onChange={setApiKey} />
       <CapField value={cap} onChange={setCap} />
       <div className="mt-4 flex items-start justify-between gap-4">
         <div>
-          <p className="text-[14px] leading-[21px] text-text">Fallback for {provider === "claude" ? "Claude" : "Codex"}</p>
-          <p className="text-[12px] leading-[18px] text-secondary">When a {provider === "claude" ? "Claude" : "Codex"} subscription account hits its limit, agents carry on with this key until it resets.</p>
+          <p className="text-[14px] leading-[21px] text-text">Fallback for {SHORT_NAME[provider]}</p>
+          <p className="text-[12px] leading-[18px] text-secondary">When a {SHORT_NAME[provider]} subscription account hits its limit, agents carry on with this key until it resets.</p>
         </div>
-        <Switch label={`Fallback for ${provider === "claude" ? "Claude" : "Codex"}`} checked={fallback} onChange={setFallback} />
+        <Switch label={`Fallback for ${SHORT_NAME[provider]}`} checked={fallback} onChange={setFallback} />
       </div>
     </Form>
   );

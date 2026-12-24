@@ -7,7 +7,7 @@ import type { AccountInfo, ClaudeProviderSetup, CodexProviderSetup, KnownProvide
 import { accountsOf, closeEpoch, rememberUrl } from "@/lib/accounts";
 import { request } from "@/lib/connection";
 import { errorText } from "@/lib/labels";
-import { PROVIDER_NAME } from "@/lib/setup";
+import { PROVIDER_NAME, SHORT_NAME } from "@/lib/setup";
 import { useApp } from "@/lib/store";
 import { AccountCard, type CardDialog } from "./account-card";
 import { AddKeyDialog, AddSubscriptionDialog, CapDialog, RemoveDialog, RenameDialog, ReplaceKeyDialog } from "./account-dialogs";
@@ -135,7 +135,7 @@ function Group({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const first = accounts[0];
-  const name = provider === "claude" ? "Claude" : "Codex";
+  const name = SHORT_NAME[provider];
   return (
     <section aria-label={PROVIDER_NAME[provider]} className="mt-9">
       <div className="flex items-center gap-3">
@@ -171,9 +171,17 @@ function Group({
               </a>
               , then check again.
             </>
-          ) : (
+          ) : provider === "codex" ? (
             <>
               Install Codex with <code className="rounded-[6px] bg-code px-1 py-0.5 text-[12px]">npm install -g @openai/codex</code>, then check again.
+            </>
+          ) : (
+            <>
+              Install {provider === "antigravity" ? "Antigravity" : "OpenCode"} from{" "}
+              <a href={provider === "antigravity" ? "https://antigravity.google/docs/cli/install" : "https://opencode.ai/docs"} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                {provider === "antigravity" ? "antigravity.google/docs/cli/install" : "opencode.ai/docs"}
+              </a>
+              , then check again.
             </>
           )}
         </p>

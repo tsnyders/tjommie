@@ -75,13 +75,13 @@ export function ProviderCards() {
       {PROVIDERS.map((provider) => {
         const entry = setupFor(provider);
         const view = cardView(entry, { signingIn: signing[provider] !== undefined, preparing: provider === "codex" && preparing });
-        const { body, actions } = content(view, provider === "claude", checking, pending.includes(provider), {
+        const { body, actions } = content(view, provider, checking, pending.includes(provider), {
           onSignIn: () => void signIn(provider),
           onCancel: () => setSigning((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== provider))),
           onPrepare: () => void prepare(),
           onCheck: () => void checkAgain(provider),
         });
-        const Icon = provider === "claude" ? Sparkles : Terminal;
+        const Icon = provider === "claude" || provider === "antigravity" ? Sparkles : Terminal;
         return (
           <section key={provider} aria-label={PROVIDER_NAME[provider]} className="flex min-h-[200px] flex-col rounded-[14px] border border-card-stroke bg-card p-5">
             <div className="flex items-center gap-4">
@@ -120,7 +120,10 @@ function Line({ icon, className, children }: { icon: ReactNode; className?: stri
 const spinner = <Loader className="size-4 shrink-0 animate-spin text-icon" aria-hidden />;
 const helper = "text-[13px] leading-[18px] text-secondary";
 
-function content(view: CardView, claude: boolean, busy: boolean, requesting: boolean, on: Handlers): { body: ReactNode; actions: ReactNode } {
+function content(view: CardView, provider: KnownProvider, busy: boolean, requesting: boolean, on: Handlers): { body: ReactNode; actions: ReactNode } {
+  // WP2: these have no card of their own yet (they are not in `PROVIDERS`).
+  if (provider !== "claude" && provider !== "codex") return { body: <p className={helper}>{PROVIDER_NAME[provider]} is not ready yet.</p>, actions: null };
+  const claude = provider === "claude";
   const checkAgain = (
     <Pill disabled={busy} onClick={on.onCheck}>
       Check again

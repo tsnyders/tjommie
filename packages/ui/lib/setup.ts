@@ -1,6 +1,9 @@
 import type { KnownProvider, ProviderSetup } from "@tjommie/protocol";
 
-export const PROVIDER_NAME: Record<KnownProvider, string> = { claude: "Claude Code", codex: "Codex" };
+export const PROVIDER_NAME: Record<KnownProvider, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity", openrouter: "OpenRouter" };
+
+// The short name, where a sentence names the account rather than the program.
+export const SHORT_NAME: Record<KnownProvider, string> = { ...PROVIDER_NAME, claude: "Claude" };
 
 export type SandboxView = "ready" | "needed" | "preparing" | "unavailable";
 export type CardView =
