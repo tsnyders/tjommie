@@ -7,6 +7,8 @@ The agents run on your own computer through the official Claude Code and Codex c
 
 **[Download Tjommie](https://github.com/tsnyders/tjommie/releases/latest)**: a Windows installer, a Mac app and an Android app.
 
+The [user guide](docs/guide/README.md) explains every feature in plain language.
+
 ## How it works
 
 ### 1. Install
