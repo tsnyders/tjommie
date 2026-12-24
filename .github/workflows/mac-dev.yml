@@ -7,8 +7,8 @@ name: Mac dev
 # The client crates and the bundler stay on macos-latest on purpose (plan 0.7.K0.7): this workflow's older jobs are the
 # newer-macOS test signal, so a broken assumption on the newest macOS shows up here before users meet it. Every test that
 # depends on a macOS version or capability pins it rather than reading the runner's live OS version (plan §2 rule 8), so a
-# newer runner changes what is tested, not whether the tests pass. The .dmg the owner tests is built on macos-15 instead,
-# where releases are built, and so is the daemon that ships beside it (M3a plan §5.1).
+# newer runner changes what is tested, not whether the tests pass. The .dmg the owner tests is built with Xcode 16.4 instead,
+# as releases are (codemagic.yaml), and macos-15 builds the daemon that ships beside it (M3a plan §5.1).
 on:
   push:
     branches: ['mac/**']

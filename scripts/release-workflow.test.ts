@@ -27,6 +27,8 @@ const workflowDir = join(repo, ".github", "workflows");
 const parser = join(import.meta.dirname, "parse-yaml.mjs");
 // The mutation runner points this at a mutated copy of release.yml; the repository's own file is never touched.
 const releaseFile = process.env.TJOMMIE_RELEASE_WORKFLOW ?? join(workflowDir, "release.yml");
+// The Mac app is built on Codemagic, whose workflows are in this file; the runner points this at a mutated copy in the same way.
+const codemagicFile = process.env.TJOMMIE_CODEMAGIC_FILE ?? join(repo, "codemagic.yaml");
 
 type Step = {
   name?: string;
@@ -57,11 +59,22 @@ type Workflow = {
   jobs?: Record<string, Job>;
 };
 
-function parseWorkflow(file: string): Workflow {
+type CodemagicWorkflow = {
+  instance_type?: string;
+  max_build_duration?: number;
+  environment?: Record<string, unknown>;
+  scripts?: { name?: string; script?: string; working_directory?: string }[];
+  artifacts?: string[];
+};
+
+function parseYaml(file: string): unknown {
   const result = spawnSync(process.execPath, [parser, file], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) throw new Error(`${file} is not valid YAML: ${result.stderr}`);
-  return JSON.parse(result.stdout) as Workflow;
+  return JSON.parse(result.stdout) as unknown;
 }
+const parseWorkflow = (file: string): Workflow => parseYaml(file) as Workflow;
+// Codemagic runs a script with sh unless it names its shell, so each one of more than a line starts with these two.
+const BASH = "#!/usr/bin/env bash\nset -eo pipefail\n";
 
 // What a script can run, as opposed to what it says. The release test follows the scripts a workflow step runs, and the scripts those
 // name, so it must not follow a name that only appears in a comment. This removes the comments and leaves strings alone (a `;` or `#` or
@@ -172,7 +185,11 @@ describe("release.yml", () => {
   const workflow = parseWorkflow(releaseFile);
   const jobs = workflow.jobs ?? {};
   const jobNames = Object.keys(jobs);
-  const stepsOf = (name: string): Step[] => jobs[name]?.steps ?? [];
+  const codemagic = parseYaml(codemagicFile) as { workflows?: Record<string, CodemagicWorkflow> };
+  const macRelease = codemagic.workflows?.["mac-release"] ?? {};
+  // Codemagic's steps in the shape of GitHub's, so that one set of helpers reads both.
+  const macSteps: Step[] = (macRelease.scripts ?? []).map(({ name, script, working_directory }) => ({ name, run: script?.replace(BASH, ""), "working-directory": working_directory }));
+  const stepsOf = (name: string): Step[] => (name === "mac-release" ? macSteps : jobs[name]?.steps ?? []);
   const needsOf = (job: Job): string[] => (typeof job.needs === "string" ? [job.needs] : job.needs ?? []);
   const stepText = (step: Step): string => [step.run ?? "", step.uses ?? "", JSON.stringify(step.with ?? {}), JSON.stringify(step.env ?? {})].join("\n");
   const everyStep = (): { job: string; step: Step }[] => jobNames.flatMap((job) => stepsOf(job).map((step) => ({ job, step })));
@@ -477,6 +494,10 @@ describe("release.yml", () => {
           expect(secrets, "drive names only the rclone config").toEqual(["RCLONE_CONF"]);
           expect(secretLooking, "drive sets no secret-looking variable but the token that reads the release").toEqual(["GH_TOKEN"]);
           expect(token, "drive holds the workflow token, to read the release").toBe(true);
+        } else if (name === "macos") {
+          expect(secrets, "macos names only the token that starts the Codemagic build").toEqual(["CODEMAGIC_API_TOKEN"]);
+          expect(token, "macos has no workflow token").toBe(false);
+          expect(secretLooking, "macos sets no other secret-looking variable").toEqual(["CODEMAGIC_API_TOKEN"]);
         } else if (name === "android") {
           for (const secret of secrets) expect(androidSecrets, `android may use secrets.${secret}`).toContain(secret);
           expect(token, "android has no workflow token").toBe(false);
@@ -621,13 +642,13 @@ describe("release.yml", () => {
     });
   });
 
-  // The mutations scripts/release-workflow-mutations.ts runs against this file. Each replaces one piece of release.yml, so each has to be
-  // found exactly once: a mutation that matches nothing tests nothing, and "caught" would then mean nothing.
+  // The mutations scripts/release-workflow-mutations.ts runs against this file. Each replaces one piece of release.yml or codemagic.yaml, so
+  // each has to be found exactly once: a mutation that matches nothing tests nothing, and "caught" would then mean nothing.
   it("has a mutation script that has not gone stale", () => {
     // LF, as the mutations are written: a Windows checkout may have CRLF.
-    const text = readFileSync(join(workflowDir, "release.yml"), "utf8").replaceAll("\r\n", "\n");
+    const text = [join(workflowDir, "release.yml"), join(repo, "codemagic.yaml")].map((file) => readFileSync(file, "utf8")).join("\n").replaceAll("\r\n", "\n");
     expect(mutations.length).toBeGreaterThanOrEqual(55);
-    for (const { label, from } of mutations) expect(text.split(from).length - 1, `"${label}": its text is found once in release.yml`).toBe(1);
+    for (const { label, from } of mutations) expect(text.split(from).length - 1, `"${label}": its text is found once in the two files`).toBe(1);
   });
 
   // GitHub's own rules, applied by hand: a job runs when it has an `if` that holds and every job it needs ran; a step runs when its `if` holds.
@@ -769,22 +790,29 @@ describe("release.yml", () => {
 
   // The Mac app (macOS plan M1.10): the production Tjommie on a disk image, signed ad hoc, with its zip and update feed beside it.
   describe("the Mac job", () => {
-    const macos = (): Step[] => stepsOf("macos");
+    const macos = (): Step[] => stepsOf("mac-release");
     const runs = (): string => macos().map((step) => step.run ?? "").join("\n");
 
-    it("builds on a Mac for macOS 15 and later, after verify, with no secret and no token", () => {
+    it("has Codemagic build this very commit, after verify, and gives the token to that one step", () => {
       expect(needsOf(jobs.macos)).toEqual(["verify"]);
-      // Built where the required gate tests it: the same pinned image, never a moving -latest.
-      const gate = parseWorkflow(join(workflowDir, "ci.yml")).jobs?.["rust-macos-client"]?.["runs-on"];
-      expect(jobs.macos["runs-on"]).toBe("macos-15");
-      expect(jobs.macos["runs-on"]).toBe(gate);
-      // The whole environment, as the Windows job's is held: the mode and version from verify, and the Mac app's floor.
-      expect(jobs.macos.env).toEqual({
-        DRY_RUN: "${{ needs.verify.outputs.dry_run }}",
-        VERSION: "${{ needs.verify.outputs.version }}",
-        MACOSX_DEPLOYMENT_TARGET: "15.0",
-      });
-      expect(JSON.stringify(jobs.macos)).not.toMatch(/secrets\.|github\.token|GITHUB_TOKEN|GH_TOKEN/);
+      expect(jobs.macos.env).toEqual({ DRY_RUN: "${{ needs.verify.outputs.dry_run }}" });
+      const build = findStep("macos", /codemagic-build\.sh/);
+      expect(build.run).toBe('scripts/codemagic-build.sh mac-release "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA" dist-macos');
+      expect(build.env).toEqual({ CODEMAGIC_API_TOKEN: "${{ secrets.CODEMAGIC_API_TOKEN }}" });
+    });
+
+    it("is built for macOS 15 and later with a pinned Xcode, only when GitHub starts it, with no secret of its own", () => {
+      expect(macRelease.instance_type).toBe("mac_mini_m2");
+      // The SDK of the macos-15 runner the required gate tests it on, never a moving one: a newer SDK changes how the app looks.
+      expect(parseWorkflow(join(workflowDir, "ci.yml")).jobs?.["rust-macos-client"]?.["runs-on"]).toBe("macos-15");
+      // The whole environment: no variable group, so no secret kept on Codemagic reaches a build.
+      expect(macRelease.environment).toEqual({ xcode: "16.4", node: "24", vars: { MACOSX_DEPLOYMENT_TARGET: "15.0" } });
+      expect(macRelease.artifacts).toEqual(["$CM_BUILD_DIR/mac-build.zip"]);
+      for (const [name, built] of Object.entries(codemagic.workflows ?? {})) {
+        expect(Object.keys(built), `${name} starts nothing by itself and publishes nothing`).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(?:triggering|publishing|integrations)$/)]));
+        for (const { name: step, script } of built.scripts ?? []) if (script?.includes("\n")) expect(script.startsWith(BASH), `${name}: "${step}" stops at its first error`).toBe(true);
+      }
+      for (const step of macos()) for (const pattern of PUBLISHING_IN_SCRIPTS) expect(step.run ?? "", `"${step.name}" must not match ${pattern}`).not.toMatch(pattern);
     });
 
     it("checks the production app for the test driver, then bundles the pinned pdfium into a production Tjommie.app on a versioned disk image", () => {
@@ -802,13 +830,13 @@ describe("release.yml", () => {
       const at = order.map((pattern) => macos().findIndex((step) => pattern.test(`${step.name ?? ""}\n${step.run ?? ""}`)));
       for (const [index, position] of at.entries()) expect(position, String(order[index])).toBeGreaterThan(-1);
       expect([...at].sort((a, b) => a - b)).toEqual(at);
-      const check = findStep("macos", /The Mac app was compiled as production, with no test driver/).run ?? "";
+      const check = findStep("mac-release", /The Mac app was compiled as production, with no test driver/).run ?? "";
       for (const needle of ["test -f", "tjommie-ui-", "tjommie-test-path-answer"]) expect(check).toContain(needle);
       // The greps read the binary cargo wrote, and a find fails the step.
       expect(check).toContain('app=tjommie-rs/target/release/tjommie-desktop\ntest -f "$app"');
       expect(check).toContain('  if grep -qaF "$needle" "$app"; then\n    echo "::error::The production Mac app contains $needle."\n    exit 1');
       expect(runs()).toContain('mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"');
-      const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
+      const manifest = findStep("mac-release", /Write the Mac release manifest/).run ?? "";
       for (const key of ["CFBundleIdentifier=dev.tjommie.app", "CFBundleName=Tjommie", "LSMinimumSystemVersion=15.0", '"published": False']) expect(manifest).toContain(key);
       // Each Info.plist value is compared, and a difference fails the step.
       expect(manifest).toContain('  if [ "$(read_key "${pair%%=*}")" != "${pair#*=}" ]; then\n    echo "::error::Info.plist');
@@ -822,14 +850,14 @@ describe("release.yml", () => {
     // The M1.10 review's I1: what cargo compiled is checked, not only what the build step asked for. desktop-host's build script prints the
     // identity it compiled in; the job finds exactly one such output on its fresh runner and requires it to be production.
     it("checks that the binary was compiled as production, from desktop-host's build output, before anything is bundled", () => {
-      const check = findStep("macos", /The Mac app was compiled as production, with no test driver/).run ?? "";
+      const check = findStep("mac-release", /The Mac app was compiled as production, with no test driver/).run ?? "";
       expect(check).toContain("set -- tjommie-rs/target/release/build/desktop-host-*/output");
       expect(check).toContain(`if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then`);
       expect(check).toMatch(/::error::The Mac app was not compiled as production[^\n]*\n\s*exit 1\n/);
       // The line it looks for is the one the build script prints, for the identity the build step sets.
       const build = readFileSync(join(repo, "tjommie-rs", "crates", "desktop-host", "build.rs"), "utf8");
       expect(build).toContain('println!("cargo::rustc-cfg=tjommie_identity=\\"{identity}\\"");');
-      expect(findStep("macos", /cargo build --release --locked -p daemon -p desktop/).env).toEqual({ TJOMMIE_IDENTITY: "production" });
+      expect(findStep("mac-release", /cargo build/).run).toContain("\nTJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop\n");
       const names = macos().map((step) => step.name ?? "");
       expect(names.indexOf("The Mac app was compiled as production, with no test driver")).toBeLessThan(names.indexOf("Assemble, sign and image Tjommie.app"));
     });
@@ -837,8 +865,8 @@ describe("release.yml", () => {
     // The public app carries the licences of what it is made with (the M1.10 review's blocker): the Mac app's own crates, from a pinned
     // cargo-about held to installer/about.toml's accepted list, and pdfium, the fonts and the icons; sealed in the app where About reads them.
     it("writes the Mac app's third-party notices with a pinned cargo-about, fails on an unaccepted licence, and seals them in the app", () => {
-      expect(findStep("macos", /fetch-cargo-about\.sh/).run).toBe('./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"');
-      const notices = findStep("macos", /make-third-party-notices\.ts/);
+      expect(findStep("mac-release", /fetch-cargo-about\.sh/).run).toBe('./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"');
+      const notices = findStep("mac-release", /make-third-party-notices\.ts/);
       expect(notices.name).toBe("Write the third-party notices");
       // The Mac app's crates only: the desktop crate for Apple silicon, from the lock file; --fail stops on a licence about.toml does not accept.
       expect(notices.run).toContain(
@@ -849,13 +877,10 @@ describe("release.yml", () => {
       // Strict in every run: this job always has pdfium's licences, so a dry run proves the release's file.
       expect(notices.run).toContain('node scripts/make-third-party-notices.ts --mac --strict --version "$VERSION" --crates "$RUNNER_TEMP/crates-licenses.txt"');
       expect(notices.run).toContain('--pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" --out "$RUNNER_TEMP/third-party-notices.txt"');
-      // Node runs the TypeScript itself; the job installs no packages.
-      const node = macos().findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
-      expect(node).toBeGreaterThan(-1);
-      expect(node).toBeLessThan(macos().indexOf(notices));
+      // Node runs the TypeScript itself; the build installs no packages.
       expect(runs()).not.toMatch(/\bnpm\s+(?:ci|install)\b/);
-      expect(findStep("macos", /bundle-app\.sh/).run).toContain('--notices "$RUNNER_TEMP/third-party-notices.txt"');
-      const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
+      expect(findStep("mac-release", /bundle-app\.sh/).run).toContain('--notices "$RUNNER_TEMP/third-party-notices.txt"');
+      const manifest = findStep("mac-release", /Write the Mac release manifest/).run ?? "";
       expect(manifest).toContain('cmp "$RUNNER_TEMP/third-party-notices.txt" "$NOTICES"');
       expect(manifest).toContain('NOTICES="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/third-party-notices.txt"');
       expect(manifest).toContain('"notices": {"bytes": len(notices), "sha256": hashlib.sha256(notices).hexdigest()}');
@@ -864,13 +889,13 @@ describe("release.yml", () => {
     // Plan M3 CI-7: the Mac job writes latest-mac.yml for the ditto zip bundle-app.sh made, after the app is signed and before the manifest
     // records both. It never writes latest.yml, which stays the Windows installer's alone.
     it("writes latest-mac.yml for Tjommie-<version>-arm64.zip and no latest.yml", () => {
-      const bundle = findStep("macos", /bundle-app\.sh/);
+      const bundle = findStep("mac-release", /bundle-app\.sh/);
       expect(bundle.run).toContain('mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"');
-      const feed = findStep("macos", /make-latest-yml\.ts/);
+      const feed = findStep("mac-release", /make-latest-yml\.ts/);
       expect(feed.name).toBe("Write the Mac update feed");
       expect(feed.run).toContain('node scripts/make-latest-yml.ts --platform macos --installer "dist-macos/Tjommie-$VERSION-arm64.zip" --version "$VERSION" \\\n  --out dist-macos/latest-mac.yml');
       expect(runs()).not.toMatch(/\blatest\.yml/);
-      const manifest = findStep("macos", /Write the Mac release manifest/);
+      const manifest = findStep("mac-release", /Write the Mac release manifest/);
       expect(macos().indexOf(bundle)).toBeLessThan(macos().indexOf(feed));
       expect(macos().indexOf(feed)).toBeLessThan(macos().indexOf(manifest));
       expect(manifest.run).toContain('"zip": {"name": os.path.basename(os.environ["ZIP"]), "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()}');
@@ -878,7 +903,7 @@ describe("release.yml", () => {
     });
 
     it("uploads the disk image under macos-assets only for a release, and the dry run's image and manifest under their own name", () => {
-      const uploads = macos().filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
+      const uploads = stepsOf("macos").filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
       expect(uploads.map((step) => [step.with?.name, step.if])).toEqual([
         ["macos-assets", "${{ needs.verify.outputs.dry_run == 'false' }}"],
         ["release-dryrun-macos", "${{ needs.verify.outputs.dry_run == 'true' }}"],
@@ -900,15 +925,15 @@ describe("release.yml", () => {
 
     // Plan M3 CI-6: the app carries its own daemon, from the same production build, checked for the provider fixtures like the Windows one.
     it("bundles the daemon cargo built, checked for the provider fixtures, and records it in the manifest", () => {
-      const fixtures = findStep("macos", /The daemon is not the provider-fixtures build/).run ?? "";
+      const fixtures = findStep("mac-release", /The daemon is not the provider-fixtures build/).run ?? "";
       expect(fixtures).toContain("daemon=tjommie-rs/target/release/tjommie-daemon\ntest -f \"$daemon\"");
       const marker = /BUILD_MARKER: &str = "([^"]+)"/.exec(readFileSync(join(repo, "tjommie-rs", "crates", "daemon", "src", "provider_fixtures.rs"), "utf8"))?.[1];
       expect(marker).toBeTruthy();
       expect(fixtures).toContain(`marker=${marker}`);
       expect(fixtures).toContain('if grep -qaF "$marker" "$daemon"; then\n  echo "::error::The daemon is the provider-fixtures build."\n  exit 1');
       // Where the app's launcher looks for it (bundle-app.sh signs it there, inside out).
-      expect(findStep("macos", /bundle-app\.sh/).run).toContain("--daemon tjommie-rs/target/release/tjommie-daemon");
-      const manifest = findStep("macos", /Write the Mac release manifest/).run ?? "";
+      expect(findStep("mac-release", /bundle-app\.sh/).run).toContain("--daemon tjommie-rs/target/release/tjommie-daemon");
+      const manifest = findStep("mac-release", /Write the Mac release manifest/).run ?? "";
       expect(manifest).toContain('DAEMON="$RUNNER_TEMP/app/Tjommie.app/Contents/Resources/daemon/tjommie-daemon"');
       expect(manifest).toContain('if [ "$DAEMON_SIGNATURE" != adhoc ]; then');
       expect(manifest).toContain('"binaries": {"daemon": {"path": "Tjommie.app/Contents/Resources/daemon/tjommie-daemon"');
@@ -917,13 +942,13 @@ describe("release.yml", () => {
 
     // The dSYMs of the app and the daemon, each checked against its binary's UUID and its own crate's line tables, zipped beside the image.
     it("packs the dSYMs of the app and the daemon into Tjommie-<version>-macos-symbols.zip", () => {
-      const pack = findStep("macos", /Pack the debug symbols/).run ?? "";
+      const pack = findStep("mac-release", /Pack the debug symbols/).run ?? "";
       expect(pack).toContain("for pair in tjommie-desktop=crates/desktop/src tjommie-daemon=crates/daemon/src; do");
       expect(pack).toContain('dsymutil "$bin" -o "$dsym"');
       expect(pack).toMatch(/does not carry the binary's UUID\."\n\s+exit 1\n/);
       expect(pack).toMatch(/has no line tables for [^\n]*\n\s+exit 1\n/);
-      expect(pack).toContain('zip -qry "$GITHUB_WORKSPACE/dist-macos/Tjommie-$VERSION-macos-symbols.zip" tjommie-desktop.dSYM tjommie-daemon.dSYM)');
-      expect(findStep("macos", /bundle-app\.sh/).run ?? "").not.toMatch(/dSYM|symbols/i);
+      expect(pack).toContain('zip -qry "$CM_BUILD_DIR/dist-macos/Tjommie-$VERSION-macos-symbols.zip" tjommie-desktop.dSYM tjommie-daemon.dSYM)');
+      expect(findStep("mac-release", /bundle-app\.sh/).run ?? "").not.toMatch(/dSYM|symbols/i);
     });
   });
 
@@ -941,12 +966,12 @@ describe("release.yml", () => {
     // fire if they were ever switched on. It is one cargo invocation for both crates, so one environment covers both; nothing else builds a
     // crate of this repository in a job of this workflow (a second, bare `cargo build -p daemon` would have no identity).
     it("builds only in the invocations that set the production identity: the daemon and the desktop on Windows and on the Mac", () => {
-      const builders = everyStep().filter(({ step }) => /\bcargo(?:\.exe)?\s+(?:build|install|run|rustc|test|check|clippy|doc)\b/.test(step.run ?? ""));
+      const builders = [...everyStep(), ...macSteps.map((step) => ({ job: "mac-release", step }))].filter(({ step }) => /\bcargo(?:\.exe)?\s+(?:build|install|run|rustc|test|check|clippy|doc)\b/.test(step.run ?? ""));
       expect(builders.map(({ job, step }) => `${job}: ${step.run}`)).toEqual([
         "windows: cargo build --release --locked -p daemon -p desktop",
-        "macos: cargo build --release --locked -p daemon -p desktop",
+        'mac-release: export PATH="$HOME/.cargo/bin:$PATH"\nTJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop\n',
       ]);
-      for (const { step } of builders) expect(step.env?.TJOMMIE_IDENTITY).toBe("production");
+      expect(builders[0]?.step.env?.TJOMMIE_IDENTITY).toBe("production");
       // No identity is set anywhere but there: not at a job, so a step cannot quietly depend on it, and not to anything else.
       for (const job of ["windows", "macos"]) expect(JSON.stringify(jobs[job].env ?? {}), job).not.toContain("IDENTITY");
     });
