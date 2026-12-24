@@ -825,11 +825,13 @@ pub fn quota_card(account: &AccountInfo) -> QuotaCard {
 
 /// Whether the account could take a bot's work now (`canTakeWork`).
 fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
-    if account.provider == Provider::Unknown {
-        return false;
-    }
-    !account.spending.blocked
-        && limit_state(account, now).is_none()
+    is_ready(account) && limit_state(account, now).is_none()
+}
+
+/// Signed in or has its key, and not stopped by its cap (`isReady`).
+fn is_ready(account: &AccountInfo) -> bool {
+    account.provider != Provider::Unknown
+        && !account.spending.blocked
         && match account.kind {
             AccountKind::ApiKey => account.has_credential,
             AccountKind::Subscription => account
@@ -841,8 +843,8 @@ fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
 }
 
 /// The account a new agent starts on when that isn't Claude's: none while Claude has a ready account, or while no
-/// provider has one.
-pub fn start_account<'a>(accounts: &'a [AccountInfo], now: &Zoned) -> Option<&'a AccountInfo> {
+/// provider has one. A limit passes, so it doesn't count.
+pub fn start_account(accounts: &[AccountInfo]) -> Option<&AccountInfo> {
     [
         Provider::Claude,
         Provider::Codex,
@@ -854,7 +856,7 @@ pub fn start_account<'a>(accounts: &'a [AccountInfo], now: &Zoned) -> Option<&'a
     .find_map(|provider| {
         accounts_of(accounts, provider)
             .into_iter()
-            .find(|account| can_take_work(account, now))
+            .find(|account| is_ready(account))
     })
     .filter(|account| account.provider != Provider::Claude)
 }
@@ -2275,12 +2277,15 @@ mod tests {
         let claude = key(json!({}));
         let other = key(json!({"id": "o1", "provider": "openrouter"}));
         let both = [claude, other.clone()];
-        assert!(start_account(&both, &now()).is_none());
+        assert!(start_account(&both).is_none());
         assert_eq!(
-            start_account(&[other], &now()).map(|account| account.id.as_str()),
+            start_account(&[other]).map(|account| account.id.as_str()),
             Some("o1")
         );
-        assert!(start_account(&[], &now()).is_none());
+        assert!(start_account(&[]).is_none());
+        // A limit passes, so Claude keeps the place.
+        let limited = key(json!({"limits": [limited_window()]}));
+        assert!(start_account(&[limited, both[1].clone()]).is_none());
     }
 
     #[test]

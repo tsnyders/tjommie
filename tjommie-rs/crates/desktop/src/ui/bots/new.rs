@@ -10,6 +10,7 @@ use gpui::{
     ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
+use protocol::accounts::AccountKind;
 use protocol::model::{Bot, Provider};
 use protocol::wire::method;
 
@@ -97,8 +98,16 @@ impl NewBot {
         let Some(accounts) = store::state(cx).accounts.as_deref() else {
             return;
         };
+        // Claude's sign-in is still being checked.
+        if accounts.iter().any(|account| {
+            account.provider == Provider::Claude
+                && account.kind == AccountKind::Subscription
+                && account.setup.is_none()
+        }) {
+            return;
+        }
         self.placed = true;
-        let start = start_account(accounts, &jiff::Zoned::now()).map(|account| {
+        let start = start_account(accounts).map(|account| {
             let id = (!account.is_default).then(|| account.id.clone());
             (account.provider, id)
         });
