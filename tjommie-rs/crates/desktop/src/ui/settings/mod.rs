@@ -95,6 +95,12 @@ pub fn screen(section: Section, window: &mut Window, cx: &mut App) -> AnyElement
         Section::About => about::section(window, cx),
     });
     let scroll = scroll_handle("settings.scroll", window, cx);
+    // One scroll area serves every page, so a page opens at its top: the place left on the last one isn't carried over.
+    let shown = window.use_keyed_state("settings.scroll.section", cx, |_, _| section);
+    if shown.read(cx) != &section {
+        shown.update(cx, |shown, _| *shown = section);
+        scroll.set_offset(gpui::point(px(0.), px(0.)));
+    }
     let theme = theme(cx);
     div()
         .flex_1()
@@ -557,6 +563,47 @@ mod tests {
         assert!(!next_frame(cx), "no reveal after the wheel");
         draw(cx);
         assert_eq!(focused().map(|node| node.bounds), Some(wheeled.bounds));
+    }
+
+    /// Each page opens at its top: scrolling one page down doesn't carry its place over to the next.
+    #[gpui::test]
+    fn a_page_opens_at_the_top_after_another_was_scrolled(cx: &mut gpui::TestAppContext) {
+        let (cx, _) = app(
+            cx,
+            Route::Settings(Section::Appearance),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(240.)));
+        draw(cx);
+        let top = node("settings.appearance.title")
+            .expect("the heading")
+            .bounds
+            .y;
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(gpui::px(700.), gpui::px(120.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))),
+            ..Default::default()
+        });
+        draw(cx);
+        let scrolled = node("settings.appearance.title")
+            .expect("the heading")
+            .bounds
+            .y;
+        assert!(
+            scrolled < top - 50.,
+            "the wheel scrolled: {top} then {scrolled}"
+        );
+        click(cx, "settings.nav.general");
+        draw(cx);
+        let opened = node("settings.general.title")
+            .expect("the heading")
+            .bounds
+            .y;
+        assert!(
+            (opened - top).abs() < 0.5,
+            "General opens at the top ({top}), not where Appearance was left ({opened})"
+        );
     }
 
     const WHY: &str = "Can't reach your PC. Check that it's awake with Tjommie open.";

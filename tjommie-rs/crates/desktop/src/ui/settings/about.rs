@@ -56,8 +56,15 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let paired = store::state(cx).host.is_some();
     let (host_version, daemon_version) = {
         let host = info.read(cx).host.as_ref();
+        // The host reports its app's version only from a `build-info.json` beside its exe, which no build writes, so it
+        // never does. On this computer the host is this app's own daemon, so its app is this one; a paired PC's is
+        // unknown from here, and says so.
+        let own = (!paired).then(|| APP_VERSION.to_owned());
         (
-            version_of(host.and_then(|host| host.app_version.as_ref())),
+            version_of(
+                host.and_then(|host| host.app_version.as_ref())
+                    .or(own.as_ref()),
+            ),
             version_of(host.and_then(|host| host.daemon_version.as_ref())),
         )
     };
@@ -250,6 +257,44 @@ mod tests {
         assert!(node("settings.about.license").is_some());
     }
 
+    /// The host leaves its app's version out (nothing writes the file it reads it from): this computer's host is this
+    /// app's own daemon, so About shows this app's version; a paired PC's can't be known, so it says "Unknown".
+    #[gpui::test]
+    fn a_host_that_reports_no_app_version_is_this_app_on_this_computer_and_unknown_when_paired(
+        cx: &mut TestAppContext,
+    ) {
+        let silent = || {
+            let host: HostDiagnostics = serde_json::from_value(json!({
+                "appVersion": null, "daemonVersion": "0.3.3", "providers": [], "relay": "off", "storage": "ok"
+            }))
+            .unwrap();
+            FakeRpc::new().on::<method::DiagnosticsGet>(move |_| Ok(host.clone()))
+        };
+        let (_, _) = app(
+            cx,
+            Route::Settings(Section::About),
+            state(vec![], vec![], vec![]),
+            silent(),
+        );
+        assert_eq!(text("settings.about.host_version"), APP_VERSION);
+        assert_eq!(text("settings.about.daemon_version"), "0.3.3");
+    }
+
+    #[gpui::test]
+    fn a_paired_pcs_unreported_app_version_stays_unknown(cx: &mut TestAppContext) {
+        let host: HostDiagnostics = serde_json::from_value(json!({
+            "appVersion": null, "daemonVersion": "0.3.3", "providers": [], "relay": "off", "storage": "ok"
+        }))
+        .unwrap();
+        let rpc = FakeRpc::new().on::<method::DiagnosticsGet>(move |_| Ok(host.clone()));
+        let paired = crate::model::state::AppState {
+            host: Some("selected-host".into()),
+            ..state(vec![], vec![], vec![])
+        };
+        let (_, _) = app(cx, Route::Settings(Section::About), paired, rpc);
+        assert_eq!(text("settings.about.host_version"), "Unknown");
+    }
+
     /// diagnostics-section.test.tsx: "opens bundled notices inside the app without a blocked new window" — the test
     /// runner has no notices beside it, so the dialog says they are unavailable.
     #[gpui::test]
@@ -266,7 +311,6 @@ mod tests {
             state(vec![], vec![], vec![]),
             rpc,
         );
-        assert_eq!(text("settings.about.host_version"), "Unknown");
         click(cx, "settings.about.notices");
         draw(cx);
         assert_eq!(text("dialog.title"), "Third-party notices");
