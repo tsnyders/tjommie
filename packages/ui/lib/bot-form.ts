@@ -107,8 +107,15 @@ export const AUTONOMY_LEVELS = [
   { value: "full", label: "Full auto" },
 ] as const satisfies readonly { value: Autonomy; label: string }[];
 
+const ANTIGRAVITY_FULL_ONLY = "Antigravity can only run on Full auto: it does not always ask before running commands.";
+
+// Why this provider can't be saved with this autonomy, or null. The daemon refuses it too.
+export const autonomyProblem = (provider: Provider, autonomy: Autonomy): string | null =>
+  provider === "antigravity" && autonomy !== "full" ? ANTIGRAVITY_FULL_ONLY : null;
+
 // The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 export function autonomyHelp(autonomy: Autonomy, provider: Provider): string {
+  if (provider === "antigravity") return ANTIGRAVITY_FULL_ONLY;
   if (autonomy === "ask") return "Always ask: asks before every change it makes.";
   if (autonomy === "full") return "Full auto: never asks. It can run any command and change any file your Windows account can.";
   switch (provider) {
@@ -117,7 +124,6 @@ export function autonomyHelp(autonomy: Autonomy, provider: Provider): string {
     case "codex":
       return "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders.";
     case "opencode":
-    case "antigravity":
     case "openrouter":
     case "unknown":
       return "Own folder: works freely inside its own folder and asks before anything else.";
