@@ -127,7 +127,11 @@ impl Feed {
     fn log_version_drift(&self, setup: &[ProviderSetup]) {
         let version = setup.iter().find_map(|status| match status {
             ProviderSetup::Codex(codex) => codex.setup.version.clone(),
-            ProviderSetup::Claude(_) | ProviderSetup::Unknown => None,
+            ProviderSetup::Claude(_)
+            | ProviderSetup::Opencode(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::Openrouter(_)
+            | ProviderSetup::Unknown => None,
         });
         // The ACL recipe is a Windows one; a Mac has no ACL pass to measure (#65).
         let Some(version) = version.filter(|_| !cfg!(target_os = "macos")) else {
@@ -482,6 +486,16 @@ impl Accounts {
         };
         if provider == Provider::Unknown {
             return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        // WP2
+        if matches!(
+            provider,
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter
+        ) {
+            return Err(RpcError::new(
+                ErrorCode::Unavailable,
+                crate::setup::not_ready_text(provider),
+            ));
         }
         let id = new_id();
         let folder = self.accounts_dir.join(&id);

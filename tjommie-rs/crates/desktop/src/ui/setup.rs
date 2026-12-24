@@ -83,6 +83,9 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Opencode => "opencode",
+        Provider::Antigravity => "antigravity",
+        Provider::Openrouter => "openrouter",
         Provider::Unknown => "unknown",
     }
 }
@@ -94,6 +97,9 @@ fn entry_for(setup: Option<&[ProviderSetup]>, provider: Provider) -> Option<&Pro
             (entry, provider),
             (ProviderSetup::Claude(_), Provider::Claude)
                 | (ProviderSetup::Codex(_), Provider::Codex)
+                | (ProviderSetup::Opencode(_), Provider::Opencode)
+                | (ProviderSetup::Antigravity(_), Provider::Antigravity)
+                | (ProviderSetup::Openrouter(_), Provider::Openrouter)
         )
     })
 }
@@ -298,6 +304,9 @@ fn card(
                         .path(match provider {
                             Provider::Claude => "icons/i/175/sparkles.svg",
                             Provider::Codex => "icons/i/175/terminal.svg",
+                            Provider::Opencode => "icons/i/175/terminal.svg",
+                            Provider::Antigravity => "icons/i/175/sparkles.svg",
+                            Provider::Openrouter => "icons/i/175/terminal.svg",
                             Provider::Unknown => "icons/i/175/sparkles.svg",
                         })
                         .size(r(18.))
@@ -396,6 +405,14 @@ fn content(
             .on_press(move |_, cx| start_sign_in(&cards, provider, cx))
             .into_any_element()
     };
+    // WP2: these have no card of their own yet (they are not in `PROVIDERS`).
+    if matches!(
+        provider,
+        Provider::Opencode | Provider::Antigravity | Provider::Openrouter
+    ) {
+        let said = format!("{} is not ready yet.", provider_name(provider));
+        return (vec![body(said, None, false)], Vec::new());
+    }
     match view {
         CardView::Checking => (
             vec![body("Checking".into(), Some("loader-circle"), false)],

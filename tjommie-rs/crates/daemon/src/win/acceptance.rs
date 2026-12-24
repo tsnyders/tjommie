@@ -566,6 +566,10 @@ impl CliProbe for InstalledClis {
             let (name, home) = match cli {
                 Provider::Claude => ("claude", "CLAUDE_CONFIG_DIR"),
                 Provider::Codex => ("codex", "CODEX_HOME"),
+                // WP1
+                Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                    return Err(check(crate::setup::not_ready_text(cli)));
+                }
                 Provider::Unknown => return Err(check(crate::bots::UNKNOWN_PROVIDER_ERROR)),
             };
             let command = system

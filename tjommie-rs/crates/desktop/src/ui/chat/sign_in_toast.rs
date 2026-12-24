@@ -130,6 +130,9 @@ fn fields(setup: &ProviderSetup) -> Option<(Provider, &SetupFields)> {
     match setup {
         ProviderSetup::Claude(fields) => Some((Provider::Claude, fields)),
         ProviderSetup::Codex(codex) => Some((Provider::Codex, &codex.setup)),
+        ProviderSetup::Opencode(fields) => Some((Provider::Opencode, fields)),
+        ProviderSetup::Antigravity(fields) => Some((Provider::Antigravity, fields)),
+        ProviderSetup::Openrouter(fields) => Some((Provider::Openrouter, fields)),
         ProviderSetup::Unknown => None,
     }
 }

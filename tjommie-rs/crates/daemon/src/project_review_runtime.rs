@@ -1094,6 +1094,10 @@ impl ProjectReviewRuntime {
         if account.provider() != Provider::Claude {
             return Ok(match account.provider() {
                 Provider::Codex => unavailable(CODEX_REASON),
+                // WP1
+                Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                    unavailable(&crate::setup::not_ready_text(account.provider()))
+                }
                 Provider::Unknown => unavailable(crate::bots::UNKNOWN_PROVIDER_ERROR),
                 Provider::Claude => unreachable!(),
             });

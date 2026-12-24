@@ -37,7 +37,12 @@ fn rate(model: &str) -> Option<Rate> {
 pub fn has_pricing(provider: Provider, model: &str) -> bool {
     match provider {
         Provider::Codex => rate(model).is_some(),
-        Provider::Claude | Provider::Unknown => false,
+        // WP2
+        Provider::Claude
+        | Provider::Opencode
+        | Provider::Antigravity
+        | Provider::Openrouter
+        | Provider::Unknown => false,
     }
 }
 

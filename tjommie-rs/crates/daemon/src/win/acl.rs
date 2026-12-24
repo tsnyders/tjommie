@@ -209,7 +209,11 @@ pub fn plan_targets(
             Provider::Claude => {
                 planner.account(&account.folder, Mode::Deny, true, false);
             }
-            Provider::Unknown => {
+            // WP2
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => {
                 planner.account(&account.folder, Mode::Deny, false, false);
             }
             Provider::Codex => {}
@@ -272,6 +276,9 @@ pub fn plan_targets(
         let (mode, name) = match bot.provider {
             Provider::Claude => (Mode::Deny, "Claude"),
             Provider::Codex => (Mode::RemoveDeny, "Codex"),
+            Provider::Opencode => (Mode::Deny, "OpenCode"),
+            Provider::Antigravity => (Mode::Deny, "Antigravity"),
+            Provider::Openrouter => (Mode::Deny, "OpenRouter"),
             Provider::Unknown => (Mode::Deny, "Unknown-provider"),
         };
         let missing = format!("{name} bot folder is missing; nothing to protect.");

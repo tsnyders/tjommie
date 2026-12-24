@@ -58,6 +58,9 @@ pub fn try_provider_name(provider: Provider) -> Result<&'static str, RpcError> {
     match provider {
         Provider::Claude => Ok("claude"),
         Provider::Codex => Ok("codex"),
+        Provider::Opencode => Ok("opencode"),
+        Provider::Antigravity => Ok("antigravity"),
+        Provider::Openrouter => Ok("openrouter"),
         Provider::Unknown => Err(bad(crate::bots::UNKNOWN_PROVIDER_ERROR)),
     }
 }
@@ -66,6 +69,9 @@ pub(crate) fn provider_from(name: &str) -> rusqlite::Result<Provider> {
     match name {
         "claude" => Ok(Provider::Claude),
         "codex" => Ok(Provider::Codex),
+        "opencode" => Ok(Provider::Opencode),
+        "antigravity" => Ok(Provider::Antigravity),
+        "openrouter" => Ok(Provider::Openrouter),
         _ => Ok(Provider::Unknown),
     }
 }
@@ -163,6 +169,9 @@ pub fn get_default_account(db: &Connection, provider: Provider) -> Result<Stored
     let name = match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Opencode => "opencode",
+        Provider::Antigravity => "antigravity",
+        Provider::Openrouter => "openrouter",
         Provider::Unknown => {
             return Err(RpcError::new(
                 ErrorCode::NoAccount,

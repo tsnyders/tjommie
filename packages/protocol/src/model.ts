@@ -7,12 +7,12 @@ export const TEAM_ROOM_ID = "team";
 export const SETUP_SIGN_IN_PREFIX = "Sign in to";
 export const SETUP_CODEX_SANDBOX_REASON = "Set up Codex's sandbox";
 
-export const KnownProvider = z.enum(["claude", "codex"]);
+export const KnownProvider = z.enum(["claude", "codex", "opencode", "antigravity", "openrouter"]);
 export type KnownProvider = z.infer<typeof KnownProvider>;
 
-const ProviderValue = z.enum(["claude", "codex", "unknown"]);
+const ProviderValue = z.enum([...KnownProvider.options, "unknown"]);
 export const Provider = z.codec(z.string(), ProviderValue, {
-  decode: (value) => (value === "claude" || value === "codex" ? value : "unknown"),
+  decode: (value) => KnownProvider.safeParse(value).data ?? "unknown",
   encode: (value) => value,
 });
 export type Provider = z.output<typeof Provider>;
@@ -123,18 +123,30 @@ export const ClaudeProviderSetup = z.object({ provider: z.literal("claude"), ...
 export type ClaudeProviderSetup = z.infer<typeof ClaudeProviderSetup>;
 export const CodexProviderSetup = z.object({ provider: z.literal("codex"), ...ProviderSetupFields, sandbox: CodexSandboxReadiness });
 export type CodexProviderSetup = z.infer<typeof CodexProviderSetup>;
+export const OpencodeProviderSetup = z.object({ provider: z.literal("opencode"), ...ProviderSetupFields });
+export const AntigravityProviderSetup = z.object({ provider: z.literal("antigravity"), ...ProviderSetupFields });
+export const OpenrouterProviderSetup = z.object({ provider: z.literal("openrouter"), ...ProviderSetupFields });
 export const UnknownProviderSetup = z.object({ provider: z.literal("unknown") });
 const ProviderSetupOutput = z.discriminatedUnion("provider", [
   ClaudeProviderSetup,
   CodexProviderSetup,
+  OpencodeProviderSetup,
+  AntigravityProviderSetup,
+  OpenrouterProviderSetup,
   UnknownProviderSetup,
 ]);
 const UnknownProviderSetupInput = z.object({
-  provider: z.string().refine((value) => value !== "claude" && value !== "codex"),
+  provider: z.string().refine((value) => !KnownProvider.safeParse(value).success),
 });
-const KnownProviderSetup = z.union([ClaudeProviderSetup, CodexProviderSetup]);
+const KnownProviderSetup = z.union([
+  ClaudeProviderSetup,
+  CodexProviderSetup,
+  OpencodeProviderSetup,
+  AntigravityProviderSetup,
+  OpenrouterProviderSetup,
+]);
 export const ProviderSetup = z.codec(
-  z.union([ClaudeProviderSetup, CodexProviderSetup, UnknownProviderSetupInput]),
+  z.union([...KnownProviderSetup.options, UnknownProviderSetupInput]),
   ProviderSetupOutput,
   {
     decode: (value) => {

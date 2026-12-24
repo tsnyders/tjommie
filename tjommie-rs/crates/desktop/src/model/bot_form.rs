@@ -293,7 +293,10 @@ pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider)
                     "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
                 }
             },
-            Provider::Unknown => {
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => {
                 "Own folder: works freely inside its own folder and asks before anything else."
             }
         },

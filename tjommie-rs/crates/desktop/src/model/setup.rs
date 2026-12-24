@@ -10,6 +10,9 @@ pub fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Opencode => "OpenCode",
+        Provider::Antigravity => "Antigravity",
+        Provider::Openrouter => "OpenRouter",
         Provider::Unknown => crate::model::labels::UNKNOWN_PROVIDER_MESSAGE,
     }
 }
@@ -17,7 +20,10 @@ pub fn provider_name(provider: Provider) -> &'static str {
 /// The fields every provider's report has, whichever provider it is.
 pub fn report_of(setup: &ProviderSetup) -> Option<&SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => Some(fields),
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
         ProviderSetup::Codex(codex) => Some(&codex.setup),
         ProviderSetup::Unknown => None,
     }
@@ -27,6 +33,9 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Opencode(_) => Provider::Opencode,
+        ProviderSetup::Antigravity(_) => Provider::Antigravity,
+        ProviderSetup::Openrouter(_) => Provider::Openrouter,
         ProviderSetup::Unknown => Provider::Unknown,
     }
 }
@@ -96,7 +105,10 @@ pub fn card_view(setup: Option<&ProviderSetup>, local: LocalState) -> CardView {
     }
     if report.signed_in {
         let sandbox = match setup {
-            ProviderSetup::Claude(_) => None,
+            ProviderSetup::Claude(_)
+            | ProviderSetup::Opencode(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::Openrouter(_) => None,
             ProviderSetup::Codex(codex) => Some(sandbox_view(codex.sandbox, local.preparing)),
             ProviderSetup::Unknown => None,
         };
@@ -350,6 +362,9 @@ mod tests {
             .map(|entry| match entry {
                 ProviderSetup::Claude(_) => Provider::Claude,
                 ProviderSetup::Codex(_) => Provider::Codex,
+                ProviderSetup::Opencode(_) => Provider::Opencode,
+                ProviderSetup::Antigravity(_) => Provider::Antigravity,
+                ProviderSetup::Openrouter(_) => Provider::Openrouter,
                 ProviderSetup::Unknown => Provider::Unknown,
             })
             .collect();

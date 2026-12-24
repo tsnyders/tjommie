@@ -214,12 +214,24 @@ pub fn parse_claude_status(text: &str) -> ClaudeStatus {
     try_parse_claude_status(text).unwrap_or_default()
 }
 
-fn provider_title(provider: Provider) -> &'static str {
+pub(crate) fn provider_title(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Opencode => "OpenCode",
+        Provider::Antigravity => "Antigravity",
+        Provider::Openrouter => "OpenRouter",
         Provider::Unknown => "Unknown provider",
     }
+}
+
+/// What a provider answers while its sessions (WP1) or its setup, sign-in, accounts and models (WP2) aren't built.
+pub(crate) fn not_ready_text(provider: Provider) -> String {
+    format!("{} is not ready yet.", provider_title(provider))
+}
+
+fn not_ready(provider: Provider) -> RpcError {
+    RpcError::new(ErrorCode::Unavailable, not_ready_text(provider))
 }
 
 fn setup_of(
@@ -233,6 +245,9 @@ fn setup_of(
             setup: fields,
             sandbox,
         }),
+        Provider::Opencode => ProviderSetup::Opencode(fields),
+        Provider::Antigravity => ProviderSetup::Antigravity(fields),
+        Provider::Openrouter => ProviderSetup::Openrouter(fields),
         Provider::Unknown => ProviderSetup::Unknown,
     }
 }
@@ -529,6 +544,9 @@ impl Setup {
                     match provider {
                         Provider::Claude => "Claude",
                         Provider::Codex => "Codex",
+                        Provider::Opencode => "OpenCode",
+                        Provider::Antigravity => "Antigravity",
+                        Provider::Openrouter => "OpenRouter",
                         Provider::Unknown => return Err(RpcError::new(ErrorCode::BadParams, crate::bots::UNKNOWN_PROVIDER_ERROR)),
                     },
                     folder.to_string_lossy(),
@@ -613,6 +631,8 @@ impl Setup {
         let key = match account.provider {
             Provider::Claude => "CLAUDE_CONFIG_DIR",
             Provider::Codex => "CODEX_HOME",
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => return Env::new(),
             Provider::Unknown => return Env::new(),
         };
         let mut env = self.0.cli.cli_env_from(
@@ -658,6 +678,12 @@ impl Setup {
         match account.provider {
             Provider::Claude => self.claude_setup(account).await,
             Provider::Codex => self.codex_setup(account).await,
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => Ok(failed_check(
+                account.provider,
+                None,
+                &not_ready_text(account.provider),
+            )),
             Provider::Unknown => Ok(ProviderSetup::Unknown),
         }
     }
@@ -833,7 +859,11 @@ impl Setup {
                     .unwrap_or(Value::Null);
                 normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
             }
-            Provider::Unknown => AccountUsageRead::Unavailable { error: None },
+            // WP2
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => AccountUsageRead::Unavailable { error: None },
         }
     }
 
@@ -923,6 +953,10 @@ impl Setup {
         let args: Vec<String> = match account.provider {
             Provider::Claude => vec!["auth".into(), "logout".into()],
             Provider::Codex => vec!["logout".into()],
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(not_ready(account.provider));
+            }
             Provider::Unknown => {
                 return Err(RpcError::new(
                     ErrorCode::BadParams,
@@ -1000,6 +1034,10 @@ impl Setup {
         let name = match provider {
             Provider::Claude => "Claude",
             Provider::Codex => "Codex",
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(not_ready(provider));
+            }
             Provider::Unknown => {
                 return Err(RpcError::new(
                     ErrorCode::BadParams,
@@ -1042,6 +1080,10 @@ impl Setup {
         let started = match provider {
             Provider::Claude => self.start_claude_sign_in(&account, &attempt).await,
             Provider::Codex => self.start_codex_sign_in(&account, &attempt).await,
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                Err(not_ready(provider))
+            }
             Provider::Unknown => Err(RpcError::new(
                 ErrorCode::BadParams,
                 crate::bots::UNKNOWN_PROVIDER_ERROR,
@@ -1312,6 +1354,10 @@ impl Setup {
                         crate::bots::UNKNOWN_PROVIDER_ERROR,
                     ))
                 });
+            }
+            // WP2
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Box::pin(async move { Err(not_ready(provider)) });
             }
             Provider::Codex => {}
         }

@@ -47,7 +47,10 @@ impl AccountOps for Ops {
                 setup: fields("0.160.0"),
                 sandbox: CodexSandboxReadiness::Ready,
             }),
-            Provider::Unknown => ProviderSetup::Unknown,
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => ProviderSetup::Unknown,
         };
         Box::pin(async move { Ok(setup) })
     }
@@ -580,4 +583,22 @@ async fn reports_setup_from_the_default_accounts_and_signs_in_through_them() {
         (Some("codex"), Some("ready"))
     );
     h.server.close().await;
+}
+
+#[tokio::test]
+async fn refuses_accounts_for_providers_that_are_not_ready_yet() {
+    let mut h = harness().await;
+    for (provider, title) in [
+        ("opencode", "OpenCode"),
+        ("antigravity", "Antigravity"),
+        ("openrouter", "OpenRouter"),
+    ] {
+        let error = h
+            .error(
+                "accounts.create",
+                json!({ "provider": provider, "label": "Mine", "kind": "api_key", "apiKey": "synthetic-test-key", "spendingCapUsd": 1 }),
+            )
+            .await;
+        assert_eq!(error, format!("{title} is not ready yet."));
+    }
 }

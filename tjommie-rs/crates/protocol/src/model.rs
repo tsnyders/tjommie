@@ -20,6 +20,9 @@ pub const SETUP_CODEX_SANDBOX_REASON: &str = "Set up Codex's sandbox";
 pub enum Provider {
     Claude,
     Codex,
+    Opencode,
+    Antigravity,
+    Openrouter,
     #[serde(other)]
     Unknown,
 }
@@ -29,6 +32,9 @@ pub enum Provider {
 enum KnownProvider {
     Claude,
     Codex,
+    Opencode,
+    Antigravity,
+    Openrouter,
 }
 
 impl From<KnownProvider> for Provider {
@@ -36,6 +42,9 @@ impl From<KnownProvider> for Provider {
         match provider {
             KnownProvider::Claude => Provider::Claude,
             KnownProvider::Codex => Provider::Codex,
+            KnownProvider::Opencode => Provider::Opencode,
+            KnownProvider::Antigravity => Provider::Antigravity,
+            KnownProvider::Openrouter => Provider::Openrouter,
         }
     }
 }
@@ -324,6 +333,9 @@ pub struct CodexSetup {
 pub enum ProviderSetup {
     Claude(SetupFields),
     Codex(CodexSetup),
+    Opencode(SetupFields),
+    Antigravity(SetupFields),
+    Openrouter(SetupFields),
     #[serde(other)]
     Unknown,
 }

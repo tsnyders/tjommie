@@ -365,7 +365,10 @@ fn account_of(stored: &StoredAccount) -> Account {
 
 fn fields(setup: &ProviderSetup) -> Option<&SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => Some(fields),
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
         ProviderSetup::Codex(codex) => Some(&codex.setup),
         ProviderSetup::Unknown => None,
     }
@@ -373,7 +376,10 @@ fn fields(setup: &ProviderSetup) -> Option<&SetupFields> {
 
 fn fields_mut(setup: &mut ProviderSetup) -> Option<&mut SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => Some(fields),
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
         ProviderSetup::Codex(codex) => Some(&mut codex.setup),
         ProviderSetup::Unknown => None,
     }

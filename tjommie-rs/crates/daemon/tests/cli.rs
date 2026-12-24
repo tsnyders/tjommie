@@ -1065,3 +1065,25 @@ fn finds_system_tools_in_system32_by_absolute_path() {
         assert!(path.exists(), "{path:?}");
     }
 }
+
+#[test]
+fn finds_the_acp_providers_programs_on_path() {
+    for (provider, program) in [
+        (Provider::Opencode, "opencode"),
+        (Provider::Antigravity, "agy"),
+        (Provider::Openrouter, "opencode"),
+    ] {
+        let bin = dir();
+        let file = bin.path().join(program);
+        std::fs::write(&file, "").unwrap();
+        let found = SystemCli::new().with_system_dirs(vec![]).resolve_cli(
+            provider,
+            &env(&[("PATH", &text(bin.path()))]),
+            Runtime {
+                platform: "linux",
+                arch: "x64",
+            },
+        );
+        assert_eq!(found.map(|command| command.file), Some(text(&file)));
+    }
+}

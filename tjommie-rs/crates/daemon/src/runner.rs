@@ -218,6 +218,10 @@ pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
         let title = match bot.provider {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
+            // WP1
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(crate::setup::not_ready_text(bot.provider));
+            }
             Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         };
         let Some(cmd) = host.find_cli(bot.provider) else {
@@ -228,6 +232,10 @@ pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
                 Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
             }
             Provider::Codex => Arc::new(CodexSession::new(host.clone(), cmd, options)),
+            // WP1
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(crate::setup::not_ready_text(bot.provider));
+            }
             Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         })
     })
@@ -1144,6 +1152,9 @@ impl Core<'_> {
                     let name = match bot.provider {
                         Provider::Claude => "Claude",
                         Provider::Codex => "Codex",
+                        Provider::Opencode => "OpenCode",
+                        Provider::Antigravity => "Antigravity",
+                        Provider::Openrouter => "OpenRouter",
                         Provider::Unknown => unreachable!(),
                     };
                     Some(format!("{SETUP_SIGN_IN_PREFIX} {name}"))

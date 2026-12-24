@@ -49,6 +49,9 @@ pub fn model_label(provider: Provider, model: &str) -> String {
             format!("Claude · {name}")
         }
         Provider::Codex => format!("Codex · {model}"),
+        Provider::Opencode => format!("OpenCode · {model}"),
+        Provider::Antigravity => format!("Antigravity · {model}"),
+        Provider::Openrouter => format!("OpenRouter · {model}"),
         Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE.to_owned(),
     }
 }
@@ -284,6 +287,18 @@ mod tests {
                 text(&unread),
                 "Couldn't read the result: missing field `id`"
             );
+        }
+    }
+
+    #[test]
+    fn names_the_acp_providers() {
+        for (provider, label, title) in [
+            (Provider::Opencode, "OpenCode · a/b", "OpenCode"),
+            (Provider::Antigravity, "Antigravity · a/b", "Antigravity"),
+            (Provider::Openrouter, "OpenRouter · a/b", "OpenRouter"),
+        ] {
+            assert_eq!(model_label(provider, "a/b"), label);
+            assert_eq!(crate::model::setup::provider_name(provider), title);
         }
     }
 }

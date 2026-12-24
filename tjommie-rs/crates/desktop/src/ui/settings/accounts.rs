@@ -108,6 +108,9 @@ pub(super) fn short_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
+        Provider::Opencode => "OpenCode",
+        Provider::Antigravity => "Antigravity",
+        Provider::Openrouter => "OpenRouter",
         Provider::Unknown => "Unknown",
     }
 }
@@ -116,6 +119,9 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Opencode => "opencode",
+        Provider::Antigravity => "antigravity",
+        Provider::Openrouter => "openrouter",
         Provider::Unknown => "unknown",
     }
 }
@@ -124,6 +130,9 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Opencode(_) => Provider::Opencode,
+        ProviderSetup::Antigravity(_) => Provider::Antigravity,
+        ProviderSetup::Openrouter(_) => Provider::Openrouter,
         ProviderSetup::Unknown => Provider::Unknown,
     }
 }
@@ -1221,6 +1230,27 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
                     div()
                         .child(lead)
                         .child(code(command))
+                        .child(", then check again."),
+                )
+            }
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                let (program, address) = if provider == Provider::Antigravity {
+                    ("Antigravity", "antigravity.google/docs/cli/install")
+                } else {
+                    ("OpenCode", "opencode.ai/docs")
+                };
+                let lead = format!("Install {program}{on_host} from ");
+                (
+                    format!("{lead}{address}, then check again."),
+                    div()
+                        .child(lead)
+                        .child(
+                            Link::new(format!("settings.accounts.{key}.install_link"), address)
+                                .quiet()
+                                .on_press(move |_, _| {
+                                    super::about::open(&format!("https://{address}"))
+                                }),
+                        )
                         .child(", then check again."),
                 )
             }

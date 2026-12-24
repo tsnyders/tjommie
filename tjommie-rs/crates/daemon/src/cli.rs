@@ -522,6 +522,8 @@ fn npm_entry(name: Provider) -> Option<PathBuf> {
     let parts: &[&str] = match name {
         Provider::Claude => &["@anthropic-ai", "claude-code", "cli.js"],
         Provider::Codex => &["@openai", "codex", "bin", "codex.js"],
+        // Their installers give a native program, found on PATH.
+        Provider::Opencode | Provider::Antigravity | Provider::Openrouter => return None,
         Provider::Unknown => return None,
     };
     Some(
@@ -535,6 +537,9 @@ fn cli_name(name: Provider) -> Option<&'static str> {
     match name {
         Provider::Claude => Some("claude"),
         Provider::Codex => Some("codex"),
+        Provider::Opencode => Some("opencode"),
+        Provider::Antigravity => Some("agy"),
+        Provider::Openrouter => Some("opencode"),
         Provider::Unknown => None,
     }
 }
@@ -703,7 +708,7 @@ impl SystemCli {
     /// `resolveCli`: the native executable on PATH, else an npm install. Inside a worker, only its protected runtime.
     pub fn resolve_cli(&self, name: Provider, env: &Env, runtime: Runtime) -> Option<CliCommand> {
         let cli = cli_name(name)?;
-        let npm = npm_entry(name)?;
+        let npm = npm_entry(name);
         let command = |file: &Path, args: Vec<String>| CliCommand {
             file: text(file),
             args,
@@ -719,7 +724,7 @@ impl SystemCli {
                     return Some(command(&file, vec![]));
                 }
             }
-            let entry = root.join(&npm);
+            let entry = root.join(npm?);
             if !entry.exists() {
                 return None;
             }
@@ -776,7 +781,9 @@ impl SystemCli {
             (None, Some(file)) => return Some(command(&file, vec![])),
             (None, None) => dirs
                 .iter()
-                .map(|dir| dir.join(&npm))
+                .map(|dir| Some(dir.join(npm.as_ref()?)))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
                 .find(|entry| entry.exists())?,
         };
         if name == Provider::Codex

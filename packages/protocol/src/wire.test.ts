@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Approval, Bot, BotInput, BotPatch, ClientMessage, ErrorCode, PROTOCOL_VERSION, ProviderSetup, RoomInput, RoomPatch, RoutineInput, RoutinePatch, Settings, TEAM_ROOM_ID, events, methods } from "./index.ts";
+import { Approval, Bot, BotInput, BotPatch, ClientMessage, ErrorCode, KnownProvider, PROTOCOL_VERSION, Provider, ProviderSetup, RoomInput, RoomPatch, RoutineInput, RoutinePatch, Settings, TEAM_ROOM_ID, events, methods } from "./index.ts";
 
 const bot = { name: "Writer", color: "blue", shape: "circle", instructions: "", provider: "claude", model: "sonnet" } as const;
 
@@ -196,4 +196,13 @@ describe("protocol for bots working together", () => {
       expect(methods["models.list"].params.safeParse({ provider }).success).toBe(false);
     }
   });
+});
+
+it("reads and requests the ACP providers", () => {
+  const base = { installed: false, version: null, signedIn: false, account: null, plan: null, error: null };
+  for (const provider of ["opencode", "antigravity", "openrouter"]) {
+    expect(Provider.decode(provider)).toBe(provider);
+    expect(KnownProvider.parse(provider)).toBe(provider);
+    expect(ProviderSetup.decode({ ...base, provider })).toEqual({ ...base, provider });
+  }
 });

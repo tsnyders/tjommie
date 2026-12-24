@@ -70,6 +70,9 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
             .filter_map(|setup| match setup {
                 ProviderSetup::Claude(fields) => Some((Provider::Claude, fields.version)),
                 ProviderSetup::Codex(codex) => Some((Provider::Codex, codex.setup.version)),
+                ProviderSetup::Opencode(fields) => Some((Provider::Opencode, fields.version)),
+                ProviderSetup::Antigravity(fields) => Some((Provider::Antigravity, fields.version)),
+                ProviderSetup::Openrouter(fields) => Some((Provider::Openrouter, fields.version)),
                 ProviderSetup::Unknown => None,
             })
             .collect();

@@ -36,7 +36,9 @@ fn healthy(account: &Account) -> ProviderSetup {
     let (version, fields) = match account.provider {
         Provider::Claude => ("2.1.314", None),
         Provider::Codex => ("0.160.0", Some(CodexSandboxReadiness::Ready)),
-        Provider::Unknown => return ProviderSetup::Unknown,
+        Provider::Opencode | Provider::Antigravity | Provider::Openrouter | Provider::Unknown => {
+            return ProviderSetup::Unknown;
+        }
     };
     let setup = SetupFields {
         installed: true,

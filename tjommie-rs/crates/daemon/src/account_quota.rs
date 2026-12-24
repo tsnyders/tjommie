@@ -749,7 +749,12 @@ pub async fn read_claude_account_usage(
 ) -> AccountUsageRead {
     match account.provider {
         protocol::model::Provider::Claude => {}
-        protocol::model::Provider::Codex | protocol::model::Provider::Unknown => {
+        // WP2
+        protocol::model::Provider::Codex
+        | protocol::model::Provider::Opencode
+        | protocol::model::Provider::Antigravity
+        | protocol::model::Provider::Openrouter
+        | protocol::model::Provider::Unknown => {
             return AccountUsageRead::Unavailable { error: None };
         }
     }

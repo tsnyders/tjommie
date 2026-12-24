@@ -425,3 +425,22 @@ fn maps_unknown_providers_to_unknown_on_read_while_keeping_requests_strict() {
         assert!(serde_json::from_value::<ProviderParams>(json!({ "provider": provider })).is_err());
     }
 }
+
+#[test]
+fn reads_and_requests_the_acp_providers() {
+    use protocol::model::{Provider, ProviderSetup};
+    use protocol::wire::ProviderParams;
+    let base = json!({ "installed": false, "version": null, "signedIn": false, "account": null, "plan": null, "error": null });
+    for (name, provider) in [
+        ("opencode", Provider::Opencode),
+        ("antigravity", Provider::Antigravity),
+        ("openrouter", Provider::Openrouter),
+    ] {
+        let read: ProviderParams =
+            serde_json::from_value(json!({ "provider": name })).expect("a known provider");
+        assert_eq!(read.provider, provider);
+        let report = with(base.clone(), json!({ "provider": name }));
+        let setup: Vec<ProviderSetup> = round_trip("setup.status", json!([report]));
+        assert_ne!(setup[0], ProviderSetup::Unknown);
+    }
+}

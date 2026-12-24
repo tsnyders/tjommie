@@ -28,6 +28,9 @@ pub(crate) fn known_provider_text(provider: Provider) -> Result<&'static str, Rp
     match provider {
         Provider::Claude => Ok("claude"),
         Provider::Codex => Ok("codex"),
+        Provider::Opencode => Ok("opencode"),
+        Provider::Antigravity => Ok("antigravity"),
+        Provider::Openrouter => Ok("openrouter"),
         Provider::Unknown => Err(bad_params(UNKNOWN_PROVIDER_ERROR)),
     }
 }

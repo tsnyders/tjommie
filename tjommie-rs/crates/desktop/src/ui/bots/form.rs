@@ -623,6 +623,9 @@ fn model_controls(
             match tab {
                 Provider::Codex => "No Codex accounts. Add one in Settings → Accounts.",
                 Provider::Claude => "No Claude accounts. Add one in Settings → Accounts.",
+                Provider::Opencode => "No OpenCode accounts. Add one in Settings → Accounts.",
+                Provider::Antigravity => "No Antigravity accounts. Add one in Settings → Accounts.",
+                Provider::Openrouter => "No OpenRouter accounts. Add one in Settings → Accounts.",
                 Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE,
             },
             cx,
@@ -724,10 +727,14 @@ fn model_controls(
                 .pt(r(theme.space.s8))
                 .type_style(&theme.typography.desktop.meta)
                 .text_color(hsla(colors.text.tertiary))
-                .child(if tab == Provider::Claude {
-                    "Latest versions are picked automatically."
-                } else {
-                    "Models from Codex's own list."
+                .child(match tab {
+                    Provider::Claude => "Latest versions are picked automatically.",
+                    Provider::Codex => "Models from Codex's own list.",
+                    // WP2
+                    Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                        "Models from the provider's own list."
+                    }
+                    Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE,
                 }),
         )
         .into_any_element()
