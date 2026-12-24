@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
@@ -610,6 +611,32 @@ fn npm_codex(entry: &Path, runtime: Runtime) -> Option<CliCommand> {
     })
 }
 
+/// npm on Windows puts only `opencode.cmd` on PATH, which is never started. The program is inside the package: in
+/// `bin` once the install script has run (a text stub until then), and in the platform package either way.
+fn npm_opencode(dir: &Path, arch: &str) -> Option<PathBuf> {
+    let modules = dir.join("node_modules");
+    [
+        ("@opencode/cli", "@opencode/cli-windows"),
+        ("opencode-ai", "opencode-windows"),
+    ]
+    .into_iter()
+    .flat_map(|(main, platform)| {
+        let main = modules.join(main);
+        let nested = main.join("node_modules");
+        [
+            main,
+            nested.join(format!("{platform}-{arch}")),
+            nested.join(format!("{platform}-{arch}-baseline")),
+        ]
+    })
+    .map(|package| package.join("bin").join("opencode.exe"))
+    .find(|file| {
+        let mut magic = [0; 2];
+        std::fs::File::open(file).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok())
+            && magic == *b"MZ"
+    })
+}
+
 /// Runs and stops the provider CLIs on this PC, inside the worker boundary when one is required.
 pub struct SystemCli {
     worker: Option<Arc<dyn WorkerBoundary>>,
@@ -735,6 +762,9 @@ impl SystemCli {
                     return Some(command(&file, vec![]));
                 }
             }
+            if cli == "opencode" {
+                return npm_opencode(&root, runtime.arch).map(|file| command(&file, vec![]));
+            }
             let entry = root.join(npm?);
             if !entry.exists() {
                 return None;
@@ -790,6 +820,12 @@ impl SystemCli {
         let entry = match (linked_entry, found) {
             (Some(entry), _) => entry,
             (None, Some(file)) => return Some(command(&file, vec![])),
+            (None, None) if windows && cli == "opencode" => {
+                return dirs
+                    .iter()
+                    .find_map(|dir| npm_opencode(dir, runtime.arch))
+                    .map(|file| command(&file, vec![]));
+            }
             (None, None) => dirs
                 .iter()
                 .map(|dir| Some(dir.join(npm.as_ref()?)))

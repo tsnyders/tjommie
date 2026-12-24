@@ -235,6 +235,39 @@ fn does_not_run_a_bundled_executable_for_the_wrong_architecture() {
 }
 
 #[test]
+fn runs_the_program_inside_an_npm_installed_opencode_never_the_cmd_shim() {
+    for (main, platform) in [
+        ("@opencode/cli", "@opencode/cli-windows-x64"),
+        ("opencode-ai", "opencode-windows-x64"),
+    ] {
+        let temp = dir();
+        std::fs::write(temp.path().join("opencode.cmd"), "").unwrap();
+        let package = temp.path().join("node_modules").join(main);
+        let resolve = || {
+            SystemCli::new().resolve_cli(
+                Provider::Openrouter,
+                &env(&[("PATH", &text(temp.path()))]),
+                win("x64"),
+            )
+        };
+        let program = |package: &Path| {
+            let bin = package.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            bin.join("opencode.exe")
+        };
+        // Install script not run: the main package holds only a text stub.
+        let stub = program(&package);
+        std::fs::write(&stub, "echo not installed").unwrap();
+        assert_eq!(resolve(), None, "{main}");
+        let native = program(&package.join("node_modules").join(platform));
+        std::fs::write(&native, "MZ").unwrap();
+        assert_eq!(resolve(), Some(command(&text(&native))), "{main}");
+        std::fs::write(&stub, "MZ").unwrap();
+        assert_eq!(resolve(), Some(command(&text(&stub))), "{main}");
+    }
+}
+
+#[test]
 fn prefers_a_native_executable_on_path() {
     let bin = dir();
     let exe = bin.path().join("codex.exe");
