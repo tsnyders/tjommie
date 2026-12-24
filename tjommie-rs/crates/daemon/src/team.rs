@@ -771,6 +771,20 @@ impl Team {
             if !mentioned.is_empty() {
                 let chain_id = new_chain(db)?;
                 for bot_id in &mentioned {
+                    if get_stored_bot(db, bot_id)?.provider == protocol::model::Provider::Unknown {
+                        self.add(
+                            db,
+                            NewMessage {
+                                conversation_id: room_id.to_owned(),
+                                author: "system".to_owned(),
+                                kind: MessageKind::Error,
+                                body: crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned(),
+                                data: None,
+                                status: MessageStatus::Done,
+                            },
+                        )?;
+                        continue;
+                    }
                     queued.push(enqueue(
                         db,
                         &NewWork {

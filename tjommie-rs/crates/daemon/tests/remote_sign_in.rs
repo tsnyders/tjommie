@@ -479,7 +479,7 @@ impl CliHost for Claude {
     fn find_cli(&self, name: Provider) -> Option<CliCommand> {
         let file = match name {
             Provider::Claude if self.installed.load(Ordering::SeqCst) => "claude",
-            Provider::Claude => return None,
+            Provider::Claude | Provider::Unknown => return None,
             Provider::Codex => "codex",
         };
         Some(CliCommand {

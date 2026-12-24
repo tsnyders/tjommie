@@ -83,6 +83,7 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Unknown => "unknown",
     }
 }
 
@@ -261,7 +262,8 @@ fn card(
                 .child(text.clone())
         });
     let version = entry
-        .and_then(|entry| report_of(entry).version.clone())
+        .and_then(report_of)
+        .and_then(|report| report.version.clone())
         .filter(|version| !version.is_empty())
         .map(|version| format!("Version {version}"))
         .or_else(|| (view == CardView::NotInstalled).then(|| "Not installed".to_owned()));
@@ -296,6 +298,7 @@ fn card(
                         .path(match provider {
                             Provider::Claude => "icons/i/175/sparkles.svg",
                             Provider::Codex => "icons/i/175/terminal.svg",
+                            Provider::Unknown => "icons/i/175/sparkles.svg",
                         })
                         .size(r(18.))
                         .text_color(hsla(colors.icon.base)),
@@ -827,15 +830,16 @@ mod tests {
     };
     use protocol::accounts::{AccountInfo, SignInStart};
     use protocol::model::{
-        CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup, SetupFields,
+        BotState, CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup, SetupFields,
     };
     use protocol::wire::{Empty, SetupSignInEnded, method};
     use serde_json::{Value, json};
 
+    use super::wanted;
     use crate::model::setup::SignIn;
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::Chrome;
-    use crate::ui::testing::{click, draw, node, state, text};
+    use crate::ui::testing::{bot, click, draw, node, state, text};
 
     /// An installed, signed-out report, then `edit`ed. Invented versions and accounts.
     fn fields(version: &str, edit: impl FnOnce(&mut SetupFields)) -> SetupFields {
@@ -1812,5 +1816,28 @@ mod tests {
         );
         assert!(node("setup.claude.sign_in").is_none());
         assert_eq!(text("setup.claude.cancel"), "Cancel");
+    }
+
+    #[gpui::test]
+    fn unknown_provider_setup_is_omitted_and_does_not_count_as_signed_in(cx: &mut TestAppContext) {
+        let mut s = state(vec![], vec![], vec![]);
+        s.setup = Some(vec![ProviderSetup::Unknown]);
+        assert!(wanted(&s), "no agents yet");
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            vec![ProviderSetup::Unknown],
+            FakeRpc::new(),
+        );
+        draw(cx);
+        assert!(node("setup.claude").is_some());
+        assert!(node("setup.codex").is_some());
+        assert!(node("setup.unknown").is_none());
+
+        let mut with_unknown_bot = bot("b1", "FutureBot", BotState::NeedsSetup);
+        with_unknown_bot.provider = Provider::Unknown;
+        let with_bot = state(vec![with_unknown_bot], vec![], vec![]);
+        assert!(!wanted(&with_bot), "an unknown agent still exists");
     }
 }

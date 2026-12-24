@@ -608,6 +608,7 @@ fn provider_key(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Unknown => "unknown",
     }
 }
 

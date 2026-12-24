@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Eye, EyeOff } from "lucide-react";
-import type { AccountInfo, Bot, Provider } from "@tjommie/protocol";
+import type { AccountInfo, Bot, KnownProvider, Provider } from "@tjommie/protocol";
 import { botsOn, keyReady, money, parseCap, providerName, takeKey } from "@/lib/accounts";
 import { errorText } from "@/lib/labels";
 import { Dialog } from "../dialog";
@@ -106,7 +106,7 @@ function CapField({ value, onChange, below }: { value: string; onChange: (value:
 
 const close = (onClose: () => void) => (open: boolean) => !open && onClose();
 
-export function AddSubscriptionDialog({ provider, onClose, onSubmit }: { provider: Provider; onClose: () => void; onSubmit: (label: string) => Promise<void> }) {
+export function AddSubscriptionDialog({ provider, onClose, onSubmit }: { provider: KnownProvider; onClose: () => void; onSubmit: (label: string) => Promise<void> }) {
   return (
     <Dialog open onOpenChange={close(onClose)} title={`Add ${providerName(provider)} subscription`} width={420} closable>
       <SubscriptionBody provider={provider} onClose={onClose} onSubmit={onSubmit} />
@@ -114,7 +114,7 @@ export function AddSubscriptionDialog({ provider, onClose, onSubmit }: { provide
   );
 }
 
-export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: Provider; onClose: () => void; onSubmit: (label: string) => Promise<void> }) {
+export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: KnownProvider; onClose: () => void; onSubmit: (label: string) => Promise<void> }) {
   const [label, setLabel] = useState("");
   return (
     <Form
@@ -134,7 +134,7 @@ export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: Pr
 
 export type NewKey = { label: string; apiKey: string; spendingCapUsd: number; isFallback: boolean };
 
-export function AddKeyDialog({ provider, onClose, onSubmit }: { provider: Provider; onClose: () => void; onSubmit: (key: NewKey) => Promise<void> }) {
+export function AddKeyDialog({ provider, onClose, onSubmit }: { provider: KnownProvider; onClose: () => void; onSubmit: (key: NewKey) => Promise<void> }) {
   return (
     <Dialog open onOpenChange={close(onClose)} title={`Add ${providerName(provider)} API key`} width={420} closable>
       <KeyBody provider={provider} onClose={onClose} onSubmit={onSubmit} />
@@ -142,7 +142,7 @@ export function AddKeyDialog({ provider, onClose, onSubmit }: { provider: Provid
   );
 }
 
-export function KeyBody({ provider, onClose, onSubmit }: { provider: Provider; onClose: () => void; onSubmit: (key: NewKey) => Promise<void> }) {
+export function KeyBody({ provider, onClose, onSubmit }: { provider: KnownProvider; onClose: () => void; onSubmit: (key: NewKey) => Promise<void> }) {
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [cap, setCap] = useState("");

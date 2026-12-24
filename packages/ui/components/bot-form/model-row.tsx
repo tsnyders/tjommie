@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Sparkles } from "lucide-react";
 import { Popover } from "@base-ui/react/popover";
-import type { ModelInfo, Provider } from "@tjommie/protocol";
+import type { KnownProvider, ModelInfo, Provider } from "@tjommie/protocol";
 import { accountHelp, accountsOf, chosenAccount, pickerState, providerName } from "@/lib/accounts";
 import { request } from "@/lib/connection";
-import { errorText, modelLabel } from "@/lib/labels";
+import { errorText, modelLabel, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Segmented } from "../controls";
@@ -15,20 +15,31 @@ import { ROW_BUTTON, RowHeader } from "./rows";
 const PROVIDERS = [
   { value: "claude", label: "Claude" },
   { value: "codex", label: "Codex" },
-] as const satisfies readonly { value: Provider; label: string }[];
+] as const satisfies readonly { value: KnownProvider; label: string }[];
 
-export type ModelChoice = { provider: Provider; model: string; accountId: string | null };
+export type ModelChoice = { provider: KnownProvider; model: string; accountId: string | null };
 
 // The Account and model row and its picker (WF11): Claude or Codex, that provider's accounts and models, and a caption. `saved` is what an
 // existing bot has now, so the line under the row can say a switch starts a fresh session; a new bot has none.
-export function ModelRow({ provider, model, accountId, saved, onChange }: { provider: Provider; model: string; accountId: string | null; saved?: { provider: Provider; accountId: string | null }; onChange: (value: ModelChoice) => void }) {
+export function ModelRow(props: { provider: Provider; model: string; accountId: string | null; saved?: { provider: Provider; accountId: string | null }; onChange: (value: ModelChoice) => void }) {
+  if (props.provider === "unknown") {
+    return (
+      <div className={cn(ROW_BUTTON, "bg-card")}>
+        <RowHeader icon={Sparkles} title="Account and model" value={<span className="truncate">{UNKNOWN_PROVIDER_MESSAGE}</span>} />
+      </div>
+    );
+  }
+  return <KnownModelRow {...props} provider={props.provider} />;
+}
+
+function KnownModelRow({ provider, model, accountId, saved, onChange }: { provider: KnownProvider; model: string; accountId: string | null; saved?: { provider: Provider; accountId: string | null }; onChange: (value: ModelChoice) => void }) {
   const accounts = useApp((state) => state.accounts);
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<Provider>(provider);
-  const [lists, setLists] = useState<Partial<Record<Provider, ModelInfo[]>>>({});
+  const [tab, setTab] = useState<KnownProvider>(provider);
+  const [lists, setLists] = useState<Partial<Record<KnownProvider, ModelInfo[]>>>({});
   // Kept per provider, so a list that fails after the person switched tabs doesn't cover the other tab's list.
-  const [problems, setProblems] = useState<Partial<Record<Provider, string>>>({});
-  const loading = useRef(new Set<Provider>());
+  const [problems, setProblems] = useState<Partial<Record<KnownProvider, string>>>({});
+  const loading = useRef(new Set<KnownProvider>());
 
   // Codex's list comes from its app-server, so each list is fetched once, when the picker first shows it.
   useEffect(() => {

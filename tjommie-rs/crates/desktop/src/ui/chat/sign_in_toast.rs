@@ -126,10 +126,11 @@ pub fn raise(subject: &str, title: String, fix: Fix, route: Route, cx: &mut App)
     .detach();
 }
 
-fn fields(setup: &ProviderSetup) -> (Provider, &SetupFields) {
+fn fields(setup: &ProviderSetup) -> Option<(Provider, &SetupFields)> {
     match setup {
-        ProviderSetup::Claude(fields) => (Provider::Claude, fields),
-        ProviderSetup::Codex(codex) => (Provider::Codex, &codex.setup),
+        ProviderSetup::Claude(fields) => Some((Provider::Claude, fields)),
+        ProviderSetup::Codex(codex) => Some((Provider::Codex, &codex.setup)),
+        ProviderSetup::Unknown => None,
     }
 }
 
@@ -159,7 +160,8 @@ fn signed_in(state: &AppState) -> (Option<String>, Vec<String>) {
             account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| fields(setup).1.signed_in)
+                .and_then(fields)
+                .is_some_and(|(_, fields)| fields.signed_in)
         })
         .map(|account| account_subject(&account.id))
         .collect();
@@ -168,7 +170,7 @@ fn signed_in(state: &AppState) -> (Option<String>, Vec<String>) {
             .setup
             .iter()
             .flatten()
-            .map(fields)
+            .filter_map(fields)
             .filter(|(_, fields)| fields.signed_in)
             .map(|(provider, _)| provider_subject(provider)),
     );

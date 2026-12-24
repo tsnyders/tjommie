@@ -2236,3 +2236,68 @@ mod mac_spacing_pins {
         );
     }
 }
+
+#[gpui::test]
+fn unknown_provider_agent_opens_history_without_composer_or_editing(cx: &mut TestAppContext) {
+    use protocol::model::Provider;
+
+    let mut unknown = bot("b1", "FutureBot", BotState::NeedsSetup);
+    unknown.provider = Provider::Unknown;
+    unknown.model = "future-model".into();
+    unknown.setup_reason = Some(
+        "This agent uses a provider this version of Tjommie doesn't know. Update Tjommie to use it."
+            .into(),
+    );
+    let mut s = state(vec![unknown], vec![], vec![]);
+    s.conversations.insert(
+        "b1".into(),
+        Conversation {
+            status: ConversationStatus::Ready,
+            messages: turns(2),
+            has_more: false,
+            pending: Vec::new(),
+        },
+    );
+    let (cx, _) = app(cx, Route::Chat("b1".into()), s, FakeRpc::new());
+    draw(cx);
+    assert!(node("bubble.m0").is_some(), "history opens");
+    assert!(node("prose.m1").is_some(), "reply renders");
+    assert_eq!(
+        node("chat.b1.model").unwrap().text,
+        "Update Tjommie to manage this agent"
+    );
+    assert_eq!(
+        node("chat.unknown_provider").unwrap().text,
+        "Update Tjommie to manage this agent"
+    );
+    assert!(node("composer.input").is_none(), "no usable message box");
+    assert!(node("composer.send").is_none(), "no send button");
+}
+
+#[gpui::test]
+fn unknown_provider_agent_settings_shows_update_message_and_allows_delete(cx: &mut TestAppContext) {
+    use protocol::model::Provider;
+    use protocol::wire::Notes;
+
+    let mut unknown = bot("b1", "FutureBot", BotState::NeedsSetup);
+    unknown.provider = Provider::Unknown;
+    unknown.model = "future-model".into();
+    let rpc = FakeRpc::new().on::<method::BotsNotes>(|_| {
+        Ok(Notes {
+            text: String::new(),
+        })
+    });
+    let (cx, _) = app(
+        cx,
+        Route::BotSettings("b1".into()),
+        state(vec![unknown], vec![], vec![]),
+        rpc,
+    );
+    draw(cx);
+    assert_eq!(
+        node("bot_form.model.unknown").unwrap().text,
+        "Update Tjommie to manage this agent"
+    );
+    assert!(node("bot_form.model.provider").is_none());
+    assert!(node("bot_settings.delete").is_some());
+}

@@ -80,9 +80,10 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
             .accounts
             .provider_setup()
             .into_iter()
-            .map(|setup| match setup {
-                ProviderSetup::Claude(fields) => (Provider::Claude, fields.version),
-                ProviderSetup::Codex(codex) => (Provider::Codex, codex.setup.version),
+            .filter_map(|setup| match setup {
+                ProviderSetup::Claude(fields) => Some((Provider::Claude, fields.version)),
+                ProviderSetup::Codex(codex) => Some((Provider::Codex, codex.setup.version)),
+                ProviderSetup::Unknown => None,
             })
             .collect();
         let report = context.with_db(|db| {

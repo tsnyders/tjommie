@@ -186,7 +186,7 @@ export function AccountCard({
               <LimitMeter key={`${window.limitId}:${window.windowKey}`} window={window} now={now} />
             ))}
           </div>
-        ) : account.setup?.signedIn ? (
+        ) : account.setup && account.setup.provider !== "unknown" && account.setup.signedIn ? (
           <p className="text-[12px] leading-[18px] text-secondary">Limits show after this account&apos;s first message.</p>
         ) : null)}
       {spending && (
@@ -246,7 +246,7 @@ function AccountMenu({ account, busy, onDialog, onSignIn, onDefault }: { account
                 Make default
               </Menu.Item>
             )}
-            {account.kind === "subscription" && account.setup?.signedIn && (
+            {account.kind === "subscription" && account.setup && account.setup.provider !== "unknown" && account.setup.signedIn && (
               <Menu.Item className={MENU_ITEM} disabled={busy} onClick={onSignIn}>
                 Use a different account
               </Menu.Item>

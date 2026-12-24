@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Plus } from "lucide-react";
-import type { AccountInfo, Provider } from "@tjommie/protocol";
+import type { AccountInfo, ClaudeProviderSetup, CodexProviderSetup, KnownProvider } from "@tjommie/protocol";
 import { accountsOf, closeEpoch, rememberUrl } from "@/lib/accounts";
 import { request } from "@/lib/connection";
 import { errorText } from "@/lib/labels";
@@ -14,10 +14,10 @@ import { AddKeyDialog, AddSubscriptionDialog, CapDialog, RemoveDialog, RenameDia
 import { MENU_ITEM, MENU_POPUP } from "../menu";
 import { Pill } from "../pill";
 
-const PROVIDERS: Provider[] = ["claude", "codex"];
+const PROVIDERS: KnownProvider[] = ["claude", "codex"];
 const MINUTE_MS = 60_000;
 
-type Dialog = { kind: "subscription" | "key"; provider: Provider } | { kind: CardDialog; id: string };
+type Dialog = { kind: "subscription" | "key"; provider: KnownProvider } | { kind: CardDialog; id: string };
 type Open = (Dialog & { epoch: number }) | null;
 
 // Settings: Accounts. Bots run Claude Code and Codex on these accounts; subscriptions sign in on the provider's own page and API keys stay
@@ -41,7 +41,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
   // still hasn't answered, so nothing waits forever).
   const checked = useRef(false);
   useEffect(() => {
-    if (checked.current || !accounts?.some((each) => each.kind === "subscription" && each.setup === null)) return;
+    if (checked.current || !accounts?.some((each) => each.provider !== "unknown" && each.kind === "subscription" && each.setup === null)) return;
     checked.current = true;
     request("accounts.check", {}).catch(() => {});
   }, [accounts]);
@@ -72,7 +72,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
             key={provider}
             provider={provider}
             accounts={accountsOf(accounts, provider)}
-            fallbackSetup={setup?.find((entry) => entry.provider === provider)}
+            fallbackSetup={setup?.find((entry): entry is ClaudeProviderSetup | CodexProviderSetup => entry.provider === provider)}
             render={(each, siblings) => (
               <AccountCard
                 key={each.id}
@@ -122,13 +122,14 @@ function Group({
   render,
   onAdd,
 }: {
-  provider: Provider;
+  provider: KnownProvider;
   accounts: AccountInfo[];
-  fallbackSetup: { installed: boolean; version: string | null; sandbox?: string } | undefined;
+  fallbackSetup: ClaudeProviderSetup | CodexProviderSetup | undefined;
   render: (account: AccountInfo, siblings: AccountInfo[]) => React.ReactNode;
   onAdd: (kind: "subscription" | "key") => void;
 }) {
-  const setup = accounts.find((each) => each.setup)?.setup ?? fallbackSetup;
+  const knownSetup = accounts.find((each): each is AccountInfo & { setup: ClaudeProviderSetup | CodexProviderSetup } => each.setup !== null && each.setup.provider !== "unknown")?.setup;
+  const setup = knownSetup ?? fallbackSetup;
   const installed = setup ? setup.installed : true;
   const sandbox = setup && "sandbox" in setup ? setup.sandbox : undefined;
   const [problem, setProblem] = useState<string | null>(null);

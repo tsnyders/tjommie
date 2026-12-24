@@ -88,4 +88,17 @@ describe("sign-in notifications", () => {
     banner = { kind: "signIn", account }; await render();
     expect(document.querySelector('[data-slot="sign-in-toast"]')).toBeNull();
   });
+
+  it("never treats unknown provider setup entries as signed in", async () => {
+    const unknownAccount = { id: "future", label: "Future", provider: "unknown", kind: "subscription", setup: { provider: "unknown" } } as AccountInfo;
+    banner = { kind: "setup", signIn: true, sandbox: false, text: "Claude Code isn't signed in for Tjommie yet." };
+    await render();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss account notification"]')!.click());
+    await settle();
+    banner = null; await render();
+    await act(async () => update((state) => ({ ...state, setup: [{ provider: "unknown" }], accounts: [account, unknownAccount] })));
+    banner = { kind: "setup", signIn: true, sandbox: false, text: "Claude Code isn't signed in for Tjommie yet." };
+    await render();
+    expect(document.querySelector('[data-slot="sign-in-toast"]')).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDiagnosticReport } from "./diagnostics.ts";
+import { HostDiagnostics, parseDiagnosticReport } from "./diagnostics.ts";
 
 const valid = () => JSON.stringify({
   reportVersion: 1, device: { platform: "windows", appVersion: "0.3.2", fileBridge: "present" },
@@ -20,5 +20,23 @@ describe("diagnostic export boundary", () => {
   });
   it("bounds byte length before JSON parsing, including multibyte input", () => {
     for (const report of ["x".repeat(16385), "é".repeat(10000), "{malformed", null]) expect(() => parseDiagnosticReport(report)).toThrow("Invalid diagnostic report.");
+  });
+  it("maps unknown providers and allows up to 16 provider entries", () => {
+    const three = [{ provider: "claude", version: null }, { provider: "codex", version: null }, { provider: "future", version: "1.2.3" }];
+    const diag = HostDiagnostics.parse({ appVersion: null, daemonVersion: "0.10.0", providers: three, relay: "off", storage: "ok" });
+    expect(diag.providers[2]).toEqual({ provider: "unknown", version: "1.2.3" });
+    expect(HostDiagnostics.safeParse({ appVersion: null, daemonVersion: "0.10.0", providers: Array.from({ length: 16 }, () => ({ provider: "future", version: null })), relay: "off", storage: "ok" }).success).toBe(true);
+    expect(HostDiagnostics.safeParse({ appVersion: null, daemonVersion: "0.10.0", providers: Array.from({ length: 17 }, () => ({ provider: "future", version: null })), relay: "off", storage: "ok" }).success).toBe(false);
+    expect(HostDiagnostics.safeParse({ appVersion: null, daemonVersion: "0.10.0", providers: [{ provider: 123, version: null }], relay: "off", storage: "ok" }).success).toBe(false);
+    expect(HostDiagnostics.safeParse({ appVersion: null, daemonVersion: "0.10.0", providers: [{ version: null }], relay: "off", storage: "ok" }).success).toBe(false);
+
+    const report = JSON.parse(valid()) as { host: { providers: { provider: string; version: string | null }[] } };
+    report.host.providers = three;
+    const normalized = JSON.parse(parseDiagnosticReport(JSON.stringify(report))) as { host: { providers: { provider: string; version: string | null }[] } };
+    expect(normalized.host.providers[2]).toEqual({ provider: "unknown", version: "1.2.3" });
+    report.host.providers = Array.from({ length: 16 }, () => ({ provider: "future", version: null }));
+    expect(() => parseDiagnosticReport(JSON.stringify(report))).not.toThrow();
+    report.host.providers = Array.from({ length: 17 }, () => ({ provider: "future", version: null }));
+    expect(() => parseDiagnosticReport(JSON.stringify(report))).toThrow("Invalid diagnostic report.");
   });
 });

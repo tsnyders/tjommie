@@ -551,7 +551,7 @@
             ]
           },
           "providers": {
-            "maxItems": 2,
+            "maxItems": 16,
             "type": "array",
             "items": {
               "type": "object",
@@ -560,7 +560,8 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "unknown"
                   ]
                 },
                 "version": {
@@ -5774,7 +5775,8 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "unknown"
               ]
             },
             "label": {
@@ -5922,6 +5924,19 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -6417,7 +6432,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "label": {
@@ -6565,6 +6581,19 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -7027,7 +7056,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "label": {
@@ -7175,6 +7205,19 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -7630,7 +7673,8 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "unknown"
               ]
             },
             "label": {
@@ -7778,6 +7822,19 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -8211,7 +8268,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "label": {
@@ -8359,6 +8417,19 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -8861,7 +8932,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "label": {
@@ -9009,6 +9081,19 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -9504,7 +9589,8 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "unknown"
                     ]
                   },
                   "label": {
@@ -9652,6 +9738,19 @@
                               "plan",
                               "error",
                               "sandbox"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "unknown"
+                              }
+                            },
+                            "required": [
+                              "provider"
                             ],
                             "additionalProperties": false
                           }
@@ -11552,7 +11651,8 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "unknown"
                   ]
                 },
                 "model": {
@@ -13787,7 +13887,8 @@
                       "type": "string",
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "unknown"
                       ]
                     }
                   }
@@ -13880,7 +13981,8 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "unknown"
                   ]
                 },
                 "model": {
@@ -14070,7 +14172,8 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "unknown"
               ]
             }
           }
@@ -14218,6 +14321,19 @@
                 "plan",
                 "error",
                 "sandbox"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "provider"
               ],
               "additionalProperties": false
             }
@@ -14429,7 +14545,8 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "unknown"
               ]
             },
             "model": {
@@ -14675,7 +14792,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "model": {
@@ -14924,7 +15042,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "model": {
@@ -15107,7 +15226,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "model": {
@@ -17825,7 +17945,8 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "unknown"
               ]
             },
             "label": {
@@ -17973,6 +18094,19 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -18837,7 +18971,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "model": {
@@ -19224,6 +19359,19 @@
                 "sandbox"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -19239,7 +19387,8 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "unknown"
             ]
           },
           "attempt": {
@@ -22481,17 +22630,13 @@
                 ]
               },
               "providers": {
-                "maxItems": 2,
+                "maxItems": 16,
                 "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
                     "provider": {
-                      "type": "string",
-                      "enum": [
-                        "claude",
-                        "codex"
-                      ]
+                      "type": "string"
                     },
                     "version": {
                       "anyOf": [

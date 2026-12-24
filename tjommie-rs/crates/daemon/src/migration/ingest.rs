@@ -643,6 +643,12 @@ fn merge_in(
     )?;
     let (mut imported, mut needs_folder, mut providers) = (Vec::new(), Vec::new(), Vec::new());
     for (agent, status) in chosen.iter().zip(&statuses) {
+        if agent.provider == Provider::Unknown {
+            return Err(RpcError::new(
+                ErrorCode::BadParams,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            ));
+        }
         let name = match status {
             ImportAgentStatus::AlreadyHere => continue,
             ImportAgentStatus::New => agent.name.clone(),

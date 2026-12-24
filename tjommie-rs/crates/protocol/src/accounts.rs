@@ -256,10 +256,12 @@ pub struct AccountInfo {
 )]
 pub enum AccountInput {
     Subscription {
+        #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
         provider: Provider,
         label: String,
     },
     ApiKey {
+        #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
         provider: Provider,
         label: String,
         api_key: ApiKey,
@@ -347,6 +349,10 @@ struct UsageQueryFields {
     time_zone: TimeZone,
     bot_id: Option<String>,
     account_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_known_provider"
+    )]
     provider: Option<Provider>,
     model: Option<String>,
 }

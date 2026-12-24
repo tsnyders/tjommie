@@ -1205,6 +1205,7 @@ fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Unknown => "unknown",
     }
 }
 
@@ -1239,6 +1240,9 @@ impl CliHost for FixtureHost {
 
     /// A placeholder that is no path, so the providers look installed and nothing could start it.
     fn find_cli(&self, name: Provider) -> Option<CliCommand> {
+        if name == Provider::Unknown {
+            return None;
+        }
         Some(CliCommand {
             file: format!("<provider fixtures>/{}", provider_name(name)),
             args: Vec::new(),

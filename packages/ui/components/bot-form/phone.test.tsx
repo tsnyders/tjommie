@@ -1,8 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { Shield } from "lucide-react";
+import type { Bot } from "@tjommie/protocol";
 import { NEW_BOT } from "@/lib/bot-form";
+import { modelLabel, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { Identity } from "./identity";
+import { ModelRow } from "./model-row";
 import { Row } from "./rows";
 
 vi.mock("@/lib/connection", () => ({ request: vi.fn(), daemon: vi.fn() }));
@@ -38,5 +41,12 @@ describe("the bot form on a phone", () => {
     expect(out).toContain("max-sm:min-h-14");
     expect(out).toContain("max-sm:whitespace-normal");
     expect(out).toContain("max-w-[60%]");
+  });
+
+  it("shows the update message with no editable picker for an unknown provider", () => {
+    expect(modelLabel({ provider: "unknown", model: "future" } as Pick<Bot, "provider" | "model">)).toBe(UNKNOWN_PROVIDER_MESSAGE);
+    const out = renderToStaticMarkup(<ModelRow provider="unknown" model="future" accountId={null} onChange={() => {}} />);
+    expect(out).toContain(UNKNOWN_PROVIDER_MESSAGE);
+    expect(out).not.toContain("<button");
   });
 });

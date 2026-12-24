@@ -97,7 +97,7 @@ pub fn switch_provider(
     left: &mut LeftChoice,
     default_model: Option<&str>,
 ) {
-    if form.provider == to {
+    if form.provider == to || form.provider == Provider::Unknown || to == Provider::Unknown {
         return;
     }
     left.insert(
@@ -197,7 +197,9 @@ pub fn patch_for(bot: &Bot, form: &BotForm, bots: &[Bot]) -> BotPatch {
     if form.instructions != bot.instructions {
         patch.instructions = Some(form.instructions.clone());
     }
-    if form.provider != bot.provider || form.model != bot.model {
+    if form.provider != Provider::Unknown
+        && (form.provider != bot.provider || form.model != bot.model)
+    {
         patch.provider = Some(form.provider);
         patch.model = Some(form.model.clone());
     }
@@ -274,15 +276,20 @@ pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider)
                 "Full auto: never asks. It can run any command and change any file your Mac account can."
             }
         },
-        Autonomy::Folder if provider == Provider::Claude => {
-            "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
-        }
-        Autonomy::Folder => match host {
-            AgentHost::Windows => {
-                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+        Autonomy::Folder => match provider {
+            Provider::Claude => {
+                "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
             }
-            AgentHost::ThisMac => {
-                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+            Provider::Codex => match host {
+                AgentHost::Windows => {
+                    "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+                }
+                AgentHost::ThisMac => {
+                    "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+                }
+            },
+            Provider::Unknown => {
+                "Own folder: works freely inside its own folder and asks before anything else."
             }
         },
     }

@@ -108,6 +108,7 @@ pub(super) fn short_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude",
         Provider::Codex => "Codex",
+        Provider::Unknown => "Unknown",
     }
 }
 
@@ -115,6 +116,7 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Unknown => "unknown",
     }
 }
 
@@ -122,6 +124,7 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Unknown => Provider::Unknown,
     }
 }
 
@@ -266,9 +269,11 @@ fn prepare_sandbox(accounts: &Entity<Accounts>, id: String, cx: &mut App) {
 /// A subscription whose first check hasn't come back is checked once when the section opens; its card offers Check
 /// again if it still hasn't answered, so nothing waits for ever.
 fn first_check(accounts: &Entity<Accounts>, list: &[AccountInfo], cx: &mut App) {
-    let unchecked = list
-        .iter()
-        .any(|each| each.kind == AccountKind::Subscription && each.setup.is_none());
+    let unchecked = list.iter().any(|each| {
+        each.provider != Provider::Unknown
+            && each.kind == AccountKind::Subscription
+            && each.setup.is_none()
+    });
     if accounts.read(cx).checked || !unchecked {
         return;
     }
@@ -295,6 +300,7 @@ fn stuck_cards(
     let mut started = false;
     let stuck = accounts.update(cx, |accounts, _| {
         list.iter()
+            .filter(|account| account.provider != Provider::Unknown)
             .map(|account| {
                 let waiting = account.kind == AccountKind::Subscription
                     && account.setup.is_none()
@@ -682,7 +688,8 @@ fn card_menu(data: &CardData<'_>, accounts: &Entity<Accounts>) -> Option<AnyElem
     let signed_in = account
         .setup
         .as_ref()
-        .is_some_and(|setup| report_of(setup).signed_in);
+        .and_then(report_of)
+        .is_some_and(|report| report.signed_in);
     if account.kind == AccountKind::Subscription && signed_in && !data.busy {
         let (accounts, id) = (accounts.clone(), id.clone());
         let different = MenuItem::new(
@@ -869,7 +876,8 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
             if account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| report_of(setup).signed_in) =>
+                .and_then(report_of)
+                .is_some_and(|report| report.signed_in) =>
         {
             let later = "Limits show after this account's first message.";
             Some(line(
@@ -1109,8 +1117,12 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         .iter()
         .find_map(|each| each.setup.as_ref())
         .or(data.fallback);
-    let installed = setup.is_none_or(|setup| report_of(setup).installed);
-    let version = setup.and_then(|setup| report_of(setup).version.clone());
+    let installed = setup
+        .and_then(report_of)
+        .is_none_or(|report| report.installed);
+    let version = setup
+        .and_then(report_of)
+        .and_then(|report| report.version.clone());
     let sandbox = match setup {
         Some(ProviderSetup::Codex(codex)) => Some(codex.sandbox),
         _ => None,
@@ -1212,6 +1224,10 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
                         .child(", then check again."),
                 )
             }
+            Provider::Unknown => (
+                crate::model::labels::UNKNOWN_PROVIDER_MESSAGE.to_owned(),
+                div().child(crate::model::labels::UNKNOWN_PROVIDER_MESSAGE),
+            ),
         };
         row.semantic(format!("settings.accounts.{key}.install"), Role::Paragraph)
             .aria_label(said)
@@ -1354,7 +1370,10 @@ pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     // Each card's usage, its menu's focus handle, and Add's: gathered while `cx` can still change.
     let mut usage_lines: HashMap<String, String> = HashMap::new();
     let mut mores: HashMap<String, FocusHandle> = HashMap::new();
-    for account in &list {
+    for account in list
+        .iter()
+        .filter(|account| account.provider != Provider::Unknown)
+    {
         let id = account.id.clone();
         let reader = SharedString::from(format!("settings.accounts.{id}.usage_state"));
         let usage = window.use_keyed_state(reader, cx, {

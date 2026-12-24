@@ -62,6 +62,7 @@ pub struct Id {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderParams {
+    #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
     pub provider: Provider,
 }
 

@@ -337,7 +337,13 @@ impl Tasks {
             let Some(id) = id.filter(|id| !id.is_empty()) else {
                 continue;
             };
-            get_stored_bot(db, id)?;
+            let bot = get_stored_bot(db, id)?;
+            if bot.provider == protocol::model::Provider::Unknown {
+                return Err(RpcError::new(
+                    ErrorCode::BadState,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
             let member = project
                 .input
                 .members
@@ -1803,6 +1809,9 @@ impl Tasks {
             );
         }
         let bot = get_stored_bot(&db, &bot_id)?;
+        if bot.provider == protocol::model::Provider::Unknown {
+            return unavailable(crate::bots::UNKNOWN_PROVIDER_ERROR, &mut evaluation);
+        }
         let checks = self.options.checks.clone().or_else(|| {
             (bot.autonomy == Autonomy::Full)
                 .then(|| self.options.host_checks.clone())

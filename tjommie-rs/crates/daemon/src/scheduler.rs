@@ -638,6 +638,14 @@ impl Scheduler {
                 RoutineRunStatus::Missed,
                 Some("The PC was off or asleep, or Tjommie wasn't running."),
             )?
+        } else if bot.provider == protocol::model::Provider::Unknown {
+            add_run(
+                db,
+                &routine.id,
+                &due_at,
+                RoutineRunStatus::Skipped,
+                Some(crate::bots::UNKNOWN_PROVIDER_ERROR),
+            )?
         } else if bot.paused {
             add_run(
                 db,
@@ -698,7 +706,14 @@ impl Scheduler {
                     "Enable this routine before retrying it",
                 ));
             }
-            if get_stored_bot(db, &routine.bot_id)?.paused {
+            let bot = get_stored_bot(db, &routine.bot_id)?;
+            if bot.provider == protocol::model::Provider::Unknown {
+                return Err(RpcError::new(
+                    ErrorCode::BadState,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
+            if bot.paused {
                 return Err(RpcError::new(
                     ErrorCode::BadState,
                     "Unpause this agent before retrying its routine",
