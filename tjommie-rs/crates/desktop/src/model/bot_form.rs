@@ -264,6 +264,15 @@ pub const AUTONOMY_LEVELS: [(Autonomy, &str); 3] = [
     (Autonomy::Full, "Full auto"),
 ];
 
+/// Said under Autonomy for Antigravity, which has no other way to run.
+pub const ANTIGRAVITY_FULL_ONLY: &str =
+    "Antigravity can only run on Full auto: it does not always ask before running commands.";
+
+/// Whether an agent of `provider` can run on `autonomy`. The form never changes either one for the owner.
+pub fn autonomy_allowed(provider: Provider, autonomy: Autonomy) -> bool {
+    provider != Provider::Antigravity || autonomy == Autonomy::Full
+}
+
 /// The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
     autonomy_help_on(AgentHost::Windows, autonomy, provider)
@@ -271,6 +280,9 @@ pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
 
 /// [`autonomy_help`] for `host`: Full auto names the account, and Codex's Own folder the home folder (#77).
 pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider) -> &'static str {
+    if provider == Provider::Antigravity {
+        return ANTIGRAVITY_FULL_ONLY;
+    }
     match autonomy {
         Autonomy::Ask => "Always ask: asks before every change it makes.",
         Autonomy::Full => match host {

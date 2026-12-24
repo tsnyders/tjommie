@@ -231,6 +231,7 @@ pub struct RadioGroup<V: Copy + PartialEq + 'static> {
     choices: Vec<Choice<V>>,
     look: Look,
     on_change: Option<OnChange<V>>,
+    off: Vec<V>,
 }
 
 impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
@@ -243,6 +244,7 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             choices: Vec::new(),
             look: Look::Segmented,
             on_change: None,
+            off: Vec::new(),
         }
     }
 
@@ -281,6 +283,12 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             label: label.into(),
             draw: Some(Box::new(draw)),
         });
+        self
+    }
+
+    /// Choices that are shown but can't be picked.
+    pub fn off(mut self, values: impl IntoIterator<Item = V>) -> Self {
+        self.off.extend(values);
         self
     }
 
@@ -338,7 +346,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
         if segmented {
             group = group.min_w_0().flex_wrap().rounded(px(18.));
         }
+        let off = self.off;
         let moves = |by: isize| {
+            let off = off.clone();
             let handles = handles.clone();
             let values = values.clone();
             let on_change = self.on_change.clone();
@@ -350,7 +360,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 let to = (at as isize + by).rem_euclid(count) as usize;
                 if let (Some(handle), Some(value)) = (handles.get(to), values.get(to)) {
                     handle.focus(window, cx);
-                    if let Some(on_change) = &on_change {
+                    if let Some(on_change) = &on_change
+                        && !off.contains(value)
+                    {
                         on_change(*value, window, cx);
                     }
                 }
@@ -386,6 +398,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .when(off.contains(&choice.value), |option| {
+                    option.semantic_disabled(true).cursor_default().opacity(0.4)
+                })
                 .map(|option| match (&choice.draw, &glass) {
                     (Some(draw), _) => option.rounded(r(corner)).child(draw(on, cx)),
                     (None, Some((track, pill))) => {
@@ -432,8 +447,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .when(ring, |option| option.child(focus_ring(corner, cx)));
             let value = choice.value;
             let on_change = self.on_change.clone();
-            let press: Option<crate::ui::primitives::button::Handler> =
-                on_change.map(|on_change| {
+            let press: Option<crate::ui::primitives::button::Handler> = on_change
+                .filter(|_| !off.contains(&value))
+                .map(|on_change| {
                     Rc::new(move |window: &mut Window, cx: &mut App| on_change(value, window, cx))
                         as crate::ui::primitives::button::Handler
                 });

@@ -14,7 +14,7 @@ use protocol::wire::{BotsPause, BotsUpdate, Id, method};
 use super::form::{self, FormState, Saved};
 use super::{chip, footer, header, page};
 use crate::guard::{guarded, guarded_async};
-use crate::model::bot_form::{form_from_bot, name_problem, patch_for};
+use crate::model::bot_form::{autonomy_allowed, form_from_bot, name_problem, patch_for};
 use crate::model::format::long_date;
 use crate::model::labels::{error_text, state_label};
 use crate::semantic::SemanticExt as _;
@@ -267,7 +267,10 @@ impl Render for BotSettings {
                 run(&screen, call, |_| {}, cx);
             })
         };
-        let can_save = !self.busy && dirty && name_error.is_none();
+        let can_save = !self.busy
+            && dirty
+            && name_error.is_none()
+            && autonomy_allowed(form.provider, form.autonomy);
         let save = {
             let (screen, id, patch, chat) =
                 (screen.clone(), bot.id.clone(), patch.clone(), chat.clone());

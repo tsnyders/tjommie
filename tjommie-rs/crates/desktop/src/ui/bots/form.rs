@@ -65,6 +65,8 @@ pub struct FormState {
     pub folder: Entity<InputState>,
     /// The Account and model row's open tab, and each provider's models as read.
     tab: Provider,
+    /// What the model list is filtered by.
+    filter: Entity<InputState>,
     models: HashMap<Provider, Vec<ModelInfo>>,
     model_problems: HashMap<Provider, SharedString>,
     reading: HashSet<Provider>,
@@ -81,7 +83,15 @@ impl FormState {
             InputState::new(window, cx)
                 .default_value(form.project_folder.clone().unwrap_or_default())
         });
+        let filter = cx.new(|cx| InputState::new(window, cx));
         let fields = vec![
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                guarded("filter the models", || {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                });
+            }),
             cx.subscribe(&name, |this, field, event: &InputEvent, cx| {
                 guarded("name an agent", || {
                     if matches!(event, InputEvent::Change) {
@@ -113,6 +123,7 @@ impl FormState {
             name,
             instructions,
             folder,
+            filter,
             models: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
@@ -435,7 +446,7 @@ fn choice(
     pressable(button, press).into_any_element()
 }
 
-/// Account and model (`ModelRow`, WF11): Claude or Codex, that provider's accounts and models, and a caption; under the
+/// Account and model (`ModelRow`, WF11): the provider, that provider's accounts and models, and a caption; under the
 /// row, what the account in use means for this agent. Each provider's models are read once, when the row first shows
 /// that provider.
 fn model_row(
@@ -574,6 +585,11 @@ fn model_controls(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let (filter, query) = {
+        let filter = state.read(cx).filter.clone();
+        let query = filter.read(cx).value().trim().to_lowercase();
+        (filter, query)
+    };
     let (form, tab, models, failed) = {
         let state = state.read(cx);
         (
@@ -599,23 +615,41 @@ fn model_controls(
     let default_model = models.as_deref().and_then(provider_default);
     let tabs = {
         let state = state.clone();
-        RadioGroup::new("bot_form.model.provider", "Provider", tab)
-            .choice(Provider::Claude, "claude", "Claude")
-            .choice(Provider::Codex, "codex", "Codex")
-            .on_choose(move |next, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.tab = next;
-                    state.model_problems.clear();
-                    // The tab is the provider: its default account and model, or what it had (#72).
-                    let default = state
-                        .models
-                        .get(&next)
-                        .map(Vec::as_slice)
-                        .and_then(provider_default);
-                    switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
-                    cx.notify();
-                })
+        // Claude and Codex always; the rest once they have an account, or while the agent uses one.
+        let tabs = [
+            (Provider::Opencode, "opencode", "OpenCode"),
+            (Provider::Antigravity, "antigravity", "Antigravity"),
+            (Provider::Openrouter, "openrouter", "OpenRouter"),
+        ]
+        .into_iter()
+        .filter(|(provider, ..)| {
+            !accounts_of(list, *provider).is_empty()
+                || form.provider == *provider
+                || tab == *provider
+        })
+        .fold(
+            RadioGroup::new("bot_form.model.provider", "Provider", tab)
+                .choice(Provider::Claude, "claude", "Claude")
+                .choice(Provider::Codex, "codex", "Codex"),
+            |tabs, (provider, key, label)| tabs.choice(provider, key, label),
+        );
+        tabs.on_choose(move |next, window, cx| {
+            state.update(cx, |state, cx| {
+                state
+                    .filter
+                    .update(cx, |filter, cx| filter.set_value("", window, cx));
+                state.tab = next;
+                state.model_problems.clear();
+                // The tab is the provider: its default account and model, or what it had (#72).
+                let default = state
+                    .models
+                    .get(&next)
+                    .map(Vec::as_slice)
+                    .and_then(provider_default);
+                switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
+                cx.notify();
             })
+        })
     };
     let account_rows: AnyElement = match accounts {
         None => note("Loading the accounts", cx),
@@ -667,42 +701,66 @@ fn model_controls(
     let model_rows: AnyElement = match (&failed, &models) {
         (Some(failed), _) => problem("bot_form.model.problem", failed.clone(), cx),
         (None, None) => note("Loading the models", cx),
-        (None, Some(models)) => div()
-            .flex()
-            .flex_col()
-            .gap(r(theme(cx).space.s4))
-            .children(models.iter().map(|info| {
-                let selected = form.provider == tab && form.model == info.id;
-                let shown = if tab == Provider::Claude {
-                    info.label.trim_start_matches("Claude ").to_owned()
-                } else {
-                    info.label.clone()
-                };
-                let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
-                let (provider, account) = (form.provider, form.account_id.clone());
-                choice(
-                    format!("bot_form.model.model.{}", info.id),
-                    shown,
-                    None,
-                    selected,
-                    true,
-                    move |_, cx| {
-                        state.update(cx, |state, cx| {
-                            state.form.account_id = if provider == tab {
-                                account.clone()
-                            } else {
-                                in_tab.clone()
-                            };
-                            state.form.provider = tab;
-                            state.form.model = id.clone();
-                            cx.notify();
+        (None, Some(models)) => {
+            // A long list (OpenRouter's) gets a filter box and scrolls in place.
+            let long = models.len() > 12;
+            let rows = div()
+                .id("bot_form.model.list")
+                .flex()
+                .flex_col()
+                .gap(r(theme(cx).space.s4))
+                .when(long, |rows| rows.max_h(r(320.)).overflow_y_scroll())
+                .children(
+                    models
+                        .iter()
+                        .filter(|info| {
+                            !long
+                                || info.label.to_lowercase().contains(&query)
+                                || info.id.to_lowercase().contains(&query)
                         })
-                    },
-                    window,
-                    cx,
+                        .map(|info| {
+                            let selected = form.provider == tab && form.model == info.id;
+                            let shown = if tab == Provider::Claude {
+                                info.label.trim_start_matches("Claude ").to_owned()
+                            } else {
+                                info.label.clone()
+                            };
+                            let (state, id, in_tab) =
+                                (state.clone(), info.id.clone(), in_tab.clone());
+                            let (provider, account) = (form.provider, form.account_id.clone());
+                            choice(
+                                format!("bot_form.model.model.{}", info.id),
+                                shown,
+                                None,
+                                selected,
+                                true,
+                                move |_, cx| {
+                                    state.update(cx, |state, cx| {
+                                        state.form.account_id = if provider == tab {
+                                            account.clone()
+                                        } else {
+                                            in_tab.clone()
+                                        };
+                                        state.form.provider = tab;
+                                        state.form.model = id.clone();
+                                        cx.notify();
+                                    })
+                                },
+                                window,
+                                cx,
+                            )
+                        }),
+                );
+            div()
+                .flex()
+                .flex_col()
+                .gap(r(theme(cx).space.s4))
+                .children(
+                    long.then(|| TextField::new("bot_form.model.filter", "Filter models", &filter)),
                 )
-            }))
-            .into_any_element(),
+                .child(rows)
+                .into_any_element()
+        }
     };
     let theme = theme(cx);
     let colors = palette(cx);
@@ -730,7 +788,6 @@ fn model_controls(
                 .child(match tab {
                     Provider::Claude => "Latest versions are picked automatically.",
                     Provider::Codex => "Models from Codex's own list.",
-                    // WP2
                     Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
                         "Models from the provider's own list."
                     }

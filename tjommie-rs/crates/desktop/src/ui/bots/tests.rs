@@ -772,3 +772,111 @@ fn a_dialog_s_close_cross_can_be_seen_in_light_and_dark() {
         }
     }
 }
+
+fn account(provider: &str) -> protocol::accounts::AccountInfo {
+    serde_json::from_value(serde_json::json!({
+        "id": format!("{provider}-1"), "provider": provider, "label": format!("{provider} key"), "kind": "api_key",
+        "isDefault": true, "isFallback": false, "spendingCapUsd": null, "createdAt": "2026-10-01T00:00:00.000Z",
+        "hasCredential": true, "setup": null, "limits": [], "signIn": null,
+        "spending": { "knownUsd": 0, "unknownRows": 0, "capUsd": null, "blocked": false }
+    }))
+    .expect("an account")
+}
+
+fn with_accounts(bots: Vec<Bot>, providers: &[&str]) -> crate::model::state::AppState {
+    let mut state = state(bots, vec![], vec![]);
+    state.accounts = Some(providers.iter().map(|provider| account(provider)).collect());
+    state
+}
+
+fn models(count: usize) -> Vec<protocol::model::ModelInfo> {
+    (0..count)
+        .map(|at| {
+            serde_json::from_value(serde_json::json!(
+                { "id": format!("m{at}"), "label": format!("Model {at}"), "isDefault": false }
+            ))
+            .expect("a model")
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_new_provider_has_a_tab_only_with_an_account(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new().on::<method::ModelsList>(|_| Ok(models(2)));
+    let state = with_accounts(vec![], &["openrouter"]);
+    let (cx, _) = app(cx, Route::NewBot, state, rpc);
+    click(cx, "bot_form.model");
+    draw(cx);
+    assert!(node("bot_form.model.provider.claude").is_some());
+    assert!(node("bot_form.model.provider.codex").is_some());
+    assert!(node("bot_form.model.provider.openrouter").is_some());
+    assert!(node("bot_form.model.provider.opencode").is_none());
+    assert!(node("bot_form.model.provider.antigravity").is_none());
+    assert!(node("bot_form.model.filter").is_none(), "a short list");
+}
+
+#[gpui::test]
+fn a_long_model_list_can_be_filtered(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new().on::<method::ModelsList>(|_| Ok(models(20)));
+    let state = with_accounts(vec![], &["openrouter"]);
+    let (cx, _) = app(cx, Route::NewBot, state, rpc);
+    click(cx, "bot_form.model");
+    draw(cx);
+    click(cx, "bot_form.model.provider.openrouter");
+    draw(cx);
+    click(cx, "bot_form.model.filter");
+    cx.simulate_input("model 17");
+    draw(cx);
+    assert!(node("bot_form.model.model.m17").is_some());
+    assert!(node("bot_form.model.model.m1").is_none());
+}
+
+#[gpui::test]
+fn antigravity_is_created_only_on_full_auto(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::ModelsList>(|_| Ok(models(2)))
+        .on::<method::BotsCreate>(|_| Ok(made("b9", "Harbour")));
+    let state = with_accounts(vec![], &["antigravity"]);
+    let (cx, calls) = app(cx, Route::NewBot, state, rpc);
+    click(cx, "bot_form.name");
+    cx.simulate_input("Harbour");
+    click(cx, "bot_form.model");
+    draw(cx);
+    click(cx, "bot_form.model.provider.antigravity");
+    draw(cx);
+    click(cx, "new_bot.create");
+    draw(cx);
+    assert!(calls_of(&calls.calls(), "bots.create").is_empty());
+    click(cx, "bot_form.autonomy.levels.ask");
+    draw(cx);
+    click(cx, "bot_form.autonomy.levels.full");
+    draw(cx);
+    click(cx, "dialog.confirm");
+    draw(cx);
+    click(cx, "new_bot.create");
+    draw(cx);
+    let made = calls_of(&calls.calls(), "bots.create");
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0]["provider"], "antigravity");
+    assert_eq!(made[0]["autonomy"], "full");
+}
+
+#[gpui::test]
+fn an_antigravity_agent_on_another_autonomy_cannot_be_saved(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::BotsNotes>(|_| {
+            Ok(Notes {
+                text: String::new(),
+            })
+        })
+        .on::<method::ModelsList>(|_| Ok(models(2)));
+    let mut forge = made("b1", "Forge");
+    forge.provider = protocol::model::Provider::Antigravity;
+    let state = with_accounts(vec![forge], &["antigravity"]);
+    let (cx, calls) = app(cx, Route::BotSettings("b1".into()), state, rpc);
+    click(cx, "bot_form.name");
+    cx.simulate_input(" Two");
+    click(cx, "bot_settings.save");
+    draw(cx);
+    assert!(calls_of(&calls.calls(), "bots.update").is_empty());
+}

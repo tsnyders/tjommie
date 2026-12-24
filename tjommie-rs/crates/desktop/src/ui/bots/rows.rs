@@ -10,7 +10,9 @@ use gpui::{
 };
 use protocol::model::{Autonomy, Bot, Provider};
 
-use crate::model::bot_form::{AUTONOMY_LEVELS, AgentHost, autonomy_help_on, full_auto_confirm};
+use crate::model::bot_form::{
+    AUTONOMY_LEVELS, AgentHost, autonomy_allowed, autonomy_help_on, full_auto_confirm,
+};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Look, RadioGroup};
 use crate::ui::primitives::avatar::BotAvatar;
@@ -313,7 +315,12 @@ pub fn autonomy(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let open = *open_state(id, true, window, cx).read(cx);
+    let state = open_state(id, true, window, cx);
+    // A choice that stops the save is never folded away.
+    if !autonomy_allowed(provider, autonomy) {
+        state.update(cx, |open, _| *open = true);
+    }
+    let open = *state.read(cx);
     let label = AUTONOMY_LEVELS
         .iter()
         .find(|(level, _)| *level == autonomy)
@@ -340,8 +347,12 @@ pub fn autonomy(
             );
             let on_change = on_change.clone();
             let name = name.clone();
+            let off = AUTONOMY_LEVELS
+                .iter()
+                .map(|(level, _)| *level)
+                .filter(|level| !autonomy_allowed(provider, *level));
             div()
-                .child(levels.on_choose(move |next, window, cx| {
+                .child(levels.off(off).on_choose(move |next, window, cx| {
                     if next == Autonomy::Full {
                         let on_change = on_change.clone();
                         open_confirm(

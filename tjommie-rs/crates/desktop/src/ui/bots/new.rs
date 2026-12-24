@@ -17,8 +17,8 @@ use super::form::{self, FormState};
 use super::{chip, footer, header, page};
 use crate::guard::{guarded, guarded_async};
 use crate::model::bot_form::{
-    AgentHost, RoutineDraft, create_input, name_problem, name_too_long, new_bot_on,
-    routines_summary,
+    AgentHost, RoutineDraft, autonomy_allowed, create_input, name_problem, name_too_long,
+    new_bot_on, routines_summary,
 };
 use crate::model::labels::error_text;
 use crate::model::routines::save_routine;
@@ -119,7 +119,10 @@ fn create(screen: &Entity<NewBot>, cx: &mut App) {
         screen.touched = true;
         cx.notify();
     });
-    if busy || name_problem(&form.name, &bots, None).is_some() {
+    if busy
+        || name_problem(&form.name, &bots, None).is_some()
+        || !autonomy_allowed(form.provider, form.autonomy)
+    {
         return;
     }
     screen.update(cx, |screen, cx| {
@@ -295,13 +298,17 @@ impl Render for NewBot {
             }
             None => {
                 let creating = screen.clone();
+                let allowed = {
+                    let form = &self.form.read(cx).form;
+                    autonomy_allowed(form.provider, form.autonomy)
+                };
                 vec![
                     Pill::new("new_bot.cancel", "Cancel")
                         .on_press(|_, cx| cx.navigate(Route::Agents))
                         .into_any_element(),
                     Pill::new("new_bot.create", "Create agent")
                         .variant(PillVariant::Primary)
-                        .disabled(self.busy)
+                        .disabled(self.busy || !allowed)
                         .on_press(move |_, cx| create(&creating, cx))
                         .into_any_element(),
                 ]
