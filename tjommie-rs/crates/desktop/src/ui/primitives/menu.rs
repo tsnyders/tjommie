@@ -224,9 +224,14 @@ impl RenderOnce for Menu {
                     .zip(focuses)
                     .map(|(entry, focus)| entry_row(entry, focus, &popover, window, cx))
                     .collect();
+                // A long menu (OpenRouter's models) scrolls instead of running off the window.
+                let long = rows.len() > 12;
+                let tallest = window.viewport_size().height * 0.6;
                 let theme = theme(cx);
                 let colors = palette(cx);
                 arrows(div(), &list)
+                    .id("menu.list")
+                    .when(long, |menu| menu.max_h(tallest).overflow_y_scroll())
                     .min_w(r(240.))
                     .p(r(theme.space.s6))
                     .flex()
