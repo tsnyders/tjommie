@@ -67,3 +67,18 @@ fn never_exposes_storage_errors_or_untrusted_version_strings() {
         StorageState::Unavailable
     );
 }
+
+#[test]
+fn lists_a_newer_provider_only_once_it_has_a_setup() {
+    let setup = [(Provider::Antigravity, Some("1.6.4".to_owned()))];
+    let result = host_diagnostics(None, &setup, RelayState::Off, None, None);
+    let providers: Vec<Provider> = result
+        .providers
+        .iter()
+        .map(|entry| entry.provider)
+        .collect();
+    assert_eq!(
+        providers,
+        [Provider::Claude, Provider::Codex, Provider::Antigravity]
+    );
+}

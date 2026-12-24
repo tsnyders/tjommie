@@ -209,7 +209,7 @@ pub fn plan_targets(
             Provider::Claude => {
                 planner.account(&account.folder, Mode::Deny, true, false);
             }
-            // WP2
+            // Their folders hold no program files of ours: no bot may read them.
             Provider::Opencode
             | Provider::Antigravity
             | Provider::Openrouter

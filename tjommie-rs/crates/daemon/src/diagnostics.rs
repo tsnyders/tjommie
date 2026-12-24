@@ -11,6 +11,7 @@ use rusqlite::Connection;
 
 use crate::context::Context;
 use crate::server::Handlers;
+use crate::setup::NEW_PROVIDERS;
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?$")
@@ -39,7 +40,13 @@ pub fn host_diagnostics(
         Some(Ok(result)) if result == "ok" => StorageState::Ok,
         Some(_) => StorageState::Error,
     };
+    // A newer provider is listed once it has a setup, so an app from before them sees no change.
+    let added = NEW_PROVIDERS
+        .into_iter()
+        .filter(|provider| setup.iter().any(|(entry, _)| entry == provider));
     let providers = [Provider::Claude, Provider::Codex]
+        .into_iter()
+        .chain(added)
         .map(|provider| ProviderVersion {
             provider,
             version: version(
@@ -49,7 +56,7 @@ pub fn host_diagnostics(
                     .and_then(|(_, version)| version.as_deref()),
             ),
         })
-        .to_vec();
+        .collect();
     HostDiagnostics {
         app_version: version(app_version),
         daemon_version: version(daemon_version),
