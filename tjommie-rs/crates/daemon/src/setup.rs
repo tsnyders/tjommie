@@ -1027,7 +1027,7 @@ impl Setup {
                     .unwrap_or(Value::Null);
                 normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
             }
-            // WP2
+            // These report no usage windows.
             Provider::Opencode
             | Provider::Antigravity
             | Provider::Openrouter
@@ -1246,7 +1246,7 @@ impl Setup {
         let started = match provider {
             Provider::Claude => self.start_claude_sign_in(&account, &attempt).await,
             Provider::Codex => self.start_codex_sign_in(&account, &attempt).await,
-            // WP2
+            // Answered above; kept so the match stays complete.
             Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
                 Err(not_ready(provider))
             }
