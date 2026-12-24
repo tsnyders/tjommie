@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-24
+
 - New agent and agent settings: "Account and model" is no longer printed over by its own value in a narrower window, and more of the value shows. The Autonomy choice goes onto a second line instead of sticking out of its card.
 - New agent warns right away when a name is longer than 40 characters.
 - In dark mode, the close cross on dialogs is clearly visible.
