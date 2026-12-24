@@ -1139,7 +1139,7 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
     }
 }
 
-async fn collect(child: CliChild, timeout: Duration) -> io::Result<CliOutput> {
+pub(crate) async fn collect(child: CliChild, timeout: Duration) -> io::Result<CliOutput> {
     let CliChild {
         stdin,
         mut stdout,

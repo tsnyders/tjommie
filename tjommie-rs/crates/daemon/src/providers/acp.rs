@@ -114,9 +114,7 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
     if kind == AcpKind::Antigravity {
         // A project's own hooks run commands with no card even under agy's strictest setting.
         if options.autonomy != Autonomy::Full {
-            return Err(failed(
-                "Antigravity can only run on Full auto. Change this agent's autonomy or choose another provider.",
-            ));
+            return Err(failed(crate::bots::ANTIGRAVITY_FULL_ONLY));
         }
         let mut args: Vec<String> = ["acp", "--stdio", "--dangerously-skip-permissions"]
             .map(String::from)

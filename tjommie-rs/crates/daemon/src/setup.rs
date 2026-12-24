@@ -29,7 +29,7 @@ use crate::cli::{
 };
 use crate::ids::{new_id, now_iso};
 use crate::providers::codex_rpc::{CodexServer, JsonRpcLines};
-use crate::providers::{LimitState, LimitWindow, ProviderError, js};
+use crate::providers::{ApiKey, LimitState, LimitWindow, ProviderError, js};
 use crate::server::RpcError;
 
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -1634,7 +1634,7 @@ impl Setup {
         Ok(models)
     }
 
-    // WP2a key field
+    /// `run_cli`, handing over a pasted key the only way a child may get one (`LaunchOptions::provider_key`).
     async fn run_with_key(
         &self,
         cmd: &CliCommand,
@@ -1642,11 +1642,18 @@ impl Setup {
         account: &Account,
         key: Option<&str>,
     ) -> io::Result<CliOutput> {
-        let mut env = self.account_env(account);
-        if let Some(key) = key {
-            env.insert(key_variable(account.provider, key).into(), key.into());
-        }
-        self.0.cli.run_cli(cmd, args, &env, RUN_TIMEOUT).await
+        let env = self.account_env(account);
+        let Some(key) = key else {
+            return self.0.cli.run_cli(cmd, args, &env, RUN_TIMEOUT).await;
+        };
+        let options = LaunchOptions {
+            cwd: std::env::current_dir()?.to_string_lossy().into_owned(),
+            env,
+            claude_api_key: None,
+            provider_key: Some((key_variable(account.provider, key), ApiKey(key.into()))),
+        };
+        let child = self.0.cli.launch(cmd, args.to_vec(), options).await?;
+        crate::cli::collect(child, RUN_TIMEOUT).await
     }
 }
 

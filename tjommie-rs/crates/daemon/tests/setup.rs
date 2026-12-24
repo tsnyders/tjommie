@@ -18,7 +18,7 @@ use daemon::cli::{
     LaunchOptions, WorkerTermination,
 };
 use daemon::providers::codex_rpc::{CodexServer, JsonRpcLines};
-use daemon::providers::{LimitState, LimitWindow, ProviderError};
+use daemon::providers::{ApiKey, LimitState, LimitWindow, ProviderError};
 use daemon::setup::{
     Account, Setup, parse_claude_status, parse_codex_account_limits, parse_version,
 };
@@ -1928,19 +1928,35 @@ async fn lists_only_the_keys_own_models_and_hands_the_key_to_the_child_environme
     ] {
         let f = Fixture::new();
         f.add(provider, AccountKind::ApiKey);
-        f.host.set_run(program(0, listed));
-        let models = f
-            .setup
-            .list_models_with_key(&f.db, provider, Some(key.into()))
-            .await
-            .unwrap();
+        let answer = async {
+            while f.host.launched() == 0 {
+                tokio::task::yield_now().await;
+            }
+            let mut child = f.host.children.lock().unwrap().pop().unwrap();
+            child.stdout.write_all(listed.as_bytes()).await.unwrap();
+            child.exit.fire(CliExit::Exited {
+                code: Some(0),
+                signal: None,
+            });
+        };
+        let (models, ()) = tokio::join!(
+            f.setup
+                .list_models_with_key(&f.db, provider, Some(key.into())),
+            answer
+        );
         assert_eq!(
-            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            models
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
             ids
         );
-        let runs = f.host.runs.lock().unwrap();
-        let (_, args, env) = runs.last().unwrap();
-        assert_eq!(env.get(variable).map(String::as_str), Some(key));
+        let launches = f.host.launches.lock().unwrap();
+        let (_, args, options) = launches.last().unwrap();
+        // The environment is scrubbed of keys, so the key travels beside it.
+        assert_eq!(options.provider_key, Some((variable, ApiKey(key.into()))));
+        assert!(!options.env.values().any(|value| value.contains(key)));
         assert!(!args.join(" ").contains(key));
     }
 }

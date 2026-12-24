@@ -200,6 +200,16 @@ pub fn default_autonomy_on(macos: bool) -> Autonomy {
     }
 }
 
+/// Refused on create and update, and again when the agent starts (`providers/acp.rs`).
+pub(crate) const ANTIGRAVITY_FULL_ONLY: &str = "Antigravity can only run on Full auto. Change this agent's autonomy or choose another provider.";
+
+fn check_autonomy(provider: Provider, autonomy: Autonomy) -> Result<(), RpcError> {
+    if provider == Provider::Antigravity && autonomy != Autonomy::Full {
+        return Err(bad_params(ANTIGRAVITY_FULL_ONLY));
+    }
+    Ok(())
+}
+
 /// Makes the home folder with `notes.md` and an `inbox`, then the row, its chat and its links in one transaction.
 pub fn create_bot(
     db: &Connection,
@@ -207,6 +217,10 @@ pub fn create_bot(
     input: &BotInput,
 ) -> Result<StoredBot, RpcError> {
     let provider_text = known_provider_text(input.provider)?;
+    check_autonomy(
+        input.provider,
+        input.autonomy.unwrap_or_else(default_autonomy),
+    )?;
     assert_name_free(db, &input.name, None)?;
     let account_id = account_pin(db, input.provider, input.account_id.clone().flatten())?;
     let project_folder = check_project_folder(input.project_folder.clone().flatten(), bots_dir)?;
@@ -360,6 +374,12 @@ pub fn validate_bot_patch(
         && patch.model.is_none()
     {
         return Err(bad_params("A model is required when changing provider"));
+    }
+    if patch.provider.is_some() || patch.autonomy.is_some() {
+        check_autonomy(
+            patch.provider.unwrap_or(bot.provider),
+            patch.autonomy.unwrap_or(bot.autonomy),
+        )?;
     }
     if let Some(name) = &patch.name {
         assert_name_free(db, name, Some(&bot.id))?;
