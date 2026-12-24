@@ -71,9 +71,13 @@ describe("new providers in Accounts", () => {
   });
 
   it("sends a banner to the card, not to a sign-in", () => {
-    const account = own("antigravity", false);
+    const signedOut = "Not signed in. Open a terminal, run `agy login`, then choose Check again.";
+    const account = own("antigravity", false, signedOut);
     const bot = { id: "b1", provider: "antigravity", state: "needs_setup", setupReason: "Check or sign in to this account in Accounts.", accountId: "a1", effectiveAccountId: null } as Bot;
     expect(bannerFor(bot, [account], NOW)).toEqual({ kind: "accountCheck", account, text: "Mine isn't signed in." });
+    const broken = own("antigravity", false, "The check timed out.");
+    expect(bannerFor(bot, [broken], NOW)).toEqual({ kind: "accountCheck", account: broken, text: "Mine could not be checked." });
+    expect(card(account)).toMatch(/<code[^>]*>agy login<\/code>/);
   });
 
   it("words the own sign-in and key dialogs for the provider", () => {
@@ -85,6 +89,10 @@ describe("new providers in Accounts", () => {
     expect(key("antigravity")).toContain("A Gemini API key.");
     expect(key("openrouter")).toContain("An OpenRouter key (sk-or-…), from openrouter.ai/keys.");
     expect(key("openrouter")).not.toContain("Fallback for");
+    expect(key("opencode")).not.toContain("Fallback for");
+    expect(key("antigravity")).not.toContain("Fallback for");
+    expect(card({ ...own("opencode"), kind: "api_key", hasCredential: true })).not.toContain("Fallback for");
+    expect(key("openrouter")).toContain("given only to OpenCode, which runs OpenRouter.");
     expect(key("claude")).toContain("Fallback for Claude");
   });
 });

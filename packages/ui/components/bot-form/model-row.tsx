@@ -31,7 +31,11 @@ export function ModelList({ tab, models, selected, onPick }: { tab: KnownProvide
   const shown = filterModels(models, query);
   return (
     <>
-      {models.length > LONG_LIST && <input aria-label="Filter models" placeholder="Filter models" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false} className={`${FIELD} h-9 shrink-0`} />}
+      {models.length > LONG_LIST && (
+        <div className="sticky -top-2 z-10 shrink-0 bg-popover py-2">
+          <input aria-label="Filter models" placeholder="Filter models" value={query} onChange={(event) => setQuery(event.target.value)} autoComplete="off" spellCheck={false} className={`${FIELD} h-9`} />
+        </div>
+      )}
       {shown.length === 0 && models.length > 0 && <p className="px-3 py-2 text-[13px] leading-[18px] text-secondary">No model matches.</p>}
       {shown.map((info) => (
         <button
@@ -113,7 +117,10 @@ function KnownModelRow({ provider, model, accountId, saved, onChange }: { provid
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner side="bottom" align="end" sideOffset={6}>
-            <Popover.Popup className="mobile-motion-popup max-h-[min(var(--available-height,100dvh),calc(100dvh-32px))] w-[min(320px,calc(100vw-32px))] overflow-y-auto rounded-[16px] border border-divider bg-popover p-2">
+            <Popover.Popup
+              // A long list keeps the popup at its full height, so it doesn't jump as the filter narrows the list.
+              className={cn("mobile-motion-popup max-h-[min(var(--available-height,100dvh),calc(100dvh-32px))] w-[min(320px,calc(100vw-32px))] overflow-y-auto rounded-[16px] border border-divider bg-popover p-2", (models?.length ?? 0) > LONG_LIST && "h-[min(var(--available-height,100dvh),calc(100dvh-32px))]")}
+            >
               <Segmented
                 label="Provider"
                 value={tab}

@@ -125,6 +125,7 @@ function BotSettings({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             {problem}
           </p>
         )}
+        {autonomyProblem(form.provider, form.autonomy) && <p className="ml-auto min-w-0 text-[13px] leading-[18px] text-secondary max-sm:w-full">{autonomyProblem(form.provider, form.autonomy)}</p>}
         <span className="ml-auto flex shrink-0 gap-2">
           <Pill className={BAR_PILL} onClick={() => router.push(chat)}>
             Cancel

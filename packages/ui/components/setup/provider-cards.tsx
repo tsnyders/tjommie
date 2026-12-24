@@ -9,7 +9,7 @@ import { cardView, checkOnly, liveSignIns, planLabel, PROVIDER_NAME, type CardVi
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Pill } from "../pill";
-import { InstallLine } from "./install-line";
+import { InstallLine, withCode } from "./install-line";
 
 const NEW_PROVIDERS: KnownProvider[] = ["opencode", "antigravity", "openrouter"];
 
@@ -138,7 +138,7 @@ export function cardContent(view: CardView, provider: KnownProvider, busy: boole
   // Nothing is signed in from here: the daemon's own words, and Check again.
   if (checkOnly(provider)) {
     if (view.kind === "not_installed") return { body: install, actions: checkAgain };
-    if (error) return { body: <p className={helper}>{error}</p>, actions: checkAgain };
+    if (error) return { body: <p className={helper}>{withCode(error)}</p>, actions: checkAgain };
     const body = view.kind === "signed_in" ? <Line icon={<CircleCheck className="size-4 shrink-0 text-working" aria-hidden />}>Signed in</Line> : <p className={helper}>Not signed in. Agents on it wait.</p>;
     return { body, actions: checkAgain };
   }
