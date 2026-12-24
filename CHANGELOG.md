@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New agent and agent settings: "Account and model" is no longer printed over by its own value in a narrower window, and more of the value shows. The Autonomy choice goes onto a second line instead of sticking out of its card.
+- New agent warns right away when a name is longer than 40 characters.
+- In dark mode, the close cross on dialogs is clearly visible.
+
 ## 0.9.1 — 2026-12-23
 
 - On a Mac, the app is smaller: the older built-in browser it no longer used is gone. Agents keep browsing in the Google Chrome you already have.
