@@ -846,7 +846,11 @@ impl Setup {
                     fields.error =
                         Some(format!("Not signed in. {}", sign_in_instruction(provider)));
                 }
-                None => fields.error = Some(SIGN_IN_NOT_CHECKED.into()),
+                // Not known: agents may try, and the note says why.
+                None => {
+                    fields.signed_in = true;
+                    fields.error = Some(SIGN_IN_NOT_CHECKED.into());
+                }
             }
         }
         Ok(setup_of(

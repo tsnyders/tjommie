@@ -1839,7 +1839,7 @@ fn fields_of(setup: ProviderSetup) -> SetupFields {
 }
 
 #[tokio::test]
-async fn checks_an_own_sign_in_by_asking_the_program_and_never_claims_one_without_proof() {
+async fn checks_an_own_sign_in_by_asking_the_program_and_does_not_block_when_it_cannot_say() {
     let not_in = "Not signed in. Open a terminal, run `agy login`, then choose Check again.";
     let unsure = "Sign-in not checked. If you are already signed in, choose Check again.";
     for (provider, code, stdout, signed_in, error) in [
@@ -1861,7 +1861,7 @@ async fn checks_an_own_sign_in_by_asking_the_program_and_never_claims_one_withou
             Provider::Antigravity,
             1,
             "network down",
-            false,
+            true,
             Some(unsure),
         ),
         (
@@ -1871,7 +1871,7 @@ async fn checks_an_own_sign_in_by_asking_the_program_and_never_claims_one_withou
             true,
             None,
         ),
-        (Provider::Opencode, 0, "not json", false, Some(unsure)),
+        (Provider::Opencode, 0, "not json", true, Some(unsure)),
     ] {
         let f = Fixture::new();
         let account = f.add(provider, AccountKind::Subscription);
