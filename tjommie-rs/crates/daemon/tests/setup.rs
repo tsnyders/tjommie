@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use daemon::account_pricing::has_pricing;
 use daemon::account_quota::{AccountUsageRead, UsageFetch, UsageResponse};
+use daemon::accounts_store::{AccountInput, create_account};
 use daemon::cli::{
     BoxFuture, ChildExit, CliChild, CliCommand, CliExit, CliHost, CliOutput, Env, KillTree,
     LaunchOptions, WorkerTermination,
@@ -213,10 +215,11 @@ impl CliHost for Host {
     }
 
     fn find_cli(&self, name: Provider) -> Option<CliCommand> {
-        let file = if name == Provider::Claude {
-            "claude"
-        } else {
-            "codex"
+        let file = match name {
+            Provider::Claude => "claude",
+            Provider::Antigravity => "agy",
+            Provider::Opencode | Provider::Openrouter => "opencode",
+            _ => "codex",
         };
         Some(CliCommand {
             file: file.into(),
@@ -1790,4 +1793,206 @@ async fn correlates_codex_early_completion_and_ignores_a_stale_login_id() {
     assert_eq!(*calls.lock().unwrap(), vec![(true, result.attempt)]);
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert!(f.host.opened.lock().unwrap().is_empty());
+}
+
+// The providers added with one adapter: OpenCode, Antigravity and OpenRouter. No real program runs.
+
+impl Fixture {
+    fn add(&self, provider: Provider, kind: AccountKind) -> Account {
+        let keyed = kind == AccountKind::ApiKey;
+        let id = format!("{provider:?}-{kind:?}");
+        create_account(
+            &self.db,
+            AccountInput {
+                id: Some(id.clone()),
+                provider,
+                label: id.clone(),
+                kind,
+                folder: text(&self.accounts_dir().join(&id)),
+                credential_ref: keyed.then(|| "synthetic-reference".into()),
+                is_default: false,
+                is_fallback: false,
+                spending_cap_usd: keyed.then_some(1.0),
+            },
+        )
+        .unwrap();
+        self.account(provider)
+    }
+}
+
+/// `opencode` and `agy`, answering with what the sign-in and model commands print.
+fn program(code: i32, stdout: &'static str) -> impl Fn(&CliCommand, &[String]) -> CliOutput {
+    move |_, args| {
+        if args[0] == "--version" {
+            output(Some(0), "2.4.6\n")
+        } else {
+            output(Some(code), stdout)
+        }
+    }
+}
+
+fn fields_of(setup: ProviderSetup) -> SetupFields {
+    match setup {
+        ProviderSetup::Opencode(fields) | ProviderSetup::Antigravity(fields) => fields,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn checks_an_own_sign_in_by_asking_the_program_and_never_claims_one_without_proof() {
+    let not_in = "Not signed in. Open a terminal, run `agy login`, then choose Check again.";
+    let unsure = "Sign-in not checked. If you are already signed in, choose Check again.";
+    for (provider, code, stdout, signed_in, error) in [
+        (
+            Provider::Antigravity,
+            0,
+            "gemini-helium-low\tGemini Helium (Low)\n",
+            true,
+            None,
+        ),
+        (
+            Provider::Antigravity,
+            1,
+            "Error: Please sign in to view available models.",
+            false,
+            Some(not_in),
+        ),
+        (
+            Provider::Antigravity,
+            1,
+            "network down",
+            false,
+            Some(unsure),
+        ),
+        (
+            Provider::Opencode,
+            0,
+            r#"[{"id":"x","name":"Private name","connections":[]}]"#,
+            true,
+            None,
+        ),
+        (Provider::Opencode, 0, "not json", false, Some(unsure)),
+    ] {
+        let f = Fixture::new();
+        let account = f.add(provider, AccountKind::Subscription);
+        f.host.set_run(program(code, stdout));
+        let fields = fields_of(f.setup.check_account_setup(&account).await.unwrap());
+        assert_eq!(
+            (fields.installed, fields.signed_in),
+            (true, signed_in),
+            "{stdout}"
+        );
+        assert_eq!(fields.error.as_deref(), error, "{stdout}");
+        assert_eq!(fields.account, None);
+    }
+}
+
+#[tokio::test]
+async fn a_new_provider_appears_in_setup_only_with_an_account_and_is_never_signed_in_or_out_here() {
+    let f = Fixture::new();
+    f.ensure();
+    assert_eq!(f.setup.check_setup(&f.db).await.len(), 2);
+    let account = f.add(Provider::Opencode, AccountKind::Subscription);
+    assert_eq!(f.setup.check_setup(&f.db).await.len(), 3);
+    let before = f.host.runs();
+    let out = f.setup.logout_account(&account).await.unwrap_err();
+    assert_eq!(
+        out.message,
+        "Sign out in OpenCode itself: open a terminal and run `opencode auth logout`."
+    );
+    let sign_in = f.setup.sign_in_account(&account, Arc::new(|_, _| {})).await;
+    assert_eq!(
+        sign_in.err().unwrap().message,
+        "Open a terminal, run `opencode auth login`, then choose Check again."
+    );
+    assert_eq!((f.host.runs(), f.host.launched()), (before, 0));
+}
+
+#[tokio::test]
+async fn lists_only_the_keys_own_models_and_hands_the_key_to_the_child_environment_only() {
+    let listed =
+        "openrouter/a/one\nanthropic/two\nopencode/three\nopencode-go/four\nLoading models...\n";
+    for (provider, key, variable, ids) in [
+        (
+            Provider::Openrouter,
+            "sk-or-synthetic",
+            "OPENROUTER_API_KEY",
+            vec!["openrouter/a/one"],
+        ),
+        (
+            Provider::Opencode,
+            "sk-ant-synthetic",
+            "ANTHROPIC_API_KEY",
+            vec!["anthropic/two"],
+        ),
+        (
+            Provider::Opencode,
+            "synthetic-zen",
+            "OPENCODE_API_KEY",
+            vec!["opencode/three", "opencode-go/four"],
+        ),
+    ] {
+        let f = Fixture::new();
+        f.add(provider, AccountKind::ApiKey);
+        f.host.set_run(program(0, listed));
+        let models = f
+            .setup
+            .list_models_with_key(&f.db, provider, Some(key.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ids
+        );
+        let runs = f.host.runs.lock().unwrap();
+        let (_, args, env) = runs.last().unwrap();
+        assert_eq!(env.get(variable).map(String::as_str), Some(key));
+        assert!(!args.join(" ").contains(key));
+    }
+}
+
+#[tokio::test]
+async fn antigravity_models_lose_their_effort_level_and_a_key_account_offers_the_priced_ones() {
+    let f = Fixture::new();
+    f.add(Provider::Antigravity, AccountKind::Subscription);
+    f.host.set_run(program(
+        0,
+        "Fetching available models...\ngemini-helium-low\tGemini Helium (Low)\ngemini-helium-high\tGemini Helium (High)\n",
+    ));
+    let models = f
+        .setup
+        .list_models(&f.db, Provider::Antigravity)
+        .await
+        .unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str(), m.is_default))
+            .collect::<Vec<_>>(),
+        [("gemini-helium", "Gemini Helium", true)]
+    );
+    f.host.set_run(program(1, "synthetic private error"));
+    let error = f
+        .setup
+        .list_models(&f.db, Provider::Antigravity)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "Antigravity could not list its models. Check the account in Accounts."
+    );
+
+    let keyed = Fixture::new();
+    keyed.add(Provider::Antigravity, AccountKind::ApiKey);
+    let models = keyed
+        .setup
+        .list_models_with_key(&keyed.db, Provider::Antigravity, Some("synthetic".into()))
+        .await
+        .unwrap();
+    assert!(
+        models
+            .iter()
+            .all(|m| has_pricing(Provider::Antigravity, &m.id))
+    );
+    assert_eq!(keyed.host.runs(), 0);
 }

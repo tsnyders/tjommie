@@ -18,11 +18,11 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::account_quota::now_ms;
 use crate::account_runtime::{
-    AccountHold, AccountOps, AccountRuntime, AccountRuntimeOptions, CredentialStore,
+    AccountHold, AccountOps, AccountRuntime, AccountRuntimeOptions, CredentialStore, check_key,
 };
 use crate::accounts_store::{
-    AccountInput, AccountPatch, create_account, get_account, get_default_account, list_accounts,
-    remove_account, update_account,
+    AccountInput, AccountPatch, StoredAccount, create_account, get_account, get_default_account,
+    list_accounts, remove_account, update_account,
 };
 use crate::bots::list_stored_bots;
 use crate::context::{BotView, Context, Db};
@@ -31,7 +31,7 @@ use crate::protect::FolderProtection;
 use crate::remote_sign_in::RemoteSignIn;
 use crate::runner::Runner;
 use crate::server::{Broadcaster, Handlers, RequestContext, RpcError};
-use crate::setup::Setup;
+use crate::setup::{NEW_PROVIDERS, Setup};
 use crate::usage::query_usage;
 use crate::win::acl::{BotHome, Protection};
 
@@ -55,6 +55,26 @@ fn default_setups(accounts: &[AccountInfo]) -> Vec<ProviderSetup> {
         .filter_map(|account| account.setup.clone())
         .filter(|setup| !matches!(setup, ProviderSetup::Unknown))
         .collect()
+}
+
+/// A newer provider's own sign-in is the program's, one per computer. OpenRouter has none.
+fn own_sign_in_allowed(accounts: &[StoredAccount], provider: Provider) -> Result<(), RpcError> {
+    if provider == Provider::Openrouter {
+        return Err(bad_params(
+            "OpenRouter has no sign-in of its own. Add an account with an OpenRouter API key.",
+        ));
+    }
+    if NEW_PROVIDERS.contains(&provider)
+        && accounts.iter().any(|account| {
+            account.provider == provider && account.kind == AccountKind::Subscription
+        })
+    {
+        let name = crate::setup::provider_title(provider);
+        return Err(bad_params(&format!(
+            "There is already an account for {name}'s own sign-in on this computer. Add an API key account instead."
+        )));
+    }
+    Ok(())
 }
 
 /// What account changes tell clients.
@@ -487,19 +507,11 @@ impl Accounts {
         if provider == Provider::Unknown {
             return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
         }
-        // WP2
-        if matches!(
-            provider,
-            Provider::Opencode | Provider::Antigravity | Provider::Openrouter
-        ) {
-            return Err(RpcError::new(
-                ErrorCode::Unavailable,
-                crate::setup::not_ready_text(provider),
-            ));
+        if let Some(key) = &key {
+            check_key(provider, key.as_str()).map_err(bad_params)?;
         }
         let id = new_id();
         let folder = self.accounts_dir.join(&id);
-        std::fs::create_dir_all(&folder)?;
         let input = AccountInput {
             id: Some(id.clone()),
             provider,
@@ -511,7 +523,15 @@ impl Accounts {
             is_fallback: fallback,
             spending_cap_usd: cap,
         };
-        create_account(&self.db(), input)?;
+        {
+            // One lock over both, so two requests can't each add the only own sign-in.
+            let db = self.db();
+            if kind == AccountKind::Subscription {
+                own_sign_in_allowed(&list_accounts(&db, false)?, provider)?;
+            }
+            std::fs::create_dir_all(&folder)?;
+            create_account(&db, input)?;
+        }
         let _change = self.enter(&id, false, true)?;
         let made = async {
             self.protect(true, None).await?;
@@ -731,8 +751,15 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         }))
         .on::<method::ModelsList, _>(serve(
             accounts,
-            |a, params: protocol::wire::ProviderParams| {
-                a.setup.list_models(&a.db(), params.provider)
+            |a, params: protocol::wire::ProviderParams| async move {
+                let provider = params.provider;
+                let key = if NEW_PROVIDERS.contains(&provider) {
+                    a.runtime.default_key(provider).await?
+                } else {
+                    None
+                };
+                let listed = a.setup.list_models_with_key(&a.db(), provider, key);
+                listed.await
             },
         ))
 }

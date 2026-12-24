@@ -34,7 +34,10 @@ use crate::cli::{BoxFuture, Env};
 use crate::ids::new_id;
 use crate::providers::{ApiKey, Limit, LimitState, LimitWindow, js_iso};
 use crate::server::RpcError;
-use crate::setup::{Account, OnDone, SANDBOX_SETUP_TIMEOUT, Setup, could_not_check};
+use crate::setup::{
+    Account, NEW_PROVIDERS, OnDone, SANDBOX_SETUP_TIMEOUT, Setup, could_not_check,
+    sign_in_instruction,
+};
 use crate::win::cred::{CredentialError, Namespace};
 
 /// Where API keys live. Keys never reach the database, metadata or events.
@@ -177,6 +180,16 @@ impl AccountOps for Setup {
     fn account_env(&self, account: &Account) -> Env {
         Setup::account_env(self, account)
     }
+}
+
+/// Refuses a key that is clearly not this provider's. The message never repeats the key.
+pub(crate) fn check_key(provider: Provider, key: &str) -> Result<(), &'static str> {
+    if provider == Provider::Openrouter && !key.starts_with("sk-or-") {
+        return Err(
+            "That is not an OpenRouter key: they start with sk-or-. Copy the key from openrouter.ai/keys.",
+        );
+    }
+    Ok(())
 }
 
 /// The account one turn runs on, fixed when the turn is selected.
@@ -822,6 +835,7 @@ impl AccountRuntime {
                 "Stop the agents using this account before replacing its key.",
             ));
         }
+        check_key(account.provider, key).map_err(fail)?;
         self.changed(id);
         let credentials = &self.0.options.credentials;
         credentials.write(id, key).await?;
@@ -845,6 +859,17 @@ impl AccountRuntime {
         Ok(())
     }
 
+    /// The stored key of the provider's default account, when that account runs on a key.
+    pub async fn default_key(&self, provider: Provider) -> Result<Option<String>, RpcError> {
+        let account = get_default_account(&self.db(), provider);
+        match account {
+            Ok(account) if account.kind == AccountKind::ApiKey => {
+                self.0.options.credentials.read(&account.id).await
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Removes an API key, or signs a subscription out through its provider.
     pub async fn delete_credential(&self, id: &str) -> Result<(), RpcError> {
         let account = get_account(&self.db(), id, false)?;
@@ -864,7 +889,8 @@ impl AccountRuntime {
                 ..AccountPatch::default()
             };
             update_account(&self.db(), id, patch)?;
-        } else {
+        } else if !NEW_PROVIDERS.contains(&account.provider) {
+            // A newer provider's own sign-in belongs to the program: removing the account leaves it alone.
             if self.state().waiting(id) {
                 return Err(fail("Cancel this account's sign-in before removing it."));
             }
@@ -908,6 +934,10 @@ impl AccountRuntime {
         let stored = get_account(&self.db(), id, false)?;
         if stored.provider == Provider::Unknown {
             return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        if NEW_PROVIDERS.contains(&stored.provider) {
+            // Nothing for Tjommie to start: the answer is the instruction.
+            return Err(fail(&sign_in_instruction(stored.provider)));
         }
         if stored.kind != AccountKind::Subscription {
             return Err(fail("API-key accounts do not use subscription sign-in."));
@@ -1341,7 +1371,10 @@ impl AccountRuntime {
                     "This account's local spending cap is reached or its recorded cost is unknown.",
                 ));
             }
-            if account.provider == Provider::Codex && !has_pricing(account.provider, &bot.model) {
+            // OpenCode and OpenRouter report their own cost, so any of their models can be capped.
+            if matches!(account.provider, Provider::Codex | Provider::Antigravity)
+                && !has_pricing(account.provider, &bot.model)
+            {
                 return Ok(Some(
                     "This model has no supported local price. Choose a priced model before using an API key.",
                 ));

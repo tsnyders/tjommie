@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use common::{Client, TempRoot, connect, test_context};
 use daemon::account_quota::AccountUsageRead;
 use daemon::account_runtime::{AccountOps, AccountSelection, CredentialStore};
-use daemon::accounts_store::{AccountInput, create_account, get_account};
+use daemon::accounts_store::{AccountInput, create_account, get_account, list_accounts};
 use daemon::bots::get_stored_bot;
 use daemon::cli::{BoxFuture, Env};
 use daemon::context::{Context, handlers};
@@ -47,10 +47,10 @@ impl AccountOps for Ops {
                 setup: fields("0.160.0"),
                 sandbox: CodexSandboxReadiness::Ready,
             }),
-            Provider::Opencode
-            | Provider::Antigravity
-            | Provider::Openrouter
-            | Provider::Unknown => ProviderSetup::Unknown,
+            Provider::Opencode => ProviderSetup::Opencode(fields("2.4.6")),
+            Provider::Antigravity => ProviderSetup::Antigravity(fields("1.6.4")),
+            Provider::Openrouter => ProviderSetup::Openrouter(fields("2.4.6")),
+            Provider::Unknown => ProviderSetup::Unknown,
         };
         Box::pin(async move { Ok(setup) })
     }
@@ -586,19 +586,80 @@ async fn reports_setup_from_the_default_accounts_and_signs_in_through_them() {
 }
 
 #[tokio::test]
-async fn refuses_accounts_for_providers_that_are_not_ready_yet() {
+async fn creates_each_kind_of_account_for_the_new_providers_without_ever_echoing_the_key() {
     let mut h = harness().await;
-    for (provider, title) in [
-        ("opencode", "OpenCode"),
-        ("antigravity", "Antigravity"),
-        ("openrouter", "OpenRouter"),
+    let key = "sk-or-synthetic-test-key";
+    for (provider, kind) in [
+        ("opencode", "api_key"),
+        ("antigravity", "api_key"),
+        ("openrouter", "api_key"),
+        ("opencode", "subscription"),
+        ("antigravity", "subscription"),
     ] {
-        let error = h
-            .error(
-                "accounts.create",
-                json!({ "provider": provider, "label": "Mine", "kind": "api_key", "apiKey": "synthetic-test-key", "spendingCapUsd": 1 }),
-            )
-            .await;
-        assert_eq!(error, format!("{title} is not ready yet."));
+        let mut input =
+            json!({ "provider": provider, "label": format!("{provider} {kind}"), "kind": kind });
+        if kind == "api_key" {
+            input["apiKey"] = json!(key);
+            input["spendingCapUsd"] = json!(1);
+        }
+        let created = h.ok("accounts.create", input).await;
+        // The first account of a provider is its default.
+        assert_eq!(created["isDefault"], kind == "api_key", "{created}");
+        assert_eq!(created["hasCredential"], kind == "api_key");
+        assert!(!created.to_string().contains(key));
     }
+    assert!(
+        h.client
+            .events
+            .iter()
+            .all(|event| !event.to_string().contains(key))
+    );
+    let stored = list_accounts(&h.context.db.lock().unwrap(), true).unwrap();
+    assert!(!format!("{stored:?}").contains(key));
+    h.server.close().await;
+}
+
+#[tokio::test]
+async fn refuses_a_second_own_sign_in_an_openrouter_sign_in_and_a_wrong_openrouter_key() {
+    let mut h = harness().await;
+    h.ok(
+        "accounts.create",
+        json!({ "provider": "opencode", "label": "Own", "kind": "subscription" }),
+    )
+    .await;
+    assert_eq!(
+        h.error(
+            "accounts.create",
+            json!({ "provider": "opencode", "label": "Two", "kind": "subscription" })
+        )
+        .await,
+        "There is already an account for OpenCode's own sign-in on this computer. Add an API key account instead."
+    );
+    assert_eq!(
+        h.error(
+            "accounts.create",
+            json!({ "provider": "openrouter", "label": "Own", "kind": "subscription" })
+        )
+        .await,
+        "OpenRouter has no sign-in of its own. Add an account with an OpenRouter API key."
+    );
+    let wrong = h
+        .error(
+            "accounts.create",
+            json!({ "provider": "openrouter", "label": "Key", "kind": "api_key", "apiKey": "synthetic-wrong-key", "spendingCapUsd": 1 }),
+        )
+        .await;
+    assert_eq!(
+        wrong,
+        "That is not an OpenRouter key: they start with sk-or-. Copy the key from openrouter.ai/keys."
+    );
+    assert_eq!(h.keys.writes.load(Ordering::SeqCst), 0);
+    // Removing an own sign-in forgets the account and leaves the program signed in.
+    let listed = h.ok("accounts.list", json!({})).await;
+    let mut entries = listed.as_array().unwrap().iter();
+    let own = entries.find(|account| account["provider"] == "opencode");
+    h.ok("accounts.remove", json!({ "id": own.unwrap()["id"] }))
+        .await;
+    assert_eq!(h.ops.logouts.load(Ordering::SeqCst), 0);
+    h.server.close().await;
 }
