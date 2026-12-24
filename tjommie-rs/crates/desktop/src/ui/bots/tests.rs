@@ -931,3 +931,38 @@ fn tab_brings_each_model_of_a_long_list_into_view(cx: &mut TestAppContext) {
         last.bounds
     );
 }
+
+/// Two accounts of one new provider can have different models: the list, and a model the new account lacks, follow.
+#[gpui::test]
+fn the_models_are_those_of_the_chosen_account(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::ModelsList>(|params| {
+            let mut models = models(3);
+            Ok(match params["accountId"].as_str() {
+                Some("go") => models.split_off(2),
+                _ => models.drain(..2).collect(),
+            })
+        })
+        .on::<method::BotsCreate>(|_| Ok(made("b9", "Harbour")));
+    let mut state = with_accounts(vec![], &["opencode", "opencode"]);
+    let go = &mut state.accounts.as_mut().expect("accounts")[1];
+    (go.id, go.is_default) = ("go".into(), false);
+    let (cx, calls) = app(cx, Route::NewBot, state, rpc);
+    click(cx, "bot_form.name");
+    cx.simulate_input("Harbour");
+    click(cx, "bot_form.model");
+    draw(cx);
+    assert!(node("bot_form.model.model.m0").is_some());
+    assert!(node("bot_form.model.model.m2").is_none());
+    click(cx, "bot_form.model.account.go");
+    draw(cx);
+    assert!(node("bot_form.model.model.m0").is_none());
+    assert!(node("bot_form.model.model.m2").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    click(cx, "new_bot.create");
+    draw(cx);
+    let made = calls_of(&calls.calls(), "bots.create");
+    assert_eq!(made[0]["accountId"], "go");
+    assert_eq!(made[0]["model"], "m2");
+}

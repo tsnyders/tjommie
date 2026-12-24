@@ -1052,13 +1052,21 @@ async fn compares_emails_alone_and_only_with_claude_subscriptions() {
     let main = pc.accounts_dir().join("claude-main");
     std::fs::write(main.join(".credentials.json"), CREDENTIALS).unwrap();
     let key = pc.api_key().await;
-    let attempt = pc.start().await;
-    assert_eq!(pc.complete(&attempt).await["kind"], "added");
+    // An account just added with a key is checked once by itself.
+    pc.ok("accounts.check", json!({ "id": key })).await;
     let key_folder = text(&pc.accounts_dir().join(&key));
-    assert!(
+    let checks = |pc: &Pc| {
         pc.runs("auth status")
             .iter()
-            .all(|env| env["CLAUDE_CONFIG_DIR"] != key_folder),
+            .filter(|env| env["CLAUDE_CONFIG_DIR"] == key_folder)
+            .count()
+    };
+    let before = checks(&pc);
+    let attempt = pc.start().await;
+    assert_eq!(pc.complete(&attempt).await["kind"], "added");
+    assert_eq!(
+        checks(&pc),
+        before,
         "an API key account has no email to compare"
     );
 }

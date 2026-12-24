@@ -25,6 +25,8 @@ export function filterModels(models: ModelInfo[], query: string): ModelInfo[] {
   return wanted ? models.filter((info) => `${info.label} ${info.id}`.toLowerCase().includes(wanted)) : models;
 }
 
+export const defaultOf = (models: ModelInfo[]): string | undefined => (models.find((info) => info.isDefault) ?? models[0])?.id;
+
 // The models of the shown provider. The picker scrolls as one; a long list (OpenRouter has hundreds) also gets a filter.
 export function ModelList({ tab, models, selected, onPick }: { tab: KnownProvider; models: ModelInfo[]; selected: string | null; onPick: (model: string) => void }) {
   const [query, setQuery] = useState("");
@@ -72,35 +74,48 @@ function KnownModelRow({ provider, model, accountId, saved, onChange }: { provid
   const accounts = useApp((state) => state.accounts);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<KnownProvider>(provider);
-  const [lists, setLists] = useState<Partial<Record<KnownProvider, ModelInfo[]>>>({});
-  // Kept per provider, so a list that fails after the person switched tabs doesn't cover the other tab's list.
-  const [problems, setProblems] = useState<Partial<Record<KnownProvider, string>>>({});
-  const loading = useRef(new Set<KnownProvider>());
+  // Kept per provider and account: a provider's accounts can have different models, and one list's failure doesn't cover another's.
+  const pin = provider === tab ? accountId : null;
+  const key = `${tab}:${pin ?? ""}`;
+  const [lists, setLists] = useState<Partial<Record<string, ModelInfo[]>>>({});
+  const [problems, setProblems] = useState<Partial<Record<string, string>>>({});
+  const loading = useRef(new Set<string>());
 
   // Codex's list comes from its app-server, so each list is fetched once, when the picker first shows it.
   useEffect(() => {
-    if (!open || lists[tab] || problems[tab] || loading.current.has(tab)) return;
-    loading.current.add(tab);
-    request("models.list", { provider: tab })
+    if (!open || lists[key] || problems[key] || loading.current.has(key)) return;
+    loading.current.add(key);
+    request("models.list", { provider: tab, accountId: pin ?? undefined })
       .then(
-        (models) => setLists((current) => ({ ...current, [tab]: models })),
-        (error: unknown) => setProblems((current) => ({ ...current, [tab]: errorText(error) })),
+        (models) => setLists((current) => ({ ...current, [key]: models })),
+        (error: unknown) => setProblems((current) => ({ ...current, [key]: errorText(error) })),
       )
-      .finally(() => loading.current.delete(tab));
-  }, [open, tab, lists, problems]);
+      .finally(() => loading.current.delete(key));
+  }, [open, tab, pin, key, lists, problems]);
 
   const now = new Date();
   const list = accounts ?? [];
   const current = chosenAccount(list, provider, accountId);
-  const models = lists[tab];
-  const problem = problems[tab];
+  const models = lists[key];
+  const problem = problems[key];
   const choices = providerChoices(list, provider);
   const here = accountsOf(list, tab);
-  const inTab = chosenAccount(list, tab, provider === tab ? accountId : null);
-  const defaultModel = models?.find((info) => info.isDefault)?.id ?? models?.[0]?.id;
+  const inTab = chosenAccount(list, tab, pin);
+  const defaultModel = models && defaultOf(models);
   const was = saved ? chosenAccount(list, saved.provider, saved.accountId)?.id : undefined;
   const changed = saved !== undefined && current?.id !== was;
   const help = accounts ? accountHelp(current, now, changed) : null;
+
+  async function pickAccount(id: string): Promise<void> {
+    setOpen(false);
+    let next = tab === provider ? model : (defaultModel ?? model);
+    // Another account of a new provider may not have this model: then its own default is taken.
+    if (checkOnly(tab) && id !== inTab?.id) {
+      const its = await request("models.list", { provider: tab, accountId: id }).catch((): ModelInfo[] => []);
+      if (!its.some((info) => info.id === next)) next = defaultOf(its) ?? next;
+    }
+    onChange({ provider: tab, model: next, accountId: id });
+  }
 
   return (
     <>
@@ -150,10 +165,7 @@ function KnownModelRow({ provider, model, accountId, saved, onChange }: { provid
                         aria-pressed={selected}
                         // Another provider's account needs one of its models, so it waits for that list.
                         disabled={tab !== provider && defaultModel === undefined}
-                        onClick={() => {
-                          onChange({ provider: tab, model: tab === provider ? model : (defaultModel ?? model), accountId: each.id });
-                          setOpen(false);
-                        }}
+                        onClick={() => void pickAccount(each.id)}
                         className={cn("flex h-9 items-center justify-between gap-2 rounded-[8px] px-3 text-left text-[14px] text-body hover:bg-highlight disabled:opacity-50", selected && "bg-highlight text-text")}
                       >
                         <span className="min-w-0 truncate">{each.label}</span>

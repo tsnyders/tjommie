@@ -66,7 +66,7 @@ export const methods = {
   "setup.status": { params: Empty, result: z.array(ProviderSetup) },
   "setup.signIn": { params: z.object({ provider: KnownProvider }), result: z.object({ url: z.string().nullable(), attempt: z.string() }) },
   "setup.prepareCodexSandbox": { params: Empty, result: CodexProviderSetup },
-  "models.list": { params: z.object({ provider: KnownProvider }), result: z.array(ModelInfo) },
+  "models.list": { params: z.object({ provider: KnownProvider, accountId: z.string().optional() }), result: z.array(ModelInfo) },
   "bots.list": { params: Empty, result: z.array(Bot) },
   "bots.create": { params: BotInput, result: Bot },
   "bots.update": { params: z.object({ id: z.string(), patch: BotPatch }), result: Bot },

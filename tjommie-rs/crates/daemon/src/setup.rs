@@ -22,7 +22,8 @@ use crate::account_quota::{
     read_claude_account_usage,
 };
 use crate::accounts_store::{
-    bind_legacy_bots, get_default_account, list_accounts, try_provider_name,
+    StoredAccount, bind_legacy_bots, chosen_account, get_default_account, list_accounts,
+    try_provider_name,
 };
 use crate::cli::{
     BoxFuture, CliCommand, CliExit, CliHost, CliOutput, Env, LaunchOptions, process_env,
@@ -726,14 +727,17 @@ impl Setup {
     }
 
     pub fn account_for(&self, db: &Connection, provider: Provider) -> Result<Account, RpcError> {
-        let account = get_default_account(db, provider)?;
-        Ok(self.mapped(&Account {
+        Ok(self.program_account(get_default_account(db, provider)?))
+    }
+
+    fn program_account(&self, account: StoredAccount) -> Account {
+        self.mapped(&Account {
             id: account.id,
-            provider,
+            provider: account.provider,
             kind: account.kind,
             label: account.label,
             folder: account.folder,
-        }))
+        })
     }
 
     /// `accountEnv`: the account folder as the CLI's config home, over a scrubbed environment. Every `claude` launch
@@ -1516,14 +1520,16 @@ impl Setup {
         db: &Connection,
         provider: Provider,
     ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
-        self.list_models_with_key(db, provider, None)
+        self.list_models_of(db, provider, None, None)
     }
 
-    /// `list_models`, with the default account's stored key when it runs on one.
-    pub fn list_models_with_key(
+    /// `list_models` for the chosen account of OpenCode, Antigravity or OpenRouter, with its stored key when it runs
+    /// on one. Claude's and Codex's lists don't follow the account.
+    pub fn list_models_of(
         &self,
         db: &Connection,
         provider: Provider,
+        account_id: Option<&str>,
         key: Option<String>,
     ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
         match provider {
@@ -1537,7 +1543,8 @@ impl Setup {
                 });
             }
             Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
-                let account = self.account_for(db, provider);
+                let account = chosen_account(db, provider, account_id)
+                    .map(|account| self.program_account(account));
                 let setup = self.clone();
                 return Box::pin(async move { setup.acp_models(&account?, key).await });
             }

@@ -156,7 +156,7 @@ impl Program {
     }
 
     fn request(&self, method: &str) -> Value {
-        let found = self.sent().into_iter().find(|m| m["method"] == method);
+        let found = self.sent().into_iter().rfind(|m| m["method"] == method);
         found.unwrap_or_else(|| panic!("no {method}"))
     }
 
@@ -671,7 +671,26 @@ async fn approvals_answer_with_what_was_offered_and_never_wider() {
     settle().await;
     assert_eq!(program.reply(52), json!({ "outcome": "cancelled" }));
 
-    // A refusal ends OpenCode's turn as "cancelled": not a failure.
+    // A refusal ends OpenCode's turn as "cancelled", without an answer: it is asked to finish, once.
+    let first = program.request("session/prompt");
+    program
+        .end_turn(json!({ "result": { "stopReason": "cancelled" } }))
+        .await;
+    assert!(
+        !program
+            .events()
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::TurnDone(_)))
+    );
+    let second = program.request("session/prompt");
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(second["params"]["sessionId"], first["params"]["sessionId"]);
+    assert!(
+        second["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("denied that step")
+    );
     program
         .end_turn(json!({ "result": { "stopReason": "cancelled" } }))
         .await;

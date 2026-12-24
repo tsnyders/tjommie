@@ -8,10 +8,10 @@ There is nothing to switch on. Tjommie asks for caching, or the provider does it
 
 | Account | Lifetime |
 |---|---|
-| Claude | 1 hour |
+| Claude with an API key | 1 hour |
 | OpenRouter | 1 hour is requested. What you get depends on the model behind it |
 | OpenCode with an Anthropic key | 1 hour, or the standard 5 minutes for Claude Haiku 5.5 and models whose price Tjommie does not know |
-| OpenCode Go, Codex, Antigravity | The provider decides |
+| Claude subscription, OpenCode Go, Codex, Antigravity | The provider decides |
 
 ## What to expect
 
@@ -23,8 +23,6 @@ These figures were measured on 24 December 2026 with short chats of 3 messages a
 - OpenRouter with a Gemini model: 60% less over 3 messages.
 - Antigravity with its own sign-in: 63% of the input was read from the cache. There is no price per message there.
 - Codex: not measured yet.
-
-<!-- TODO codex figure -->
 
 Your results depend on the model, the length of the chat and how often you pause.
 

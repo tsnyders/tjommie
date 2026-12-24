@@ -44,7 +44,7 @@ use tokio::task::AbortHandle;
 
 use crate::account_pricing::price_usage;
 use crate::account_runtime::{
-    AccountRunContext, AccountRuntime, AccountSelection, PreparedAccount,
+    ACCOUNT_BUSY, AccountRunContext, AccountRuntime, AccountSelection, PreparedAccount,
 };
 use crate::accounts_store::get_account;
 use crate::approvals::{
@@ -2148,6 +2148,16 @@ impl Core<'_> {
             && let Some(accounts) = self.deps().accounts.clone()
         {
             accounts.release(&context);
+        }
+        // Another agent claimed the API account after this turn found it free. The work goes back to the queue, as at a
+        // limit, and runs once the account is released.
+        if error == ACCOUNT_BUSY
+            && turn
+                .account
+                .as_ref()
+                .is_some_and(|account| account.kind == AccountKind::ApiKey)
+        {
+            self.lv(live).limit_hit = true;
         }
         if let Err(failure) = self.finish_turn(&turn.bot.id, false, Some(error.to_owned())) {
             self.log("Tjommie: finishing a turn failed", &failure.message);

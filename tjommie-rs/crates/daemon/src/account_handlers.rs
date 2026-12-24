@@ -539,6 +539,10 @@ impl Accounts {
                 self.runtime.set_api_key(&id, key.as_str()).await?;
             }
             self.runtime.changed(&id);
+            if key.is_some() {
+                // Agents wait for an account's first check, and no sign-in follows a key to ask for one. It's spawned.
+                drop(self.runtime.check(&id));
+            }
             self.runtime.info(&id)
         }
         .await;
@@ -751,14 +755,15 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         }))
         .on::<method::ModelsList, _>(serve(
             accounts,
-            |a, params: protocol::wire::ProviderParams| async move {
+            |a, params: protocol::wire::ModelsList| async move {
                 let provider = params.provider;
+                let id = params.account_id.as_deref();
                 let key = if NEW_PROVIDERS.contains(&provider) {
-                    a.runtime.default_key(provider).await?
+                    a.runtime.chosen_key(provider, id).await?
                 } else {
                     None
                 };
-                let listed = a.setup.list_models_with_key(&a.db(), provider, key);
+                let listed = a.setup.list_models_of(&a.db(), provider, id, key);
                 listed.await
             },
         ))

@@ -1941,7 +1941,7 @@ async fn lists_only_the_keys_own_models_and_hands_the_key_to_the_child_environme
         };
         let (models, ()) = tokio::join!(
             f.setup
-                .list_models_with_key(&f.db, provider, Some(key.into())),
+                .list_models_of(&f.db, provider, None, Some(key.into())),
             answer
         );
         assert_eq!(
@@ -1996,7 +1996,12 @@ async fn antigravity_models_lose_their_effort_level_and_a_key_account_offers_the
     keyed.add(Provider::Antigravity, AccountKind::ApiKey);
     let models = keyed
         .setup
-        .list_models_with_key(&keyed.db, Provider::Antigravity, Some("synthetic".into()))
+        .list_models_of(
+            &keyed.db,
+            Provider::Antigravity,
+            None,
+            Some("synthetic".into()),
+        )
         .await
         .unwrap();
     assert!(
@@ -2005,4 +2010,19 @@ async fn antigravity_models_lose_their_effort_level_and_a_key_account_offers_the
             .all(|m| has_pricing(Provider::Antigravity, &m.id))
     );
     assert_eq!(keyed.host.runs(), 0);
+
+    // An agent on the second account gets that account's list, not the default one's.
+    f.add(Provider::Antigravity, AccountKind::ApiKey);
+    f.host
+        .set_run(program(0, "gemini-helium-low\tGemini Helium (Low)\n"));
+    let second = Some("Antigravity-ApiKey");
+    let key = Some("synthetic".to_string());
+    let list = |id, key| {
+        f.setup
+            .list_models_of(&f.db, Provider::Antigravity, id, key)
+    };
+    assert_eq!(list(second, key).await.unwrap(), models);
+    assert_eq!(list(None, None).await.unwrap()[0].id, "gemini-helium");
+    let gone = list(Some("gone"), None).await.unwrap();
+    assert_eq!(gone[0].id, "gemini-helium");
 }

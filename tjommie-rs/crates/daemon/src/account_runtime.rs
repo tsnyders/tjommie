@@ -25,8 +25,8 @@ use rusqlite::Connection;
 use crate::account_pricing::has_pricing;
 use crate::account_quota::{AccountUsageRead, LimitSnapshot, empty_provider_usage};
 use crate::accounts_store::{
-    AccountPatch, StoredAccount, account_budget, claim_cap_notification, get_account,
-    get_default_account, get_fallback_account, list_account_limits, list_accounts,
+    AccountPatch, StoredAccount, account_budget, chosen_account, claim_cap_notification,
+    get_account, get_default_account, get_fallback_account, list_account_limits, list_accounts,
     replace_account_limits, update_account,
 };
 use crate::bots::{StoredBot, get_stored_bot};
@@ -363,6 +363,9 @@ fn closed() -> RpcError {
     RpcError::new(ErrorCode::Internal, "Accounts are closed.")
 }
 
+/// A turn could not claim its account: another one holds it.
+pub(crate) const ACCOUNT_BUSY: &str =
+    "Another turn is using this API account. Queued work will wait.";
 const CHANGING: &str = "This account is changing. Work will continue when it is ready.";
 const API_KEY_PLAN: &str = "API key (configured locally)";
 
@@ -859,9 +862,13 @@ impl AccountRuntime {
         Ok(())
     }
 
-    /// The stored key of the provider's default account, when that account runs on a key.
-    pub async fn default_key(&self, provider: Provider) -> Result<Option<String>, RpcError> {
-        let account = get_default_account(&self.db(), provider);
+    /// The stored key of the chosen account, when that account runs on a key.
+    pub async fn chosen_key(
+        &self,
+        provider: Provider,
+        id: Option<&str>,
+    ) -> Result<Option<String>, RpcError> {
+        let account = chosen_account(&self.db(), provider, id);
         match account {
             Ok(account) if account.kind == AccountKind::ApiKey => {
                 self.0.options.credentials.read(&account.id).await
@@ -1575,9 +1582,7 @@ impl AccountRuntime {
             .values()
             .any(|run| run.effective_account_id == account.id && run.run_id != context.run_id);
         if (account.kind == AccountKind::ApiKey || retrying) && shared {
-            return Err(fail(
-                "Another turn is using this API account. Queued work will wait.",
-            ));
+            return Err(fail(ACCOUNT_BUSY));
         }
         state.runs.insert(context.run_id.clone(), context.clone());
         if retrying && let Some(permit) = state.limit_retries.get_mut(&account.id) {

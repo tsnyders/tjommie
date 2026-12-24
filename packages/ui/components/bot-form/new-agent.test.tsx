@@ -4,12 +4,13 @@ import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import NewBotPage from "@/app/bots/new/page";
-import { startProvider } from "@/lib/accounts";
+import { ModelRow } from "./model-row";
+import { startAccount } from "@/lib/accounts";
 import { update } from "@/lib/store";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ back: () => {}, push: () => {} }) }));
 vi.mock("next/link", () => ({ default: ({ children, ...props }: ComponentProps<"a">) => <a {...props}>{children}</a> }));
-vi.mock("@/lib/connection", () => ({ request: vi.fn(async () => [{ id: "gemini", label: "Gemini", isDefault: true }]), daemon: () => ({ subscribe: () => () => {} }) }));
+vi.mock("@/lib/connection", () => ({ request: vi.fn(async (_: string, { accountId }: { accountId?: string }) => (accountId === "go" ? [{ id: "kimi", label: "Kimi", isDefault: false }] : [{ id: "gemini", label: "Gemini", isDefault: true }])), daemon: () => ({ subscribe: () => () => {} }) }));
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
 const keyed = (provider: KnownProvider, hasCredential = true): AccountInfo => ({
@@ -36,9 +37,13 @@ const button = (text: string): HTMLElement => {
 
 describe("a new agent", () => {
   it("starts on Claude unless only another provider is ready", () => {
-    expect(startProvider([])).toBe("claude");
-    expect(startProvider([keyed("openrouter"), keyed("claude")])).toBe("claude");
-    expect(startProvider([keyed("claude", false), keyed("openrouter"), keyed("codex")])).toBe("codex");
+    const claude = { provider: "claude", accountId: null };
+    expect(startAccount([])).toEqual(claude);
+    expect(startAccount([keyed("openrouter"), keyed("claude")])).toEqual(claude);
+    expect(startAccount([keyed("claude", false), { ...keyed("claude"), isDefault: false }, keyed("codex")])).toEqual(claude);
+    expect(startAccount([keyed("claude", false), keyed("openrouter"), keyed("codex")])).toEqual({ provider: "codex", accountId: null });
+    const second = { ...keyed("opencode"), id: "second", isDefault: false };
+    expect(startAccount([keyed("opencode", false), second])).toEqual({ provider: "opencode", accountId: "second" });
   });
 
   it("can't be created on Antigravity until Full auto", async () => {
@@ -51,6 +56,18 @@ describe("a new agent", () => {
     await act(async () => button("Use Full auto").click());
     expect(button("Create agent").hasAttribute("disabled")).toBe(false);
     expect(document.querySelector("footer")?.textContent).not.toContain("Antigravity can only");
+    await act(async () => root.unmount());
+  });
+
+  it("takes a model the chosen account has", async () => {
+    update((state) => ({ ...state, accounts: [keyed("opencode"), { ...keyed("opencode"), id: "go", label: "Go", isDefault: false }] }));
+    const chosen = vi.fn();
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(<ModelRow provider="opencode" model="gemini" accountId={null} onChange={chosen} />));
+    await act(async () => document.querySelector<HTMLElement>("button")?.click());
+    const go = [...document.querySelectorAll<HTMLElement>("button")].find((each) => each.textContent?.startsWith("Go"));
+    await act(async () => go?.click());
+    expect(chosen).toHaveBeenCalledWith({ provider: "opencode", model: "kimi", accountId: "go" });
     await act(async () => root.unmount());
   });
 });

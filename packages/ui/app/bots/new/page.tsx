@@ -5,13 +5,13 @@ import { useRouter } from "next/navigation";
 import type { Bot } from "@tjommie/protocol";
 import { BotAvatar } from "@/components/bot-avatar";
 import { BotFormFields } from "@/components/bot-form/bot-form";
-import type { ModelChoice } from "@/components/bot-form/model-row";
+import { defaultOf, type ModelChoice } from "@/components/bot-form/model-row";
 import { RoutinesRow } from "@/components/bot-form/rows";
 import { BackLink } from "@/components/back-link";
 import { BAR_PILL, Pill } from "@/components/pill";
 import { RoutineEditor } from "@/components/routines/routine-editor";
 import { RoutineRows } from "@/components/routines/routine-rows";
-import { startProvider } from "@/lib/accounts";
+import { startAccount } from "@/lib/accounts";
 import { autonomyProblem, createInput, nameProblem, NEW_BOT, routinesSummary, type BotForm, type RoutineDraft } from "@/lib/bot-form";
 import { request } from "@/lib/connection";
 import { phoneCaptionClear } from "@/lib/native-capability";
@@ -30,19 +30,20 @@ export default function NewBotPage() {
   const [fields, setFields] = useState<BotForm>(NEW_BOT);
   // Account and model as the person chose them. Until then they follow the accounts there are.
   const [choice, setChoice] = useState<ModelChoice | null>(null);
-  const start = useApp((state) => startProvider(state.accounts ?? []));
+  const { provider, accountId } = startAccount(useApp((state) => state.accounts) ?? []);
   const [started, setStarted] = useState<ModelChoice | null>(null);
   useEffect(() => {
-    if (start === "claude") return;
-    request("models.list", { provider: start }).then(
+    if (provider === "claude") return;
+    request("models.list", { provider, accountId: accountId ?? undefined }).then(
       (models) => {
-        const model = (models.find((info) => info.isDefault) ?? models[0])?.id;
-        if (model) setStarted({ provider: start, model, accountId: null });
+        const model = defaultOf(models);
+        if (model) setStarted({ provider, model, accountId });
       },
       () => {}, // the form stays on Claude, and the picker shows the reason
     );
-  }, [start]);
-  const form: BotForm = { ...fields, ...(choice ?? (started?.provider === start ? started : { provider: NEW_BOT.provider, model: NEW_BOT.model, accountId: null })) };
+  }, [provider, accountId]);
+  const ready = started?.provider === provider && started.accountId === accountId ? started : null;
+  const form: BotForm = { ...fields, ...(choice ?? ready ?? { provider: NEW_BOT.provider, model: NEW_BOT.model, accountId: null }) };
   function setForm(next: BotForm): void {
     setFields(next);
     if (next.provider !== form.provider || next.model !== form.model || next.accountId !== form.accountId) {

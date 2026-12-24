@@ -24,7 +24,7 @@ Pairing and use work on the same Wi-Fi. Away from home they work when the **Rela
 ## Limits
 
 - You cannot attach files from the phone, or control the browser.
-- Update the phone app to 0.9.2 or later before any agent uses OpenCode, Antigravity or OpenRouter. Older versions cannot show the agent list after that.
+- Update Tjommie on every phone and paired computer to 0.9.2 or later before you add an account for OpenCode, Antigravity or OpenRouter. Older versions cannot show your accounts or agents after that.
 - Android may pause the app when the phone sleeps. Notifications still arrive.
 
 ## Keep it safe

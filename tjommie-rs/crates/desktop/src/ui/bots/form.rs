@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use protocol::model::{Bot, BotColor, BotShape, ModelInfo, Provider};
-use protocol::wire::{ProviderParams, method};
+use protocol::wire::{ModelsList, method};
 
 use super::rows;
 use crate::guard::{guarded, guarded_async};
@@ -60,6 +60,9 @@ pub const SHAPES: [(BotShape, &str, &str); 8] = [
     (BotShape::Droplet, "droplet", "droplet"),
 ];
 
+/// Whose models: a provider's account, or its default one.
+type ListOf = (Provider, Option<String>);
+
 /// The form's values, and the fields the text lives in while it is edited.
 pub struct FormState {
     pub form: BotForm,
@@ -71,9 +74,11 @@ pub struct FormState {
     tab: Provider,
     /// What the model list is filtered by.
     filter: Entity<InputState>,
-    models: HashMap<Provider, Vec<ModelInfo>>,
-    model_problems: HashMap<Provider, SharedString>,
-    reading: HashSet<Provider>,
+    models: HashMap<ListOf, Vec<ModelInfo>>,
+    model_problems: HashMap<ListOf, SharedString>,
+    reading: HashSet<ListOf>,
+    /// The account was changed, and its list hasn't been held against the model yet.
+    refit: bool,
     /// The account and model each provider had before the tabs switched away from it.
     left: LeftChoice,
     _fields: Vec<Subscription>,
@@ -131,8 +136,29 @@ impl FormState {
             models: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
+            refit: false,
             left: LeftChoice::new(),
             _fields: fields,
+        }
+    }
+
+    /// Which list a provider's tab shows: the one of the account the agent is set to, or of the default account.
+    fn list_of(&self, tab: Provider) -> ListOf {
+        let account = self.form.account_id.clone();
+        (tab, account.filter(|_| self.form.provider == tab))
+    }
+
+    /// The account's default when no model is chosen yet, or when a new provider's other account doesn't have this one.
+    fn fit_model(&mut self) {
+        let provider = self.form.provider;
+        let Some(models) = self.models.get(&self.list_of(provider)) else {
+            return;
+        };
+        let changed = std::mem::take(&mut self.refit)
+            && !matches!(provider, Provider::Claude | Provider::Codex)
+            && !models.iter().any(|model| model.id == self.form.model);
+        if changed || self.form.model.is_empty() {
+            self.form.model = provider_default(models).unwrap_or_default();
         }
     }
 
@@ -145,9 +171,10 @@ impl FormState {
         if !form.model.is_empty() {
             return None;
         }
-        Some(match self.model_problems.get(&form.provider) {
+        let list = self.list_of(form.provider);
+        Some(match self.model_problems.get(&list) {
             Some(problem) => problem.clone(),
-            None if self.models.contains_key(&form.provider) => "No model is listed.".into(),
+            None if self.models.contains_key(&list) => "No model is listed.".into(),
             None => "Loading the models".into(),
         })
     }
@@ -575,36 +602,40 @@ fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
     if tab == Provider::Unknown {
         return;
     }
+    let list = state.read(cx).list_of(tab);
     {
         let state = state.read(cx);
-        if state.models.contains_key(&tab)
-            || state.model_problems.contains_key(&tab)
-            || state.reading.contains(&tab)
+        if state.models.contains_key(&list)
+            || state.model_problems.contains_key(&list)
+            || state.reading.contains(&list)
         {
             return;
         }
     }
     state.update(cx, |state, _| {
-        state.reading.insert(tab);
+        state.reading.insert(list.clone());
     });
-    let call = store::request::<method::ModelsList>(cx, ProviderParams { provider: tab });
+    let (provider, account_id) = list.clone();
+    let params = ModelsList {
+        provider,
+        account_id,
+    };
+    let call = store::request::<method::ModelsList>(cx, params);
     let state = state.clone();
     cx.spawn(async move |cx| {
         guarded_async("read a provider's models", async move {
             let read = call.await;
             cx.update(|cx| {
                 state.update(cx, |state, cx| {
-                    state.reading.remove(&tab);
+                    state.reading.remove(&list);
                     match read {
                         Ok(models) => {
+                            state.models.insert(list, models);
                             // A switch to this provider before its models were read gets its default now (#72).
-                            if state.form.provider == tab && state.form.model.is_empty() {
-                                state.form.model = provider_default(&models).unwrap_or_default();
-                            }
-                            state.models.insert(tab, models);
+                            state.fit_model();
                         }
                         Err(error) => {
-                            state.model_problems.insert(tab, error_text(&error).into());
+                            state.model_problems.insert(list, error_text(&error).into());
                         }
                     }
                     cx.notify();
@@ -630,11 +661,12 @@ fn model_controls(
     };
     let (form, tab, models, failed) = {
         let state = state.read(cx);
+        let list = state.list_of(state.tab);
         (
             state.form.clone(),
             state.tab,
-            state.models.get(&state.tab).cloned(),
-            state.model_problems.get(&state.tab).cloned(),
+            state.models.get(&list).cloned(),
+            state.model_problems.get(&list).cloned(),
         )
     };
     let list = accounts.unwrap_or(&[]);
@@ -679,9 +711,10 @@ fn model_controls(
                 state.tab = next;
                 state.model_problems.clear();
                 // The tab is the provider: its default account and model, or what it had (#72).
+                let account = state.left.get(&next).and_then(|left| left.0.clone());
                 let default = state
                     .models
-                    .get(&next)
+                    .get(&(next, account))
                     .map(Vec::as_slice)
                     .and_then(provider_default);
                 switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
@@ -727,6 +760,8 @@ fn model_controls(
                             };
                             state.form.provider = tab;
                             state.form.account_id = Some(id.clone());
+                            state.refit = true;
+                            state.fit_model();
                             cx.notify();
                         })
                     },

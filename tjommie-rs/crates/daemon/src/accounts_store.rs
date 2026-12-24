@@ -191,6 +191,17 @@ pub fn get_default_account(db: &Connection, provider: Provider) -> Result<Stored
     selected.ok_or_else(|| RpcError::new(ErrorCode::NoAccount, format!("No {name} account")))
 }
 
+/// The account an agent of this provider is set to, or the default one when it names none or that one is gone.
+pub fn chosen_account(
+    db: &Connection,
+    provider: Provider,
+    id: Option<&str>,
+) -> Result<StoredAccount, RpcError> {
+    id.and_then(|id| get_account(db, id, false).ok())
+        .filter(|account| account.provider == provider)
+        .map_or_else(|| get_default_account(db, provider), Ok)
+}
+
 pub fn get_fallback_account(
     db: &Connection,
     provider: Provider,

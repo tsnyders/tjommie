@@ -15687,6 +15687,9 @@
               "antigravity",
               "openrouter"
             ]
+          },
+          "accountId": {
+            "type": "string"
           }
         },
         "required": [

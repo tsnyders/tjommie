@@ -30,6 +30,7 @@ const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 /// A `session/prompt` is answered when the turn ends.
 const TURN_LIMIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const START_LIMIT: Duration = Duration::from_secs(60);
+const AFTER_REFUSAL: &str = "The user denied that step, so it did not run. Do not try it again. Finish what you can without it and answer the user.";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AcpKind {
@@ -288,6 +289,8 @@ struct State {
     turn: u64,
     busy: bool,
     interrupting: bool,
+    /// A person refused a step of this turn.
+    refused: bool,
     /// Why Tjommie itself stopped this turn.
     failure: Option<String>,
     retry: Option<JoinHandle<()>>,
@@ -376,18 +379,12 @@ impl ProviderSession for AcpSession {
         state.busy = true;
         state.turn += 1;
         state.turn_usage = None;
-        let turn = state.turn;
+        state.refused = false;
         let text = match state.preamble.take() {
             Some(preamble) => format!("{preamble}\n\n{text}"),
             None => text.into(),
         };
-        let params = json!({ "sessionId": state.session_id, "prompt": text_blocks(&text) });
-        drop(state);
-        let request = process
-            .rpc
-            .request_with_timeout("session/prompt", params, TURN_LIMIT);
-        let inner = Arc::clone(&self.0);
-        tokio::spawn(async move { inner.finish_turn(turn, request.await) });
+        self.0.prompt(&process, &state, &text);
         Box::pin(async { Ok(()) })
     }
 
@@ -421,6 +418,7 @@ impl ProviderSession for AcpSession {
         let Some((id, options)) = state.approvals.remove(approval_id) else {
             return;
         };
+        state.refused |= answer == ApprovalAnswer::Deny;
         drop(state);
         let option = acp_parse::choose_option(&options, answer);
         process
@@ -949,12 +947,20 @@ impl Inner {
         }));
     }
 
-    fn finish_turn(&self, turn: u64, result: Result<Value, ProviderError>) {
+    fn prompt(self: &Arc<Self>, process: &Process, state: &State, text: &str) {
+        let params = json!({ "sessionId": state.session_id, "prompt": text_blocks(text) });
+        let request = process
+            .rpc
+            .request_with_timeout("session/prompt", params, TURN_LIMIT);
+        let (inner, turn) = (Arc::clone(self), state.turn);
+        tokio::spawn(async move { inner.finish_turn(turn, request.await) });
+    }
+
+    fn finish_turn(self: &Arc<Self>, turn: u64, result: Result<Value, ProviderError>) {
         let mut state = self.lock();
         if state.closed || !state.busy || state.turn != turn {
             return;
         }
-        state.busy = false;
         if let Some(timer) = state.retry.take() {
             timer.abort();
         }
@@ -973,6 +979,19 @@ impl Inner {
             acp_parse::token_usage(&result["usage"])
         });
         self.report_usage(&mut state, tokens);
+        // OpenCode drops the rest of a turn once a step is refused, so the person would get no answer.
+        if std::mem::take(&mut state.refused)
+            && !state.interrupting
+            && state.failure.is_none()
+            && result
+                .as_ref()
+                .is_ok_and(|result| result["stopReason"] == "cancelled")
+            && let Some(process) = state.process.clone()
+        {
+            self.prompt(&process, &state, AFTER_REFUSAL);
+            return;
+        }
+        state.busy = false;
         let interrupted = std::mem::take(&mut state.interrupting);
         let error = match (state.failure.take(), result) {
             (Some(failure), _) => Some(failure),

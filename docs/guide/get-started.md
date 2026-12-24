@@ -61,4 +61,4 @@ The agent starts to work. If it needs your permission, a card appears in the cha
 
 ## Bring agents from another computer's setup
 
-The first screen offers **Import from a folder**. Later, use **Import agents** under **Settings**, then **Agents**. Imported agents start at **Always ask**, their routines are paused, and no sign-ins come with them.
+The first screen offers **Import from a folder**. Later, use **Import agents** under **Settings**, then **Agents**. Imported agents start at **Always ask**, their routines are paused, and no sign-ins come with them. Set imported Antigravity agents to **Full auto** before you use them.

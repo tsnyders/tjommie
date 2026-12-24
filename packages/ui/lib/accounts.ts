@@ -166,7 +166,7 @@ export function accountHelp(account: AccountInfo | undefined, now: Date, changed
 export const subscriptionLabel = (account: AccountInfo): string => {
   const setup = account.setup && account.setup.provider !== "unknown" ? account.setup : null;
   const parts = [planLabel(setup?.plan ?? null), setup?.account ?? null].filter((part): part is string => part !== null);
-  return ["Subscription", ...parts].join(" · ");
+  return [checkOnly(account.provider) ? "Own sign-in" : "Subscription", ...parts].join(" · ");
 };
 
 export type UsageRow = { key: string; label: string; share: number | null; value: string; near: boolean };
@@ -265,12 +265,15 @@ const isReady = (account: AccountInfo): boolean =>
 
 const canTakeWork = (account: AccountInfo, now: Date): boolean => isReady(account) && limitState(account, now) === null;
 
-// The provider a new agent starts on: the first whose default account is ready, Claude first and when none is. A limit passes, so it doesn't count.
-export const startProvider = (accounts: AccountInfo[]): KnownProvider =>
-  (["claude", "codex", "opencode", "antigravity", "openrouter"] as const).find((provider) => {
-    const account = defaultAccount(accounts, provider);
-    return account !== undefined && isReady(account);
-  }) ?? "claude";
+// What a new agent starts on: the first provider with a ready account, Claude first and when none has. A limit passes, so it doesn't count.
+// `accountId` is null for the provider's default account.
+export function startAccount(accounts: AccountInfo[]): { provider: KnownProvider; accountId: string | null } {
+  for (const provider of ["claude", "codex", "opencode", "antigravity", "openrouter"] as const) {
+    const account = accountsOf(accounts, provider).find(isReady);
+    if (account) return { provider, accountId: provider === "claude" || account.isDefault ? null : account.id };
+  }
+  return { provider: "claude", accountId: null };
+}
 
 export type Banner =
   | { kind: "setup"; text: string; sandbox: boolean; signIn: boolean }

@@ -4,9 +4,11 @@
 
 ## 0.9.2 — 2026-12-24
 
-- **Update Tjommie on your phone too, before you add an agent on one of the new providers.** A phone still on 0.9.1 can't load its list of agents once there is one.
+- **Update Tjommie on every phone and paired computer before you add an account for one of the new providers.** A phone or computer still on 0.9.1 can't load your accounts and agents once there is one.
 - Three new providers for your agents: OpenCode, Antigravity and OpenRouter. Add an account in Settings, Accounts, then choose the provider and model in the agent's settings. OpenCode takes its own sign-in, an OpenCode key or an Anthropic key. Antigravity takes its own sign-in or a Gemini key. OpenRouter takes an OpenRouter key and runs through OpenCode.
 - Antigravity agents run on Full auto only, because Antigravity does not always ask before it runs a command. Tjommie says so and does not start one on another autonomy.
+- An agent on an account you just added with a key works right away. Before, it stayed on "Needs setup" until you chose Check again or restarted Tjommie.
+- When two agents that share a key account start at the same moment, the second one waits its turn and then runs. Before, its message failed.
 - Prompt caching is always on, so an agent's follow-up messages cost much less. With Claude, and with Claude models through OpenRouter or an Anthropic key in OpenCode, Tjommie asks to keep the conversation cached for an hour where it can. The other providers decide for themselves.
 - There is a user guide: how to start, accounts, chats, routines, costs, prompt caching, and which model to choose for which job. It is in the `docs/guide` folder on GitHub.
 - New agent and agent settings: "Account and model" is no longer printed over by its own value in a narrower window, and more of the value shows. The Autonomy choice goes onto a second line instead of sticking out of its card.

@@ -489,7 +489,7 @@ async fn blocks_another_api_key_turn_at_its_lifetime_cap_then_resumes_queued_wor
     let account = f
         .ok("accounts.create", json!({ "provider": "claude", "label": "Capped synthetic API", "kind": "api_key", "apiKey": "synthetic-cap-only", "spendingCapUsd": 1 }))
         .await;
-    f.ok("accounts.check", json!({ "id": account["id"] })).await;
+    // No accounts.check: a new key's account is checked by itself, so its agent works straight away.
     let bot = f.ok("bots.create", input_on(&account["id"])).await;
     let id = id_of(&bot);
     f.send(&id, "Use the first dollar").await;

@@ -40,10 +40,10 @@ use protocol::attachments::{
 };
 use protocol::model::{
     ApprovalData, ApprovalStatus, Bot, BotPatch, BotState, Message, MessageData, MessageKind,
-    ModelInfo, Provider, message_data,
+    ModelInfo, message_data,
 };
 use protocol::speech::{SpeechEvent, SpeechPhase};
-use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ProviderParams, method};
+use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ModelsList, method};
 
 use super::voice;
 use crate::guard::{guarded, guarded_async};
@@ -317,7 +317,7 @@ pub struct Composer {
     /// The agent's models, and the PC (`None`: this one) and provider they were asked of: a list is never shown for
     /// another PC or provider.
     models: Option<Vec<ModelInfo>>,
-    models_for: Option<(Option<String>, Provider)>,
+    models_for: Option<(Option<String>, ModelsList)>,
     /// Whether the connection was Ready when last drawn: a list that never came is asked for again when it's back.
     ready: bool,
     dictation: Option<Dictating>,
@@ -391,15 +391,15 @@ impl Composer {
     }
 
     /// Asks for the agent's models once the connection is Ready, and again when it comes back if the list never came.
-    /// The list is for one PC and provider: on another PC's chat, or after a provider change, it's asked for afresh
-    /// and the old one isn't shown meanwhile (M4 review A2).
-    fn list_models(&mut self, provider: Provider, cx: &mut Context<Self>) {
+    /// The list is for one PC, provider and account: on another PC's chat, or after a change of either, it's asked for
+    /// afresh and the old one isn't shown meanwhile (M4 review A2).
+    fn list_models(&mut self, wanted: ModelsList, cx: &mut Context<Self>) {
         let state = store::state(cx);
         let ready = state.connection == Connection::Ready;
         let current = self
             .models_for
             .as_ref()
-            .is_some_and(|(host, listed)| *host == state.host && *listed == provider);
+            .is_some_and(|(host, listed)| *host == state.host && *listed == wanted);
         if !current {
             self.models = None;
         }
@@ -408,14 +408,14 @@ impl Composer {
         if !ask {
             return;
         }
-        let wanted = (state.host.clone(), provider);
+        let call = store::request::<method::ModelsList>(cx, wanted.clone());
+        let wanted = (store::state(cx).host.clone(), wanted);
         self.models_for = Some(wanted.clone());
-        let call = store::request::<method::ModelsList>(cx, ProviderParams { provider });
         cx.spawn(async move |this, cx| {
             guarded_async("list the models", async move {
                 if let Ok(models) = call.await {
                     let _ = this.update(cx, |this, cx| {
-                        // A list for a PC or provider no longer shown is dropped.
+                        // A list for a PC, provider or account no longer shown is dropped.
                         if this.models_for.as_ref() == Some(&wanted) {
                             this.models = Some(models);
                             cx.notify();
@@ -1223,7 +1223,11 @@ impl Render for Composer {
         else {
             return div().into_any_element();
         };
-        self.list_models(bot.provider, cx);
+        let list = ModelsList {
+            provider: bot.provider,
+            account_id: bot.account_id.clone().flatten(),
+        };
+        self.list_models(list, cx);
         self.follow_name(&bot.name, window, cx);
         let state = store::state(cx);
         let messages = state
