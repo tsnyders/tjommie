@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use super::acp_parse::{self, ToolCall};
 use super::codex_rpc::{JsonRpcLines, RpcId};
 use super::{
-    Approval, ApprovalAnswer, McpServer, ProviderError, ProviderEvent, ProviderSession,
+    ApiKey, Approval, ApprovalAnswer, McpServer, ProviderError, ProviderEvent, ProviderSession,
     StartOptions, Subscribers, TurnResult, Usage, redact_provider_event,
 };
 use crate::cli::{
@@ -71,16 +71,20 @@ fn model_id(kind: AcpKind, model: &str) -> String {
     }
 }
 
+/// The program's arguments, environment and pasted key.
+type LaunchPlan = (
+    Vec<String>,
+    std::collections::BTreeMap<String, String>,
+    Option<(&'static str, ApiKey)>,
+);
+
 /// Arguments and environment. An error means the program must not start.
-fn launch_plan(
-    kind: AcpKind,
-    options: &StartOptions,
-) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), ProviderError> {
+fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, ProviderError> {
     let mut env = options.env.clone();
     let key = options.api_key.as_ref().map(|key| kind.key(&key.0));
-    if let (Some((name, _)), Some(key)) = (key, &options.api_key) {
-        env.insert(name.into(), key.0.clone());
-    }
+    let provider_key = key
+        .zip(options.api_key.clone())
+        .map(|((name, _), key)| (name, key));
     if kind == AcpKind::Antigravity {
         // Antigravity writes files without asking in its own modes. Until Tjommie runs it on its own
         // settings folder (`--gemini-dir <folder>`, added here with those settings), only Full may start.
@@ -90,7 +94,7 @@ fn launch_plan(
             ));
         }
         let args = ["acp", "--stdio", "--dangerously-skip-permissions"];
-        return Ok((args.map(String::from).to_vec(), env));
+        return Ok((args.map(String::from).to_vec(), env, provider_key));
     }
     let model = model_id(kind, &options.model);
     if model.is_empty() {
@@ -118,14 +122,14 @@ fn launch_plan(
         agents.insert(name.into(), agent.take());
     }
     config["agent"] = agents.into();
-    // Prompt caches that outlast a pause: an hour for Claude models, and a cache key for OpenCode Go.
+    // Prompt caches that outlast a pause. An hour only for OpenRouter, which states what it charged: OpenCode prices
+    // an Anthropic key's 1-hour cache writes at the 5-minute rate, so a spending cap would see too little, and the
+    // daemon has no Claude prices to correct it with. OpenCode Go gets a cache key.
     let provider = object(&mut config["provider"]);
-    let cached = match kind {
-        AcpKind::Openrouter => "openrouter",
-        _ => "anthropic",
-    };
-    object(&mut object(&mut provider[cached])["options"])["cache"] = json!({ "ttl": "1h" });
-    if kind == AcpKind::Opencode {
+    if kind == AcpKind::Openrouter {
+        object(&mut object(&mut provider["openrouter"])["options"])["cache"] =
+            json!({ "ttl": "1h" });
+    } else {
         object(&mut object(&mut provider["opencode-go"])["options"])["setCacheKey"] = true.into();
     }
     if let Some((_, providers)) = key {
@@ -134,7 +138,7 @@ fn launch_plan(
         config.remove("enabled_providers");
     }
     env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string());
-    Ok((vec!["acp".into()], env))
+    Ok((vec!["acp".into()], env, provider_key))
 }
 
 /// `value` as an object, replacing anything else.
@@ -401,7 +405,7 @@ impl Inner {
     async fn start(self: &Arc<Self>) -> Result<(), ProviderError> {
         let closed = || failed("The session is closed.");
         let options = &self.options;
-        let (args, env) = launch_plan(self.kind, options)?;
+        let (args, env, provider_key) = launch_plan(self.kind, options)?;
         let servers = mcp_servers(&options.mcp_servers)?;
         let mut folders = vec![PathBuf::from(&options.cwd)];
         folders.extend(options.extra_dirs.iter().map(PathBuf::from));
@@ -409,7 +413,7 @@ impl Inner {
         if self.lock().closed {
             return Err(closed());
         }
-        let process = self.launch(args, env).await?;
+        let process = self.launch(args, env, provider_key).await?;
         {
             let mut state = self.lock();
             state.process = Some(Arc::clone(&process));
@@ -494,11 +498,13 @@ impl Inner {
         self: &Arc<Self>,
         args: Vec<String>,
         env: std::collections::BTreeMap<String, String>,
+        provider_key: Option<(&'static str, ApiKey)>,
     ) -> Result<Arc<Process>, ProviderError> {
         let options = LaunchOptions {
             cwd: self.options.cwd.clone(),
             env,
             claude_api_key: None,
+            provider_key,
         };
         let CliChild {
             pid,

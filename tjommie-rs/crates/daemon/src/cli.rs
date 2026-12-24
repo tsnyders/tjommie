@@ -50,6 +50,8 @@ pub struct LaunchOptions {
     pub env: Env,
     /// Only this explicit private capability restores a key after inherited-environment scrubbing.
     pub claude_api_key: Option<ApiKey>,
+    /// The same for another provider's pasted key, under the name its program reads it by.
+    pub provider_key: Option<(&'static str, ApiKey)>,
 }
 
 /// How a child ended: Node's `exit` event, or its `error` event (it failed to start or was lost).
@@ -422,7 +424,12 @@ pub fn cli_env(extra: &Env, base: &Env) -> Env {
 }
 
 fn cli_env_mapped(extra: &Env, base: &Env, map_folder: &dyn Fn(&str) -> String) -> Env {
-    let allowed = |key: &str| !SECRET_ENV.is_match(key) && !CLOUD_ENV.is_match(key);
+    // Prompt caching is always on, so nothing may switch it off.
+    let allowed = |key: &str| {
+        !SECRET_ENV.is_match(key)
+            && !CLOUD_ENV.is_match(key)
+            && !key.to_uppercase().starts_with("DISABLE_PROMPT_CACHING")
+    };
     let mut env: Env = base
         .iter()
         .filter(|(key, _)| !STRIPPED_ENV.contains(&key.to_uppercase().as_str()) && allowed(key))
@@ -483,8 +490,12 @@ fn node_env_mapped(cmd: &CliCommand, env: &Env, map_folder: &dyn Fn(&str) -> Str
     safe
 }
 
-fn with_claude_key(mut env: Env, key: Option<&ApiKey>) -> Env {
-    if let Some(key) = key {
+/// Puts the explicitly selected keys back after scrubbing.
+pub(crate) fn with_keys(mut env: Env, options: &LaunchOptions) -> Env {
+    if let Some((name, key)) = &options.provider_key {
+        env.insert((*name).into(), key.0.clone());
+    }
+    if let Some(key) = &options.claude_api_key {
         env.insert("ANTHROPIC_API_KEY".into(), key.0.clone());
         env.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".into(), "1".into());
         env.insert("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into());
@@ -845,6 +856,7 @@ impl SystemCli {
                     cwd,
                     env: env.clone(),
                     claude_api_key: None,
+                    provider_key: None,
                 },
             )
             .await
@@ -952,10 +964,7 @@ impl CliHost for SystemCli {
     ) -> BoxFuture<'a, io::Result<CliChild>> {
         Box::pin(async move {
             let map = |folder: &str| self.provider_account_folder(folder);
-            let env = with_claude_key(
-                node_env_mapped(cmd, &options.env, &map),
-                options.claude_api_key.as_ref(),
-            );
+            let env = with_keys(node_env_mapped(cmd, &options.env, &map), &options);
             let all: Vec<String> = cmd.args.iter().cloned().chain(args).collect();
             if let Some(worker) = self.boundary() {
                 let mapped = self

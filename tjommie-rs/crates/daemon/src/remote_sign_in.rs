@@ -676,6 +676,7 @@ impl Accounts {
             cwd: text(&folder.mapped),
             env: env.clone(),
             claude_api_key: None,
+            provider_key: None,
         };
         let child = match self.setup.cli().launch(&command, args, options).await {
             Ok(child) => child,

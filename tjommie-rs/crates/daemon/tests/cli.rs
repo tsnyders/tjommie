@@ -655,6 +655,7 @@ async fn gives_a_session_cli_its_own_stdin_pipe() {
                 cwd: text(&std::env::current_dir().unwrap()),
                 env: with_system_root(&[("TJOMMIE_DAEMON_TOKEN", &token)]),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -965,6 +966,7 @@ async fn terminates_an_owned_parent_and_descendant() {
                 cwd: text(work.path()),
                 env: SystemCli::new().cli_env(&Env::new()),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -994,6 +996,7 @@ async fn stops_a_shell_and_its_sleeping_grandchild() {
                 cwd: text(work.path()),
                 env: SystemCli::new().cli_env(&Env::new()),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await
@@ -1028,6 +1031,7 @@ async fn injects_only_an_explicitly_selected_claude_api_key_and_requests_child_t
                 cwd: text(work.path()),
                 env: base,
                 claude_api_key: Some(ApiKey("synthetic-explicit-key".into())),
+                provider_key: None,
             },
         )
         .await
@@ -1086,4 +1090,37 @@ fn finds_the_acp_providers_programs_on_path() {
         );
         assert_eq!(found.map(|command| command.file), Some(text(&file)));
     }
+}
+
+#[tokio::test]
+async fn keeps_only_the_selected_providers_key_and_never_lets_prompt_caching_be_switched_off() {
+    let script = "process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k])=>/KEY|TOKEN|PROMPT_CACHING/.test(k)))))";
+    let work = dir();
+    // What the daemon's own environment could hold.
+    let env = with_system_root(&[
+        ("ANTHROPIC_API_KEY", "ambient-secret"),
+        ("GEMINI_API_KEY", "ambient-secret"),
+        ("OPENROUTER_API_KEY", "ambient-secret"),
+        ("GITHUB_TOKEN", "ambient-secret"),
+        ("DISABLE_PROMPT_CACHING", "1"),
+        ("Disable_Prompt_Caching_Haiku", "1"),
+    ]);
+    let options = LaunchOptions {
+        cwd: text(work.path()),
+        env,
+        claude_api_key: None,
+        provider_key: Some(("OPENROUTER_API_KEY", ApiKey("made-up-router-key".into()))),
+    };
+    assert!(!format!("{:?}", options.provider_key).contains("made-up-router-key"));
+    let mut child = SystemCli::new()
+        .launch(&command(&node()), vec!["-e".into(), script.into()], options)
+        .await
+        .unwrap();
+    let mut output = String::new();
+    child.stdout.read_to_string(&mut output).await.unwrap();
+    child.exit.wait().await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+        serde_json::json!({ "OPENROUTER_API_KEY": "made-up-router-key" })
+    );
 }

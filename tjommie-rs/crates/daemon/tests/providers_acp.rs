@@ -203,7 +203,11 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
     program.session.start().await.unwrap();
     let (_, args, launch) = program.host.last_launch();
     assert_eq!(args, ["acp"]);
-    assert_eq!(launch.env["ANTHROPIC_API_KEY"], KEY);
+    assert_eq!(
+        launch.provider_key,
+        Some(("ANTHROPIC_API_KEY", ApiKey(KEY.into())))
+    );
+    assert!(!launch.env.values().any(|value| value.contains(KEY)));
     let config: Value = serde_json::from_str(&launch.env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(config["model"], "anthropic/model-1");
     assert_eq!(config["enabled_providers"], json!(["anthropic"]));
@@ -211,10 +215,8 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
         config["provider"]["opencode-go"]["options"]["setCacheKey"],
         true
     );
-    assert_eq!(
-        config["provider"]["anthropic"]["options"]["cache"]["ttl"],
-        "1h"
-    );
+    // OpenCode under-prices an Anthropic key's 1-hour cache writes.
+    assert_eq!(config["provider"]["anthropic"], Value::Null);
     for rules in [
         &config["permission"],
         &config["agent"]["build"]["permission"],

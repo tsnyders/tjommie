@@ -922,6 +922,7 @@ async fn the_host_refuses_every_launch_clearly_and_counts_the_asks() {
                 cwd: String::new(),
                 env: Default::default(),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await;
@@ -947,7 +948,8 @@ async fn the_host_refuses_every_launch_clearly_and_counts_the_asks() {
             LaunchOptions {
                 cwd: String::new(),
                 env: Default::default(),
-                claude_api_key: None
+                claude_api_key: None,
+                provider_key: None,
             }
         )
         .await
