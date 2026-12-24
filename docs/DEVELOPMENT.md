@@ -3,7 +3,7 @@
 Tjommie 0.6.0 is a native Windows app. The desktop app and the background service that runs the agents are both Rust, in one workspace, `tjommie-rs`. The Android companion, the relay and a few shared packages are TypeScript, in `packages`.
 The TypeScript daemon and the pre-Rust structure live on the `legacy` branch, for reference.
 
-Rules for working in the repository are in [`AGENTS.md`](../AGENTS.md). Release steps are there too. Releases are built and published by GitHub Actions only: never package a release locally.
+Rules for working in the repository are in [`AGENTS.md`](../AGENTS.md). Release steps are there too. Releases are built and published by GitHub Actions only, which has Codemagic build the Mac app: never package a release locally.
 
 ## What you need
 
@@ -64,7 +64,7 @@ A cold debug build compiles GPUI and takes a while. The dev profile keeps debug 
 | `updatetest` | Tjommie Update Test | a temporary folder, from `TJOMMIE_HOME` | any free port | a local one, from `TJOMMIE_UPDATE_FEED` |
 | `production` | Tjommie | `%LOCALAPPDATA%\Tjommie` | 47100, 47101 | GitHub Releases |
 
-Only the production build has the update feed, and its address is not even in a dev or e2e binary. A release build is `TJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop`, and GitHub Actions does it.
+Only the production build has the update feed, and its address is not even in a dev or e2e binary. A release build is `TJOMMIE_IDENTITY=production cargo build --release --locked -p daemon -p desktop`, and GitHub Actions (Codemagic for the Mac app) does it.
 
 ## Test builds on your devices, then a release
 
