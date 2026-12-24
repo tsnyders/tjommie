@@ -131,13 +131,18 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
     // The project's own OpenCode settings run code with no card (plugins, MCP servers, commands, agents,
     // formatters), and inherited ones could loosen the rules. Windows ignores the case of a name.
     env.retain(|key, _| {
-        ![
-            "OPENCODE_CONFIG",
-            "OPENCODE_CONFIG_DIR",
-            "OPENCODE_PERMISSION",
-        ]
-        .iter()
-        .any(|name| key.eq_ignore_ascii_case(name))
+        key == "OPENCODE_CONFIG_CONTENT"
+            || ![
+                "OPENCODE_CONFIG",
+                "OPENCODE_CONFIG_DIR",
+                "OPENCODE_PERMISSION",
+                // Set below; another spelling would win over it.
+                "OPENCODE_CONFIG_CONTENT",
+                "OPENCODE_CONFIG_PROJECT_DISABLE",
+                "OPENCODE_DISABLE_PROJECT_CONFIG",
+            ]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
     });
     for name in [
         "OPENCODE_CONFIG_PROJECT_DISABLE",
@@ -223,9 +228,13 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
 /// OpenRouter's HTTP 402, as OpenCode passes its words on.
 fn out_of_credit(message: &str) -> bool {
     let message = message.to_lowercase();
-    ["requires more credits", "insufficient credit", "402:"]
+    ["requires more credits", "insufficient credit"]
         .iter()
         .any(|words| message.contains(words))
+        // Not the end of a longer number, as in "line 1402:".
+        || message
+            .match_indices("402:")
+            .any(|(at, _)| !message[..at].ends_with(|c: char| c.is_ascii_digit()))
 }
 
 /// `value` as an object, replacing anything else.
@@ -505,6 +514,7 @@ impl Inner {
         let servers = mcp_servers(&options.mcp_servers)?;
         let mut folders = vec![PathBuf::from(&options.cwd)];
         folders.extend(options.extra_dirs.iter().map(PathBuf::from));
+        folders.extend(options.env.get(GEMINI_DIR).map(PathBuf::from));
         self.host.prepare_provider_directories(folders).await?;
         if self.lock().closed {
             return Err(closed());
@@ -691,13 +701,15 @@ impl Inner {
                     if let Some(inner) = weak.upgrade() {
                         let closed = {
                             let mut state = inner.lock();
+                            // Tokens of the turn this cut short; a finished turn's are sent already.
+                            let tokens = state.turn_usage.take().filter(|_| state.busy);
                             state.busy = false;
                             state.approvals.clear();
                             // Why Tjommie stopped it says more than how it ended.
                             if let Some(failure) = state.failure.take().filter(|_| retired) {
                                 error = Some(failure);
                             }
-                            inner.report_usage(&mut state, None);
+                            inner.report_usage(&mut state, tokens);
                             std::mem::replace(&mut state.closed, true)
                         };
                         if !closed {
@@ -912,7 +924,7 @@ impl Inner {
     }
 
     /// Sends the turn's tokens and the cost not yet reported. Without tokens (a failed turn, or the program
-    /// gone) only a cost still unreported is sent, so a spending cap sees it.
+    /// gone between turns) only a cost still unreported is sent, so a spending cap sees it.
     fn report_usage(&self, state: &mut State, tokens: Option<TokenUsage>) {
         let unreported = state.cost.is_some_and(|cost| cost > state.cost_reported);
         if tokens.is_none() && !unreported {

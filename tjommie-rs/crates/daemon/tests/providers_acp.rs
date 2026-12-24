@@ -860,6 +860,34 @@ async fn a_program_that_exits_ends_the_session() {
 }
 
 #[tokio::test]
+async fn a_turn_cut_short_by_the_exit_still_reports_its_tokens() {
+    let mut program = Program::new(
+        AcpKind::Antigravity,
+        StartOptions {
+            autonomy: Autonomy::Full,
+            ..options()
+        },
+    );
+    program.session.start().await.unwrap();
+    program.session.send("Hi").await.unwrap();
+    settle().await;
+    program.events();
+    program
+        .update(
+            json!({ "sessionUpdate": "usage_update", "_meta": { "antigravity": {
+            "turnUsage": { "inputTokens": 60, "outputTokens": 10, "cachedReadTokens": 40 } } } }),
+        )
+        .await;
+    program.print.send("EXIT 1".into()).unwrap();
+    settle().await;
+    let events = program.events();
+    let [ProviderEvent::Usage(usage), ProviderEvent::Exit { .. }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(usage.tokens.output, 10.0);
+}
+
+#[tokio::test]
 async fn a_failed_turn_still_reports_its_cost_once() {
     let mut program = Program::running(options()).await;
     program
@@ -972,6 +1000,7 @@ async fn opencode_never_reads_the_projects_settings_but_keeps_its_agents_md() {
                     "OPENCODE_CONFIG",
                     "OPENCODE_CONFIG_DIR",
                     "opencode_permission",
+                    "opencode_config_content",
                 ]
                 .map(|name| (name.to_string(), "loose".to_string()))
                 .into(),

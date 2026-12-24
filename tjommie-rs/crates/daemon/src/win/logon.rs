@@ -1367,9 +1367,15 @@ fn provider_scan(config: &WorkerConfiguration, jobs: &[&Job]) -> Result<(), Stri
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
         let pid = entry.th32ProcessID;
-        if ["claude.exe", "codex.exe", "node.exe"]
-            .iter()
-            .any(|known| name.eq_ignore_ascii_case(known))
+        if [
+            "claude.exe",
+            "codex.exe",
+            "opencode.exe",
+            "agy.exe",
+            "node.exe",
+        ]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
         {
             let mut owned = false;
             for job in jobs {

@@ -151,6 +151,9 @@ fn classifies_untracked_providers_without_trusting_redacted_argv() {
         unreceipted_provider("claude.exe", None, false).unwrap(),
         "untracked native provider skipped"
     );
+    for name in ["opencode.exe", "agy.exe"] {
+        assert!(unreceipted_provider(name, None, false).unwrap(), "{name}");
+    }
     assert!(
         !unreceipted_provider("claude.exe", None, true).unwrap(),
         "native provider receipt was ignored"

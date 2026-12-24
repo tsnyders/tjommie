@@ -2420,6 +2420,8 @@ impl Core<'_> {
             // `<data>/antigravity/<account id>`; the account's folder is `<data>/accounts/<account id>`.
             if let Some(data) = Path::new(&account.folder).ancestors().nth(2) {
                 let folder = data.join("antigravity").join(&account.id);
+                // Made here, because a protected worker is given access to it before `agy` starts.
+                let _ = std::fs::create_dir_all(&folder);
                 let folder = folder.to_string_lossy().into_owned();
                 options
                     .env
