@@ -22,7 +22,7 @@ use crate::guard::{guarded, guarded_async};
 use crate::model::connection::RequestError;
 use crate::model::labels::error_text;
 use crate::semantic::{SemanticDisabled as _, SemanticExt as _};
-use crate::ui::fields::{TextArea, TextField, label, problem};
+use crate::ui::fields::{TextArea, TextField, area_state, label, problem};
 use crate::ui::primitives::avatar::BotAvatar;
 use crate::ui::primitives::button::{Pill, PillVariant};
 use crate::ui::primitives::dialog::{open_dialog, title};
@@ -257,7 +257,7 @@ impl ProjectForm {
         } else {
             self.notes
                 .entry(bot_id.to_owned())
-                .or_insert_with(|| cx.new(|cx| TextareaState::new(window, cx)));
+                .or_insert_with(|| cx.new(|cx| area_state("", window, cx)));
             self.members.push(member);
         }
         cx.notify();
@@ -311,7 +311,7 @@ pub(super) fn open_project_editor(
             .unwrap_or_default(),
     )
     .unwrap_or_else(|_| "[]".to_owned());
-    let checks = cx.new(|cx| TextareaState::new(window, cx).default_value(checks_text));
+    let checks = cx.new(|cx| area_state(checks_text, window, cx));
     let members = input
         .as_ref()
         .map(|input| input.members.clone())
@@ -322,7 +322,7 @@ pub(super) fn open_project_editor(
             let said = member.instructions.clone();
             (
                 member.bot_id.clone(),
-                cx.new(|cx| TextareaState::new(window, cx).default_value(said)),
+                cx.new(|cx| area_state(said, window, cx)),
             )
         })
         .collect();
@@ -849,8 +849,8 @@ pub(super) fn open_task_editor(
         .map(|input| input.acceptance.join("\n"))
         .unwrap_or_default();
     let title_field = cx.new(|cx| InputState::new(window, cx).default_value(title_text));
-    let instructions = cx.new(|cx| TextareaState::new(window, cx).default_value(instructions_text));
-    let acceptance = cx.new(|cx| TextareaState::new(window, cx).default_value(acceptance_text));
+    let instructions = cx.new(|cx| area_state(instructions_text, window, cx));
+    let acceptance = cx.new(|cx| area_state(acceptance_text, window, cx));
     let developer = input
         .as_ref()
         .map(|input| input.assignee_id.clone())

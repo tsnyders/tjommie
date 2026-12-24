@@ -294,10 +294,17 @@ impl Render for BotSettings {
             delete.into_any_element(),
             pause.into_any_element(),
             div().flex_1().into_any_element(),
-            Pill::new("bot_settings.cancel", "Cancel")
-                .on_press(move |_, cx| cx.navigate(chat.clone()))
+            // One group: they wrap together, and stay at the right.
+            div()
+                .flex()
+                .gap(r(theme(cx).space.s8))
+                .ml_auto()
+                .child(
+                    Pill::new("bot_settings.cancel", "Cancel")
+                        .on_press(move |_, cx| cx.navigate(chat.clone())),
+                )
+                .child(save)
                 .into_any_element(),
-            save.into_any_element(),
         ];
         let zone = jiff::tz::TimeZone::system();
         let status = state_label(bot.state, bot.limited_until.as_deref(), &zone);

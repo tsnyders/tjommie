@@ -5,6 +5,8 @@
 ## 0.9.2 — 2026-12-24
 
 - New agent and agent settings: "Account and model" is no longer printed over by its own value in a narrower window, and more of the value shows. The Autonomy choice goes onto a second line instead of sticking out of its card.
+- Agent settings: Save changes and Cancel stay whole at every window width. Before, a middle-sized window cut them off at the right edge.
+- Longer text boxes, such as "What should this agent do?", grow with what you type, up to eight lines, instead of cutting through the second line.
 - New agent warns right away when a name is longer than 40 characters.
 - In dark mode, the close cross on dialogs is clearly visible.
 - Settings, Logins keeps its message readable at small window sizes, with its buttons underneath. On a Mac it says plainly that Logins isn't available yet, without Windows wording or buttons that can't work.

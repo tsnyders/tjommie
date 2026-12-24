@@ -89,6 +89,70 @@ fn the_narrowest_window_cuts_nothing_off_an_agent_s_form() {
     }
 }
 
+/// At every width the action bar's buttons are whole inside the page, also beside a problem. (A Mac's Agent settings at
+/// 640 and 701 pt had lost most of Save changes: the bar wrapped by the window's width, not its own.)
+#[test]
+fn the_action_bar_keeps_its_buttons_and_its_problem_at_every_width() {
+    use crate::ui::primitives::painted::PaintedText;
+    use crate::ui::shell::Chrome;
+    use gpui::{px, size};
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        PaintedText::test(move |cx, _| {
+            cx.update(|cx| cx.set_global(chrome));
+            let rpc = FakeRpc::new()
+                .on::<method::BotsNotes>(|_| {
+                    Ok(Notes {
+                        text: String::new(),
+                    })
+                })
+                .on::<method::BotsPause>(|_| {
+                    Err(client::RpcError::Daemon {
+                        code: protocol::ErrorCode::Internal,
+                        message: "Forge couldn't be paused: the background service is busy.".into(),
+                    })
+                });
+            let agents = vec![made("b1", "Forge"), made("b2", "Scout")];
+            let route = Route::BotSettings("b1".into());
+            let (cx, _) = app(cx, route, state(agents, vec![], vec![]), rpc);
+            for problem in [false, true] {
+                if problem {
+                    cx.simulate_resize(size(px(1440.), px(900.)));
+                    draw(cx);
+                    click(cx, "bot_settings.pause");
+                    draw(cx);
+                    assert!(node("bot_settings.problem").is_some());
+                }
+                for width in (chrome.min_width() as u32..=1100)
+                    .step_by(9)
+                    .chain([640, 701])
+                {
+                    cx.simulate_resize(size(px(width as f32), px(900.)));
+                    draw(cx);
+                    let main = node("main").expect("the page").bounds;
+                    let bar = ["delete", "pause", "cancel", "save"];
+                    for id in bar.into_iter().chain(problem.then_some("problem")) {
+                        let b = node(&format!("bot_settings.{id}")).unwrap().bounds;
+                        assert!(
+                            b.x >= main.x - 0.5
+                                && b.x + b.width <= main.x + main.width + 0.5
+                                && b.y + b.height <= main.y + main.height + 0.5,
+                            "{chrome:?} at {width}, problem {problem}: {id} is cut off: {b:?} in {main:?}"
+                        );
+                    }
+                    let (cancel, save) = (
+                        node("bot_settings.cancel").unwrap().bounds,
+                        node("bot_settings.save").unwrap().bounds,
+                    );
+                    assert_eq!(
+                        cancel.y, save.y,
+                        "{chrome:?} at {width}: Cancel and Save part"
+                    );
+                }
+            }
+        });
+    }
+}
+
 /// At every width from the narrowest to just past the narrow limit, a row's title keeps its whole width, its value sits
 /// after it, and the Autonomy control stays inside its card. (At 640-700 pt "Account and model" was overprinted by its
 /// value, and "Full auto" stuck out past the card at 640.)

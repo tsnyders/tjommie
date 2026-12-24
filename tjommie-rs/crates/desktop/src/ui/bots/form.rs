@@ -25,7 +25,7 @@ use crate::model::attachments::file_name;
 use crate::model::bot_form::{BotForm, LeftChoice, can_message_summary, switch_provider};
 use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, error_text, model_label};
 use crate::semantic::SemanticExt as _;
-use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, label, problem};
+use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, area_state, label, problem};
 use crate::ui::primitives::avatar::{BotAvatar, bot_color};
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
@@ -76,8 +76,7 @@ pub struct FormState {
 impl FormState {
     pub fn new(form: BotForm, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(form.name.clone()));
-        let instructions =
-            cx.new(|cx| TextareaState::new(window, cx).default_value(form.instructions.clone()));
+        let instructions = cx.new(|cx| area_state(form.instructions.clone(), window, cx));
         let folder = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(form.project_folder.clone().unwrap_or_default())

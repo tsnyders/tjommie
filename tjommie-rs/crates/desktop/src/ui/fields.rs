@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
     ParentElement as _, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Toggled, Window, div, px, svg,
 };
@@ -121,7 +121,19 @@ impl RenderOnce for TextField {
     }
 }
 
-/// A text area (`.textfield`, several lines) for what an agent or a routine should do.
+/// The state of a [`TextArea`] that starts with `text`: two lines at least, and it grows with its text to eight, then
+/// scrolls.
+pub fn area_state(
+    text: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) -> TextareaState {
+    TextareaState::new(window, cx)
+        .auto_grow(2, 8)
+        .default_value(text)
+}
+
+/// A text area (`.textfield`, several lines) for what an agent or a routine should do. Its state is [`area_state`]'s.
 #[derive(IntoElement)]
 pub struct TextArea {
     id: SharedString,
@@ -645,6 +657,7 @@ mod tests {
     use super::*;
     use crate::ui::primitives::keyboard_window;
     use crate::ui::testing::{draw, node};
+    use gpui::AppContext as _;
     use std::cell::Cell;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -652,6 +665,36 @@ mod tests {
         Small,
         Large,
         Huge,
+    }
+
+    /// However long its text, a text area shows whole lines: two at least, eight at most. (An agent's instructions
+    /// showed a sliced second line on a Mac.)
+    #[gpui::test]
+    fn a_text_area_shows_whole_lines(cx: &mut gpui::TestAppContext) {
+        for (lines, shown) in [(1, 2.), (2, 2.), (3, 3.), (8, 8.), (20, 8.)] {
+            let made = Rc::new(std::cell::RefCell::new(None::<Entity<TextareaState>>));
+            let state = made.clone();
+            let cx = keyboard_window(cx, move |window, cx| {
+                let state = state
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            area_state(vec!["Sort the inbox."; lines].join("\n"), window, cx)
+                        })
+                    })
+                    .clone();
+                TextArea::new("test.area", "What to do", &state).into_any_element()
+            });
+            draw(cx);
+            draw(cx);
+            let state = made.borrow().clone().expect("the state");
+            let (height, line) = cx.update(|_, cx| {
+                let state = state.read(cx);
+                let line = state.line_height().expect("drawn");
+                (state.input_bounds().size.height, line)
+            });
+            assert_eq!(height / line, shown, "{lines} lines: {height} of {line}");
+        }
     }
 
     #[gpui::test]
