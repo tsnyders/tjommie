@@ -14,8 +14,9 @@ definitions:
       vars:
         # The Mac app's floor (LSMinimumSystemVersion 15.0): rustc's link step and every cc build read it.
         MACOSX_DEPLOYMENT_TARGET: '15.0'
+    # A full path: a relative one is looked up inside the workflow's working_directory.
     artifacts:
-      - mac-build.zip
+      - $CM_BUILD_DIR/mac-build.zip
   steps:
     # A build started by hand on Codemagic says nothing about the mode, so it is a dry run.
     - &variables

@@ -807,7 +807,7 @@ describe("release.yml", () => {
       expect(parseWorkflow(join(workflowDir, "ci.yml")).jobs?.["rust-macos-client"]?.["runs-on"]).toBe("macos-15");
       // The whole environment: no variable group, so no secret kept on Codemagic reaches a build.
       expect(macRelease.environment).toEqual({ xcode: "16.4", node: "24", vars: { MACOSX_DEPLOYMENT_TARGET: "15.0" } });
-      expect(macRelease.artifacts).toEqual(["mac-build.zip"]);
+      expect(macRelease.artifacts).toEqual(["$CM_BUILD_DIR/mac-build.zip"]);
       for (const [name, built] of Object.entries(codemagic.workflows ?? {})) {
         expect(Object.keys(built), `${name} starts nothing by itself and publishes nothing`).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(?:triggering|publishing|integrations)$/)]));
         for (const { name: step, script } of built.scripts ?? []) if (script?.includes("\n")) expect(script.startsWith(BASH), `${name}: "${step}" stops at its first error`).toBe(true);
