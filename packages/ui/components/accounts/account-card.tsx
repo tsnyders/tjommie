@@ -15,6 +15,7 @@ import { BotAvatar } from "../bot-avatar";
 import { Switch } from "../controls";
 import { MENU_ITEM, MENU_POPUP } from "../menu";
 import { Pill } from "../pill";
+import { withCode } from "../setup/install-line";
 import { LimitMeter, Meter } from "./limit-meter";
 
 export type CardDialog = "rename" | "replaceKey" | "cap" | "remove";
@@ -170,7 +171,7 @@ export function AccountCard({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p className={cn("flex min-w-0 flex-1 items-center gap-2 text-[13px] leading-[18px] max-sm:min-w-[180px]", TONE[status.tone])} role={status.tone === "problem" ? "alert" : undefined}>
           {icon}
-          <span className="min-w-0 break-words">{status.text}</span>
+          <span className="min-w-0 break-words">{withCode(status.text)}</span>
         </p>
         {status.actions.length > 0 && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{status.actions.map(act)}</div>}
       </div>
@@ -204,7 +205,7 @@ export function AccountCard({
       <p className="text-[12px] leading-[18px] text-secondary">
         Today {today.report ? accountUsageText(today.report.summary, account.kind) : "…"} · This month {month.report ? accountUsageText(month.report.summary, account.kind) : "…"}
       </p>
-      {account.kind === "api_key" && account.provider !== "openrouter" && (
+      {account.kind === "api_key" && !checkOnly(account.provider) && (
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}</p>
@@ -238,7 +239,7 @@ function AccountMenu({ account, busy, onDialog, onSignIn, onDefault }: { account
         <Ellipsis className="size-4" aria-hidden />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner side="bottom" align="end" sideOffset={6}>
+        <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Menu.Popup className={MENU_POPUP}>
             <Menu.Item className={MENU_ITEM} onClick={() => onDialog("rename")}>
               Rename

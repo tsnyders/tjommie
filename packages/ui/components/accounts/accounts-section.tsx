@@ -161,7 +161,7 @@ function Group({
             Add
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side="bottom" align="end" sideOffset={6}>
+            <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
               <Menu.Popup className={MENU_POPUP}>
                 {addChoices(provider, accounts).map((choice) => (
                   <Menu.Item key={choice.kind} className={MENU_ITEM} onClick={() => onAdd(choice.kind)}>

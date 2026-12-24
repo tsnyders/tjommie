@@ -1,4 +1,4 @@
-import type { AccountInfo, AccountLimitWindow, Bot, Provider } from "@tjommie/protocol";
+import type { AccountInfo, AccountLimitWindow, Bot, KnownProvider, Provider } from "@tjommie/protocol";
 import { SETUP_CODEX_SANDBOX_REASON, SETUP_SIGN_IN_PREFIX } from "@tjommie/protocol";
 import { clock, dayName, timeAgo } from "./format";
 import { UNKNOWN_PROVIDER_MESSAGE } from "./labels";
@@ -255,13 +255,22 @@ export function quotaCard(account: AccountInfo): QuotaCard {
 export const providerName = (provider: Provider): string =>
   provider === "unknown" ? UNKNOWN_PROVIDER_MESSAGE : PROVIDER_NAME[provider];
 
-const canTakeWork = (account: AccountInfo, now: Date): boolean =>
+// Signed in or has its key, and not stopped by its cap.
+const isReady = (account: AccountInfo): boolean =>
   account.provider !== "unknown" &&
   !account.spending.blocked &&
-  limitState(account, now) === null &&
   (account.kind === "api_key"
     ? account.hasCredential
     : account.setup !== null && account.setup.provider !== "unknown" && account.setup.signedIn);
+
+const canTakeWork = (account: AccountInfo, now: Date): boolean => isReady(account) && limitState(account, now) === null;
+
+// The provider a new agent starts on: the first whose default account is ready, Claude first and when none is. A limit passes, so it doesn't count.
+export const startProvider = (accounts: AccountInfo[]): KnownProvider =>
+  (["claude", "codex", "opencode", "antigravity", "openrouter"] as const).find((provider) => {
+    const account = defaultAccount(accounts, provider);
+    return account !== undefined && isReady(account);
+  }) ?? "claude";
 
 export type Banner =
   | { kind: "setup"; text: string; sandbox: boolean; signIn: boolean }
@@ -280,7 +289,9 @@ export function bannerFor(bot: Bot, accounts: AccountInfo[] | null, now: Date): 
     const reason = bot.setupReason ?? "";
     if (account?.kind === "subscription" && reason === "Check or sign in to this account in Accounts.") {
       if (!account.setup || account.setup.provider === "unknown" || account.setup.signedIn || account.signIn?.state === "waiting") return null;
-      const ready = account.setup.installed && !account.setup.error;
+      // The new providers' daemon sends its signed-out instruction as the error.
+      const signedOut = checkOnly(account.provider) && account.setup.error?.startsWith("Not signed in.");
+      const ready = account.setup.installed && (!account.setup.error || signedOut);
       if (ready && !checkOnly(account.provider)) return { kind: "signIn", account };
       return { kind: "accountCheck", account, text: ready ? `${account.label} isn't signed in.` : account.setup.installed ? `${account.label} could not be checked.` : `${account.label} needs setup.` };
     }

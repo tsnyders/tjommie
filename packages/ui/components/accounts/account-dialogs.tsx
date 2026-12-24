@@ -77,7 +77,7 @@ const KEY_HINT: Partial<Record<Provider, string>> = {
 function KeyField({ provider, value, onChange }: { provider: Provider; value: string; onChange: (value: string) => void }) {
   const [shown, setShown] = useState(false);
   return (
-    <Field id="account-key" label="API key" help={`${KEY_HINT[provider] ? `${KEY_HINT[provider]} ` : ""}Stored in Windows Credential Manager and given only to the ${providerName(provider)} process.`}>
+    <Field id="account-key" label="API key" help={`${KEY_HINT[provider] ? `${KEY_HINT[provider]} ` : ""}Stored in Windows Credential Manager and given only to ${provider === "openrouter" ? "OpenCode, which runs OpenRouter" : `the ${providerName(provider)} process`}.`}>
       <div className="relative">
         <input
           id="account-key"
@@ -172,7 +172,7 @@ export function KeyBody({ provider, onClose, onSubmit }: { provider: KnownProvid
       <NameField value={label} onChange={setLabel} placeholder={`${SHORT_NAME[provider]} (API key)`} />
       <KeyField provider={provider} value={apiKey} onChange={setApiKey} />
       <CapField value={cap} onChange={setCap} />
-      {provider !== "openrouter" && ( // it has no subscription to fall back from
+      {!checkOnly(provider) && ( // nothing reports their limits, so there is no fallback
         <div className="mt-4 flex items-start justify-between gap-4">
           <div>
             <p className="text-[14px] leading-[21px] text-text">Fallback for {SHORT_NAME[provider]}</p>
