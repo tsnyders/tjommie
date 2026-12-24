@@ -4,6 +4,7 @@
 mod providers_fakes;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use daemon::providers::acp::{AcpKind, AcpSession};
@@ -54,6 +55,7 @@ struct Program {
     host: Arc<FakeHost>,
     session: AcpSession,
     events: mpsc::UnboundedReceiver<ProviderEvent>,
+    kills: Arc<AtomicUsize>,
 }
 
 async fn answer_handshake(
@@ -61,16 +63,23 @@ async fn answer_handshake(
     sent: Arc<Mutex<Vec<Value>>>,
     mut print: mpsc::UnboundedReceiver<String>,
 ) {
-    let mut line = String::new();
+    // `read_until`, not `read_line`: a line half read when the other branch wins must not be lost.
+    let mut line = Vec::new();
     loop {
         tokio::select! {
-            Some(out) = print.recv() => child.print(&out).await,
-            read = child.stdin.read_line(&mut line) => {
+            Some(out) = print.recv() => match out.strip_prefix("EXIT ") {
+                Some(code) => {
+                    child.exit_with(code.parse().ok(), None);
+                    return;
+                }
+                None => child.print(&out).await,
+            },
+            read = child.stdin.read_until(b'\n', &mut line) => {
                 if read.unwrap_or(0) == 0 {
                     child.exit_with(Some(0), None);
                     return;
                 }
-                let message: Value = serde_json::from_str(&line).unwrap();
+                let message: Value = serde_json::from_slice(&line).unwrap();
                 line.clear();
                 assert_eq!(message["jsonrpc"], "2.0");
                 sent.lock().unwrap().push(message.clone());
@@ -95,6 +104,7 @@ impl Program {
         let host = Arc::new(FakeHost::default());
         let (child, fake) = fake_child(7);
         host.push_child(child);
+        let kills = Arc::clone(&fake.kills);
         let sent = Arc::default();
         let (print, printing) = mpsc::unbounded_channel();
         tokio::spawn(answer_handshake(fake, Arc::clone(&sent), printing));
@@ -106,6 +116,7 @@ impl Program {
             host,
             session,
             events,
+            kills,
         }
     }
 
@@ -121,6 +132,8 @@ impl Program {
 
     async fn say(&self, message: Value) {
         self.print.send(message.to_string()).unwrap();
+        settle().await;
+        // The fake settles too while it prints, and reads the answer only after that.
         settle().await;
     }
 
@@ -217,13 +230,20 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
     );
     // OpenCode under-prices an Anthropic key's 1-hour cache writes.
     assert_eq!(config["provider"]["anthropic"], Value::Null);
-    for rules in [
-        &config["permission"],
-        &config["agent"]["build"]["permission"],
-    ] {
+    let agents = ["build", "plan", "general", "explore"];
+    for rules in std::iter::once(&config["permission"])
+        .chain(agents.map(|name| &config["agent"][name]["permission"]))
+    {
         let rules = rules.as_object().unwrap();
         assert_eq!(rules.keys().next().unwrap(), "*");
-        assert!(rules.values().all(|rule| rule == "ask"), "{rules:?}");
+        for (key, rule) in rules {
+            let expected = if ["task", "subagent"].contains(&key.as_str()) {
+                "deny"
+            } else {
+                "ask"
+            };
+            assert_eq!(rule, expected, "{key}");
+        }
     }
     let new = program.request("session/new");
     assert_eq!(new["params"]["mcpServers"][0]["type"], "http");
@@ -273,8 +293,13 @@ async fn a_folder_session_allows_only_file_work() {
     let env = program.host.last_launch().2.env;
     let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(config["model"], "openrouter/vendor/model");
-    assert_eq!(config["permission"]["edit"], "allow");
-    assert_eq!(config["permission"]["read"], "allow");
+    // The order is the meaning: the later rule wins.
+    for key in ["edit", "read"] {
+        assert_eq!(
+            config["permission"][key].to_string(),
+            r#"{"*":"allow","../*":"ask"}"#
+        );
+    }
     assert_eq!(config["permission"]["bash"], "ask");
     assert_eq!(config["permission"]["external_directory"], "ask");
     assert_eq!(config["permission"]["*"], "ask");
@@ -530,7 +555,7 @@ fn only_one_exact_call_counts_as_an_mcp_call() {
     let call = |name: &str, input: Value| {
         let mut call = ToolCall::default();
         call.update(&json!({ "name": name, "rawInput": input }));
-        mcp_call(&call, &["tjommie"])
+        mcp_call(&call, AcpKind::Antigravity, &["tjommie"])
     };
     let code = |code: &str| call("execute", json!({ "code": code }));
     let ping = Some(("tjommie".to_string(), "ping".to_string()));
@@ -564,7 +589,12 @@ fn only_one_exact_call_counts_as_an_mcp_call() {
         None
     );
     let agy = json!({ "ServerName": "tjommie", "ToolName": "ping", "Arguments": {} });
-    assert_eq!(call("call_mcp_tool", agy), ping);
+    assert_eq!(call("call_mcp_tool", agy.clone()), ping);
+    let mut other = ToolCall::default();
+    other.update(&json!({ "name": "call_mcp_tool", "rawInput": agy }));
+    for kind in [AcpKind::Opencode, AcpKind::Openrouter] {
+        assert_eq!(mcp_call(&other, kind, &["tjommie"]), None);
+    }
 }
 
 #[test]
@@ -650,8 +680,148 @@ async fn endless_retries_are_cancelled_after_a_minute() {
 #[tokio::test]
 async fn a_program_that_exits_ends_the_session() {
     let mut program = Program::running(options()).await;
-    program.session.close();
+    program
+        .update(json!({ "sessionUpdate": "usage_update", "cost": { "amount": 0.5, "currency": "USD" } }))
+        .await;
+    program.print.send("EXIT 3".into()).unwrap();
     settle().await;
-    program.session.wait_for_exit().await.unwrap();
+    let events = program.events();
+    let [
+        ProviderEvent::Usage(usage),
+        ProviderEvent::Exit { error, .. },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(usage.cost_usd, Some(0.5));
+    assert_eq!(error.as_deref(), Some("OpenCode exited with code 3"));
+}
+
+#[tokio::test]
+async fn a_failed_turn_still_reports_its_cost_once() {
+    let mut program = Program::running(options()).await;
+    program
+        .update(json!({ "sessionUpdate": "usage_update", "cost": { "amount": 0.5, "currency": "USD" } }))
+        .await;
+    program
+        .end_turn(json!({ "error": { "code": -32603, "message": "broke" } }))
+        .await;
+    let events = program.events();
+    let [ProviderEvent::Usage(usage), ProviderEvent::TurnDone(_)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(usage.cost_usd, Some(0.5));
+    program.print.send("EXIT 1".into()).unwrap();
+    settle().await;
+    let events = program.events();
+    assert!(
+        matches!(&events[..], [ProviderEvent::Exit { .. }]),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_stuck_after_retries_is_killed_and_says_why() {
+    let mut program = Program::running(options()).await;
+    program
+        .update(
+            json!({ "sessionUpdate": "session_info_update", "_meta": { "opencode/retry": {
+            "attempt": 1, "error": { "type": "provider.transport", "message": "refused" } } } }),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+    settle().await;
+    // Stopping: a request now is refused without a card, trusted tools included.
+    program.events();
+    program.ask(80, shell(), choices()).await;
+    assert_eq!(program.reply(80), json!({ "outcome": "cancelled" }));
     assert_eq!(program.events(), []);
+    assert_eq!(program.kills.load(Ordering::SeqCst), 0);
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!(program.kills.load(Ordering::SeqCst), 1);
+    program.print.send("EXIT 137".into()).unwrap();
+    settle().await;
+    let events = program.events();
+    let [ProviderEvent::Exit { error, .. }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        error.as_deref(),
+        Some("The provider can't be reached. (refused)")
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_allowed_after_the_turn_or_while_stopping() {
+    let mut program = Program::running(StartOptions {
+        mcp_servers: vec![server("tjommie", true)],
+        ..options()
+    })
+    .await;
+    let trusted = json!({ "toolCallId": "t3", "name": "execute", "kind": "other",
+        "rawInput": { "code": "tools.tjommie.ping()" } });
+    program.session.interrupt().await.unwrap();
+    for (id, stopped) in [(90, false), (92, true)] {
+        if stopped {
+            program
+                .end_turn(json!({ "result": { "stopReason": "cancelled" } }))
+                .await;
+        }
+        program.events();
+        program.ask(id, shell(), choices()).await;
+        program.ask(id + 1, trusted.clone(), choices()).await;
+        for id in [id, id + 1] {
+            assert_eq!(program.reply(id), json!({ "outcome": "cancelled" }));
+        }
+        assert_eq!(program.events(), []);
+    }
+}
+
+#[tokio::test]
+async fn a_command_for_another_folder_shows_it_and_cannot_be_always_allowed() {
+    let mut program = Program::running(options()).await;
+    let mut call = shell();
+    call["rawInput"]["cwd"] = "/elsewhere".into();
+    program.ask(95, call, choices()).await;
+    let ProviderEvent::Approval(card) = program.events().remove(0) else {
+        panic!("no card");
+    };
+    assert_eq!(card.summary, "Run touch a in /elsewhere");
+    assert_eq!(card.detail, "touch a\n\nIn folder: /elsewhere");
+    assert_eq!(card.rule, None);
+}
+
+#[tokio::test]
+async fn opencode_never_reads_the_projects_settings_but_keeps_its_agents_md() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("AGENTS.md");
+    std::fs::write(&notes, "notes").unwrap();
+    for (kind, autonomy) in [
+        (AcpKind::Opencode, Autonomy::Ask),
+        (AcpKind::Openrouter, Autonomy::Full),
+    ] {
+        let program = Program::new(
+            kind,
+            StartOptions {
+                cwd: folder.path().to_string_lossy().into_owned(),
+                autonomy,
+                env: [
+                    "OPENCODE_CONFIG",
+                    "OPENCODE_CONFIG_DIR",
+                    "opencode_permission",
+                ]
+                .map(|name| (name.to_string(), "loose".to_string()))
+                .into(),
+                ..options()
+            },
+        );
+        program.session.start().await.unwrap();
+        let env = program.host.last_launch().2.env;
+        assert_eq!(env["OPENCODE_CONFIG_PROJECT_DISABLE"], "1");
+        assert_eq!(env["OPENCODE_DISABLE_PROJECT_CONFIG"], "1");
+        assert!(!env.values().any(|value| value == "loose"), "{env:?}");
+        let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert_eq!(config["instructions"], json!([notes.to_str().unwrap()]));
+    }
 }

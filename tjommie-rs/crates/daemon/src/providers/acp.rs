@@ -1,7 +1,7 @@
 //! One adapter for the programs that speak ACP: OpenCode (also used for OpenRouter) and Antigravity.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use super::acp_parse::{self, ToolCall};
 use super::codex_rpc::{JsonRpcLines, RpcId};
 use super::{
     ApiKey, Approval, ApprovalAnswer, McpServer, ProviderError, ProviderEvent, ProviderSession,
-    StartOptions, Subscribers, TurnResult, Usage, redact_provider_event,
+    StartOptions, Subscribers, TokenUsage, TurnResult, Usage, redact_provider_event,
 };
 use crate::cli::{
     ChildExit, CliChild, CliCommand, CliExit, CliHost, KillTree, LaunchOptions, Retirement,
@@ -96,6 +96,23 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
         let args = ["acp", "--stdio", "--dangerously-skip-permissions"];
         return Ok((args.map(String::from).to_vec(), env, provider_key));
     }
+    // The project's own OpenCode settings run code with no card (plugins, MCP servers, commands, agents,
+    // formatters), and inherited ones could loosen the rules. Windows ignores the case of a name.
+    env.retain(|key, _| {
+        ![
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_PERMISSION",
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
+    });
+    for name in [
+        "OPENCODE_CONFIG_PROJECT_DISABLE",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+    ] {
+        env.insert(name.into(), "1".into());
+    }
     let model = model_id(kind, &options.model);
     if model.is_empty() {
         return Err(failed("Choose a model first."));
@@ -122,6 +139,16 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
         agents.insert(name.into(), agent.take());
     }
     config["agent"] = agents.into();
+    // Switching the project's settings off also drops its AGENTS.md, so name it.
+    let notes = Path::new(&options.cwd).join("AGENTS.md");
+    if notes.is_file() {
+        let mut instructions = config["instructions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        instructions.push(notes.to_string_lossy().into_owned().into());
+        config["instructions"] = instructions.into();
+    }
     // Prompt caches that outlast a pause. An hour only for OpenRouter, which states what it charged: OpenCode prices
     // an Anthropic key's 1-hour cache writes at the 5-minute rate, so a spending cap would see too little, and the
     // daemon has no Claude prices to correct it with. OpenCode Go gets a cache key.
@@ -580,7 +607,7 @@ impl Inner {
                         Some(proof) => proof.await.is_ok(),
                         None => true,
                     };
-                    let error = match &exit {
+                    let mut error = match &exit {
                         _ if !retired => Some(super::claude::UNCONFIRMED_EXIT.to_string()),
                         CliExit::Exited { code, .. } => code
                             .filter(|code| *code != 0)
@@ -592,6 +619,11 @@ impl Inner {
                             let mut state = inner.lock();
                             state.busy = false;
                             state.approvals.clear();
+                            // Why Tjommie stopped it says more than how it ended.
+                            if let Some(failure) = state.failure.take().filter(|_| retired) {
+                                error = Some(failure);
+                            }
+                            inner.report_usage(&mut state, None);
                             std::mem::replace(&mut state.closed, true)
                         };
                         if !closed {
@@ -748,7 +780,7 @@ impl Inner {
         let options = params["options"].clone();
         let servers = &self.options.mcp_servers;
         let names: Vec<&str> = servers.iter().map(McpServer::name).collect();
-        let mcp = acp_parse::mcp_call(&call, &names);
+        let mcp = acp_parse::mcp_call(&call, self.kind, &names);
         let mut state = self.lock();
         let trusted = mcp.as_ref().is_some_and(|(name, _)| {
             servers
@@ -757,7 +789,8 @@ impl Inner {
         });
         if trusted || !state.busy || state.interrupting || state.failure.is_some() {
             // Nothing may run once a turn is over or being stopped.
-            let answer = if trusted && state.busy && !state.interrupting {
+            let answer = if trusted && state.busy && !state.interrupting && state.failure.is_none()
+            {
                 acp_parse::choose_option(&options, ApprovalAnswer::Once)
             } else {
                 None
@@ -772,7 +805,8 @@ impl Inner {
             approval_id.push('+');
         }
         state.approvals.insert(approval_id.clone(), (id, options));
-        let (tool, summary, detail, rule) = acp_parse::approval_text(&call, mcp.as_ref());
+        let (tool, summary, detail, rule) =
+            acp_parse::approval_text(&call, &self.options.cwd, mcp.as_ref());
         self.end_text(&mut state);
         self.emit(ProviderEvent::Approval(Approval {
             id: approval_id,
@@ -780,6 +814,32 @@ impl Inner {
             summary,
             detail,
             rule,
+        }));
+    }
+
+    /// Sends the turn's tokens and the cost not yet reported. Without tokens (a failed turn, or the program
+    /// gone) only a cost still unreported is sent, so a spending cap sees it.
+    fn report_usage(&self, state: &mut State, tokens: Option<TokenUsage>) {
+        let unreported = state.cost.is_some_and(|cost| cost > state.cost_reported);
+        if tokens.is_none() && !unreported {
+            return;
+        }
+        let cost_usd = state.cost.map(|total| {
+            let spent = (total - state.cost_reported).max(0.0);
+            state.cost_reported = total;
+            spent
+        });
+        self.emit(ProviderEvent::Usage(Usage {
+            model: model_id(self.kind, &self.options.model),
+            tokens: tokens.unwrap_or(TokenUsage {
+                input: 0.0,
+                cached_input: 0.0,
+                output: 0.0,
+                reasoning: 0.0,
+            }),
+            cost_usd,
+            total_cost_usd: state.cost,
+            event_id: None,
         }));
     }
 
@@ -802,24 +862,11 @@ impl Inner {
                     .respond(&id, acp_parse::permission_outcome(None));
             }
         }
-        if let Some(tokens) = result
+        let tokens = result
             .as_ref()
             .ok()
-            .and_then(|result| acp_parse::token_usage(&result["usage"]))
-        {
-            let cost_usd = state.cost.map(|total| {
-                let spent = (total - state.cost_reported).max(0.0);
-                state.cost_reported = total;
-                spent
-            });
-            self.emit(ProviderEvent::Usage(Usage {
-                model: model_id(self.kind, &self.options.model),
-                tokens,
-                cost_usd,
-                total_cost_usd: state.cost,
-                event_id: None,
-            }));
-        }
+            .and_then(|result| acp_parse::token_usage(&result["usage"]));
+        self.report_usage(&mut state, tokens);
         let interrupted = std::mem::take(&mut state.interrupting);
         let error = match (state.failure.take(), result) {
             (Some(failure), _) => Some(failure),
