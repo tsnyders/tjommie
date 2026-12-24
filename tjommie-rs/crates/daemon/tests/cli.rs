@@ -516,6 +516,7 @@ fn finds_a_macos_install_under_the_home_folder_after_path() {
         ".local/bin",
         ".npm-global/bin",
         ".bun/bin",
+        ".opencode/bin",
         "Library/pnpm",
         ".claude/local/node_modules/.bin",
     ] {

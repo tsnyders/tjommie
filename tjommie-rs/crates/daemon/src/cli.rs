@@ -926,6 +926,8 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
                 ".npm-global/bin",
                 ".volta/bin",
                 ".bun/bin",
+                // OpenCode's own installer.
+                ".opencode/bin",
                 // pnpm's global folder on a Mac (`PNPM_HOME`).
                 "Library/pnpm",
                 // Claude Code's older local install: its wrapper script needs `node` on PATH, the link beside it doesn't.
@@ -1672,6 +1674,7 @@ mod tests {
                 ".npm-global/bin",
                 ".volta/bin",
                 ".bun/bin",
+                ".opencode/bin",
                 "Library/pnpm",
                 ".claude/local/node_modules/.bin",
                 ".local/share/fnm/aliases/default/bin",
