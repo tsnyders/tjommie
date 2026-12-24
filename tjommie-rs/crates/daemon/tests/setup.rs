@@ -898,6 +898,28 @@ fn points_each_cli_at_its_account_folder_and_never_passes_inherited_keys() {
     );
 }
 
+/// OpenCode prefers a sign-in it saved itself over the key it is given, which would charge the wrong account.
+#[test]
+fn a_key_account_never_shares_opencodes_saved_sign_ins() {
+    let inherited: Env = [("XDG_DATA_HOME", "/shared"), ("Xdg_Data_Home", "/other")]
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .into();
+    for provider in [Provider::Opencode, Provider::Openrouter] {
+        let f = Fixture::new();
+        f.add(provider, AccountKind::ApiKey);
+        let account = f.account(provider);
+        let env = f.setup.account_env_from(&account, &inherited);
+        assert_eq!(
+            env,
+            Env::from([("XDG_DATA_HOME".into(), account.folder.clone())])
+        );
+    }
+    let f = Fixture::new();
+    f.add(Provider::Opencode, AccountKind::Subscription);
+    let own = f.account(Provider::Opencode);
+    assert_eq!(f.setup.account_env_from(&own, &inherited), inherited);
+}
+
 // describe("parsers")
 
 #[test]
@@ -1954,6 +1976,10 @@ async fn lists_only_the_keys_own_models_and_hands_the_key_to_the_child_environme
         );
         let launches = f.host.launches.lock().unwrap();
         let (_, args, options) = launches.last().unwrap();
+        assert_eq!(
+            options.env.get("XDG_DATA_HOME"),
+            Some(&f.account(provider).folder)
+        );
         // The environment is scrubbed of keys, so the key travels beside it.
         assert_eq!(options.provider_key, Some((variable, ApiKey(key.into()))));
         assert!(!options.env.values().any(|value| value.contains(key)));

@@ -750,6 +750,17 @@ impl Setup {
         let key = match account.provider {
             Provider::Claude => "CLAUDE_CONFIG_DIR",
             Provider::Codex => "CODEX_HOME",
+            // OpenCode prefers a sign-in it saved itself over the key it is given, which would charge the wrong
+            // account, and copies its old sign-in file into any new database. So a key gets its own data folder.
+            Provider::Opencode | Provider::Openrouter if account.kind == AccountKind::ApiKey => {
+                const DATA: &str = "XDG_DATA_HOME";
+                let mut env = self.0.cli.cli_env_from(&Env::new(), base);
+                // Windows ignores the case of a name.
+                env.retain(|name, _| !name.eq_ignore_ascii_case(DATA));
+                let folder = self.0.cli.provider_account_folder(&account.folder);
+                env.insert(DATA.into(), folder);
+                return env;
+            }
             // No config home of ours: an own sign-in is the program's, and a key travels in the environment.
             Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
                 return self.0.cli.cli_env_from(&Env::new(), base);
