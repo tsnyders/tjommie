@@ -96,7 +96,6 @@ async fn serve(h: &Fixture, protection: Arc<FolderProtection>) -> (Server, Conte
         bots_dir: h.root.0.join("bots"),
         events: server.broadcaster(),
         bot_view: Arc::new(StoredState),
-        app_version: None,
         accounts,
         late: Late::default(),
     };

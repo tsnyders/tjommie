@@ -742,7 +742,6 @@ pub fn test_context_with(
         bots_dir: root.join("bots"),
         events,
         bot_view,
-        app_version: None,
         accounts,
         late: daemon::context::Late::default(),
     }

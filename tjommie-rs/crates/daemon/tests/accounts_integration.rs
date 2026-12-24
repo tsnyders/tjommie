@@ -252,7 +252,6 @@ async fn fixture(behaviour: Behaviour) -> Fixture {
         bots_dir: root.0.join("bots"),
         events,
         bot_view: Arc::new(runner.clone()),
-        app_version: None,
         accounts,
         late,
     };

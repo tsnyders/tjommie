@@ -46,7 +46,7 @@ use crate::win::boundary::{BoundaryOptions, WindowsNative, WorkerNative};
 use crate::win::cred::Namespace;
 #[cfg(windows)]
 use crate::win::worker::Purpose;
-use crate::{accounts_store, bots, db, diagnostics, paths, settings};
+use crate::{accounts_store, bots, db, paths, settings};
 
 /// The phone's LAN port, now set by `TJOMMIE_LAN_PORT` (`remote-host.ts:24` fixes it at 47101). A debug build uses the
 /// spec §4 dev port.
@@ -955,8 +955,6 @@ fn assemble(
         bots_dir: paths.bots.clone(),
         events: events.clone(),
         bot_view: Arc::new(runner.clone()),
-        // Beside the exe, as `build-info.json` sat beside the Node daemon's bundle.
-        app_version: diagnostics::read_app_version(&exe_dir),
         accounts: accounts.clone(),
         late,
     };

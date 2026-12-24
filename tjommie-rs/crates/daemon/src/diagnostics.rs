@@ -1,7 +1,5 @@
 //! `diagnostics.ts`: cached versions and one bounded, read-only database check. No account access, no CLI or model run.
 
-use std::fs;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use protocol::diagnostics::{HostDiagnostics, ProviderVersion, StorageState};
@@ -61,17 +59,6 @@ pub fn host_diagnostics(
     }
 }
 
-/// The desktop app's version from a packaged `build-info.json` in `directory`: a small regular file, never a link.
-pub fn read_app_version(directory: &Path) -> Option<String> {
-    let file = directory.join("build-info.json");
-    let metadata = fs::symlink_metadata(&file).ok()?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
-    version(value.get("appVersion")?.as_str())
-}
-
 pub fn register(handlers: Handlers, context: &Context) -> Handlers {
     let context = context.clone();
     handlers.on::<method::DiagnosticsGet, _>(move |_, _| {
@@ -90,8 +77,9 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                 Some(db),
                 &setup,
                 RelayState::Off,
-                context.app_version.as_deref(),
-                // The app's version (the root package.json, through build.rs), which releases bump. Cargo.toml's stays put.
+                // The app and its daemon are built and installed together, so both are the app's version (the root
+                // package.json, through build.rs), which releases bump. Cargo.toml's stays put.
+                Some(env!("TJOMMIE_VERSION")),
                 Some(env!("TJOMMIE_VERSION")),
             ))
         });

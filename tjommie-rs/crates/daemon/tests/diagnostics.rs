@@ -1,12 +1,11 @@
-//! `diagnostics.test.ts`. Rust has no package.json: the daemon's version is the crate's, and `read_app_version` reads
-//! only the desktop's version from the packaged `build-info.json`.
+//! `diagnostics.test.ts`. Rust has no package.json: the versions come from the build.
 
 mod common;
 
 use std::fs;
 
 use common::{TempRoot, test_db};
-use daemon::diagnostics::{host_diagnostics, read_app_version};
+use daemon::diagnostics::host_diagnostics;
 use protocol::diagnostics::StorageState;
 use protocol::model::Provider;
 use protocol::remote::RelayState;
@@ -67,25 +66,4 @@ fn never_exposes_storage_errors_or_untrusted_version_strings() {
         host_diagnostics(None, &[], RelayState::Off, None, None).storage,
         StorageState::Unavailable
     );
-}
-
-#[test]
-fn reads_packaged_version_metadata_and_unknowns_honestly() {
-    let root = TempRoot::new();
-    assert_eq!(read_app_version(&root.0), None);
-    let build_info = root.0.join("build-info.json");
-    fs::write(
-        &build_info,
-        json!({ "appVersion": "0.4.0", "daemonVersion": "0.3.2" }).to_string(),
-    )
-    .unwrap();
-    assert_eq!(read_app_version(&root.0).as_deref(), Some("0.4.0"));
-    fs::write(
-        &build_info,
-        r#"{"appVersion":"SYNTHETIC_SECRET","daemonVersion":"bad"}"#,
-    )
-    .unwrap();
-    assert_eq!(read_app_version(&root.0), None);
-    fs::write(&build_info, "x".repeat(4097)).unwrap();
-    assert_eq!(read_app_version(&root.0), None);
 }
