@@ -139,6 +139,11 @@ fn still_there(ids: &[String], bots: &[Bot]) -> Vec<String> {
         .collect()
 }
 
+/// Whether the name is over the limit once trimmed, counted in JavaScript's UTF-16 units.
+pub fn name_too_long(name: &str) -> bool {
+    name.trim().encode_utf16().count() > 40
+}
+
 /// Why the name can't be saved yet, or `None`. The daemon checks again (name_taken). The length is counted in
 /// JavaScript's UTF-16 units, as `String.length` counts them.
 pub fn name_problem(name: &str, bots: &[Bot], self_id: Option<&str>) -> Option<String> {
@@ -147,7 +152,7 @@ pub fn name_problem(name: &str, bots: &[Bot], self_id: Option<&str>) -> Option<S
     if trimmed.is_empty() {
         return Some("Give the agent a name.".to_owned());
     }
-    if trimmed.encode_utf16().count() > 40 {
+    if name_too_long(name) {
         return Some("Keep the name to 40 characters or fewer.".to_owned());
     }
     let lower = trimmed.to_lowercase();

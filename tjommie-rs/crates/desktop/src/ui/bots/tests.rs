@@ -89,6 +89,106 @@ fn the_narrowest_window_cuts_nothing_off_an_agent_s_form() {
     }
 }
 
+/// At every width from the narrowest to just past the narrow limit, a row's title keeps its whole width, its value sits
+/// after it, and the Autonomy control stays inside its card. (At 640-700 pt "Account and model" was overprinted by its
+/// value, and "Full auto" stuck out past the card at 640.)
+#[test]
+fn form_rows_keep_title_value_and_controls_inside_the_card_at_every_width() {
+    use crate::ui::primitives::painted::PaintedText;
+    use crate::ui::shell::Chrome;
+    use gpui::{px, size};
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        for width in [386., 640., 700., 720.] {
+            let width = f32::max(width, chrome.min_width());
+            PaintedText::test(move |cx, _| {
+                cx.update(|cx| cx.set_global(chrome));
+                let (cx, _) = app(
+                    cx,
+                    Route::NewBot,
+                    state(vec![made("b1", "Forge")], vec![], vec![]),
+                    FakeRpc::new(),
+                );
+                // `debug_bounds` wants a `'static` id: a test may leak a few.
+                let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
+                let bounds = |cx: &mut gpui::VisualTestContext, id: String| {
+                    let id = leak(id);
+                    cx.debug_bounds(id)
+                        .unwrap_or_else(|| panic!("{id} is not on screen"))
+                };
+                let rows = [
+                    "bot_form.model",
+                    "bot_form.folder",
+                    "bot_form.autonomy",
+                    "bot_form.routines",
+                ];
+                cx.simulate_resize(size(px(width), px(4000.)));
+                draw(cx);
+                // Autonomy closed says its level at the right, as the others say theirs.
+                click(cx, "bot_form.autonomy");
+                for row in rows {
+                    let (title, header) = (
+                        bounds(cx, format!("{row}.title")),
+                        bounds(cx, row.to_string()),
+                    );
+                    let said = format!("{chrome:?} at {width}: {row}");
+                    // How wide the title is when nothing shortens it, in its own type.
+                    let title_text = text(row);
+                    let natural = cx.update(|window, cx| {
+                        let style = &crate::ui::style::theme(cx).typography.desktop.ui;
+                        let font = gpui::Font {
+                            weight: gpui::FontWeight(style.weight),
+                            ..gpui::font(crate::ui::style::family(style.font))
+                        };
+                        let run = gpui::TextRun {
+                            len: title_text.len(),
+                            font,
+                            color: gpui::black(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(title_text.clone().into(), px(style.size), &[run], None)
+                                .width,
+                        )
+                    });
+                    // In a narrow window the value goes under the title, which has the whole line.
+                    let beside = width >= crate::ui::shell::NARROW;
+                    assert!(
+                        !beside || f32::from(title.size.width) >= natural - 0.5,
+                        "{said}: the title shrank to {title:?}, from {natural}"
+                    );
+                    if let Some(value) = cx.debug_bounds(leak(format!("{row}.value"))) {
+                        assert!(
+                            !beside
+                                || f32::from(value.left())
+                                    >= f32::from(title.left()) + natural - 0.5,
+                            "{said}: the value {value:?} overprints the title {title:?}"
+                        );
+                        assert!(
+                            f32::from(value.right()) <= f32::from(header.right()) + 0.5,
+                            "{said}: the value {value:?} passes the card {header:?}"
+                        );
+                    }
+                }
+                // Autonomy open: every level sits inside its card.
+                click(cx, "bot_form.autonomy");
+                let card = bounds(cx, "bot_form.autonomy.card".into());
+                for level in ["ask", "folder", "full"] {
+                    let level = bounds(cx, format!("bot_form.autonomy.levels.{level}"));
+                    assert!(
+                        f32::from(level.right()) <= f32::from(card.right()) + 0.5
+                            && f32::from(level.left()) >= f32::from(card.left()) - 0.5,
+                        "{chrome:?} at {width}: a level {level:?} sticks out of its card {card:?}"
+                    );
+                }
+            });
+        }
+    }
+}
+
 /// `identity.test.tsx`: "makes the color and shape pickers two radio groups, with the chosen swatches checked".
 #[gpui::test]
 fn the_colour_and_shape_pickers_are_two_radio_groups_with_the_choices_checked(
@@ -162,6 +262,24 @@ fn a_name_another_agent_has_is_refused_before_asking_the_daemon(cx: &mut TestApp
     click(cx, "new_bot.create");
     draw(cx);
     assert!(node("bot_form.name.problem").is_some(), "says why");
+    assert!(calls_of(&calls.calls(), "bots.create").is_empty());
+}
+
+#[gpui::test]
+fn a_name_over_the_limit_is_said_while_typing_in_new_agent(cx: &mut TestAppContext) {
+    let (cx, calls) = app(
+        cx,
+        Route::NewBot,
+        state(vec![], vec![], vec![]),
+        FakeRpc::new(),
+    );
+    click(cx, "bot_form.name");
+    cx.simulate_input(&"a".repeat(41));
+    draw(cx);
+    assert!(
+        node("bot_form.name.problem").is_some(),
+        "says the name is too long before Create agent"
+    );
     assert!(calls_of(&calls.calls(), "bots.create").is_empty());
 }
 
@@ -538,5 +656,55 @@ fn outside_kiln_on_a_mac_back_is_the_link_and_the_chip_is_the_one_it_was(cx: &mu
             Route::Agents,
             "{said}"
         );
+    }
+}
+
+/// A dialog's close cross is the kit's ghost button, whose icon takes the kit's `secondary_foreground`. The kit keeps
+/// its light theme whatever the app shows, so in dark mode the cross was near-black on the dark dialog (1.2:1).
+#[test]
+fn a_dialog_s_close_cross_can_be_seen_in_light_and_dark() {
+    use crate::ui::primitives::painted::{PaintedText, contrast};
+    use crate::ui::shell::Chrome;
+    use crate::ui::style::{Appearance, show_appearance};
+    use desktop_host::device_settings::{Theme as Mode, ThemeSkin};
+    for (chrome, skin) in [
+        (Chrome::Windows, ThemeSkin::Aegis),
+        (Chrome::Mac, ThemeSkin::Aegis),
+        (Chrome::Mac, ThemeSkin::Kiln),
+    ] {
+        for mode in [Mode::Light, Mode::Dark] {
+            PaintedText::test(move |cx, _| {
+                cx.update(|cx| cx.set_global(chrome));
+                let (cx, _) = app(
+                    cx,
+                    Route::NewBot,
+                    state(vec![], vec![], vec![]),
+                    FakeRpc::new(),
+                );
+                cx.update(|_, cx| {
+                    show_appearance(
+                        Appearance {
+                            mode,
+                            skin,
+                            ..Appearance::default()
+                        },
+                        cx,
+                    )
+                });
+                draw(cx);
+                let (ink, fill) = cx.update(|_, cx| {
+                    let fill = crate::ui::style::palette(cx).surface.raised;
+                    (
+                        gpui_kit::component::Theme::global(cx).secondary_foreground,
+                        gpui::Rgba::from(crate::ui::style::hsla(fill)),
+                    )
+                });
+                let ratio = contrast(ink, fill);
+                assert!(
+                    ratio >= 3.,
+                    "{chrome:?} {skin:?} {mode:?}: the close cross is {ratio}:1 on the dialog"
+                );
+            });
+        }
     }
 }
