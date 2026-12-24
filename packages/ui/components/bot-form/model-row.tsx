@@ -51,7 +51,7 @@ export function ModelList({ tab, models, selected, onPick }: { tab: KnownProvide
 
 export type ModelChoice = { provider: KnownProvider; model: string; accountId: string | null };
 
-// The Account and model row and its picker (WF11): Claude or Codex, that provider's accounts and models, and a caption. `saved` is what an
+// The Account and model row and its picker (WF11): the provider, that provider's accounts and models, and a caption. `saved` is what an
 // existing bot has now, so the line under the row can say a switch starts a fresh session; a new bot has none.
 export function ModelRow(props: { provider: Provider; model: string; accountId: string | null; saved?: { provider: Provider; accountId: string | null }; onChange: (value: ModelChoice) => void }) {
   if (props.provider === "unknown") {

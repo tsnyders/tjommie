@@ -2,10 +2,10 @@ import type { KnownProvider, ProviderSetup, Provider } from "@tjommie/protocol";
 
 export const PROVIDER_NAME: Record<KnownProvider, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity", openrouter: "OpenRouter" };
 
-// The short name, where a sentence names the account rather than the program.
 // These sign in (or take a key) outside Tjommie: it never starts a sign-in for them, and they report no limit windows.
 export const checkOnly = (provider: Provider): boolean => provider === "opencode" || provider === "antigravity" || provider === "openrouter";
 
+// The short name, where a sentence names the account rather than the program.
 export const SHORT_NAME: Record<KnownProvider, string> = { ...PROVIDER_NAME, claude: "Claude" };
 
 export type SandboxView = "ready" | "needed" | "preparing" | "unavailable";

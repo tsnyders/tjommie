@@ -13,6 +13,7 @@ import { AccountCard, type CardDialog } from "./account-card";
 import { AddKeyDialog, AddSubscriptionDialog, CapDialog, RemoveDialog, RenameDialog, ReplaceKeyDialog } from "./account-dialogs";
 import { MENU_ITEM, MENU_POPUP } from "../menu";
 import { Pill } from "../pill";
+import { InstallLine } from "../setup/install-line";
 
 const PROVIDERS: KnownProvider[] = ["claude", "codex", "opencode", "antigravity", "openrouter"];
 const MINUTE_MS = 60_000;
@@ -41,7 +42,7 @@ export async function addSubscription(provider: KnownProvider, label: string, si
   }
 }
 
-// Settings: Accounts. Bots run Claude Code and Codex on these accounts; subscriptions sign in on the provider's own page and API keys stay
+// Settings: Accounts. Bots run on these accounts; subscriptions sign in on the provider's own page and API keys stay
 // in Windows Credential Manager. `account` and `action` come from a link (a banner's Sign in or Raise cap): they point at a card and never
 // start anything.
 export function AccountsSection({ account, action }: { account: string | null; action: "signin" | "cap" | "retry" | null }) {
@@ -174,27 +175,7 @@ function Group({
       </div>
       {!installed && (
         <p className="mt-3 max-w-[700px] text-[13px] leading-[18px] text-secondary">
-          {provider === "claude" ? (
-            <>
-              Install Claude Code from{" "}
-              <a href="https://claude.com/claude-code" target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                claude.com/claude-code
-              </a>
-              , then check again.
-            </>
-          ) : provider === "codex" ? (
-            <>
-              Install Codex with <code className="rounded-[6px] bg-code px-1 py-0.5 text-[12px]">npm install -g @openai/codex</code>, then check again.
-            </>
-          ) : (
-            <>
-              Install {provider === "antigravity" ? "Antigravity" : "OpenCode"} from{" "}
-              <a href={provider === "antigravity" ? "https://antigravity.google/docs/cli/install" : "https://opencode.ai/docs"} target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                {provider === "antigravity" ? "antigravity.google/docs/cli/install" : "opencode.ai/docs"}
-              </a>
-              , then check again.
-            </>
-          )}
+          <InstallLine provider={provider} />
         </p>
       )}
       {installed && provider === "codex" && sandbox !== undefined && sandbox !== "ready" && (
