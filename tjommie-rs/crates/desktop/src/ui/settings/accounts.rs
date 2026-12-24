@@ -30,7 +30,7 @@ use super::usage::meter;
 use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{
     Focus, RETRY_CAPTION, StatusAction, StatusFlags, Tone, accounts_of, bots_on, focus_ready,
-    limit_label, limit_near, limit_value, remember_url, spending_meter, status_line,
+    limit_label, limit_near, limit_value, remember_url, signs_in_here, spending_meter, status_line,
     subscription_label,
 };
 use crate::model::labels::error_text;
@@ -59,7 +59,13 @@ use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r
 /// What a paired Mac says before anything that starts a sign-in.
 pub(super) const HOST_SIGN_IN: &str = "Opens sign-in in the host PC's browser";
 const HOST_WAITING: &str = "Finish signing in in the host PC's browser";
-const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+const PROVIDERS: [Provider; 5] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Opencode,
+    Provider::Antigravity,
+    Provider::Openrouter,
+];
 /// A subscription still unchecked this long offers Check again instead of spinning on (`STUCK_MS`).
 const STUCK: Duration = Duration::from_secs(8);
 /// The cards' clock: limits and their resets are told against the time now.
@@ -699,7 +705,11 @@ fn card_menu(data: &CardData<'_>, accounts: &Entity<Accounts>) -> Option<AnyElem
         .as_ref()
         .and_then(report_of)
         .is_some_and(|report| report.signed_in);
-    if account.kind == AccountKind::Subscription && signed_in && !data.busy {
+    if account.kind == AccountKind::Subscription
+        && signs_in_here(account.provider)
+        && signed_in
+        && !data.busy
+    {
         let (accounts, id) = (accounts.clone(), id.clone());
         let different = MenuItem::new(
             item("different"),
@@ -882,11 +892,12 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
                 .into_any_element(),
         ),
         AccountKind::Subscription
-            if account
-                .setup
-                .as_ref()
-                .and_then(report_of)
-                .is_some_and(|report| report.signed_in) =>
+            if signs_in_here(account.provider)
+                && account
+                    .setup
+                    .as_ref()
+                    .and_then(report_of)
+                    .is_some_and(|report| report.signed_in) =>
         {
             let later = "Limits show after this account's first message.";
             Some(line(
@@ -922,7 +933,8 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
             .child(Link::new(format!("settings.accounts.{id}.cap"), "Edit cap").on_press(open))
     });
 
-    let fallback = api_key.then(|| {
+    // OpenRouter has no subscription account for a key to stand in for.
+    let fallback = (api_key && account.provider != Provider::Openrouter).then(|| {
         let short = short_name(account.provider);
         let replaces = data
             .siblings
@@ -1144,25 +1156,42 @@ fn group(data: GroupData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyEleme
         Some(focus) => {
             let (subscription, api_key) = (accounts.clone(), accounts.clone());
             let label = SharedString::from(label);
-            Menu::new(
+            // OpenRouter has no sign-in, and OpenCode and Antigravity have one of their own at most.
+            let own = !signs_in_here(provider);
+            let taken = own
+                && data
+                    .mine
+                    .iter()
+                    .any(|each| each.kind == AccountKind::Subscription);
+            let sign_in = (provider != Provider::Openrouter && !taken).then(|| {
+                let text = if own {
+                    format!("Use {short}'s own sign-in")
+                } else {
+                    "Subscription".to_owned()
+                };
+                MenuItem::new(
+                    format!("settings.accounts.{key}.add.subscription"),
+                    text,
+                    move |window, cx| {
+                        account_dialogs::open_add_subscription(
+                            provider,
+                            subscription.clone(),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+            });
+            let mut menu = Menu::new(
                 SharedString::from(format!("settings.accounts.{key}.add_menu")),
                 move |open, window, cx| add_trigger(add_id, label, open, &focus, window, cx),
             )
             .anchor(gpui::Anchor::TopRight)
-            .offset(px(6.))
-            .item(MenuItem::new(
-                format!("settings.accounts.{key}.add.subscription"),
-                "Subscription",
-                move |window, cx| {
-                    account_dialogs::open_add_subscription(
-                        provider,
-                        subscription.clone(),
-                        window,
-                        cx,
-                    );
-                },
-            ))
-            .item(MenuItem::new(
+            .offset(px(6.));
+            if let Some(item) = sign_in {
+                menu = menu.item(item);
+            }
+            menu.item(MenuItem::new(
                 format!("settings.accounts.{key}.add.key"),
                 "API key",
                 move |window, cx| {
@@ -2345,5 +2374,77 @@ mod tests {
             super::note(true),
             "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
         );
+    }
+
+    fn own(patch: Value) -> AccountInfo {
+        let base = json!({ "id": "o1", "provider": "opencode", "label": "OpenCode (Personal)", "limits": [],
+            "setup": setup(json!({ "provider": "opencode", "account": null, "plan": null })) });
+        sub(with(base, patch))
+    }
+
+    #[gpui::test]
+    fn offers_each_new_provider_its_own_ways_to_add_an_account(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx, settings(), vec![], rpc());
+        for (add, own_item, key_item, first) in [
+            (
+                "settings.accounts.opencode.add",
+                "settings.accounts.opencode.add.subscription",
+                "settings.accounts.opencode.add.key",
+                Some("Use OpenCode's own sign-in"),
+            ),
+            (
+                "settings.accounts.antigravity.add",
+                "settings.accounts.antigravity.add.subscription",
+                "settings.accounts.antigravity.add.key",
+                Some("Use Antigravity's own sign-in"),
+            ),
+            (
+                "settings.accounts.openrouter.add",
+                "settings.accounts.openrouter.add.subscription",
+                "settings.accounts.openrouter.add.key",
+                None,
+            ),
+        ] {
+            click(cx, add);
+            assert_eq!(node(own_item).map(|node| node.text).as_deref(), first);
+            assert_eq!(text(key_item), "API key");
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn adds_an_own_sign_in_without_a_sign_in_step(cx: &mut TestAppContext) {
+        let rpc = rpc()
+            .on::<method::AccountsCreate>(|_| Ok(own(json!({ "id": "o9" }))))
+            .on::<method::AccountsCheck>(|_| Ok(vec![]));
+        let (cx, calls_made) = open(cx, settings(), vec![], rpc);
+        click(cx, "settings.accounts.opencode.add");
+        click(cx, "settings.accounts.opencode.add.subscription");
+        assert_eq!(text("dialog.title"), "Use OpenCode's own sign-in");
+        click(cx, "account_form.name");
+        cx.simulate_input("Mine");
+        draw(cx);
+        click(cx, "account_form.save");
+        draw(cx);
+        assert_eq!(
+            calls(&calls_made, "accounts.create"),
+            [json!({ "kind": "subscription", "provider": "opencode", "label": "Mine" })]
+        );
+        assert!(calls(&calls_made, "accounts.signIn").is_empty());
+        assert!(calls(&calls_made, "accounts.check").contains(&json!({ "id": "o9" })));
+    }
+
+    #[gpui::test]
+    fn an_own_sign_in_shows_no_limits_line_and_is_offered_once(cx: &mut TestAppContext) {
+        let note = "Sign-in not checked. If you are already signed in, choose Check again.";
+        let report = setup(json!({ "provider": "opencode", "error": note }));
+        let account = own(json!({ "setup": report }));
+        let (cx, _) = open(cx, settings(), vec![account], rpc());
+        assert_eq!(text("settings.accounts.o1.status"), note);
+        assert!(node("settings.accounts.o1.check").is_some());
+        assert!(node("settings.accounts.o1.limits_later").is_none());
+        click(cx, "settings.accounts.opencode.add");
+        assert!(node("settings.accounts.opencode.add.subscription").is_none());
     }
 }

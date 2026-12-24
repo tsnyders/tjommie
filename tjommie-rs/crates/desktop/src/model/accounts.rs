@@ -468,6 +468,11 @@ fn line(tone: Tone, text: impl Into<String>, actions: Vec<StatusAction>) -> Stat
     }
 }
 
+/// Whether Tjommie runs this provider's sign-in. The others sign in in a terminal and are only checked again.
+pub fn signs_in_here(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Codex)
+}
+
 /// The one line an account card shows, by the first rule that fits (`statusLine`).
 pub fn status_line(account: &AccountInfo, now: &Zoned, flags: StatusFlags) -> StatusLine {
     if let Some(sign_in) = &account.sign_in {
@@ -497,14 +502,26 @@ pub fn status_line(account: &AccountInfo, now: &Zoned, flags: StatusFlags) -> St
                 line(Tone::Busy, "Checking", vec![])
             };
         };
+        let here = signs_in_here(account.provider);
         if let Some(error) = non_empty(report.error.as_deref()) {
-            return line(Tone::Problem, error, vec![StatusAction::Check]);
+            // "Not checked" from an own sign-in is a note: the account still takes work.
+            let tone = if !here && report.signed_in {
+                Tone::Muted
+            } else {
+                Tone::Problem
+            };
+            return line(tone, error, vec![StatusAction::Check]);
         }
         if !report.signed_in {
+            let action = if here {
+                StatusAction::SignIn
+            } else {
+                StatusAction::Check
+            };
             return line(
                 Tone::Muted,
                 "Not signed in. Agents on it wait.",
-                vec![StatusAction::SignIn],
+                vec![action],
             );
         }
         if let Some(block) = limit_state(account, now) {
@@ -621,7 +638,12 @@ pub fn account_help(account: Option<&AccountInfo>, now: &Zoned, changed: bool) -
 /// "Subscription · Max plan · name". Only a missing plan or account is left out (`subscriptionLabel`).
 pub fn subscription_label(account: &AccountInfo) -> String {
     let report = account.setup.as_ref().and_then(report_of);
-    let mut parts = vec!["Subscription".to_owned()];
+    let kind = if signs_in_here(account.provider) {
+        "Subscription"
+    } else {
+        "Own sign-in"
+    };
+    let mut parts = vec![kind.to_owned()];
     parts.extend(plan_label(report.and_then(|report| report.plan.as_deref())));
     parts.extend(report.and_then(|report| report.account.clone()));
     parts.join(" · ")
@@ -845,7 +867,10 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
         {
             return None;
         }
-        if report.installed && non_empty(report.error.as_deref()).is_none() {
+        if report.installed
+            && signs_in_here(account.provider)
+            && non_empty(report.error.as_deref()).is_none()
+        {
             return Some(Banner::SignIn { account });
         }
         let text = if report.installed {
@@ -867,7 +892,12 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
     if let Some(account) = account
         && signs_in
     {
-        return Some(Banner::SignIn { account });
+        return Some(if signs_in_here(account.provider) {
+            Banner::SignIn { account }
+        } else {
+            let text = format!("{} isn't signed in.", account.label);
+            Banner::AccountCheck { account, text }
+        });
     }
     let text = if signs_in {
         format!(
@@ -880,7 +910,7 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
     Some(Banner::Setup {
         text,
         sandbox: false,
-        sign_in: signs_in,
+        sign_in: signs_in && signs_in_here(bot.provider),
     })
 }
 
@@ -2194,6 +2224,29 @@ mod tests {
         assert_eq!(
             subscription_label(&account(json!({}))),
             "Subscription · Max plan · me@example.com"
+        );
+    }
+
+    #[test]
+    fn an_own_sign_in_is_only_checked_and_not_checked_is_a_note() {
+        let own = |signed_in: bool, error: &str| {
+            account(json!({"provider": "opencode", "setup": {
+                "provider": "opencode", "installed": true, "version": null, "signedIn": signed_in,
+                "account": null, "plan": null, "error": error
+            }}))
+        };
+        let note = "Sign-in not checked. If you are already signed in, choose Check again.";
+        let line = status_line(&own(true, note), &now(), StatusFlags::default());
+        assert_eq!(
+            (line.tone, line.text.as_str(), line.actions),
+            (Tone::Muted, note, vec![StatusAction::Check])
+        );
+        let out =
+            "Not signed in. Open a terminal, run `opencode auth login`, then choose Check again.";
+        let line = status_line(&own(false, out), &now(), StatusFlags::default());
+        assert_eq!(
+            (line.tone, line.actions),
+            (Tone::Problem, vec![StatusAction::Check])
         );
     }
 }

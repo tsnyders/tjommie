@@ -488,7 +488,8 @@ fn providers(
         .iter()
         .filter(|account| {
             matches!(account.kind, AccountKind::Subscription)
-                && account.provider != protocol::model::Provider::Unknown
+                // Only these report limit windows.
+                && crate::model::accounts::signs_in_here(account.provider)
         })
         .collect();
     if subscriptions.is_empty() {
