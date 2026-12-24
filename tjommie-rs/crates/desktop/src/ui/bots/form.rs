@@ -22,13 +22,17 @@ use super::rows;
 use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{account_help, accounts_of, chosen_account, picker_state};
 use crate::model::attachments::file_name;
-use crate::model::bot_form::{BotForm, LeftChoice, can_message_summary, switch_provider};
+use crate::model::bot_form::{
+    ANTIGRAVITY_FULL_ONLY, BotForm, LeftChoice, autonomy_allowed, can_message_summary,
+    switch_provider,
+};
 use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, error_text, model_label};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, area_state, label, problem};
 use crate::ui::primitives::avatar::{BotAvatar, bot_color};
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
+use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
@@ -130,6 +134,22 @@ impl FormState {
             left: LeftChoice::new(),
             _fields: fields,
         }
+    }
+
+    /// Why the form can't be sent as it stands, apart from its name.
+    pub fn blocked(&self) -> Option<SharedString> {
+        let form = &self.form;
+        if !autonomy_allowed(form.provider, form.autonomy) {
+            return Some(ANTIGRAVITY_FULL_ONLY.into());
+        }
+        if !form.model.is_empty() {
+            return None;
+        }
+        Some(match self.model_problems.get(&form.provider) {
+            Some(problem) => problem.clone(),
+            None if self.models.contains_key(&form.provider) => "No model is listed.".into(),
+            None => "Loading the models".into(),
+        })
     }
 
     /// Puts a whole form in (a suggestion): the fields show it too.
@@ -533,6 +553,24 @@ fn model_row(
         .into_any_element()
 }
 
+/// Starts the form on another provider's account, and reads its models though the row is shut: the default one is
+/// chosen as they arrive.
+pub fn start_on(
+    state: &Entity<FormState>,
+    provider: Provider,
+    account_id: Option<String>,
+    cx: &mut App,
+) {
+    state.update(cx, |state, cx| {
+        state.form.provider = provider;
+        state.form.account_id = account_id;
+        state.form.model.clear();
+        state.tab = provider;
+        cx.notify();
+    });
+    read_models(state, provider, cx);
+}
+
 fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
     if tab == Provider::Unknown {
         return;
@@ -704,53 +742,54 @@ fn model_controls(
         (None, Some(models)) => {
             // A long list (OpenRouter's) gets a filter box and scrolls in place.
             let long = models.len() > 12;
+            let shown: Vec<&ModelInfo> = models
+                .iter()
+                .filter(|info| {
+                    !long
+                        || info.label.to_lowercase().contains(&query)
+                        || info.id.to_lowercase().contains(&query)
+                })
+                .collect();
+            let none = shown.is_empty() && !query.is_empty();
+            let scroll = scroll_handle("bot_form.model.list", window, cx);
             let rows = div()
                 .id("bot_form.model.list")
+                .track_scroll(&scroll)
                 .flex()
                 .flex_col()
                 .gap(r(theme(cx).space.s4))
                 .when(long, |rows| rows.max_h(r(320.)).overflow_y_scroll())
-                .children(
-                    models
-                        .iter()
-                        .filter(|info| {
-                            !long
-                                || info.label.to_lowercase().contains(&query)
-                                || info.id.to_lowercase().contains(&query)
-                        })
-                        .map(|info| {
-                            let selected = form.provider == tab && form.model == info.id;
-                            let shown = if tab == Provider::Claude {
-                                info.label.trim_start_matches("Claude ").to_owned()
-                            } else {
-                                info.label.clone()
-                            };
-                            let (state, id, in_tab) =
-                                (state.clone(), info.id.clone(), in_tab.clone());
-                            let (provider, account) = (form.provider, form.account_id.clone());
-                            choice(
-                                format!("bot_form.model.model.{}", info.id),
-                                shown,
-                                None,
-                                selected,
-                                true,
-                                move |_, cx| {
-                                    state.update(cx, |state, cx| {
-                                        state.form.account_id = if provider == tab {
-                                            account.clone()
-                                        } else {
-                                            in_tab.clone()
-                                        };
-                                        state.form.provider = tab;
-                                        state.form.model = id.clone();
-                                        cx.notify();
-                                    })
-                                },
-                                window,
-                                cx,
-                            )
-                        }),
-                );
+                .children(shown.into_iter().map(|info| {
+                    let selected = form.provider == tab && form.model == info.id;
+                    let shown = if tab == Provider::Claude {
+                        info.label.trim_start_matches("Claude ").to_owned()
+                    } else {
+                        info.label.clone()
+                    };
+                    let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
+                    let (provider, account) = (form.provider, form.account_id.clone());
+                    choice(
+                        format!("bot_form.model.model.{}", info.id),
+                        shown,
+                        None,
+                        selected,
+                        true,
+                        move |_, cx| {
+                            state.update(cx, |state, cx| {
+                                state.form.account_id = if provider == tab {
+                                    account.clone()
+                                } else {
+                                    in_tab.clone()
+                                };
+                                state.form.provider = tab;
+                                state.form.model = id.clone();
+                                cx.notify();
+                            })
+                        },
+                        window,
+                        cx,
+                    )
+                }));
             div()
                 .flex()
                 .flex_col()
@@ -758,7 +797,13 @@ fn model_controls(
                 .children(
                     long.then(|| TextField::new("bot_form.model.filter", "Filter models", &filter)),
                 )
-                .child(rows)
+                // A list that doesn't scroll leaves revealing to the page.
+                .child(if long {
+                    follow_focus(&scroll, rows).into_any_element()
+                } else {
+                    rows.into_any_element()
+                })
+                .children(none.then(|| note("No model matches.", cx)))
                 .into_any_element()
         }
     };

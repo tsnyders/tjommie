@@ -840,6 +840,25 @@ fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
         }
 }
 
+/// The account a new agent starts on when that isn't Claude's: none while Claude has a ready account, or while no
+/// provider has one.
+pub fn start_account<'a>(accounts: &'a [AccountInfo], now: &Zoned) -> Option<&'a AccountInfo> {
+    [
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Opencode,
+        Provider::Antigravity,
+        Provider::Openrouter,
+    ]
+    .into_iter()
+    .find_map(|provider| {
+        accounts_of(accounts, provider)
+            .into_iter()
+            .find(|account| can_take_work(account, now))
+    })
+    .filter(|account| account.provider != Provider::Claude)
+}
+
 /// `Date.parse(next.resetsAt ?? "") > Date.parse(latest.resetsAt ?? "")`: false when either doesn't parse, as NaN compares.
 fn resets_later(next: &AccountLimitWindow, latest: &AccountLimitWindow) -> bool {
     match (
@@ -873,10 +892,18 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
         {
             return Some(Banner::SignIn { account });
         }
-        let text = if report.installed {
-            format!("{} could not be checked.", account.label)
-        } else {
+        // The daemon gives a new provider's signed-out sign-in as an error too.
+        let out = !signs_in_here(account.provider)
+            && report
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Not signed in"));
+        let text = if !report.installed {
             format!("{} needs setup.", account.label)
+        } else if out {
+            format!("{} isn't signed in.", account.label)
+        } else {
+            format!("{} could not be checked.", account.label)
         };
         return Some(Banner::AccountCheck { account, text });
     }
@@ -2225,6 +2252,35 @@ mod tests {
             subscription_label(&account(json!({}))),
             "Subscription · Max plan · me@example.com"
         );
+    }
+
+    #[test]
+    fn a_signed_out_own_sign_in_says_so_in_the_chat() {
+        let out = "Not signed in. Open a terminal, run `agy login`, then choose Check again.";
+        let list = [account(json!({"provider": "antigravity", "setup": {
+            "provider": "antigravity", "installed": true, "version": null, "signedIn": false,
+            "account": null, "plan": null, "error": out
+        }}))];
+        let waiting = bot(
+            json!({"provider": "antigravity", "state": "needs_setup", "setupReason": CHECK_REASON}),
+        );
+        assert!(matches!(
+            banner_for(&waiting, Some(list.as_slice()), &now()),
+            Some(Banner::AccountCheck { text, .. }) if text == "Claude (Personal) isn't signed in."
+        ));
+    }
+
+    #[test]
+    fn a_new_agent_leaves_claude_only_for_another_ready_account() {
+        let claude = key(json!({}));
+        let other = key(json!({"id": "o1", "provider": "openrouter"}));
+        let both = [claude, other.clone()];
+        assert!(start_account(&both, &now()).is_none());
+        assert_eq!(
+            start_account(&[other], &now()).map(|account| account.id.as_str()),
+            Some("o1")
+        );
+        assert!(start_account(&[], &now()).is_none());
     }
 
     #[test]

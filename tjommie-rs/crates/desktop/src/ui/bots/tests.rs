@@ -847,6 +847,7 @@ fn antigravity_is_created_only_on_full_auto(cx: &mut TestAppContext) {
     click(cx, "new_bot.create");
     draw(cx);
     assert!(calls_of(&calls.calls(), "bots.create").is_empty());
+    assert!(node("new_bot.problem").is_some(), "says why beside Create");
     click(cx, "bot_form.autonomy.levels.ask");
     draw(cx);
     click(cx, "bot_form.autonomy.levels.full");
@@ -879,4 +880,54 @@ fn an_antigravity_agent_on_another_autonomy_cannot_be_saved(cx: &mut TestAppCont
     click(cx, "bot_settings.save");
     draw(cx);
     assert!(calls_of(&calls.calls(), "bots.update").is_empty());
+    assert!(
+        node("bot_settings.problem").is_some(),
+        "says why beside Save"
+    );
+}
+
+#[gpui::test]
+fn a_new_agent_starts_on_the_ready_provider_and_a_suggestion_keeps_it(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new()
+        .on::<method::ModelsList>(|_| Ok(models(2)))
+        .on::<method::BotsCreate>(|_| Ok(made("b9", "Harbour")))
+        .on::<method::RoutinesCreate>(|_| Ok(routine("r1", "b9", "Inbox")));
+    let state = with_accounts(vec![], &["openrouter"]);
+    let (cx, calls) = app(cx, Route::NewBot, state, rpc);
+    draw(cx);
+    click(cx, "new_bot.suggestion.0");
+    draw(cx);
+    click(cx, "new_bot.create");
+    draw(cx);
+    let made = calls_of(&calls.calls(), "bots.create");
+    assert_eq!(made[0]["provider"], "openrouter");
+    assert_eq!(made[0]["model"], "m0");
+}
+
+#[gpui::test]
+fn tab_brings_each_model_of_a_long_list_into_view(cx: &mut TestAppContext) {
+    let rpc = FakeRpc::new().on::<method::ModelsList>(|_| Ok(models(20)));
+    let state = with_accounts(vec![], &["openrouter"]);
+    let (cx, _) = app(cx, Route::NewBot, state, rpc);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(600.)));
+    click(cx, "bot_form.model");
+    draw(cx);
+    click(cx, "bot_form.model.filter");
+    // A few stops more than the models, for what stands between the filter and the list.
+    for _ in 0..30 {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        draw(cx);
+        if node("bot_form.model.model.m19").is_some_and(|model| model.focused) {
+            break;
+        }
+    }
+    let last = node("bot_form.model.model.m19").expect("the last model");
+    assert!(last.focused);
+    let page = node("main").expect("the page").bounds;
+    assert!(
+        last.bounds.y >= page.y && last.bounds.y + last.bounds.height <= page.y + page.height,
+        "{:?} in {page:?}",
+        last.bounds
+    );
 }

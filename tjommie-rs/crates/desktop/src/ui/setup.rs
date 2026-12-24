@@ -139,14 +139,14 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let cards = provider_cards(window, cx);
     let intro = if remote_mac(cx) {
-        "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \
-         its own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on the host PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     } else if crate::ui::this_mac::this_mac(cx) {
-        "Tjommie runs your agents with Claude Code and Codex on this Mac. Sign in to each one once. Tjommie keeps its \
-         own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on this Mac. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     } else {
-        "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its \
-         own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on this PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     };
     let theme = theme(cx);
     let colors = palette(cx);
@@ -1279,7 +1279,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.intro"),
-            "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+            "Tjommie runs your agents on the host PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps its own sign-in, apart from how you use them yourself, and never sees your password."
         );
         assert_eq!(
             text("setup.claude.body"),
@@ -1371,7 +1371,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.intro"),
-            "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+            "Tjommie runs your agents on this PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps its own sign-in, apart from how you use them yourself, and never sees your password."
         );
         assert_eq!(
             text("setup.claude.body"),

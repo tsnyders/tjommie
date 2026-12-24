@@ -531,7 +531,7 @@ pub(super) fn open_add_key(
                     .child(name_field(&state.name, cx))
                     .child(key_field(provider, &state.key, state.shown, show, cx))
                     .child(cap_field(&state.cap, None, cx))
-                    .children((provider != Provider::Openrouter).then_some(fallback)),
+                    .children(signs_in_here(provider).then_some(fallback)),
             )
             .problem(
                 state
