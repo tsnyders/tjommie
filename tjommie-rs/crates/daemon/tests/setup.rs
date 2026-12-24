@@ -1857,13 +1857,7 @@ async fn checks_an_own_sign_in_by_asking_the_program_and_does_not_block_when_it_
             false,
             Some(not_in),
         ),
-        (
-            Provider::Antigravity,
-            1,
-            "network down",
-            true,
-            Some(unsure),
-        ),
+        (Provider::Antigravity, 1, "network down", true, Some(unsure)),
         (
             Provider::Opencode,
             0,
