@@ -183,7 +183,7 @@ async fn nothing_is_created_before_approval() {
         let work = repository.join("bot");
         std::fs::create_dir_all(home.join(".config/opencode")).unwrap();
         std::fs::create_dir_all(work.join(".opencode/plugin")).unwrap();
-        let git = std::process::Command::new("git")
+        let git = daemon::spawn::command("git")
             .args(["init", "-q"])
             .current_dir(&repository)
             .status()

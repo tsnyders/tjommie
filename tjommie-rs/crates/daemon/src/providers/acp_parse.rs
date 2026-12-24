@@ -216,6 +216,24 @@ fn details(input: &Map<String, Value>) -> String {
     js::slice(&text, 4000).to_string()
 }
 
+/// `agy` reports a failed turn as a text chunk and still says it ended well.
+pub fn agy_failure(chunk: &str) -> Option<String> {
+    let text = chunk.trim();
+    let failed = ["⚠ agent executor error:", "⚠ There was a network issue"]
+        .iter()
+        .any(|start| text.starts_with(start));
+    let status = |code: &str| text.contains(&format!("Error {code},"));
+    failed.then(|| {
+        if status("401") || status("403") {
+            "The provider refused the sign-in or key.".into()
+        } else if status("429") {
+            "The provider's limit was reached. Try again later.".into()
+        } else {
+            text.into()
+        }
+    })
+}
+
 /// `session/prompt`'s `usage`. Its `inputTokens` leaves out what came from the cache.
 pub fn token_usage(usage: &Value) -> Option<TokenUsage> {
     let usage = usage.as_object()?;

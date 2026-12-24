@@ -2415,6 +2415,17 @@ impl Core<'_> {
                 .and_then(|prepared| prepared.max_budget_usd),
             mcp_servers: Vec::new(),
         };
+        // A key account's `agy` gets Tjommie's own settings folder; the same one on every start, so resume works.
+        if bot.provider == Provider::Antigravity && options.api_key.is_some() {
+            // `<data>/antigravity/<account id>`; the account's folder is `<data>/accounts/<account id>`.
+            if let Some(data) = Path::new(&account.folder).ancestors().nth(2) {
+                let folder = data.join("antigravity").join(&account.id);
+                let folder = folder.to_string_lossy().into_owned();
+                options
+                    .env
+                    .insert(crate::providers::acp::GEMINI_DIR.into(), folder);
+            }
+        }
         let (bot, item) = (turn.bot.clone(), turn.item.clone());
         let built = self.mcp_servers(&bot, &item).and_then(|servers| {
             options.mcp_servers = servers;

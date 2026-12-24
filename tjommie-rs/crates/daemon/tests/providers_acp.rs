@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use daemon::providers::acp::{AcpKind, AcpSession};
+use daemon::providers::acp::{AcpKind, AcpSession, GEMINI_DIR};
 use daemon::providers::acp_parse::{ToolCall, choose_option, mcp_call, plain_error, token_usage};
 use daemon::providers::{
     ApiKey, ApprovalAnswer, McpServer, ProviderEvent, ProviderSession, StartOptions, TokenUsage,
@@ -88,7 +88,7 @@ async fn answer_handshake(
                         "sessionCapabilities": { "resume": {} },
                     } }),
                     Some("session/new") => json!({ "sessionId": "ses_1" }),
-                    Some("session/resume" | "session/set_config_option") => json!({}),
+                    Some("authenticate" | "session/resume" | "session/set_config_option") => json!({}),
                     Some("_session/steering") => json!({ "outcome": "injected" }),
                     _ => continue,
                 };
@@ -228,8 +228,9 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
         config["provider"]["opencode-go"]["options"]["setCacheKey"],
         true
     );
-    // OpenCode under-prices an Anthropic key's 1-hour cache writes.
+    // No price for this model: OpenCode would under-price its 1-hour cache writes.
     assert_eq!(config["provider"]["anthropic"], Value::Null);
+    assert_eq!(config["agent"]["title"], json!({ "disable": true }));
     let agents = ["build", "plan", "general", "explore"];
     for rules in std::iter::once(&config["permission"])
         .chain(agents.map(|name| &config["agent"][name]["permission"]))
@@ -306,7 +307,57 @@ async fn a_folder_session_allows_only_file_work() {
     assert!(config.get("enabled_providers").is_none());
     assert_eq!(
         config["provider"],
-        json!({ "openrouter": { "options": { "cache": { "ttl": "1h" } } } })
+        json!({ "openrouter": {
+            "options": { "cache": { "ttl": "1h" } },
+            "models": { "vendor/model": { "limit": { "output": 32000 } } },
+        } })
+    );
+    assert_eq!(config["agent"]["title"], json!({ "disable": true }));
+}
+
+#[tokio::test]
+async fn an_hour_of_caching_only_comes_with_the_true_price() {
+    for (model, cost) in [
+        (
+            "anthropic/claude-sonnet-5-6",
+            json!({ "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 4.0 }),
+        ),
+        // Its price has two steps, which one rate can't say.
+        ("anthropic/claude-haiku-5-5", Value::Null),
+        ("opencode-go/claude-sonnet-5-6", Value::Null),
+    ] {
+        let program = Program::new(
+            AcpKind::Opencode,
+            StartOptions {
+                model: model.into(),
+                ..options()
+            },
+        );
+        program.session.start().await.unwrap();
+        let env = program.host.last_launch().2.env;
+        let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        let anthropic = &config["provider"]["anthropic"];
+        assert_eq!(anthropic["models"]["claude-sonnet-5-6"]["cost"], cost);
+        assert_eq!(
+            anthropic["options"]["cache"]["ttl"] == "1h",
+            !cost.is_null()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_low_openrouter_balance_is_said_plainly() {
+    let mut program = Program::new(AcpKind::Openrouter, options());
+    program.session.start().await.unwrap();
+    program.session.send("Hi").await.unwrap();
+    settle().await;
+    program
+        .end_turn(json!({ "error": { "code": -32603, "message":
+            "Internal error: This request requires more credits, or fewer max_tokens." } }))
+        .await;
+    assert_eq!(
+        program.turn_done().error.unwrap(),
+        "Your OpenRouter balance is too low for this model. Add credits at OpenRouter or choose a cheaper model."
     );
 }
 
@@ -376,6 +427,112 @@ async fn full_access_antigravity_skips_permissions() {
         "gemini-model"
     );
     assert!(!program.session.steer("more").await.unwrap());
+}
+
+#[tokio::test]
+async fn an_antigravity_key_account_signs_in_inside_its_own_folder() {
+    let full = || StartOptions {
+        autonomy: Autonomy::Full,
+        env: BTreeMap::from([(GEMINI_DIR.into(), "/data/accounts/a1".into())]),
+        ..options()
+    };
+    let keyed = Program::new(
+        AcpKind::Antigravity,
+        StartOptions {
+            api_key: Some(ApiKey(KEY.into())),
+            ..full()
+        },
+    );
+    keyed.session.start().await.unwrap();
+    let (_, args, launch) = keyed.host.last_launch();
+    assert_eq!(args[3..], ["--gemini-dir", "/data/accounts/a1"]);
+    assert!(!launch.env.contains_key(GEMINI_DIR));
+    let methods: Vec<Value> = keyed.sent().iter().map(|m| m["method"].clone()).collect();
+    assert_eq!(methods[1..3], ["authenticate", "session/new"]);
+    assert_eq!(
+        keyed.request("authenticate")["params"],
+        json!({ "methodId": "gemini-api-key" })
+    );
+
+    // The user's own sign-in keeps their own folder.
+    let own = Program::new(AcpKind::Antigravity, full());
+    own.session.start().await.unwrap();
+    assert!(!own.host.last_launch().1.contains(&"--gemini-dir".into()));
+    assert!(own.sent().iter().all(|m| m["method"] != "authenticate"));
+}
+
+#[tokio::test]
+async fn an_antigravity_warning_fails_the_turn() {
+    for (chunk, error) in [
+        (
+            "\n⚠ agent executor error: generating: Error 401, Message: no\n",
+            "The provider refused the sign-in or key.",
+        ),
+        (
+            "\n⚠ agent executor error: generating: Error 429, Message: no\n",
+            "The provider's limit was reached. Try again later.",
+        ),
+        (
+            "\n⚠ There was a network issue connecting to the server, please try again.\n",
+            "⚠ There was a network issue connecting to the server, please try again.",
+        ),
+    ] {
+        let mut program = Program::new(
+            AcpKind::Antigravity,
+            StartOptions {
+                autonomy: Autonomy::Full,
+                ..options()
+            },
+        );
+        program.session.start().await.unwrap();
+        program.session.send("Hi").await.unwrap();
+        settle().await;
+        program.events();
+        program
+            .update(json!({ "sessionUpdate": "usage_update", "_meta": { "antigravity": {
+                "turnUsage": { "inputTokens": 60, "outputTokens": 10, "cachedReadTokens": 40 } } } }))
+            .await;
+        program
+            .update(json!({ "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": chunk } }))
+            .await;
+        program
+            .end_turn(json!({ "result": { "stopReason": "end_turn" } }))
+            .await;
+        let events = program.events();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ProviderEvent::Text { .. }))
+        );
+        let failed = TurnResult {
+            ok: false,
+            error: Some(error.into()),
+        };
+        assert!(
+            events.contains(&ProviderEvent::TurnDone(failed)),
+            "{events:?}"
+        );
+        assert!(format!("{events:?}").contains("60.0"), "{events:?}");
+    }
+}
+
+#[tokio::test]
+async fn what_arrives_with_no_prompt_open_is_dropped() {
+    let mut program = Program::running(options()).await;
+    program
+        .end_turn(json!({ "result": { "stopReason": "end_turn" } }))
+        .await;
+    program.events();
+    program
+        .update(json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "A command finished." } }))
+        .await;
+    let mut call = shell();
+    call["sessionUpdate"] = "tool_call".into();
+    program.update(call).await;
+    assert_eq!(program.events(), []);
+    program.session.send("Next").await.unwrap();
 }
 
 #[tokio::test]
@@ -603,6 +760,11 @@ fn options_usage_and_errors() {
     let agy = json!([{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }]);
     assert_eq!(choose_option(&agy, ApprovalAnswer::Deny).unwrap(), "deny");
     assert_eq!(token_usage(&Value::Null), None);
+    // Antigravity leaves what it read from its cache out of inputTokens.
+    let cached = token_usage(&json!({
+        "inputTokens": 2995, "outputTokens": 20, "cachedReadTokens": 34452 }))
+    .unwrap();
+    assert_eq!((cached.input, cached.cached_input), (2995.0, 34452.0));
     for (code, text, start) in [
         (
             -32603,

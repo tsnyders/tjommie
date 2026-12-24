@@ -71,6 +71,31 @@ fn model_id(kind: AcpKind, model: &str) -> String {
     }
 }
 
+/// Where the runner names a key account's settings folder for `agy`. Never passed to the program.
+pub const GEMINI_DIR: &str = "TJOMMIE_GEMINI_DIR";
+
+/// Claude API list prices in USD per million tokens: input, output, cache read. A 1-hour cache write costs twice the
+/// input price. Claude Haiku 5.5 is left out: its price rises past 100K prompt tokens, which one rate can't say.
+const CLAUDE_PRICES: &[(&str, f64, f64, f64)] = &[
+    ("claude-fable-5-2", 8.0, 40.0, 0.2),
+    ("claude-fable-5-1", 10.0, 50.0, 0.25),
+    ("claude-fable-5", 10.0, 50.0, 1.0),
+    ("claude-opus-5-6", 4.0, 20.0, 0.2),
+    ("claude-opus-5-5", 4.0, 20.0, 0.2),
+    ("claude-opus-5", 5.0, 25.0, 0.5),
+    ("claude-opus-4-8", 5.0, 25.0, 0.5),
+    ("claude-opus-4-7", 5.0, 25.0, 0.5),
+    ("claude-opus-4-6", 5.0, 25.0, 0.5),
+    ("claude-opus-4-5", 5.0, 25.0, 0.5),
+    ("claude-opus-4-5-20251101", 5.0, 25.0, 0.5),
+    ("claude-sonnet-5-6", 2.0, 10.0, 0.1),
+    ("claude-sonnet-5-5", 2.0, 10.0, 0.1),
+    ("claude-sonnet-5", 2.0, 10.0, 0.2),
+    ("claude-sonnet-4-6", 3.0, 15.0, 0.3),
+    ("claude-haiku-4-5", 1.0, 5.0, 0.1),
+    ("claude-haiku-4-5-20251001", 1.0, 5.0, 0.1),
+];
+
 /// The program's arguments, environment and pasted key.
 type LaunchPlan = (
     Vec<String>,
@@ -85,16 +110,25 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
     let provider_key = key
         .zip(options.api_key.clone())
         .map(|((name, _), key)| (name, key));
+    let gemini_dir = env.remove(GEMINI_DIR);
     if kind == AcpKind::Antigravity {
-        // Antigravity writes files without asking in its own modes. Until Tjommie runs it on its own
-        // settings folder (`--gemini-dir <folder>`, added here with those settings), only Full may start.
+        // A project's own hooks run commands with no card even under agy's strictest setting.
         if options.autonomy != Autonomy::Full {
             return Err(failed(
-                "Antigravity can't yet ask before every change, so it only runs with full access.",
+                "Antigravity can only run on Full auto. Change this agent's autonomy or choose another provider.",
             ));
         }
-        let args = ["acp", "--stdio", "--dangerously-skip-permissions"];
-        return Ok((args.map(String::from).to_vec(), env, provider_key));
+        let mut args: Vec<String> = ["acp", "--stdio", "--dangerously-skip-permissions"]
+            .map(String::from)
+            .to_vec();
+        // agy saves the sign-in choice in its settings folder, so a key never touches the user's own ~/.gemini.
+        if provider_key.is_some() {
+            let dir = gemini_dir.filter(|dir| !dir.is_empty()).ok_or_else(|| {
+                failed("This account has no folder, so Antigravity was not started.")
+            })?;
+            args.extend(["--gemini-dir".into(), dir]);
+        }
+        return Ok((args, env, provider_key));
     }
     // The project's own OpenCode settings run code with no card (plugins, MCP servers, commands, agents,
     // formatters), and inherited ones could loosen the rules. Windows ignores the case of a name.
@@ -128,7 +162,7 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
     };
     let permission = acp_parse::permissions(options.autonomy);
     config["permission"] = permission.clone();
-    config["model"] = model.into();
+    config["model"] = model.clone().into();
     config["default_agent"] = "build".into();
     // An agent's own rules beat the top-level ones.
     let mut agents = config["agent"].as_object().cloned().unwrap_or_default();
@@ -138,6 +172,8 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
         agent["permission"] = permission.clone();
         agents.insert(name.into(), agent.take());
     }
+    // Naming the chat would send the user's words to a model they did not choose, and cost money.
+    agents.insert("title".into(), json!({ "disable": true }));
     config["agent"] = agents.into();
     // Switching the project's settings off also drops its AGENTS.md, so name it.
     let notes = Path::new(&options.cwd).join("AGENTS.md");
@@ -149,15 +185,33 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
         instructions.push(notes.to_string_lossy().into_owned().into());
         config["instructions"] = instructions.into();
     }
-    // Prompt caches that outlast a pause. An hour only for OpenRouter, which states what it charged: OpenCode prices
-    // an Anthropic key's 1-hour cache writes at the 5-minute rate, so a spending cap would see too little, and the
-    // daemon has no Claude prices to correct it with. OpenCode Go gets a cache key.
+    // Prompt caches that outlast a pause. OpenRouter states what it charged. For an Anthropic key OpenCode works out
+    // the cost itself and prices 1-hour cache writes at the 5-minute rate, so an hour is only asked for with our own
+    // price; a model without one keeps the 5 minutes. OpenCode Go gets a cache key.
     let provider = object(&mut config["provider"]);
     if kind == AcpKind::Openrouter {
-        object(&mut object(&mut provider["openrouter"])["options"])["cache"] =
-            json!({ "ttl": "1h" });
+        let openrouter = object(&mut provider["openrouter"]);
+        object(&mut openrouter["options"])["cache"] = json!({ "ttl": "1h" });
+        // OpenCode asks for up to 128000, which OpenRouter refuses (402) when the balance can't cover it.
+        if let Some(id) = model.strip_prefix("openrouter/") {
+            let chosen = object(&mut object(&mut openrouter["models"])[id]);
+            object(&mut chosen["limit"])["output"] = 32_000.into();
+        }
     } else {
         object(&mut object(&mut provider["opencode-go"])["options"])["setCacheKey"] = true.into();
+        let price = model
+            .strip_prefix("anthropic/")
+            .and_then(|id| CLAUDE_PRICES.iter().find(|price| price.0 == id));
+        if let Some(&(id, input, output, cache_read)) = price {
+            let anthropic = object(&mut provider["anthropic"]);
+            object(&mut anthropic["options"])["cache"] = json!({ "ttl": "1h" });
+            object(&mut object(&mut anthropic["models"])[id])["cost"] = json!({
+                "input": input,
+                "output": output,
+                "cache_read": cache_read,
+                "cache_write": input * 2.0,
+            });
+        }
     }
     if let Some((_, providers)) = key {
         config["enabled_providers"] = json!(providers);
@@ -166,6 +220,14 @@ fn launch_plan(kind: AcpKind, options: &StartOptions) -> Result<LaunchPlan, Prov
     }
     env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string());
     Ok((vec!["acp".into()], env, provider_key))
+}
+
+/// OpenRouter's HTTP 402, as OpenCode passes its words on.
+fn out_of_credit(message: &str) -> bool {
+    let message = message.to_lowercase();
+    ["requires more credits", "insufficient credit", "402:"]
+        .iter()
+        .any(|words| message.contains(words))
 }
 
 /// `value` as an object, replacing anything else.
@@ -223,6 +285,8 @@ struct State {
     failure: Option<String>,
     retry: Option<JoinHandle<()>>,
     text_open: bool,
+    /// The turn's tokens as Antigravity states them in its usage updates.
+    turn_usage: Option<TokenUsage>,
     calls: HashMap<String, ToolCall>,
     announced: HashSet<String>,
     approvals: HashMap<String, (RpcId, Value)>,
@@ -304,6 +368,7 @@ impl ProviderSession for AcpSession {
         }
         state.busy = true;
         state.turn += 1;
+        state.turn_usage = None;
         let turn = state.turn;
         let text = match state.preamble.take() {
             Some(preamble) => format!("{preamble}\n\n{text}"),
@@ -399,6 +464,12 @@ impl Inner {
     /// The error in plain English, without the key.
     fn plain(&self, error: ProviderError) -> ProviderError {
         let message = match &error {
+            ProviderError::Remote { message, .. }
+                if self.kind == AcpKind::Openrouter && out_of_credit(message) =>
+            {
+                "Your OpenRouter balance is too low for this model. Add credits at OpenRouter or choose a cheaper model."
+                    .into()
+            }
             ProviderError::Remote { code, message } => acp_parse::plain_error(*code, message),
             ProviderError::Failed(message) => message.clone(),
             ProviderError::WorkerTermination => return error,
@@ -462,6 +533,11 @@ impl Inner {
                 START_LIMIT,
             )
             .await?;
+        if self.kind == AcpKind::Antigravity && options.api_key.is_some() {
+            let method = json!({ "methodId": "gemini-api-key" });
+            rpc.request_with_timeout("authenticate", method, START_LIMIT)
+                .await?;
+        }
         let mut params = json!({ "cwd": options.cwd, "mcpServers": servers });
         if !options.extra_dirs.is_empty() {
             params["additionalDirectories"] = json!(options.extra_dirs);
@@ -718,10 +794,27 @@ impl Inner {
                 timer.abort();
             }
         };
-        match update["sessionUpdate"].as_str() {
+        let kind = update["sessionUpdate"].as_str();
+        // A background command that ends can wake the model with no prompt open. What it says belongs to no
+        // message and must not leave the bot busy.
+        if !state.busy
+            && matches!(
+                kind,
+                Some("agent_message_chunk" | "tool_call" | "tool_call_update")
+            )
+        {
+            return;
+        }
+        match kind {
             Some("agent_message_chunk") => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     progress(&mut state);
+                    if self.kind == AcpKind::Antigravity
+                        && let Some(failure) = acp_parse::agy_failure(text)
+                    {
+                        state.failure = Some(failure);
+                        return;
+                    }
                     state.text_open = true;
                     self.emit(ProviderEvent::Text { delta: text.into() });
                 }
@@ -761,6 +854,9 @@ impl Inner {
             Some("usage_update") => {
                 if update["cost"]["currency"] == "USD" {
                     state.cost = update["cost"]["amount"].as_f64().or(state.cost);
+                }
+                if let Some(usage) = update.pointer("/_meta/antigravity/turnUsage") {
+                    state.turn_usage = acp_parse::token_usage(usage);
                 }
             }
             Some("session_info_update") => {
@@ -862,10 +958,10 @@ impl Inner {
                     .respond(&id, acp_parse::permission_outcome(None));
             }
         }
-        let tokens = result
-            .as_ref()
-            .ok()
-            .and_then(|result| acp_parse::token_usage(&result["usage"]));
+        let tokens = state.turn_usage.take().or_else(|| {
+            let result = result.as_ref().ok()?;
+            acp_parse::token_usage(&result["usage"])
+        });
         self.report_usage(&mut state, tokens);
         let interrupted = std::mem::take(&mut state.interrupting);
         let error = match (state.failure.take(), result) {
