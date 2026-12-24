@@ -64,4 +64,4 @@ The macOS port plan (`2026-11-29-macos-port.md`) is only on branch `docs/macos-p
 - Required checks: `check`, `rust` and `rust-macos-client` (ci.yml, Windows and macOS). They must pass.
 - The owner says "merge" to merge a PR and "release" to start a release. Agents do neither on their own.
 - Every user-visible change adds a line under `## Unreleased` in `CHANGELOG.md`.
-- Releases are built by GitHub Actions only.
+- Releases are built by GitHub Actions only, which has Codemagic build the Mac app.

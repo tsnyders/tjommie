@@ -5,16 +5,16 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The deliberate breakages scripts/release-workflow.test.ts is checked against (T8.3, and the review's F3). Each one replaces a single piece
-// of .github/workflows/release.yml with something dangerous, and the test file must then FAIL: "caught". A mutation that is not caught is
+// of .github/workflows/release.yml, or of codemagic.yaml, which builds the Mac app, with something dangerous, and the test file must then FAIL: "caught". A mutation that is not caught is
 // a hole in the test.
 //
 //   node scripts/release-workflow-mutations.ts                 every mutation
 //   node scripts/release-workflow-mutations.ts "<some words>"  only the mutations whose label has those words in it
 //
-// It never edits release.yml. Each mutated copy is written to a temporary folder and the test is pointed at it with
-// TJOMMIE_RELEASE_WORKFLOW, so stopping a run half way leaves nothing to restore. It runs vitest once per mutation (a few minutes), prints
+// It never edits either file. Each mutated copy is written to a temporary folder and the test is pointed at it with
+// TJOMMIE_RELEASE_WORKFLOW or TJOMMIE_CODEMAGIC_FILE, so stopping a run half way leaves nothing to restore. It runs vitest once per mutation (a few minutes), prints
 // one line each and exits 1 if any was missed or no longer finds its text. scripts/release-workflow.test.ts checks that every `from` below is
-// still found exactly once in release.yml, so an edit to the workflow that moves one shows up in the ordinary test run.
+// still found exactly once in the two files, so an edit to a workflow that moves one shows up in the ordinary test run.
 
 export type Mutation = { label: string; from: string; to: string };
 
@@ -41,7 +41,7 @@ export const mutations: Mutation[] = [
   // Permissions and credentials.
   { label: "the windows job gets contents: write", from: "    timeout-minutes: 120" + nl, to: "    timeout-minutes: 120" + nl + "    permissions:" + nl + "      contents: write" + nl },
   { label: "a personal access token is given to the windows job", from: "    timeout-minutes: 120" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}", to: "    timeout-minutes: 120" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}" + nl + "      GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
-  { label: "a personal access token is given to the macos job", from: "    timeout-minutes: 90" + nl + "    defaults:" + nl + "      run:" + nl + "        shell: bash" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}", to: "    timeout-minutes: 90" + nl + "    defaults:" + nl + "      run:" + nl + "        shell: bash" + nl + "    env:" + nl + "      DRY_RUN: ${{ needs.verify.outputs.dry_run }}" + nl + "      GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
+  { label: "a personal access token is given to the macos job", from: "          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}", to: "          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}" + nl + "          GH_TOKEN: ${{ secrets.RELEASE_PAT }}" },
   { label: "a dry run uploads the Mac app under the release's name", from: "          name: release-dryrun-macos", to: "          name: macos-assets" },
   { label: "the publish job leaves the Mac disk image out", from: '            "release-assets/Tjommie-$version-arm64.dmg" \\' + nl, to: "" },
   { label: "an Android secret is used in the verify job", from: '        run: node scripts/release-mode.ts >> "$GITHUB_OUTPUT"', to: "        env:" + nl + "          T: ${{ secrets.ANDROID_KEY_PASSWORD }}" + nl + '        run: node scripts/release-mode.ts >> "$GITHUB_OUTPUT"' },
@@ -81,9 +81,9 @@ export const mutations: Mutation[] = [
   { label: "the dry-run artifact stops carrying the NSIS hashes", from: "            dist-desktop/tool-hashes-nsis.json" + nl, to: "" },
   { label: "the kept NSIS hashes are uploaded on a release too", from: "if: ${{ always() && needs.verify.outputs.dry_run == 'true' }}", to: "if: ${{ always() }}" },
   { label: "the production identity is dropped from the cargo build", from: "      - name: Build the production desktop app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: production", to: "      - name: Build the production desktop app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: dev" },
-  { label: "the production identity is dropped from the Mac build", from: "      - name: Build the production Mac app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: production", to: "      - name: Build the production Mac app and the daemon" + nl + "        working-directory: tjommie-rs" + nl + "        env:" + nl + "          TJOMMIE_IDENTITY: dev" },
+  { label: "the production identity is dropped from the Mac build", from: "TJOMMIE_IDENTITY=production cargo build", to: "cargo build" },
   // The Mac app's daemon and symbols (M3 CI-6).
-  { label: "the Mac build leaves out the daemon", from: "run: cargo build --release --locked -p daemon -p desktop" + nl + "      # What cargo compiled", to: "run: cargo build --release --locked -p desktop" + nl + "      # What cargo compiled" },
+  { label: "the Mac build leaves out the daemon", from: "production cargo build --release --locked -p daemon -p desktop", to: "production cargo build --release --locked -p desktop" },
   { label: "the Mac app is bundled without its daemon", from: ' \\' + nl + "            --daemon tjommie-rs/target/release/tjommie-daemon", to: "" },
   { label: "the Mac provider-fixtures grep reads nothing", from: 'if grep -qaF "$marker" "$daemon"; then', to: 'if grep -qaF "$marker" /dev/null; then' },
   { label: "the Mac symbols leave out the daemon", from: "tjommie-desktop.dSYM tjommie-daemon.dSYM)", to: "tjommie-desktop.dSYM)" },
@@ -95,11 +95,11 @@ export const mutations: Mutation[] = [
   { label: "a release does not upload the Mac update feed", from: "            dist-macos/latest-mac.yml" + nl + "          if-no-files-found: error", to: "          if-no-files-found: error" },
   { label: "the Mac feed is written for the disk image", from: '--installer "dist-macos/Tjommie-$VERSION-arm64.zip"', to: '--installer "dist-macos/Tjommie-$VERSION-arm64.dmg"' },
   // The Mac app's notices (M1.10): a pinned cargo-about, the Mac app's own crates, the bundler given the file; built on the gate's image.
-  { label: "the Mac notices step downloads cargo-about itself", from: 'run: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"', to: 'run: curl -fsSL -o "$RUNNER_TEMP/cargo-about/cargo-about" https://example.test/cargo-about' },
+  { label: "the Mac notices step downloads cargo-about itself", from: 'script: ./installer/macos/fetch-cargo-about.sh "$RUNNER_TEMP/cargo-about"', to: 'script: curl -fsSL -o "$RUNNER_TEMP/cargo-about/cargo-about" https://example.test/cargo-about' },
   { label: "the Mac notices list the crates of every target", from: "--target aarch64-apple-darwin --locked", to: "--locked" },
   { label: "the Mac notices are written without --strict", from: "make-third-party-notices.ts --mac --strict", to: "make-third-party-notices.ts --mac" },
   { label: "the Mac app is bundled without its notices", from: '--out "$RUNNER_TEMP/app" \\' + nl + '            --notices "$RUNNER_TEMP/third-party-notices.txt"', to: '--out "$RUNNER_TEMP/app"' },
-  { label: "the Mac app is built on a moving image", from: "    runs-on: macos-15", to: "    runs-on: macos-latest" },
+  { label: "the Mac app is built on a moving Xcode", from: "      xcode: '16.4'", to: "      xcode: latest" },
   // The M1.10 review: I1, what cargo compiled is checked; m1, the runtime checks read the real files and fail the step.
   { label: "the Mac identity check accepts any build", from: `if [ "$#" -ne 1 ] || ! grep -qFx 'cargo::rustc-cfg=tjommie_identity="production"' "$1"; then`, to: "if false; then" },
   { label: "the Mac identity check accepts more than one build", from: `if [ "$#" -ne 1 ] || ! grep -qFx`, to: "if ! grep -qFx" },
@@ -146,7 +146,10 @@ export const mutations: Mutation[] = [
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const repo = resolve(import.meta.dirname, "..");
   // LF, as the mutations are written: a Windows checkout may have CRLF.
-  const original = readFileSync(join(repo, ".github", "workflows", "release.yml"), "utf8").replaceAll("\r\n", "\n");
+  const files = [
+    { variable: "TJOMMIE_RELEASE_WORKFLOW", path: join(repo, ".github", "workflows", "release.yml") },
+    { variable: "TJOMMIE_CODEMAGIC_FILE", path: join(repo, "codemagic.yaml") },
+  ].map(({ variable, path }) => ({ variable, original: readFileSync(path, "utf8").replaceAll("\r\n", "\n") }));
   const dir = mkdtempSync(join(tmpdir(), "tjommie-mutations-"));
   let caught = 0;
   let problems = 0;
@@ -158,19 +161,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   try {
     for (const { label, from, to } of selected) {
-      const found = original.split(from).length - 1;
-      if (found !== 1) {
-        console.log(`STALE   ${label}: its text is found ${found} times in release.yml`);
+      const found = files.flatMap((file) => Array.from({ length: file.original.split(from).length - 1 }, () => file));
+      if (found.length !== 1) {
+        console.log(`STALE   ${label}: its text is found ${found.length} times in the two files`);
         problems++;
         continue;
       }
-      const file = join(dir, "release.yml");
-      writeFileSync(file, original.replace(from, () => to));
+      const file = join(dir, "mutated.yml");
+      writeFileSync(file, found[0].original.replace(from, () => to));
       const run = spawnSync(process.execPath, [join(repo, "node_modules", "vitest", "vitest.mjs"), "run", "scripts/release-workflow.test.ts"], {
         cwd: repo,
         encoding: "utf8",
         windowsHide: true,
-        env: { ...process.env, TJOMMIE_RELEASE_WORKFLOW: file },
+        env: { ...process.env, [found[0].variable]: file },
       });
       const output = `${run.stdout}${run.stderr}`;
       const failed = /Tests\s+(\d+) failed/.exec(output);
