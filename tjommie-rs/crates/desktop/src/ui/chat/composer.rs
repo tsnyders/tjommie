@@ -70,7 +70,6 @@ use crate::ui::primitives::button::{IconButton, IconVariant};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::liquid::{self, Liquid as _, Look};
 use crate::ui::primitives::menu::{Menu, MenuItem};
-use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{
     TypeExt as _, focus_visible, hsla, palette, r, ring_or_reveal, shadows, spacing, theme,
@@ -159,14 +158,6 @@ impl Round {
             Round::Stop => ("square", false, format!("Stop {bot}").into()),
             Round::Dictate => ("mic", false, "Start dictation".into()),
         }
-    }
-}
-
-/// What the mic says on a device with no dictation. A Mac is no PC.
-fn no_dictation(chrome: Chrome) -> &'static str {
-    match chrome {
-        Chrome::Windows => "Dictation isn't available on this PC yet.",
-        Chrome::Mac => "Dictation isn't available on this Mac yet.",
     }
 }
 
@@ -1093,9 +1084,8 @@ impl Composer {
 
     /// The mic: starts dictating where the caret is, or finishes; the words land in the draft.
     fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
+        // The mic isn't drawn without a backend, so this is only a guard.
         let Some(backend) = voice::backend(cx) else {
-            self.voice_note = Some(no_dictation(Chrome::of(cx)).into());
-            cx.notify();
             return;
         };
         if let Some(dictation) = &self.dictation {
@@ -1639,7 +1629,8 @@ impl Render for Composer {
             })
         };
         let dictating = self.dictation.is_some();
-        let mic = {
+        // Where the device has no dictation the card has no mic, as Kiln's one button has none.
+        let mic = can_dictate.then(|| {
             let entity = entity.clone();
             IconButton::new(
                 format!("composer.{id}.dictate"),
@@ -1658,7 +1649,7 @@ impl Render for Composer {
             .on_press(move |_, cx| {
                 let _ = entity.update(cx, |this, cx| this.toggle_dictation(cx));
             })
-        };
+        });
         // Stop and Send are one button under one id, so a focused Stop that turns into Send keeps the focus (M4 review
         // A4). Send with nothing to send is unavailable: no Tab stop, though a focused one keeps the focus.
         let round = if kiln {
@@ -1972,7 +1963,7 @@ impl Render for Composer {
                                         .child(attach)
                                         .child(mention)
                                         .child(div().flex_1())
-                                        .child(mic)
+                                        .children(mic)
                                         .child(round),
                                 )
                         } else {
@@ -1982,7 +1973,7 @@ impl Render for Composer {
                                     .child(mention)
                                     .child(model_pill)
                                     .child(div().flex_1())
-                                    .child(mic)
+                                    .children(mic)
                                     .child(round),
                             )
                         }
@@ -2211,20 +2202,6 @@ mod tests {
         }
         assert_eq!(Round::now(false, false, false, true), Round::Dictate);
         assert_eq!(Round::now(false, false, false, false), Round::Send);
-    }
-
-    /// What the mic says where the device has no dictation. Windows' words are origin/main's
-    /// (`Composer::toggle_dictation`); a Mac is no PC.
-    #[test]
-    fn a_device_without_dictation_is_called_what_it_is() {
-        assert_eq!(
-            no_dictation(Chrome::Windows),
-            "Dictation isn't available on this PC yet."
-        );
-        assert_eq!(
-            no_dictation(Chrome::Mac),
-            "Dictation isn't available on this Mac yet."
-        );
     }
 
     /// Each thing Kiln's round button does has its own glyph and its own name for a screen reader. Send's arrow is the
@@ -2461,6 +2438,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             // A test window starts inactive: it's activated first, then the person goes elsewhere.
             cx.update(|window, _| window.activate_window());
@@ -2492,6 +2471,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             let session = began(&fake);
             assert_eq!(text("composer.b1.dictation"), "Preparing voice…");
@@ -2535,6 +2516,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             let session = began(&fake);
             let why = "No microphone could be opened.";
@@ -3732,26 +3715,24 @@ mod tests {
             }
         }
 
-        /// The card's mic on a device with no dictation says so, and names the device for what it is. Windows' words
-        /// are origin/main's (`Composer::toggle_dictation`). No backend is installed here: the device has none.
+        /// A device with no dictation (a Mac, or a PC that reaches only saved PCs) offers no mic in the card, as Kiln's
+        /// one button has none: nothing is shown that can only answer "unavailable". No backend is installed here.
         #[gpui::test]
-        fn the_cards_mic_says_dictation_isnt_on_this_device(cx: &mut TestAppContext) {
-            for (chrome, says) in [
-                (Chrome::Windows, "Dictation isn't available on this PC yet."),
-                (Chrome::Mac, "Dictation isn't available on this Mac yet."),
-            ] {
+        fn the_card_has_no_mic_where_the_device_has_no_dictation(cx: &mut TestAppContext) {
+            for chrome in [Chrome::Windows, Chrome::Mac] {
                 cx.update(|cx| cx.set_global(chrome));
                 let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
                 assert!(
                     cx.update(|_, cx| voice::backend(cx).is_none()),
                     "{chrome:?}: this device has no dictation"
                 );
-                click(cx, "composer.b1.dictate");
-                assert_eq!(text("composer.b1.voice"), says, "{chrome:?}");
-                assert_eq!(
-                    text("composer.b1.dictate"),
-                    "Start dictation",
-                    "{chrome:?}: nothing started"
+                assert!(
+                    node("composer.b1.dictate").is_none(),
+                    "{chrome:?}: no mic to press"
+                );
+                assert!(
+                    node("composer.b1.round").is_some(),
+                    "{chrome:?}: Send stays"
                 );
             }
         }
@@ -3875,6 +3856,9 @@ mod tests {
                 cx.update(|cx| cx.set_global(chrome));
                 let route = Route::Chat("b1".into());
                 let (cx, _) = app(cx, route, chat(turns(2), false), sends());
+                // The card shows its mic only where the device has dictation.
+                let backend: Rc<dyn VoiceBackend> = Rc::new(FakeVoice::default());
+                cx.update(|_, cx| voice::install(backend, cx));
                 for large in [false, true] {
                     larger_text_and_zoom(cx, large);
                     for width in [chrome.min_width(), 500., 640., 700., 1000.] {

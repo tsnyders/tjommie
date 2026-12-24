@@ -36,6 +36,8 @@ use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r
 
 const NOTE: &str = "Saved login metadata belongs to the selected host. Enter usernames and passwords only in its \
                     dedicated native Logins window; this screen never receives them.";
+/// What Logins says on a Mac's own Tjommie: its vault needs the Windows worker account, which a Mac host doesn't have.
+const MAC_HOST: &str = "Logins isn't available on a Mac yet.";
 /// What a Mac paired with a PC says up front: where the vault's windows open (plan 0.7.S1).
 const HOST_NOTICE: &str = "Unlocking, adding, editing or deleting a login opens a native window on the host PC's \
                            screen. That PC must be unlocked with Tjommie running.";
@@ -284,15 +286,13 @@ fn row(
 ) -> AnyElement {
     let spoken = format!("{title}. {note}");
     let row = SettingsRow::new(title).description(note);
-    let row = match control {
-        Some(control) => row.control(control),
-        None => row,
-    };
     let row = if ruled { row.ruled() } else { row };
+    // The buttons go under the text, not beside it: beside it they leave the message a few letters a line.
     div()
         .semantic(id, Role::Group)
         .aria_label(spoken)
         .child(row)
+        .children(control.map(|control| div().pb(px(14.)).child(control)))
         .into_any_element()
 }
 
@@ -364,6 +364,10 @@ fn agent_trigger(
 }
 
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
+    // The host decides, not this app's platform: a Mac paired with a PC keeps every control.
+    if crate::ui::this_mac::this_mac(cx) {
+        return super::frame("logins", "Logins", MAC_HOST, cx).into_any_element();
+    }
     let now = store::state(cx);
     let key = format!(
         "settings.logins.{}.{:?}",
@@ -865,6 +869,35 @@ mod tests {
         assert!(node("settings.logins.cancel").is_none());
     }
 
+    /// A Mac's Settings window is at least 720 pt wide (`window.rs`): there the buttons sit under the message, not
+    /// beside it, so the message keeps the card's width, and every button stays inside the row.
+    #[gpui::test]
+    fn the_state_row_stacks_its_buttons_under_the_message(cx: &mut TestAppContext) {
+        let (cx, _) = open(cx, Chrome::Mac, on_host(), answering("unlocked"));
+        cx.update(|_, cx| {
+            crate::ui::settings::window::init(cx);
+            crate::ui::settings::window::open_or_focus(Route::Settings(Section::Logins), cx);
+        });
+        for width in [720., 800., 960.] {
+            let handle = cx.update(|_, cx| cx.windows().last().copied().expect("Settings window"));
+            cx.simulate_window_resize(handle, gpui::size(gpui::px(width), gpui::px(680.)));
+            crate::ui::settings::window::draw_window(cx);
+            crate::ui::testing::draw(cx);
+            crate::ui::settings::window::draw_window(cx);
+            let row = node("settings.logins.state").expect("state row").bounds;
+            let refresh = node("settings.logins.refresh").expect("refresh").bounds;
+            let lock = node("settings.logins.lock").expect("lock").bounds;
+            assert!(
+                (refresh.x - row.x).abs() < 1. && refresh.y >= row.y + 60.,
+                "{width}: Refresh starts the line under the message: {refresh:?} in {row:?}"
+            );
+            assert!(
+                lock.x + lock.width <= row.x + row.width + 0.5,
+                "{width}: the last button is inside the row: {lock:?} in {row:?}"
+            );
+        }
+    }
+
     /// On a locked vault the Mac can still ask the host to unlock or delete; New and Edit wait for the unlock.
     #[gpui::test]
     fn a_mac_remote_asks_a_locked_host_to_unlock(cx: &mut TestAppContext) {
@@ -892,11 +925,37 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_macs_own_logins_have_no_host_notice(cx: &mut TestAppContext) {
-        let (cx, _) = open(cx, Chrome::Mac, on_this_computer(), answering("unlocked"));
+    fn a_macs_own_logins_say_they_are_not_available_yet(cx: &mut TestAppContext) {
+        let (cx, calls_made) = open(cx, Chrome::Mac, on_this_computer(), answering("unlocked"));
         draw(cx);
-        assert!(node("settings.logins.refresh").is_some());
-        assert!(node("settings.logins.host_notice").is_none());
+        assert!(super::MAC_HOST == "Logins isn't available on a Mac yet.");
+        assert_eq!(
+            crate::test_driver::nodes()
+                .iter()
+                .filter(|node| node.id.starts_with("settings.logins."))
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["settings.logins.title"],
+            "a heading and no controls, notice or Windows words"
+        );
+        assert!(
+            calls(&calls_made, "vault.status").is_empty(),
+            "nothing to ask a Mac host"
+        );
+    }
+
+    /// The host decides: a Windows app on its own PC, and a Mac paired with a PC, keep the page.
+    #[gpui::test]
+    fn windows_hosts_keep_logins_whatever_the_app_is(cx: &mut TestAppContext) {
+        for (chrome, state) in [
+            (Chrome::Windows, on_this_computer()),
+            (Chrome::Mac, on_host()),
+        ] {
+            let (cx, _) = open(cx, chrome, state, answering("unlocked"));
+            draw(cx);
+            assert!(node("settings.logins.refresh").is_some(), "{chrome:?}");
+            assert!(node("settings.logins.host_notice").is_some() == (chrome == Chrome::Mac));
+        }
     }
 
     /// Plan 0.7.S1's locked-PC risk: when the host can't complete a window action, the Mac says what to check.

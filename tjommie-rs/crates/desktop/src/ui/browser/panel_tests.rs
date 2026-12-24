@@ -315,6 +315,28 @@ fn has_no_switch_and_never_the_browser_for_a_bot_without_one(cx: &mut gpui::Test
     assert!(cx.debug_bounds("browser.details.name").is_some());
 }
 
+// Each agent's browser has its own profile: a Mac's own browser is Chrome, so it says Chrome; a PC's isn't, so it
+// says browser.
+#[gpui::test]
+fn the_computer_card_says_each_agent_has_its_own_profile(cx: &mut gpui::TestAppContext) {
+    for (chrome, says) in [
+        (
+            crate::ui::shell::Chrome::Mac,
+            "Each agent has its own Chrome profile, separate from yours.",
+        ),
+        (
+            crate::ui::shell::Chrome::Windows,
+            "Each agent has its own browser profile, separate from yours.",
+        ),
+    ] {
+        cx.update(|cx| cx.set_global(chrome));
+        let (_panel, _, cx) = panel_window(cx, bot("bot-1", true), None);
+        cx.simulate_keystrokes("ctrl-b");
+        draw(cx);
+        assert_eq!(crate::ui::testing::text("browser.details.profile"), says);
+    }
+}
+
 // right-panel.test.tsx: "always offers Details and Browser, Hide panel ..."; bot-panel.test.tsx: the Computer card opens it.
 #[gpui::test]
 fn offers_details_and_browser_hide_and_settings(cx: &mut gpui::TestAppContext) {
