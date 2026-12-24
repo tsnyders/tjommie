@@ -10,7 +10,7 @@ import { BackLink } from "@/components/back-link";
 import { BAR_PILL, Pill } from "@/components/pill";
 import { RoutineEditor } from "@/components/routines/routine-editor";
 import { RoutineRows } from "@/components/routines/routine-rows";
-import { createInput, nameProblem, NEW_BOT, routinesSummary, type BotForm, type RoutineDraft } from "@/lib/bot-form";
+import { autonomyProblem, createInput, nameProblem, NEW_BOT, routinesSummary, type BotForm, type RoutineDraft } from "@/lib/bot-form";
 import { request } from "@/lib/connection";
 import { phoneCaptionClear } from "@/lib/native-capability";
 import { cn } from "@/lib/utils";
@@ -44,7 +44,7 @@ export default function NewBotPage() {
 
   async function create(): Promise<void> {
     setTouched(true);
-    if (busy || nameProblem(form.name, bots, null)) return;
+    if (busy || nameProblem(form.name, bots, null) || autonomyProblem(form.provider, form.autonomy)) return;
     setBusy(true);
     setProblem(null);
     let bot: Bot;
@@ -142,7 +142,7 @@ export default function NewBotPage() {
             <Pill className={BAR_PILL} onClick={() => router.back()}>
               Cancel
             </Pill>
-            <Pill primary className={BAR_PILL} disabled={busy} onClick={() => void create()}>
+            <Pill primary className={BAR_PILL} disabled={busy || autonomyProblem(form.provider, form.autonomy) !== null} onClick={() => void create()}>
               Create agent
             </Pill>
           </>

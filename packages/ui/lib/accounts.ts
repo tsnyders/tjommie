@@ -2,7 +2,7 @@ import type { AccountInfo, AccountLimitWindow, Bot, Provider } from "@tjommie/pr
 import { SETUP_CODEX_SANDBOX_REASON, SETUP_SIGN_IN_PREFIX } from "@tjommie/protocol";
 import { clock, dayName, timeAgo } from "./format";
 import { UNKNOWN_PROVIDER_MESSAGE } from "./labels";
-import { PROVIDER_NAME, planLabel } from "./setup";
+import { PROVIDER_NAME, checkOnly, planLabel } from "./setup";
 
 const HOUR_MS = 3_600_000;
 const NEAR = 0.8; // a spending meter turns to the accent at this share of its cap
@@ -104,8 +104,8 @@ function limitActions(account: AccountInfo, now: Date): StatusAction[] {
 
 // Whether the control a link pointed at is on the card right now. A card that is still checking has no Sign in or Retry yet; the focus waits
 // for it, and happens once when it appears.
-export function focusReady(focus: "signin" | "cap" | "retry", account: Pick<AccountInfo, "kind">, actions: StatusAction[]): boolean {
-  if (focus === "signin") return actions.includes("signIn") || actions.includes("tryAgain");
+export function focusReady(focus: "signin" | "cap" | "retry", account: Pick<AccountInfo, "kind" | "provider">, actions: StatusAction[]): boolean {
+  if (focus === "signin") return actions.includes("signIn") || actions.includes("tryAgain") || (checkOnly(account.provider) && actions.includes("check"));
   if (focus === "retry") return actions.includes("retryLimit");
   return account.kind === "api_key"; // Edit cap is always on an API key's card
 }
@@ -120,11 +120,13 @@ export function statusLine(account: AccountInfo, now: Date, flags: { stuck?: boo
   if (signIn?.state === "failed") return { tone: "problem", text: signIn.message ?? "Sign-in didn't finish.", actions: ["tryAgain"] };
   if (account.kind === "subscription") {
     if (!account.setup || account.setup.provider === "unknown") return flags.stuck ? { tone: "muted", text: "Couldn't check yet", actions: ["check"] } : { tone: "busy", text: "Checking", actions: [] };
-    if (account.setup.error) return { tone: "problem", text: account.setup.error, actions: ["check"] };
-    if (!account.setup.signedIn) return { tone: "muted", text: "Not signed in. Agents on it wait.", actions: ["signIn"] };
+    const own = checkOnly(account.provider);
+    // "Sign-in not checked" comes with signedIn true: a note, since agents on it may run.
+    if (account.setup.error) return { tone: own && account.setup.signedIn ? "muted" : "problem", text: account.setup.error, actions: ["check"] };
+    if (!account.setup.signedIn) return { tone: "muted", text: "Not signed in. Agents on it wait.", actions: [own ? "check" : "signIn"] };
     const limit = limitState(account, now);
     if (limit) return { tone: "limited", text: limitedText(limit, now), actions: limitActions(account, now) };
-    return { tone: "ok", text: "Signed in", actions: [] };
+    return { tone: "ok", text: "Signed in", actions: own ? ["check"] : [] };
   }
   if (!account.hasCredential) return { tone: "muted", text: "No key saved", actions: ["addKey"] };
   if (account.spending.blocked) {
@@ -278,8 +280,9 @@ export function bannerFor(bot: Bot, accounts: AccountInfo[] | null, now: Date): 
     const reason = bot.setupReason ?? "";
     if (account?.kind === "subscription" && reason === "Check or sign in to this account in Accounts.") {
       if (!account.setup || account.setup.provider === "unknown" || account.setup.signedIn || account.signIn?.state === "waiting") return null;
-      if (account.setup.installed && !account.setup.error) return { kind: "signIn", account };
-      return { kind: "accountCheck", account, text: account.setup.installed ? `${account.label} could not be checked.` : `${account.label} needs setup.` };
+      const ready = account.setup.installed && !account.setup.error;
+      if (ready && !checkOnly(account.provider)) return { kind: "signIn", account };
+      return { kind: "accountCheck", account, text: ready ? `${account.label} isn't signed in.` : account.setup.installed ? `${account.label} could not be checked.` : `${account.label} needs setup.` };
     }
     if (reason === SETUP_CODEX_SANDBOX_REASON) return { kind: "setup", text: "Codex's sandbox isn't set up yet. Windows asks for admin permission once.", sandbox: true, signIn: false };
     if (reason.startsWith(SETUP_SIGN_IN_PREFIX) && account) return { kind: "signIn", account };

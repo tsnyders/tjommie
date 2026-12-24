@@ -6,7 +6,7 @@ import { CircleCheck, Ellipsis, Hourglass, Loader } from "lucide-react";
 import type { AccountInfo, Bot } from "@tjommie/protocol";
 import { RETRY_CAPTION, focusReady, spendingMeter, statusLine, subscriptionLabel, type StatusAction } from "@/lib/accounts";
 import { request } from "@/lib/connection";
-import { SHORT_NAME } from "@/lib/setup";
+import { SHORT_NAME, checkOnly } from "@/lib/setup";
 import { errorText } from "@/lib/labels";
 import { useUsage } from "@/lib/use-usage";
 import { accountUsageText } from "@/lib/usage";
@@ -123,7 +123,7 @@ export function AccountCard({
         );
       case "check":
         return (
-          <Pill key={action} disabled={busy} onClick={() => void run(() => request("accounts.check", { id: account.id }))}>
+          <Pill key={action} disabled={busy} data-account-action={checkOnly(account.provider) ? "signin" : undefined} onClick={() => void run(() => request("accounts.check", { id: account.id }))}>
             Check again
           </Pill>
         );
@@ -181,6 +181,7 @@ export function AccountCard({
         </p>
       )}
       {account.kind === "subscription" &&
+        !checkOnly(account.provider) &&
         (account.limits.length > 0 ? (
           <div className="flex flex-col gap-2.5">
             {account.limits.map((window) => (
@@ -203,7 +204,7 @@ export function AccountCard({
       <p className="text-[12px] leading-[18px] text-secondary">
         Today {today.report ? accountUsageText(today.report.summary, account.kind) : "…"} · This month {month.report ? accountUsageText(month.report.summary, account.kind) : "…"}
       </p>
-      {account.kind === "api_key" && (
+      {account.kind === "api_key" && account.provider !== "openrouter" && (
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}</p>
@@ -247,7 +248,7 @@ function AccountMenu({ account, busy, onDialog, onSignIn, onDefault }: { account
                 Make default
               </Menu.Item>
             )}
-            {account.kind === "subscription" && account.setup && account.setup.provider !== "unknown" && account.setup.signedIn && (
+            {account.kind === "subscription" && !checkOnly(account.provider) && account.setup && account.setup.provider !== "unknown" && account.setup.signedIn && (
               <Menu.Item className={MENU_ITEM} disabled={busy} onClick={onSignIn}>
                 Use a different account
               </Menu.Item>

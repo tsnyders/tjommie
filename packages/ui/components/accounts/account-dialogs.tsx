@@ -6,7 +6,7 @@ import { Eye, EyeOff } from "lucide-react";
 import type { AccountInfo, Bot, KnownProvider, Provider } from "@tjommie/protocol";
 import { botsOn, keyReady, money, parseCap, providerName, takeKey } from "@/lib/accounts";
 import { errorText } from "@/lib/labels";
-import { SHORT_NAME } from "@/lib/setup";
+import { PROVIDER_NAME, SHORT_NAME, checkOnly } from "@/lib/setup";
 import { Dialog } from "../dialog";
 import { FIELD, Label, Switch } from "../controls";
 import { IconButton } from "../icon-button";
@@ -67,11 +67,17 @@ function NameField({ id = "account-name", value, onChange, placeholder }: { id?:
   );
 }
 
+const KEY_HINT: Partial<Record<Provider, string>> = {
+  opencode: "An Anthropic key (sk-ant-…) or an OpenCode key.",
+  antigravity: "A Gemini API key.",
+  openrouter: "An OpenRouter key (sk-or-…), from openrouter.ai/keys.",
+};
+
 // The key is a password field with a Show toggle, and the box is told not to remember or correct it.
 function KeyField({ provider, value, onChange }: { provider: Provider; value: string; onChange: (value: string) => void }) {
   const [shown, setShown] = useState(false);
   return (
-    <Field id="account-key" label="API key" help={`Stored in Windows Credential Manager and given only to the ${providerName(provider)} process.`}>
+    <Field id="account-key" label="API key" help={`${KEY_HINT[provider] ? `${KEY_HINT[provider]} ` : ""}Stored in Windows Credential Manager and given only to the ${providerName(provider)} process.`}>
       <div className="relative">
         <input
           id="account-key"
@@ -109,7 +115,7 @@ const close = (onClose: () => void) => (open: boolean) => !open && onClose();
 
 export function AddSubscriptionDialog({ provider, onClose, onSubmit }: { provider: KnownProvider; onClose: () => void; onSubmit: (label: string) => Promise<void> }) {
   return (
-    <Dialog open onOpenChange={close(onClose)} title={`Add ${providerName(provider)} subscription`} width={420} closable>
+    <Dialog open onOpenChange={close(onClose)} title={checkOnly(provider) ? `Use ${PROVIDER_NAME[provider]}'s own sign-in` : `Add ${providerName(provider)} subscription`} width={420} closable>
       <SubscriptionBody provider={provider} onClose={onClose} onSubmit={onSubmit} />
     </Dialog>
   );
@@ -119,7 +125,7 @@ export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: Kn
   const [label, setLabel] = useState("");
   return (
     <Form
-        submit="Add and sign in"
+        submit={checkOnly(provider) ? "Add account" : "Add and sign in"}
         canSubmit={label.trim().length > 0}
         onCancel={onClose}
         run={async () => {
@@ -128,7 +134,9 @@ export function SubscriptionBody({ provider, onClose, onSubmit }: { provider: Kn
         }}
     >
       <NameField value={label} onChange={setLabel} placeholder={`${SHORT_NAME[provider]} (Personal)`} />
-      <p className="mt-3 text-[12px] leading-[18px] text-secondary">Signing in opens the provider&apos;s own page in your browser. Tjommie never sees your password.</p>
+      <p className="mt-3 text-[12px] leading-[18px] text-secondary">
+        {checkOnly(provider) ? `Tjommie uses the sign-in ${PROVIDER_NAME[provider]} already has on this computer.` : "Signing in opens the provider's own page in your browser. Tjommie never sees your password."}
+      </p>
     </Form>
   );
 }
@@ -164,13 +172,15 @@ export function KeyBody({ provider, onClose, onSubmit }: { provider: KnownProvid
       <NameField value={label} onChange={setLabel} placeholder={`${SHORT_NAME[provider]} (API key)`} />
       <KeyField provider={provider} value={apiKey} onChange={setApiKey} />
       <CapField value={cap} onChange={setCap} />
-      <div className="mt-4 flex items-start justify-between gap-4">
-        <div>
-          <p className="text-[14px] leading-[21px] text-text">Fallback for {SHORT_NAME[provider]}</p>
-          <p className="text-[12px] leading-[18px] text-secondary">When a {SHORT_NAME[provider]} subscription account hits its limit, agents carry on with this key until it resets.</p>
+      {provider !== "openrouter" && ( // it has no subscription to fall back from
+        <div className="mt-4 flex items-start justify-between gap-4">
+          <div>
+            <p className="text-[14px] leading-[21px] text-text">Fallback for {SHORT_NAME[provider]}</p>
+            <p className="text-[12px] leading-[18px] text-secondary">When a {SHORT_NAME[provider]} subscription account hits its limit, agents carry on with this key until it resets.</p>
+          </div>
+          <Switch label={`Fallback for ${SHORT_NAME[provider]}`} checked={fallback} onChange={setFallback} />
         </div>
-        <Switch label={`Fallback for ${SHORT_NAME[provider]}`} checked={fallback} onChange={setFallback} />
-      </div>
+      )}
     </Form>
   );
 }

@@ -30,6 +30,7 @@ export default function Home() {
           <div className="mt-8">
             <ProviderCards />
           </div>
+          <p className="mt-4 text-[13px] leading-[18px] text-secondary">You can also use OpenCode, Antigravity or OpenRouter: add them in Settings → Accounts.</p>
           <Link href="/bots/new/" className="press mt-10 inline-flex h-10 items-center rounded-full bg-user-bubble px-5 text-[14px] font-semibold text-user-text">
             Create your first agent
           </Link>
