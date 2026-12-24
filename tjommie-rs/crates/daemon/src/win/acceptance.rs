@@ -566,6 +566,7 @@ impl CliProbe for InstalledClis {
             let (name, home) = match cli {
                 Provider::Claude => ("claude", "CLAUDE_CONFIG_DIR"),
                 Provider::Codex => ("codex", "CODEX_HOME"),
+                Provider::Unknown => return Err(check(crate::bots::UNKNOWN_PROVIDER_ERROR)),
             };
             let command = system
                 .resolve_cli(cli, &process_env(), Runtime::current())

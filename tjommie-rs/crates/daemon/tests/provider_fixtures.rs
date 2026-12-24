@@ -975,6 +975,7 @@ async fn providers_look_installed_and_signed_in_without_any_cli_or_network() {
         let (fields, sandbox) = match checked {
             ProviderSetup::Claude(fields) => (fields, None),
             ProviderSetup::Codex(codex) => (codex.setup, Some(codex.sandbox)),
+            ProviderSetup::Unknown => panic!("{provider:?} is a known provider"),
         };
         assert!(fields.installed, "{provider:?}");
         assert!(fields.signed_in, "{provider:?}");
