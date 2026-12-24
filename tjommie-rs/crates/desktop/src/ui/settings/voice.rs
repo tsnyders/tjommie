@@ -542,6 +542,8 @@ mod tests {
     /// voice-section.test.tsx: "degrades honestly without the current-device bridge".
     #[gpui::test]
     fn degrades_honestly_without_local_speech(cx: &mut TestAppContext) {
+        // The Windows page; a Mac has its own line (the next test).
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
         let (_, _) = app(
             cx,
             Route::Settings(Section::Voice),
