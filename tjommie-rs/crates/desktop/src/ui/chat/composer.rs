@@ -2766,6 +2766,36 @@ mod tests {
             assert_eq!(text("composer.b1.attach"), "Attach files");
         }
 
+        #[gpui::test]
+        fn the_arrows_reach_the_last_model_of_a_long_menu(cx: &mut TestAppContext) {
+            let rpc = FakeRpc::new().on::<method::ModelsList>(|_| {
+                Ok((0..20)
+                    .map(|at| ModelInfo {
+                        id: format!("m{at}"),
+                        label: format!("Model {at}"),
+                        is_default: false,
+                    })
+                    .collect())
+            });
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), rpc);
+            draw(cx);
+            click(cx, "composer.b1.model.open");
+            draw(cx);
+            for _ in 0..19 {
+                cx.simulate_keystrokes("down");
+                draw(cx);
+                draw(cx);
+            }
+            let last = node("composer.b1.model.m19").expect("the last model");
+            assert!(last.focused);
+            let chip = node("composer.b1.model.open").expect("the chip").bounds;
+            assert!(
+                last.bounds.y >= 0. && last.bounds.y + last.bounds.height <= chip.y,
+                "in view above the chip: {:?}, {chip:?}",
+                last.bounds
+            );
+        }
+
         use std::path::PathBuf;
 
         use gpui::{ExternalPaths, FileDropEvent, PlatformInput, VisualTestContext};

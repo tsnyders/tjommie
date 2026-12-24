@@ -74,16 +74,16 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// The section's note. A paired Mac's names the host PC: the keys are in that PC's Credential Manager.
 fn note(remote: bool) -> &'static str {
     if remote {
-        "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+        "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie \
          never sees your password. API keys stay in Windows Credential Manager on the host PC."
     } else {
-        "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+        "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie \
          never sees your password. API keys stay in Windows Credential Manager."
     }
 }
 
 /// The section's note on This Mac, whose keys stay on the Mac (plan M3, L2).
-const NOTE_THIS_MAC: &str = "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie \
+const NOTE_THIS_MAC: &str = "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie \
      never sees your password. API keys stay on this Mac.";
 
 /// The section's title and note. A paired Mac's note is read as an element of its own.
@@ -933,8 +933,8 @@ fn card(data: CardData<'_>, accounts: &Entity<Accounts>, cx: &App) -> AnyElement
             .child(Link::new(format!("settings.accounts.{id}.cap"), "Edit cap").on_press(open))
     });
 
-    // OpenRouter has no subscription account for a key to stand in for.
-    let fallback = (api_key && account.provider != Provider::Openrouter).then(|| {
+    // Only Claude and Codex fall back from a subscription to a key.
+    let fallback = (api_key && signs_in_here(account.provider)).then(|| {
         let short = short_name(account.provider);
         let replaces = data
             .siblings
@@ -2096,7 +2096,7 @@ mod tests {
         let (cx, _) = open_as(cx, Chrome::Mac, Some("pc-1"), vec![key(json!({}))], rpc());
         assert_eq!(
             text("settings.accounts.note"),
-            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
+            "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
         );
         click(cx, "settings.accounts.codex.add");
         click(cx, "settings.accounts.codex.add.key");
@@ -2368,11 +2368,11 @@ mod tests {
     fn the_accounts_note_is_071s_off_a_paired_mac_and_names_the_host_pc_on_one() {
         assert_eq!(
             super::note(false),
-            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager."
+            "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager."
         );
         assert_eq!(
             super::note(true),
-            "Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
+            "Your agents run on these accounts. Claude and Codex subscriptions sign in on the provider's own page; Tjommie never sees your password. API keys stay in Windows Credential Manager on the host PC."
         );
     }
 
