@@ -38,6 +38,57 @@ fn calls_of(calls: &[(&'static str, serde_json::Value)], method: &str) -> Vec<se
         .collect()
 }
 
+/// In the narrowest window every control of an agent's form is whole inside the page, and the name keeps room to type
+/// in. (A Mac's New agent at 386 pt had lost Full auto and the Browser switch.)
+#[test]
+fn the_narrowest_window_cuts_nothing_off_an_agent_s_form() {
+    use crate::ui::primitives::painted::PaintedText;
+    use crate::ui::shell::Chrome;
+    use gpui::{px, size};
+    for chrome in [Chrome::Mac, Chrome::Windows] {
+        for (route, last) in [
+            (Route::NewBot, "new_bot.create"),
+            (Route::BotSettings("b1".into()), "bot_settings.save"),
+        ] {
+            PaintedText::test(move |cx, _| {
+                cx.update(|cx| cx.set_global(chrome));
+                let rpc = FakeRpc::new().on::<method::BotsNotes>(|_| {
+                    Ok(Notes {
+                        text: String::new(),
+                    })
+                });
+                let agents = vec![made("b1", "Forge"), made("b2", "Scout")];
+                let (cx, _) = app(cx, route.clone(), state(agents, vec![], vec![]), rpc);
+                cx.simulate_resize(size(px(chrome.min_width()), px(4000.)));
+                draw(cx);
+                click(cx, "bot_form.folder");
+                draw(cx);
+                let main = node("main").expect("the page").bounds;
+                let inside = |inner: &str, outer: crate::test_driver::UiBounds| {
+                    let b = node(inner).unwrap_or_else(|| panic!("{inner}")).bounds;
+                    assert!(
+                        b.x >= outer.x - 0.5
+                            && b.x + b.width <= outer.x + outer.width + 0.5
+                            && b.y + b.height <= outer.y + outer.height + 0.5,
+                        "{chrome:?}: {inner} is cut off: {b:?} in {outer:?}"
+                    );
+                };
+                for prefix in ["bot_form.", "new_bot.", "bot_settings."] {
+                    for id in crate::ui::testing::ids(prefix) {
+                        inside(&id, main);
+                    }
+                }
+                inside(last, main);
+                inside("bot_form.browser", main);
+                let levels = node("bot_form.autonomy.levels").expect("levels").bounds;
+                inside("bot_form.autonomy.levels.full", levels);
+                let name = node("bot_form.name").expect("the name").bounds;
+                assert!(name.width >= 200., "{chrome:?}: room for a name: {name:?}");
+            });
+        }
+    }
+}
+
 /// `identity.test.tsx`: "makes the color and shape pickers two radio groups, with the chosen swatches checked".
 #[gpui::test]
 fn the_colour_and_shape_pickers_are_two_radio_groups_with_the_choices_checked(

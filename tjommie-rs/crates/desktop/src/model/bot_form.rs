@@ -104,9 +104,11 @@ pub fn switch_provider(
         form.provider,
         (form.account_id.take(), std::mem::take(&mut form.model)),
     );
-    let (account_id, model) = left
-        .remove(&to)
-        .unwrap_or_else(|| (None, default_model.unwrap_or_default().to_owned()));
+    let (account_id, mut model) = left.remove(&to).unwrap_or_default();
+    // Never chosen, or left before its models were read.
+    if model.is_empty() {
+        model = default_model.unwrap_or_default().to_owned();
+    }
     form.provider = to;
     form.account_id = account_id;
     form.model = model;
@@ -547,6 +549,13 @@ mod tests {
         let mut unread = new_bot();
         switch_provider(&mut unread, Provider::Codex, &mut LeftChoice::new(), None);
         assert_eq!(unread.model, "", "filled once Codex's models are read");
+        let mut left = LeftChoice::new();
+        switch_provider(&mut unread, Provider::Claude, &mut left, Some("sonnet"));
+        switch_provider(&mut unread, Provider::Codex, &mut left, Some("gpt-5"));
+        assert_eq!(
+            unread.model, "gpt-5",
+            "left while its models were being read"
+        );
         let before = form.clone();
         switch_provider(&mut form, Provider::Claude, &mut left, Some("haiku"));
         assert_eq!(form, before, "the same provider changes nothing");

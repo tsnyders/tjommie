@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 use protocol::model::{Autonomy, Bot, Provider};
@@ -18,6 +18,7 @@ use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::dialog::open_confirm;
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::toggle::Toggle;
+use crate::ui::shell::narrow;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
 /// Whether a row is open, kept while the form shows it.
@@ -71,6 +72,7 @@ pub fn row(
         })),
     );
     let body = is_open.then(|| controls(window, cx));
+    let narrow = narrow(window);
     let theme = theme(cx);
     div()
         .rounded(r(12.))
@@ -82,7 +84,7 @@ pub fn row(
                     .mt(r(-8.))
                     .min_w_0()
                     .px(r(theme.space.s16))
-                    .pl(r(46.))
+                    .when(!narrow, |body| body.pl(r(46.)))
                     .pb(r(theme.space.s14))
                     .child(body),
             )
@@ -104,6 +106,7 @@ pub fn header(
 ) -> crate::semantic::Semantic<gpui::Stateful<gpui::Div>> {
     let focus = focus_handle(id, window, cx);
     let ring = focus_visible(&focus, window);
+    let narrow = narrow(window);
     let theme = theme(cx);
     let colors = palette(cx);
     div()
@@ -127,28 +130,28 @@ pub fn header(
                 .flex_none()
                 .text_color(hsla(colors.icon.base)),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_nowrap()
-                .type_style(&theme.typography.desktop.ui)
-                .text_color(hsla(colors.text.primary))
-                .child(SharedString::from(title.to_owned())),
-        )
-        .when_some(value, |header, value| {
-            header.child(
+        .map(|header| {
+            beside_or_under(
+                header,
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(r(theme.space.s6))
-                    .min_w_0()
-                    .max_w(gpui::relative(0.6))
-                    .overflow_hidden()
                     .whitespace_nowrap()
                     .type_style(&theme.typography.desktop.ui)
-                    .text_color(hsla(colors.text.secondary))
-                    .child(value),
+                    .text_color(hsla(colors.text.primary))
+                    .child(SharedString::from(title.to_owned())),
+                value.map(|value| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(r(theme.space.s6))
+                        .min_w_0()
+                        .when(!narrow, |value| value.max_w(gpui::relative(0.6)))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .type_style(&theme.typography.desktop.ui)
+                        .text_color(hsla(colors.text.secondary))
+                        .child(value)
+                }),
+                narrow,
             )
         })
         .when_some(chevron, |header, chevron| {
@@ -161,6 +164,21 @@ pub fn header(
             )
         })
         .when(ring, |header| header.child(focus_ring(12., cx)))
+}
+
+/// A row's title with its value at the right, or under it in a narrow window, where one line can't hold both.
+fn beside_or_under<T: ParentElement>(
+    row: T,
+    title: gpui::Div,
+    value: Option<gpui::Div>,
+    narrow: bool,
+) -> T {
+    if narrow {
+        let both = div().flex_1().min_w_0().flex().flex_col();
+        row.child(both.child(title).children(value))
+    } else {
+        row.child(title.flex_1().min_w_0()).children(value)
+    }
 }
 
 /// Quiet help under a row's controls.
@@ -361,7 +379,6 @@ pub fn browser(
 ) -> AnyElement {
     let theme = theme(cx);
     let colors = palette(cx);
-    let _ = window;
     div()
         .flex()
         .items_center()
@@ -377,19 +394,22 @@ pub fn browser(
                 .flex_none()
                 .text_color(hsla(colors.icon.base)),
         )
-        .child(
-            div()
-                .flex_1()
-                .type_style(&theme.typography.desktop.ui)
-                .text_color(hsla(colors.text.primary))
-                .child("Browser"),
-        )
-        .child(
-            div()
-                .type_style(&theme.typography.desktop.ui)
-                .text_color(hsla(colors.text.secondary))
-                .child("Built into Tjommie"),
-        )
+        .map(|row| {
+            beside_or_under(
+                row,
+                div()
+                    .type_style(&theme.typography.desktop.ui)
+                    .text_color(hsla(colors.text.primary))
+                    .child("Browser"),
+                Some(
+                    div()
+                        .type_style(&theme.typography.desktop.ui)
+                        .text_color(hsla(colors.text.secondary))
+                        .child("Built into Tjommie"),
+                ),
+                narrow(window),
+            )
+        })
         .child(Toggle::new(id.to_owned(), "Browser", on).on_toggle(on_change))
         .into_any_element()
 }

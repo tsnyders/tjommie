@@ -1,7 +1,6 @@
-//! The Chrome backend of the Mac engine (plan B4): each bot's pages live in that bot's own Google Chrome, driven over
-//! `--remote-debugging-pipe` ([`super::pipe`], [`super::launch`]). It answers the engine's helper requests
-//! ([`ToHelper`]) and raises the helper's events ([`FromHelper`]), so the engine, its tools and its commands run
-//! unchanged on Chrome: the tools' DevTools calls go straight through, since Chrome speaks CDP natively.
+//! The Mac engine's browser (0.9.0 plan B4): each bot's pages live in that bot's own Google Chrome, driven over
+//! `--remote-debugging-pipe` ([`super::pipe`], [`super::launch`]). It answers the engine's requests
+//! ([`Request`]) and tells it what its pages do ([`PageEvent`]). The tools' DevTools calls go straight through.
 //!
 //! Pipe calls block, so each runs on a short-lived thread and the UI thread awaits its answer; a Chrome is closed on a
 //! thread too (closing waits up to 5 s). Each Chrome's events come through a thread into a UI task.
@@ -21,13 +20,9 @@ use serde_json::{Value, json};
 
 use super::launch::{self, Chrome};
 use super::pipe::PipeEvent;
+use super::wire::{Answer, Event, Nav, PageEvent, Request};
 use crate::browser::downloads;
-use crate::browser::webkit::client::{self, Answer, Event};
-use crate::browser::webkit::shim;
-use crate::browser::webkit::wire::{FromHelper, Nav, ToHelper};
 
-/// What the phone's page mirror says when the bot's pages are in Chrome.
-pub const NO_MIRROR: &str = "The phone's page mirror needs the WebKit browser; this Mac runs the agent browser on Google Chrome.";
 /// How long a navigation may take before `navigate` answers with the page's loading state. Real sites never stop
 /// loading (ads, trackers, long polls), so a navigation finishes on the load event, or [`LOAD_GRACE`] after the
 /// document is parsed; this bound leaves the tool time to snapshot the page within its 30 seconds.
@@ -36,7 +31,9 @@ const NAVIGATION_WAIT: Duration = Duration::from_secs(15);
 const LOAD_GRACE: Duration = Duration::from_secs(3);
 /// How long a page that stopped loading is given to say its title (a dialog holds the page's scripts).
 const TITLE_WAIT: Duration = Duration::from_secs(2);
-/// More Chrome exits than this within the crash window, and the backend stays down.
+/// Chrome exits within this window count towards the stop.
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+/// More exits than this within [`CRASH_WINDOW`], and the backend stays down.
 const CRASH_LIMIT: usize = 3;
 /// A snapshot reads at most this many frames, this many deep, giving each this long to answer, and all of them this
 /// long together (inside the tools' 10 seconds for one call). Of a page's frames (a page of ads has many) it looks at
@@ -71,7 +68,7 @@ type Listener = Rc<dyn Fn(Event)>;
 
 /// What the engine gives the backend.
 pub struct Setup {
-    /// The Chrome executable (`engine_select::installed_chrome`).
+    /// The Chrome executable (`launch::installed_chrome`).
     pub chrome: PathBuf,
     /// The folder `browser-profiles` goes in (one Chrome profile per bot).
     pub data_root: PathBuf,
@@ -98,12 +95,28 @@ pub struct Chromes {
     /// Navigations waiting for their page to stop loading.
     waiters: RefCell<HashMap<String, Vec<oneshot::Sender<()>>>>,
     listener: RefCell<Option<Listener>>,
-    in_flight: Cell<usize>,
     generation: Cell<u64>,
     crashes: RefCell<Vec<Instant>>,
     stopped: RefCell<Option<String>>,
     /// One Chrome starts at a time, so two pages of a new bot never start two.
     launching: futures::lock::Mutex<()>,
+}
+
+/// Records an exit at `now` and answers how many fell within [`CRASH_WINDOW`] (older ones are dropped).
+fn count_crash(earlier: &mut Vec<Instant>, now: Instant) -> usize {
+    earlier.retain(|at| now.saturating_duration_since(*at) < CRASH_WINDOW);
+    earlier.push(now);
+    earlier.len()
+}
+
+/// A page's picture is a PNG or a JPEG.
+fn picture_format(format: Option<&str>) -> Result<(), String> {
+    match format {
+        None | Some("png" | "jpeg") => Ok(()),
+        Some(_) => {
+            Err("WebP screenshots are not available on this Mac; use png or jpeg".to_owned())
+        }
+    }
 }
 
 /// Runs blocking work on a thread of its own and awaits its result.
@@ -357,7 +370,6 @@ impl Chromes {
             pages: RefCell::new(HashMap::new()),
             waiters: RefCell::new(HashMap::new()),
             listener: RefCell::new(None),
-            in_flight: Cell::new(0),
             generation: Cell::new(0),
             crashes: RefCell::new(Vec::new()),
             stopped: RefCell::new(None),
@@ -381,20 +393,6 @@ impl Chromes {
         !self.bots.borrow().is_empty()
     }
 
-    /// Whether a request is in progress.
-    pub fn busy(&self) -> bool {
-        self.in_flight.get() > 0
-    }
-
-    /// A running Chrome's process id.
-    pub fn pid(&self) -> Option<u32> {
-        self.bots
-            .borrow()
-            .values()
-            .next()
-            .map(|running| running.chrome.pid())
-    }
-
     /// Closes every Chrome.
     pub async fn shutdown(self: &Rc<Self>) {
         let running: Vec<Running> = self.bots.borrow_mut().drain().map(|(_, r)| r).collect();
@@ -415,43 +413,29 @@ impl Chromes {
         .await?
     }
 
-    /// One helper request, answered by Chrome.
-    pub async fn request(self: &Rc<Self>, body: ToHelper) -> Result<Answer, String> {
+    /// One request, answered by Chrome.
+    pub async fn request(self: &Rc<Self>, body: Request) -> Result<Answer, String> {
         if let Some(why) = self.stopped.borrow().clone() {
             return Err(why);
         }
-        self.in_flight.set(self.in_flight.get() + 1);
-        let answer = self.answer(body).await;
-        self.in_flight.set(self.in_flight.get().saturating_sub(1));
-        answer
+        self.answer(body).await
     }
 
-    async fn answer(self: &Rc<Self>, body: ToHelper) -> Result<Answer, String> {
+    async fn answer(self: &Rc<Self>, body: Request) -> Result<Answer, String> {
         match body {
-            ToHelper::OpenPage { page, bot, url, .. } => {
+            Request::OpenPage { page, bot, url } => {
                 self.open_page(page, bot, &url).await.map(|()| done())
             }
-            ToHelper::ClosePage { page } => self.close_page(&page).await.map(|()| done()),
-            ToHelper::Cdp {
+            Request::ClosePage { page } => self.close_page(&page).await.map(|()| done()),
+            Request::Cdp {
                 page,
                 method,
                 params,
             } => self.cdp(&page, &method, &params).await.map(Answer::Text),
-            ToHelper::Ui { page, nav } => self.ui(&page, nav).await.map(Answer::Text),
-            ToHelper::Snapshot { page, width } => {
+            Request::Ui { page, nav } => self.ui(&page, nav).await.map(Answer::Text),
+            Request::Snapshot { page, width } => {
                 self.snapshot(&page, width).await.map(Answer::Bytes)
             }
-            ToHelper::Mirror { .. } | ToHelper::Resource { .. } => Err(NO_MIRROR.to_owned()),
-            ToHelper::Stats => Err("Chrome has no helper to report on".to_owned()),
-            // Chrome runs invisibly: the panel paints its screencast and sends input over CDP, so there is no layer to
-            // place, no helper input to forward and no sleep to set.
-            ToHelper::Hello { .. }
-            | ToHelper::SetNeed { .. }
-            | ToHelper::ClearStore { .. }
-            | ToHelper::Place { .. }
-            | ToHelper::Person { .. }
-            | ToHelper::ShowWindow { .. }
-            | ToHelper::Shutdown => Ok(done()),
         }
     }
 
@@ -561,7 +545,7 @@ impl Chromes {
 
     fn take_step(&self, bot: &str, step: Step) {
         match step {
-            Step::Tell(event) => self.tell(Event::Helper(event)),
+            Step::Tell(event) => self.tell(Event::Page(event)),
             Step::Loaded(page) => {
                 if let Some(chromes) = self.weak.upgrade() {
                     (self.setup.spawn)(Box::pin(async move { chromes.loaded(&page).await }));
@@ -601,7 +585,7 @@ impl Chromes {
                     Some(Err(error)) => format!("Download failed: {error}"),
                     None => "Download failed: this browser has no folder for files".to_owned(),
                 };
-                self.tell(Event::Helper(notice(&page, &message)));
+                self.tell(Event::Page(notice(&page, &message)));
             }
         }
     }
@@ -634,7 +618,7 @@ impl Chromes {
                 })
         };
         if let Some(Step::Tell(event)) = told {
-            self.tell(Event::Helper(event));
+            self.tell(Event::Page(event));
         }
         let waiters = self.waiters.borrow_mut().remove(page).unwrap_or_default();
         for waiter in waiters {
@@ -676,7 +660,7 @@ impl Chromes {
             self.waiters.borrow_mut().remove(page);
         }
         close(running.chrome).await;
-        let crashes = client::count_crash(&mut self.crashes.borrow_mut(), (self.setup.clock)());
+        let crashes = count_crash(&mut self.crashes.borrow_mut(), (self.setup.clock)());
         if crashes > CRASH_LIMIT {
             let why = "Google Chrome keeps closing, so the agent browser stays off until Tjommie restarts.";
             *self.stopped.borrow_mut() = Some(why.to_owned());
@@ -781,6 +765,23 @@ impl Chromes {
             Some(session.clone()),
         )
         .await?;
+        // A link to another app leaves the page as it was, and the person is told. The profile's preferences are what
+        // stop the link (`launch::write_preferences`); without this, Chrome's error page would take the page's place.
+        call(
+            chrome.clone(),
+            "Runtime.enable",
+            json!({}),
+            Some(session.clone()),
+        )
+        .await?;
+        bind_app_link(chrome.clone(), session.clone()).await?;
+        call(
+            chrome.clone(),
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": APP_LINK_GUARD, "worldName": APP_LINK }),
+            Some(session.clone()),
+        )
+        .await?;
         // Frames of other sites run in processes of their own: Chrome attaches to each, so snapshots reach into them.
         if let Err(error) = call(
             chrome.clone(),
@@ -841,7 +842,7 @@ impl Chromes {
         .map(|_| ())
     }
 
-    /// A DevTools call from a tool. The helper's own `Tj.` methods that Chrome needs are done here.
+    /// A DevTools call from a tool. The engine's own `Tj.` methods are done here.
     async fn cdp(&self, page: &str, method: &str, params: &str) -> Result<String, String> {
         let params: Value = if params.trim().is_empty() {
             json!({})
@@ -856,7 +857,6 @@ impl Chromes {
             }
             other => other,
         };
-        // WebKit's pictures are PNG or JPEG: Chrome refuses the same formats, so a bot sees one browser.
         // Enter as a real keystroke, so a form submits on it.
         let params = if method == "Input.dispatchKeyEvent" {
             real_enter(params)
@@ -864,7 +864,7 @@ impl Chromes {
             params
         };
         if method == "Page.captureScreenshot" {
-            shim::jpeg_format(params.get("format").and_then(Value::as_str))?;
+            picture_format(params.get("format").and_then(Value::as_str))?;
         }
         if method == "Tj.setDownloadFolder" {
             return self
@@ -897,7 +897,7 @@ impl Chromes {
             .map_err(str::to_owned)?;
         let (chrome, main) = self.page_of(page)?;
         let framed = session != main;
-        let mut reply = match call(chrome, method, params, Some(session.clone())).await {
+        let mut reply = match call(chrome.clone(), method, params, Some(session.clone())).await {
             Ok(reply) => reply,
             Err(_)
                 if framed
@@ -908,6 +908,10 @@ impl Chromes {
             }
             Err(error) => return Err(error),
         };
+        // A private interaction turned the domain off, and the binding went with it.
+        if method == "Runtime.enable" {
+            bind_app_link(chrome, main).await?;
+        }
         self.frames(page, |frames, main, _| {
             frames.answered(method, frame, main, &mut reply)
         });
@@ -1163,7 +1167,7 @@ impl Chromes {
         Ok("{}".to_owned())
     }
 
-    /// The person's and the bot's navigation: `"true"` once a navigation finished, as the helper answers.
+    /// The person's and the bot's navigation: `"true"` once a navigation finished.
     async fn ui(&self, page: &str, nav: Nav) -> Result<String, String> {
         match nav {
             Nav::Navigate { url } => {
@@ -1315,8 +1319,31 @@ fn real_enter(mut params: Value) -> Value {
     params
 }
 
-fn notice(page: &str, message: &str) -> FromHelper {
-    FromHelper::CdpEvent {
+/// The isolated world of [`APP_LINK_GUARD`], and the function it calls there: the page's own scripts see neither.
+const APP_LINK: &str = "tjommieAppLink";
+
+/// Stops a page's navigation to an address the browser does not load (`mailto:`, another app's scheme), and says so.
+const APP_LINK_GUARD: &str = r"globalThis.navigation?.addEventListener('navigate', (event) => {
+  if (!/^(https?|about|blob|data|file|filesystem|javascript|chrome[a-z-]*):/i.test(event.destination.url)) {
+    event.preventDefault();
+    globalThis.tjommieAppLink?.('');
+  }
+});";
+
+/// Gives [`APP_LINK_GUARD`] its function. Chrome keeps it only while the session's Runtime domain is on.
+async fn bind_app_link(chrome: Arc<Chrome>, session: String) -> Result<(), String> {
+    call(
+        chrome,
+        "Runtime.addBinding",
+        json!({ "name": APP_LINK, "executionContextName": APP_LINK }),
+        Some(session),
+    )
+    .await
+    .map(|_| ())
+}
+
+fn notice(page: &str, message: &str) -> PageEvent {
+    PageEvent::Cdp {
         page: page.to_owned(),
         method: "Tj.notice".to_owned(),
         params: json!({ "message": message }).to_string(),
@@ -1543,8 +1570,8 @@ impl RoutedPage {
 /// What an event from Chrome makes the backend do.
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
-    /// Tell the engine, as the helper would.
-    Tell(FromHelper),
+    /// Tell the engine.
+    Tell(PageEvent),
     /// The page stopped loading: the engine hears where it is, and navigations waiting on it finish.
     Loaded(String),
     /// The page's document was parsed: it counts as loaded after a grace, unless it loads first.
@@ -1672,7 +1699,7 @@ impl Router {
         };
         let page = routed.page.clone();
         let main = text(params, "/frameId") == routed.target;
-        let forward = Step::Tell(FromHelper::CdpEvent {
+        let forward = Step::Tell(PageEvent::Cdp {
             page: page.clone(),
             method: method.to_owned(),
             params: params.to_string(),
@@ -1682,7 +1709,7 @@ impl Router {
                 routed.url = text(params, "/frame/url") + &text(params, "/frame/urlFragment");
                 routed.document += 1;
                 routed.frames.reset();
-                vec![Step::Tell(FromHelper::NewDocument { page }), forward]
+                vec![Step::Tell(PageEvent::NewDocument { page }), forward]
             }
             // A session's own load events are its main frame's.
             "Page.domContentEventFired" if routed.loading => {
@@ -1704,6 +1731,12 @@ impl Router {
             "Page.frameStoppedLoading" if main => {
                 routed.loading = false;
                 vec![forward, Step::Loaded(page)]
+            }
+            "Runtime.bindingCalled" if text(params, "/name") == APP_LINK => {
+                vec![Step::Tell(notice(
+                    &page,
+                    "That page tried to open an unsupported browser address.",
+                ))]
             }
             _ => vec![forward],
         }
@@ -1760,7 +1793,7 @@ impl Router {
                     return Vec::new();
                 };
                 let gone = self.pages.remove(at);
-                vec![Step::Tell(FromHelper::CdpEvent {
+                vec![Step::Tell(PageEvent::Cdp {
                     page: gone.page,
                     method: "Tj.windowClose".to_owned(),
                     params: "{}".to_owned(),
@@ -1772,7 +1805,7 @@ impl Router {
                     return Vec::new();
                 };
                 vec![
-                    Step::Tell(FromHelper::PageCrashed {
+                    Step::Tell(PageEvent::Crashed {
                         page: routed.page.clone(),
                     }),
                     Step::Call {
@@ -1821,7 +1854,7 @@ impl Router {
                 params: json!({ "targetId": target }),
                 session: None,
             },
-            Step::Tell(FromHelper::CdpEvent {
+            Step::Tell(PageEvent::Cdp {
                 page: opener,
                 method: "Tj.windowOpen".to_owned(),
                 params: json!({ "url": url }).to_string(),
@@ -1876,7 +1909,7 @@ impl Router {
 }
 
 fn navigated(routed: &RoutedPage) -> Step {
-    Step::Tell(FromHelper::Navigated {
+    Step::Tell(PageEvent::Navigated {
         page: routed.page.clone(),
         url: routed.url.clone(),
         title: routed.title.clone(),
@@ -1915,19 +1948,51 @@ mod tests {
         steps
             .iter()
             .map(|step| match step {
-                Step::Tell(FromHelper::CdpEvent { page, method, .. }) => format!("{page} {method}"),
-                Step::Tell(FromHelper::NewDocument { page }) => format!("{page} new document"),
-                Step::Tell(FromHelper::Navigated { page, url, title }) => {
+                Step::Tell(PageEvent::Cdp { page, method, .. }) => format!("{page} {method}"),
+                Step::Tell(PageEvent::NewDocument { page }) => format!("{page} new document"),
+                Step::Tell(PageEvent::Navigated { page, url, title }) => {
                     format!("{page} navigated {url} {title}")
                 }
-                Step::Tell(FromHelper::PageCrashed { page }) => format!("{page} crashed"),
-                Step::Tell(other) => format!("{other:?}"),
+                Step::Tell(PageEvent::Crashed { page }) => format!("{page} crashed"),
                 Step::Loaded(page) => format!("{page} loaded"),
                 Step::Grace { page, document } => format!("{page} grace {document}"),
                 Step::Call { method, .. } => format!("call {method}"),
                 Step::Saved { guid, name, page } => format!("{page} saved {guid} as {name}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_link_to_another_app_is_told_and_another_binding_is_passed_on() {
+        let mut router = router();
+        let mut called = |name: &str| {
+            router.route(&event(
+                "Runtime.bindingCalled",
+                Some("S1"),
+                json!({ "name": name, "payload": "" }),
+            ))
+        };
+        assert_eq!(told(&called(APP_LINK)), ["p1 Tj.notice"]);
+        assert_eq!(told(&called("other")), ["p1 Runtime.bindingCalled"]);
+    }
+
+    #[test]
+    fn only_crashes_within_a_minute_count() {
+        let start = Instant::now();
+        let mut crashes = Vec::new();
+        assert_eq!(count_crash(&mut crashes, start), 1);
+        assert_eq!(
+            count_crash(&mut crashes, start + Duration::from_secs(30)),
+            2
+        );
+        assert_eq!(
+            count_crash(&mut crashes, start + Duration::from_secs(70)),
+            2
+        );
+        assert_eq!(
+            count_crash(&mut crashes, start + Duration::from_secs(80)),
+            3
+        );
     }
 
     #[test]
@@ -2241,7 +2306,7 @@ mod tests {
         );
         assert!(matches!(
             steps.get(1),
-            Some(Step::Tell(FromHelper::CdpEvent { params, .. })) if params.contains("https://example.com/next")
+            Some(Step::Tell(PageEvent::Cdp { params, .. })) if params.contains("https://example.com/next")
         ));
         // A tab the person opens in Chrome is not the bot's.
         let own = json!({ "targetInfo": { "targetId": "T3", "type": "page", "url": "https://example.org/" } });
@@ -2293,7 +2358,7 @@ mod tests {
         ));
         assert!(matches!(
             canceled.first(),
-            Some(Step::Tell(FromHelper::CdpEvent { params, .. })) if params.contains("100 MB")
+            Some(Step::Tell(PageEvent::Cdp { params, .. })) if params.contains("100 MB")
         ));
         router.route(&begin("g2"));
         let done = router.route(&event(

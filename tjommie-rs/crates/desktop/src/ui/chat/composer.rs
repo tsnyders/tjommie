@@ -1543,6 +1543,7 @@ impl Render for Composer {
                         .into_any_element();
                 }
                 trigger
+                    .min_w_0()
                     .h(r(36.))
                     .px(r(theme.space.s14))
                     .flex()
@@ -1562,6 +1563,8 @@ impl Render for Composer {
                     .child(provider.clone())
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(gpui::FontWeight(500.))
                             .text_color(hsla(colors.text.primary))
                             .child(model.clone()),
@@ -1576,10 +1579,8 @@ impl Render for Composer {
                 } else {
                     gpui::Anchor::BottomLeft
                 })
-                .offset(px(8.));
-            if kiln {
-                menu = menu.shrinks();
-            }
+                .offset(px(8.))
+                .shrinks();
             let models = self.models.clone().unwrap_or_default();
             if models.is_empty() {
                 menu = menu.note(if crate::ui::this_mac::this_mac(cx) {
@@ -1959,18 +1960,33 @@ impl Render for Composer {
                     .child(field)
                     .children(dictation_line)
                     .children(voice_line)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(r(theme.space.s8))
-                            .child(attach)
-                            .child(mention)
-                            .child(model_pill)
-                            .child(div().flex_1())
-                            .child(mic)
-                            .child(round),
-                    ),
+                    .map(|card| {
+                        let buttons = div().flex().items_center().gap(r(theme.space.s8));
+                        // A narrow window has no room for the pill beside the buttons: it gets the line above them.
+                        // They wrap when larger text and a zoom leave no room for all four either.
+                        if crate::ui::shell::narrow(window) {
+                            card.child(div().flex().pb(r(theme.space.s8)).child(model_pill))
+                                .child(
+                                    buttons
+                                        .flex_wrap()
+                                        .child(attach)
+                                        .child(mention)
+                                        .child(div().flex_1())
+                                        .child(mic)
+                                        .child(round),
+                                )
+                        } else {
+                            card.child(
+                                buttons
+                                    .child(attach)
+                                    .child(mention)
+                                    .child(model_pill)
+                                    .child(div().flex_1())
+                                    .child(mic)
+                                    .child(round),
+                            )
+                        }
+                    }),
             ),
             // Kiln (plan 0.7.LG2): what the card says around its field is said above the row, in line with the field's
             // text. The row is the round +, the glass field and the one round button, their feet level; the field
@@ -3745,8 +3761,7 @@ mod tests {
         /// in it, the small type's line with 2 px over it (`pt(s2)`); the files' list pads 4 px (`px(s4)`, `pt(s4)`)
         /// around its 36 px chips; the field is as wide as the card's inside and pads 6 px over its text and
         /// `composer_text_to_buttons` under it; the model's menu opens above its pill from the pill's left edge, 8 px
-        /// clear (`Anchor::BottomLeft`, `offset(px(8.))`), its rows 6 px inside it (`primitives/menu.rs`'s `p(s6)`); and
-        /// the pill never gives way: it is as wide in the narrowest window as in a wide one.
+        /// clear (`Anchor::BottomLeft`, `offset(px(8.))`), its rows 6 px inside it (`primitives/menu.rs`'s `p(s6)`).
         #[gpui::test]
         fn outside_kiln_on_a_mac_the_cards_parts_are_where_0_7_1_put_them(cx: &mut TestAppContext) {
             use crate::ui::style::{LessTransparency, show_appearance, spacing, theme};
@@ -3810,7 +3825,6 @@ mod tests {
                     (hint.0, hint.1 + hint.3, hint.2, 6. + line + under_text),
                     "{why}: the field"
                 );
-                let pill = rect(cx, "composer.b1.model.open");
 
                 // A file: its list is between the hint and the field, the chip 4 px inside it.
                 drop_files(cx, vec![path]);
@@ -3846,17 +3860,56 @@ mod tests {
                     pill_now.1 - 8. - 6.,
                     "{why}: 8 px over the pill"
                 );
-                cx.simulate_keystrokes("escape");
-                draw(cx);
+            }
+        }
 
-                // The narrowest window: the pill is as wide as it was.
-                cx.simulate_resize(size(px(chrome.min_width()), px(600.)));
-                draw(cx);
-                assert_eq!(
-                    rect(cx, "composer.b1.model.open").2,
-                    pill.2,
-                    "{why}: the pill keeps its width"
-                );
+        /// The card keeps every control inside it at any width, larger text and zoom included: a model's name that
+        /// doesn't fit beside the buttons ends with an ellipsis, and in a narrow window the pill has the line above
+        /// them. (In a Mac's narrowest window the pill had pushed the microphone and Send out of the window.)
+        #[gpui::test]
+        fn outside_kiln_on_a_mac_a_narrow_card_cuts_none_of_its_buttons_off(
+            cx: &mut TestAppContext,
+        ) {
+            use crate::ui::testing::larger_text_and_zoom;
+            for chrome in [Chrome::Mac, Chrome::Windows] {
+                cx.update(|cx| cx.set_global(chrome));
+                let route = Route::Chat("b1".into());
+                let (cx, _) = app(cx, route, chat(turns(2), false), sends());
+                for large in [false, true] {
+                    larger_text_and_zoom(cx, large);
+                    for width in [chrome.min_width(), 500., 640., 700., 1000.] {
+                        let why = format!("{chrome:?} at {width}, larger text and zoom: {large}");
+                        cx.simulate_resize(size(px(width), px(900.)));
+                        draw(cx);
+                        let main = node("main").expect("the page").bounds;
+                        let card = rect(cx, "composer.b1.card");
+                        assert!(card.0 + card.2 <= main.x + main.width, "{why}: the card");
+                        let [attach, mention, pill, mic, send] = [
+                            "composer.b1.attach",
+                            "composer.b1.mention",
+                            "composer.b1.model.open",
+                            "composer.b1.dictate",
+                            "composer.b1.round",
+                        ]
+                        .map(|id| {
+                            let control = rect(cx, id);
+                            assert!(
+                                control.0 >= card.0
+                                    && control.0 + control.2 <= card.0 + card.2
+                                    && control.1 + control.3 <= card.1 + card.3,
+                                "{why}: {id} is cut off: {control:?} in {card:?}"
+                            );
+                            control
+                        });
+                        assert_eq!((attach.1, mic.1), (mention.1, send.1), "{why}");
+                        assert!(pill.2 >= 80., "{why}: the model can be read: {pill:?}");
+                        if !large {
+                            assert_eq!(attach.1, send.1, "{why}: the buttons are on one line");
+                            assert_eq!(pill.1 < attach.1, width < 640., "{why}: the pill's line");
+                        }
+                    }
+                }
+                larger_text_and_zoom(cx, false);
             }
         }
 

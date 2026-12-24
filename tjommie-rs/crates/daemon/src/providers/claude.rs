@@ -319,12 +319,13 @@ impl ProviderSession for ClaudeSession {
         child.stdin = None; // ends stdin
         let generation = child.generation;
         state.closing = true;
-        let inner = Arc::downgrade(&self.0);
+        // The runner drops a session right after closing it: the timer keeps it until its process has gone, or nothing
+        // would kill a Claude that waits for a background command. The exit ends this task (`finish_exited`).
+        let inner = Arc::clone(&self.0);
         replace_timer(
             &mut state.close_timer,
             tokio::spawn(async move {
                 tokio::time::sleep(CLOSE_GRACE).await;
-                let Some(inner) = inner.upgrade() else { return };
                 let kill = {
                     let state = inner.lock();
                     state
@@ -336,6 +337,10 @@ impl ProviderSession for ClaudeSession {
                 if let Some(kill) = kill {
                     let _ = kill().await;
                 }
+                let mut lifecycle = inner.lifecycle.subscribe();
+                let _ = lifecycle
+                    .wait_for(|state| *state != Lifecycle::Running)
+                    .await;
             }),
         );
     }

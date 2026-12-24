@@ -21,6 +21,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::pipe::{Pipe, PipeEvent};
 use crate::browser::cdp::CdpError;
@@ -31,6 +32,21 @@ pub const CHROME_IN_APPLICATIONS: &str = "Google Chrome.app/Contents/MacOS/Googl
 
 /// The folder under the data root that holds one Chrome profile per bot.
 pub const PROFILES_FOLDER: &str = "browser-profiles";
+
+/// The kinds of address a bot's Chrome loads (see [`write_preferences`]); the `chrome` ones are its own pages and PDF viewer.
+const ALLOWED_ADDRESSES: [&str; 11] = [
+    "http:*",
+    "https:*",
+    "about:*",
+    "blob:*",
+    "data:*",
+    "file:*",
+    "filesystem:*",
+    "javascript:*",
+    "chrome:*",
+    "chrome-extension:*",
+    "chrome-untrusted:*",
+];
 
 /// How long a closing Chrome gets before its process group is killed.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(5);
@@ -67,6 +83,12 @@ pub fn find_chrome(home: Option<&Path>) -> Option<PathBuf> {
     find_in(std::iter::once(system).chain(user))
 }
 
+/// The installed Google Chrome for the person running Tjommie.
+pub fn installed_chrome() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    find_chrome(home.as_deref())
+}
+
 /// The first of these Applications folders that holds Chrome's executable.
 pub fn find_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     folders
@@ -98,6 +120,44 @@ fn make_profile(profile: &Path) -> Result<(), LaunchError> {
             "the profile must be a physical folder".into(),
         ))
     }
+}
+
+/// Writes the profile's safety settings into Chrome's own preferences, before every start (Chrome is not running then).
+/// The rest of the file stays; one that is not a JSON object is started afresh, as Chrome itself would.
+///
+/// - Only the browser's own kinds of address load. Chrome hands a `mailto:` link to the Mac's mail app without asking, and
+///   for any other app's link it puts up a question that nobody can see here, and which holds the page.
+/// - Screen capture is refused, instead of waiting on a picker nobody can see.
+fn write_preferences(profile: &Path) -> std::io::Result<()> {
+    type Fields = serde_json::Map<String, Value>;
+    let folder = profile.join("Default");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    let file = folder.join("Preferences");
+    let mut preferences: Fields = match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Fields::new(),
+        Err(error) => return Err(error),
+    };
+    for (group, name, value) in [
+        ("policy", "url_blocklist", json!(["*"])),
+        ("policy", "url_allowlist", json!(ALLOWED_ADDRESSES)),
+        ("hardware", "screen_capture_enabled", json!(false)),
+    ] {
+        let group = preferences.entry(group).or_insert_with(|| json!({}));
+        if !group.is_object() {
+            *group = json!({});
+        }
+        if let Value::Object(fields) = group {
+            fields.insert(name.to_owned(), value);
+        }
+    }
+    // Written beside it and moved into place, so a crash never leaves half a file.
+    let new = folder.join("Preferences.tjommie");
+    std::fs::write(&new, serde_json::to_vec(&preferences)?)?;
+    std::fs::rename(&new, &file)
 }
 
 /// How the panel gets frames in device pixels on a Retina screen (B9), from `TJOMMIE_CHROME_SCALE_MODE`, read once:
@@ -393,6 +453,7 @@ pub fn launch(
     let profile = profile_dir(data_root, bot_id)?;
     make_profile(&profile)?;
     kill_stale(&profile);
+    write_preferences(&profile).map_err(|error| LaunchError::Profile(error.to_string()))?;
 
     let (chrome_reads, to_chrome) = cloexec_pipe().map_err(LaunchError::Spawn)?;
     let (from_chrome, chrome_writes) = cloexec_pipe().map_err(LaunchError::Spawn)?;
@@ -522,6 +583,36 @@ mod tests {
         let link = root.path().join("browser-profiles").join("q");
         std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
         assert!(make_profile(&link).is_err());
+    }
+
+    #[test]
+    fn the_preferences_keep_pages_from_other_apps_and_the_screen_and_the_rest_stays() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("Default").join("Preferences");
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        write_preferences(profile.path()).unwrap();
+        let fresh = read();
+        assert_eq!(fresh["policy"]["url_blocklist"], json!(["*"]));
+        assert_eq!(fresh["policy"]["url_allowlist"], json!(ALLOWED_ADDRESSES));
+        assert_eq!(fresh["hardware"]["screen_capture_enabled"], json!(false));
+
+        std::fs::write(
+            &file,
+            r#"{"intl":{"a":1},"hardware":{"b":2,"screen_capture_enabled":true},"policy":7}"#,
+        )
+        .unwrap();
+        write_preferences(profile.path()).unwrap();
+        let kept = read();
+        assert_eq!(kept["intl"], json!({ "a": 1 }));
+        assert_eq!(
+            kept["hardware"],
+            json!({ "b": 2, "screen_capture_enabled": false })
+        );
+        assert_eq!(kept["policy"], fresh["policy"]);
+
+        std::fs::write(&file, "half a fi").unwrap();
+        write_preferences(profile.path()).unwrap();
+        assert_eq!(read(), fresh);
     }
 
     #[test]

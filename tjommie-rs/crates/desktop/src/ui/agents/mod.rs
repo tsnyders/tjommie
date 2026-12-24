@@ -277,7 +277,11 @@ impl Render for AgentsScreen {
             .flex_col()
             .gap(r(theme.space.s24))
             .pt(r(theme.space.s32))
-            .px(r(theme.space.s32))
+            .px(r(if crate::ui::shell::narrow(window) {
+                theme.space.s16
+            } else {
+                theme.space.s32
+            }))
             .child(header)
             .child(follow_focus(
                 &scroll,
@@ -382,6 +386,8 @@ impl AgentsScreen {
         };
         let row = div()
             .flex()
+            // In a narrow window the controls go under the title instead of squeezing it.
+            .flex_wrap()
             .items_end()
             .gap(r(theme.space.s16))
             .child(
@@ -389,7 +395,7 @@ impl AgentsScreen {
                 // handle; the filter, search and New agent controls are its flex siblings, never inside it.
                 crate::ui::shell::drags_the_window(div(), chrome, "agents.drag")
                     .flex_1()
-                    .min_w_0()
+                    .min_w(r(160.))
                     .child(
                         div()
                             .semantic("screen.agents", Role::Heading)
@@ -410,7 +416,9 @@ impl AgentsScreen {
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(r(theme.space.s8))
                     .child(filter)

@@ -305,12 +305,11 @@ jobs:
         run: rustup toolchain install
       # The production identity: bundle id dev.tjommie.app, named Tjommie, its data in ~/Library/Application Support/Tjommie. No test driver.
       # One invocation for both crates, so the daemon is built under the production identity too (the provider-fixtures review's F2).
-      # desktop-host in the same one, for the browser helper (tjommie-browser-helper): one build of desktop-host, so one build output below.
       - name: Build the production Mac app and the daemon
         working-directory: tjommie-rs
         env:
           TJOMMIE_IDENTITY: production
-        run: cargo build --release --locked -p daemon -p desktop -p desktop-host
+        run: cargo build --release --locked -p daemon -p desktop
       # What cargo compiled, not what the build step asked for (the M1.10 review's I1): desktop-host's build script prints the identity it
       # compiled in (crates/desktop-host/build.rs; the app's names, bundle id and data folder follow it), once per build of it, so this fresh
       # runner has exactly one, and it has to be production. Then no test driver (the M0 review's N3), in the raw file cargo just wrote.
@@ -391,7 +390,6 @@ jobs:
       # Tjommie.app, signed ad hoc, on a disk image beside a link to Applications; the version is package.json's (the verify job's output).
       # bundle-app.sh refuses a production app without the notices. --daemon puts the daemon at Contents/Resources/daemon/tjommie-daemon,
       # where the app looks for it, and signs it ad hoc before the app. (Notarisation would want it in Contents/MacOS or Contents/Helpers.)
-      # --browser-helper puts the web browser's helper at Contents/Helpers/Tjommie Browser.app (no Dock icon), signed before the app too.
       - name: Assemble, sign and image Tjommie.app
         run: |
           installer/macos/bundle-app.sh --identity production --version "$VERSION" \
@@ -399,8 +397,7 @@ jobs:
             --pdfium "$RUNNER_TEMP/pdfium/libpdfium.dylib" --pdfium-licenses "$RUNNER_TEMP/pdfium/licenses" \
             --icon assets/icon-256.png --out "$RUNNER_TEMP/app" \
             --notices "$RUNNER_TEMP/third-party-notices.txt" \
-            --daemon tjommie-rs/target/release/tjommie-daemon \
-            --browser-helper tjommie-rs/target/release/tjommie-browser-helper
+            --daemon tjommie-rs/target/release/tjommie-daemon
           mkdir -p dist-macos
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.dmg" "dist-macos/Tjommie-$VERSION-arm64.dmg"
           mv "$RUNNER_TEMP/app/Tjommie-macos-arm64.zip" "dist-macos/Tjommie-$VERSION-arm64.zip"
@@ -444,15 +441,6 @@ jobs:
           DAEMON_UUID=$(dwarfdump --uuid "$DAEMON" | awk '{print $2}')
           if [ -z "$DAEMON_UUID" ] || [ "$DAEMON_UUID" != "$(dwarfdump --uuid tjommie-rs/target/release/tjommie-daemon | awk '{print $2}')" ]; then
             echo "::error::The bundled daemon is not the one cargo built (UUID '$DAEMON_UUID')."
-            exit 1
-          fi
-          # The browser helper the app holds: its own app, signed ad hoc and sealed, as the whole app is.
-          HELPER="$RUNNER_TEMP/app/Tjommie.app/Contents/Helpers/Tjommie Browser.app"
-          test -x "$HELPER/Contents/MacOS/tjommie-browser-helper"
-          codesign --verify --strict "$HELPER"
-          HELPER_SIGNATURE=$(codesign -dv "$HELPER" 2>&1 | sed -n 's/^Signature=//p')
-          if [ "$HELPER_SIGNATURE" != adhoc ]; then
-            echo "::error::The bundled browser helper's signature is '$HELPER_SIGNATURE', not adhoc."
             exit 1
           fi
           RUSTC=$(cd tjommie-rs && rustc --version)

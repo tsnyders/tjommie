@@ -30,6 +30,7 @@ fn page(
     form: AnyElement,
     aside: AnyElement,
     footer: AnyElement,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = theme(cx);
@@ -54,19 +55,29 @@ fn page(
                         .justify_between()
                         .gap(r(theme.space.s40))
                         .pb(r(theme.space.s24))
-                        .px(r(theme.space.s40))
+                        .px(r(side(window, cx)))
                         .pt(r(theme.space.s8))
-                        .child(div().w(r(640.)).min_w(r(532.)).child(form))
-                        .child(div().w(r(340.)).flex_none().child(aside)),
+                        // Each column narrows once it has the row to itself, so a narrow window cuts nothing off.
+                        .child(div().w(r(640.)).min_w_0().child(form))
+                        .child(div().w(r(340.)).min_w_0().child(aside)),
                 ),
         ))
         .child(footer)
         .into_any_element()
 }
 
+/// The page's side padding: less in a narrow window, which needs the room for the form.
+fn side(window: &Window, cx: &App) -> f32 {
+    let theme = theme(cx);
+    if crate::ui::shell::narrow(window) {
+        theme.space.s16
+    } else {
+        theme.space.s40
+    }
+}
+
 /// The header: Back (to Agents) and the chip.
 fn header(back: &'static str, chip: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
-    let _ = window;
     // Kiln on a Mac: a round glass Back, and as much room after the chip as Back takes before it, so the chip sits in
     // the middle of the page.
     let glass = crate::ui::style::liquid(cx).is_some();
@@ -91,7 +102,7 @@ fn header(back: &'static str, chip: AnyElement, window: &mut Window, cx: &mut Ap
         .flex()
         .items_center()
         .gap(r(theme.space.s16))
-        .px(r(theme.space.s40))
+        .px(r(side(window, cx)))
         .pt(r(theme.space.s8))
         .child(back)
         .child(div().flex_1().flex().justify_center().child(chip))
@@ -139,19 +150,44 @@ pub(crate) fn chip(
         .into_any_element()
 }
 
-/// The action bar: a problem at the left, the actions at the right.
-fn footer(problem: Option<AnyElement>, actions: Vec<AnyElement>, cx: &App) -> AnyElement {
+/// The action bar: a problem at the left, the actions at the right. In a narrow window it grows: the problem goes on a
+/// line above the actions, which wrap.
+fn footer(
+    problem: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let theme = theme(cx);
+    let narrow = crate::ui::shell::narrow(window);
+    let has_problem = problem.is_some();
     div()
-        .h(r(64.))
+        .min_h(r(64.))
         .flex_none()
+        .when(narrow, |bar| bar.flex_wrap().py(r(theme.space.s12)))
+        .when(!narrow, |bar| bar.h(r(64.)))
         .flex()
         .items_center()
         .gap(r(theme.space.s8))
-        .px(r(theme.space.s24))
+        .px(r(if narrow {
+            theme.space.s16
+        } else {
+            theme.space.s24
+        }))
         .border_t_1()
         .border_color(hsla(palette(cx).line.base))
-        .child(div().flex_1().min_w_0().children(problem))
+        .child(
+            div()
+                .min_w_0()
+                .map(|slot| {
+                    if narrow && has_problem {
+                        slot.w_full()
+                    } else {
+                        slot.flex_1()
+                    }
+                })
+                .children(problem),
+        )
         .children(actions)
         .into_any_element()
 }

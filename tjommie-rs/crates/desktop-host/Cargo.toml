@@ -21,7 +21,7 @@ jiff = "0.2.41"
 log = { version = "0.4.35", features = ["std"] }
 # PDF pages (T4.4, `pdf`): pdfium.dll loaded at run time, pinned by SHA-256 and checked before it is loaded.
 pdfium-render = { version = "0.9.5", default-features = false, features = ["pdfium_latest", "thread_safe"] }
-protocol = { version = "0.9.0", path = "../protocol" }
+protocol = { version = "0.9.1", path = "../protocol" }
 # The tools' search patterns (`browser_find`, `browser_network_requests`).
 regex = "1.13.1"
 reqwest = { version = "0.12.28", default-features = false, features = ["native-tls"] }
@@ -39,11 +39,6 @@ url = "2.5.8"
 uuid = { version = "1.26.0", features = ["v4"] }
 # Secrets of the login vault are wiped from memory after they are written or filled.
 zeroize = { version = "1.8", features = ["serde"] }
-
-# The Mac's browser helper (B1): one process that holds every bot's WKWebView. Off macOS it only says so and exits.
-[[bin]]
-name = "tjommie-browser-helper"
-path = "src/bin/tjommie-browser-helper.rs"
 
 [dev-dependencies]
 client = { path = "../client" }
@@ -107,16 +102,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSCell",
   "NSControl",
   "NSDockTile",
-  # B1: the browser helper's windows, input events, snapshots and screens.
-  "NSBitmapImageRep",
   "NSEvent",
-  "NSGraphicsContext",
-  "NSGraphics",
   "NSImage",
-  "NSImageRep",
-  "NSRunningApplication",
-  "NSScreen",
-  "NSTextInputClient",
   "NSMenu",
   "NSMenuItem",
   # B9: copy and paste between the panel's page and the Mac.
@@ -129,74 +116,32 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSWindow",
   "NSWorkspace",
   "objc2-core-foundation",
-  # B3: a person's wheel event as the `CGEvent` it came in as (`NSEvent::eventWithCGEvent`); the panel's page view
-  # follows the pointer and shows the page's cursor.
-  "objc2-core-graphics",
+  # B3: the panel's page view follows the pointer.
   "NSCursor",
   "NSTrackingArea",
 ] }
-# B3: a person's wheel event moved onto the page's window, phases and momentum intact. Zlib OR Apache-2.0 OR MIT.
-# B9: the main screen's scale, which Chrome starts at (`CGDirectDisplay`).
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay", "CGEvent", "CGEventTypes"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
+# B9: the main screen's scale, which Chrome starts at (`CGDirectDisplay`). Zlib OR Apache-2.0 OR MIT.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
 # Kiln (plan Track K): the observer of Reduce transparency (`NSNotification`, `NSOperation`, `block2`).
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
   "block2",
   "NSArray",
   "NSBundle",
-  "NSData",
-  "NSDate",
   "NSDictionary",
   "NSError",
   "NSGeometry",
-  "NSHTTPCookie",
-  "NSHTTPCookieStorage",
   "NSNotification",
   "NSObjCRuntime",
   "NSObject",
   "NSOperation",
   "NSProcessInfo",
   "NSRange",
-  "NSRunLoop",
   "NSSet",
   "NSString",
   "NSURL",
-  "NSURLRequest",
-  "NSURLResponse",
-  "NSURLSession",
-  "NSUUID",
   "NSValue",
   "objc2-core-foundation",
-] }
-# B1: the agent browser's engine (WKWebView) in the browser helper. Zlib OR Apache-2.0 OR MIT.
-objc2-web-kit = { version = "0.3.2", default-features = false, features = [
-  "std",
-  "block2",
-  "objc2-app-kit",
-  "objc2-core-foundation",
-  "WKContentWorld",
-  "WKDownload",
-  "WKDownloadDelegate",
-  "WKFrameInfo",
-  "WKHTTPCookieStore",
-  "WKNavigation",
-  "WKNavigationAction",
-  "WKNavigationDelegate",
-  "WKNavigationResponse",
-  "WKOpenPanelParameters",
-  "WKPreferences",
-  "WKScriptMessage",
-  "WKScriptMessageHandler",
-  "WKSecurityOrigin",
-  "WKSnapshotConfiguration",
-  "WKUIDelegate",
-  "WKUserContentController",
-  "WKUserScript",
-  "WKWebView",
-  "WKWebViewConfiguration",
-  "WKWebsiteDataStore",
-  "WKWindowFeatures",
 ] }
 # 0.7.L1: start at login through `SMAppService.mainApp`.
 objc2-service-management = { version = "0.3.2", default-features = false, features = [

@@ -331,7 +331,8 @@ impl Render for NewBot {
             ),
             fields,
             suggestions,
-            footer(failed, actions, cx),
+            footer(failed, actions, window, cx),
+            window,
             cx,
         )
     }

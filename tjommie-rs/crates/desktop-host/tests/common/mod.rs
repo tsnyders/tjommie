@@ -721,7 +721,7 @@ pub fn skip() -> bool {
     false
 }
 
-/// The Mac rig's known WebKit gaps (`common_mac`); on Windows there are none.
+/// The Mac rig's known gaps (`common_mac`); on Windows there are none.
 pub fn gap(_reason: &str) -> bool {
     false
 }

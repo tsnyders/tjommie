@@ -321,6 +321,10 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .bg(hsla(colors.surface.sunk)),
             (None, false) => group.gap(r(theme.space.s10)).flex_wrap(),
         };
+        // In a narrow window the segments that don't fit go on a second line; 18 px is the round end of one line.
+        if segmented && crate::ui::shell::narrow(window) {
+            group = group.min_w_0().flex_wrap().rounded(px(18.));
+        }
         let moves = |by: isize| {
             let handles = handles.clone();
             let values = values.clone();

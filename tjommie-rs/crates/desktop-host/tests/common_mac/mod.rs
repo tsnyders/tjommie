@@ -1,8 +1,8 @@
-//! What the browser tests share on the Mac: a UI thread (a local executor; the pages live in the WebKit helper, a
+//! What the browser tests share on the Mac: a UI thread (a local executor; the pages live in Chrome, a
 //! process of its own, so there is no message pump to run), a loopback fixture server, and the same `Rig` the Windows
 //! tests use, as far as the Mac engine has it (no panel, live stream or test clock until B3).
 //!
-//! They need a Mac with a window server, so they only run with `TJOMMIE_WEBKIT_IT=1` (the Duet run); otherwise each
+//! They need a Mac with Chrome installed, so they only run with `TJOMMIE_MAC_BROWSER_IT=1` (the Duet run); otherwise each
 //! test returns at once through [`skip`].
 
 #![allow(dead_code)] // each test binary uses a different part
@@ -19,7 +19,6 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use futures::executor::LocalPool;
@@ -29,54 +28,23 @@ use serde::Deserialize;
 use desktop_host::browser::engine::{
     Engine, EngineConfig, EngineError, Notification, Reply, TabHandle, ToolGuard,
 };
-use desktop_host::browser::webkit::client::EXE_ENV;
 use desktop_host::browser::{BotIdentity, ParentWindow};
 use protocol::browser::{BrowserFrame, BrowserState};
 use protocol::native_browser::{NativeBrowserCommand, NativeBrowserStreamMessage};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_tjommie-browser-helper");
-
-/// `true` (and says why) unless this run may drive WebKit: the caller returns at once.
+/// `true` (and says why) unless this run may drive Chrome: the caller returns at once.
 pub fn skip() -> bool {
-    let on = std::env::var("TJOMMIE_WEBKIT_IT").is_ok_and(|value| value == "1");
+    let on = std::env::var("TJOMMIE_MAC_BROWSER_IT").is_ok_and(|value| value == "1");
     if !on {
-        eprintln!("skipped: set TJOMMIE_WEBKIT_IT=1 on a Mac to run the WebKit browser tests");
+        eprintln!("skipped: set TJOMMIE_MAC_BROWSER_IT=1 on a Mac to run the browser tests");
     }
     !on
 }
 
-/// Gaps of WebKit alone: with the pages in Chrome (`TJOMMIE_BROWSER_ENGINE=chrome`, plan B4) these parts run.
-const WEBKIT_ONLY: &[&str] = &[
-    "WebKit has no Runtime.terminateExecution",
-    "WebKit cannot emulate reduced motion",
-    "WebKit snapshots leave out frames",
-    "WebKit is not checked for cut snapshots, named covers and settled answers",
-];
-
-/// A known gap of WebKit against WebView2: the test (or its part) is skipped here, with the reason.
+/// A known gap of the Mac against WebView2: the test (or its part) is skipped here, with the reason.
 pub fn gap(reason: &str) -> bool {
-    let chrome = std::env::var("TJOMMIE_BROWSER_ENGINE").is_ok_and(|engine| engine == "chrome");
-    if chrome && WEBKIT_ONLY.iter().any(|gap| reason.starts_with(gap)) {
-        return false;
-    }
     eprintln!("skipped on the Mac: {reason}");
     true
-}
-
-static ENV: Once = Once::new();
-
-/// Points the engine at the helper this build made and switches the WebKit engine on, once; a run that already set
-/// `TJOMMIE_BROWSER_ENGINE` (`chrome`, plan B4) keeps its engine.
-fn setup_env() {
-    ENV.call_once(|| {
-        // SAFETY: every rig calls this before its engine starts, so no other thread reads the environment meanwhile.
-        unsafe {
-            std::env::set_var(EXE_ENV, HELPER);
-            if std::env::var_os("TJOMMIE_BROWSER_ENGINE").is_none() {
-                std::env::set_var("TJOMMIE_BROWSER_ENGINE", "webkit");
-            }
-        }
-    });
 }
 
 /// The UI thread of a test: a local executor.
@@ -276,7 +244,6 @@ pub struct Rig {
 
 impl Rig {
     pub fn new() -> Rig {
-        setup_env();
         let ui = Ui::new();
         let root = desktop_host::owner_safety::test_root().expect("temp root");
         let server = FixtureServer::start();
@@ -480,7 +447,7 @@ struct RemoteObject {
     value: Option<serde_json::Value>,
 }
 
-/// What the helper says to a command sent to a page whose dialog has only just closed.
+/// What the engine says to a command sent to a page whose dialog has only just closed.
 pub const TRANSIENT: &str = "No dialog is showing";
 
 pub async fn try_eval(tab: &TabHandle, expression: &str) -> Result<String, String> {
