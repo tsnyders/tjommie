@@ -75,6 +75,7 @@ pub fn row(
     let narrow = narrow(window);
     let theme = theme(cx);
     div()
+        .debug_selector(|| format!("{id}.card"))
         .rounded(r(12.))
         .bg(hsla(palette(cx).surface.raised))
         .child(header)
@@ -134,17 +135,18 @@ pub fn header(
             beside_or_under(
                 header,
                 div()
+                    .debug_selector(|| format!("{id}.title"))
                     .whitespace_nowrap()
                     .type_style(&theme.typography.desktop.ui)
                     .text_color(hsla(colors.text.primary))
                     .child(SharedString::from(title.to_owned())),
                 value.map(|value| {
                     div()
+                        .debug_selector(|| format!("{id}.value"))
                         .flex()
                         .items_center()
                         .gap(r(theme.space.s6))
                         .min_w_0()
-                        .when(!narrow, |value| value.max_w(gpui::relative(0.6)))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .type_style(&theme.typography.desktop.ui)
@@ -177,7 +179,9 @@ fn beside_or_under<T: ParentElement>(
         let both = div().flex_1().min_w_0().flex().flex_col();
         row.child(both.child(title).children(value))
     } else {
-        row.child(title.flex_1().min_w_0()).children(value)
+        // The title keeps its whole width; the value takes what is left, at the right, and shortens when it must.
+        row.child(title.flex_none())
+            .children(value.map(|value| value.ml_auto()))
     }
 }
 

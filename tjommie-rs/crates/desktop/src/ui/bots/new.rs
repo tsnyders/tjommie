@@ -17,7 +17,8 @@ use super::form::{self, FormState};
 use super::{chip, footer, header, page};
 use crate::guard::{guarded, guarded_async};
 use crate::model::bot_form::{
-    AgentHost, RoutineDraft, create_input, name_problem, new_bot_on, routines_summary,
+    AgentHost, RoutineDraft, create_input, name_problem, name_too_long, new_bot_on,
+    routines_summary,
 };
 use crate::model::labels::error_text;
 use crate::model::routines::save_routine;
@@ -235,9 +236,11 @@ impl Render for NewBot {
         let chrome = crate::ui::shell::Chrome::of(cx);
         let screen = cx.entity();
         let form = self.form.read(cx).form.clone();
-        let name_error = (self.touched && !self.busy && self.created.is_none())
-            .then(|| name_problem(&form.name, &bots, None))
-            .flatten();
+        // A name past the limit is said at once, as in agent settings; the other problems wait for Create agent.
+        let name_error =
+            ((self.touched || name_too_long(&form.name)) && !self.busy && self.created.is_none())
+                .then(|| name_problem(&form.name, &bots, None))
+                .flatten();
         let routines =
             {
                 let rows: Vec<RoutineRow> = self
