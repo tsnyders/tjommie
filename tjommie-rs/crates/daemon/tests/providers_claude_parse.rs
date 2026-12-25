@@ -298,6 +298,10 @@ fn gives_each_tjommie_tool_a_plain_activity_label_from_its_input() {
         .as_deref(),
         Some("Proposed a routine: Morning check")
     );
+    assert_eq!(
+        summary("mcp__tjommie__ask_user", json!({ "question": "Which?" })).as_deref(),
+        Some("Asking you a question")
+    );
 }
 
 #[test]

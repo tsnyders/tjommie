@@ -383,7 +383,13 @@ fn tells_the_bot_about_tjommies_tools_and_about_its_browser_only_when_it_has_one
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();
     let prompt = bot_prompt(&bot);
-    for name in ["list_bots", "message_bot", "share_file", "add_routine"] {
+    for name in [
+        "list_bots",
+        "message_bot",
+        "share_file",
+        "add_routine",
+        "ask_user",
+    ] {
         assert!(prompt.contains(name), "{name}");
     }
     assert!(!prompt.contains("browser tools"));

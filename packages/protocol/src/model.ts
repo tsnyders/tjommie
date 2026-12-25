@@ -293,7 +293,12 @@ export const ExchangePostData = z.strictObject({
   files: z.array(z.strictObject({ name: z.string(), path: z.string(), attachmentId: z.uuid().optional(), contentType: z.string().optional(), size: z.number().int().nonnegative().optional(), companions: AttachmentCompanions.optional() })).optional(),
 });
 export type ExchangePostData = z.infer<typeof ExchangePostData>;
-export const TextData = z.union([UserMessageData, ExchangePostData]);
+// An agent's question with answers to tap. The message's body says the same in words, for apps that don't know this.
+export const Question = z.strictObject({ text: z.string(), options: z.array(z.string()) });
+export type Question = z.infer<typeof Question>;
+export const QuestionData = z.strictObject({ question: Question });
+export type QuestionData = z.infer<typeof QuestionData>;
+export const TextData = z.union([UserMessageData, ExchangePostData, QuestionData]);
 export type TextData = z.infer<typeof TextData>;
 
 export const MessageData = z.discriminatedUnion("kind", [

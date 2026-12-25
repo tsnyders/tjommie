@@ -664,10 +664,23 @@ pub struct ExchangePostData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+/// An agent's question with answers to tap. The message's body says the same in words, for apps that don't know this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionData {
+    pub question: Question,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TextData {
     User(UserMessageData),
     ExchangePost(ExchangePostData),
+    Question(QuestionData),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
