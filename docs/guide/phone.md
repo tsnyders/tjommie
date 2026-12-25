@@ -1,6 +1,6 @@
 # The phone app
 
-The Android app shows your agents, chats and approvals. The work still happens on your computer, so it must be awake with Tjommie open.
+The Android app shows your agents, chats and approvals. The work still happens on your computer, so it must be awake with Tjommie open. To stop it going to sleep while an agent works, turn on **Keep this computer awake while agents work** in **Settings**, then **General** on the computer.
 
 ## Pair a device
 
@@ -16,7 +16,7 @@ Pairing and use work on the same Wi-Fi. Away from home they work when the **Rela
 ## What you can do on the phone
 
 - Read and send messages.
-- Answer approval cards.
+- Answer approval cards and questions.
 - Dictate, using your phone's on-device speech recognition.
 - Watch an agent's browser.
 - Get notifications: **An agent needs you**, **An agent is done** and **Something failed**.

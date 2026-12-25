@@ -22,6 +22,20 @@ On Windows it works in English, on your PC, after you choose **Download English 
 
 Files an agent shares appear as cards. You can preview images, Markdown, PDF, audio and video. **Download** saves a copy where you choose. Animated GIF and WebP images and password protected PDFs are not previewed.
 
+If your computer cannot play a video or sound, the preview says so. Choose **Download** and open it in another app.
+
+## Watch an agent work
+
+While an agent works, one line in the chat says what it is doing now. When it is done, the line says how many steps it took and how many failed. Choose the line to see every step, and again to close it.
+
+## Answer a question
+
+When an agent needs your choice, it can show a question with two to six answers. Choose one, or choose **Something else** and type your own. On a computer, the keys **1** to **6** also choose an answer when the cursor is not in a text box.
+
+In a room, an answer you type must mention the agent that asked, such as `@Name`. Choosing an answer does that for you.
+
+The agent stops and waits for your answer. This is not an approval: an answer never lets an agent do more than its **Autonomy** allows.
+
 ## Answer an approval
 
 The card shows what the agent wants to do, often with the exact command. Read it, then choose:

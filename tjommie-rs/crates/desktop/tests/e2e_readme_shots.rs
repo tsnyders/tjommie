@@ -915,9 +915,7 @@ fn tour(shots: &mut Shots) {
         say(app, "Please open the orders page");
         until(app, "the browser tool didn't finish", |app| {
             app.snapshot().unwrap().nodes.iter().any(|node| {
-                node.id.starts_with("tools.")
-                    && node.id.ends_with(".b1")
-                    && node.text.starts_with("browser_navigate, Done")
+                node.id.starts_with("tools.") && node.id.ends_with(".line") && node.text == "1 step"
             })
         });
         if app.snapshot().unwrap().node("browser.panel").is_none() {
