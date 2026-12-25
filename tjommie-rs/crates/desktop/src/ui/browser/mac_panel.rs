@@ -10,6 +10,7 @@ use std::rc::Rc;
 use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::engine::{Engine, Panel};
 use desktop_host::browser::mac_input_view::{InputView, OnInput};
+use desktop_host::media::ParentView;
 use gpui::Window;
 use protocol::browser::BrowserFrame;
 
@@ -134,6 +135,12 @@ impl MacPanel {
             .as_ref()
             .is_some_and(|(_, host)| host.has_keyboard())
     }
+}
+
+/// The app window's `NSView`, as the media player's parent.
+pub(crate) fn media_parent(window: &Window) -> Option<ParentView> {
+    // SAFETY: GPUI's own content view of a live window, on the main thread, as GPUI runs all of a window's work.
+    ns_view(window).and_then(|view| unsafe { ParentView::new(view) })
 }
 
 /// The app window's `NSView`, the input view's parent.
