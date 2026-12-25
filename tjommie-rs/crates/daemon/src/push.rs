@@ -130,7 +130,8 @@ impl Push {
         if !self.relay.kinds().contains(&kind) {
             return;
         }
-        // Only a question has no approval id. Its turn sends it once, so it is never a repeat.
+        // Only a question has no approval id. Its turn sends it once, so it is never a repeat, and it leaves no stamp:
+        // a permission request right after it must still go out.
         let question = matches!(
             notify,
             Notify::Approval {
@@ -171,12 +172,14 @@ impl Push {
                 if !capped && (question || !repeated) {
                     history.next += 1;
                     let id = history.next;
-                    recent.push(Stamp {
-                        id,
-                        at: now,
-                        kind,
-                        bot_id: bot_id.to_owned(),
-                    });
+                    if !question {
+                        recent.push(Stamp {
+                            id,
+                            at: now,
+                            kind,
+                            bot_id: bot_id.to_owned(),
+                        });
+                    }
                     eligible.push((target.clone(), id));
                 }
                 history.devices.insert(target.device_id, recent);
