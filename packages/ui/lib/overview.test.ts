@@ -122,6 +122,12 @@ describe("the Agents overview", () => {
     expect(roomLine([yours, notice, streaming], bots, now)).toBe("You posted 10 minutes ago");
   });
 
+  it("says an agent asked a question when that is the room's newest post", () => {
+    const bots = [{ id: "b1", name: "CV Writer" }];
+    const asked = message("p1", "text", { conversationId: "r1", body: "Which length?", createdAt: new Date(2026, 8, 27, 13, 56).toISOString(), data: { question: { text: "Which length?", options: ["A week", "A month"] } } });
+    expect(roomLine([asked], bots, now)).toBe("CV Writer asked a question 4 minutes ago");
+  });
+
   it("leaves a room's line blank while its posts are being read, rather than saying it has none", () => {
     expect(roomLine(undefined, [], now)).toBe("\xa0"); // a blank that keeps the line's height
   });

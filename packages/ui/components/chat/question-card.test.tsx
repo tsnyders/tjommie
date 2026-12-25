@@ -66,6 +66,13 @@ describe("an open question", () => {
     expect(daemon.call).not.toHaveBeenCalled();
   });
 
+  it("is a plain post, with no buttons, once its agent has left the room", async () => {
+    await mount(<RoomPost message={asked} messages={[asked]} bots={[scout]} members={[]} onOpenExchange={() => {}} />);
+    expect(document.body.textContent).toContain("Which day?");
+    expect(document.body.textContent).toContain("Scout");
+    expect(document.querySelector("button")).toBeNull();
+  });
+
   it("turns the buttons off while sending, and sends once", async () => {
     daemon.call.mockReturnValue(new Promise(() => {}));
     await mount(chat([asked]));

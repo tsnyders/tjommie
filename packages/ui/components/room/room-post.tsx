@@ -27,7 +27,7 @@ export function RoomPost({ message, messages = [], bots, members, onOpenExchange
           {post && <span className="text-secondary">to {to?.name ?? DELETED_BOT}</span>}
           <span className="text-[12px] text-caption">{clock(message.createdAt)}</span>
         </p>
-        {question && author ? (
+        {question && author && members.some((bot) => bot.id === author.id) ? (
           <QuestionCard message={message} question={question} messages={messages} asker={author} roomBots={bots} />
         ) : (
           <div className="min-w-0 max-w-[560px]">
