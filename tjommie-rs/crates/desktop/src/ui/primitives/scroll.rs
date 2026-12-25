@@ -159,29 +159,32 @@ fn keep_in_view(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     if wanted.as_ref().is_some_and(|wanted| *wanted == focused) {
         *wanted = None;
     }
-    let Some(area) = AREAS.with(|areas| areas.borrow().last().cloned()) else {
-        return;
-    };
-    let view = area.bounds();
-    let room = px(ROOM);
-    // How far the control's top is above the view, and its bottom below it (each with the room).
-    let above = view.top() - (bounds.top() - room);
-    let below = (bounds.bottom() + room) - view.bottom();
-    let shift = if above > px(0.) {
-        above
-    } else if below > px(0.) {
-        // Up as far as the bottom needs, but never so far that the top leaves the view.
-        let slack = px(0.) - above;
-        px(0.) - if below < slack { below } else { slack }
-    } else {
-        return;
-    };
-    if shift.abs() < px(0.5) {
-        return;
+    // The nearest area first, then each one around it: a list that scrolls inside the page.
+    let areas = AREAS.with(|areas| areas.borrow().clone());
+    let mut bounds = bounds;
+    for area in areas.iter().rev() {
+        let view = area.bounds();
+        let room = px(ROOM);
+        // How far the control's top is above the view, and its bottom below it (each with the room).
+        let above = view.top() - (bounds.top() - room);
+        let below = (bounds.bottom() + room) - view.bottom();
+        let shift = if above > px(0.) {
+            above
+        } else if below > px(0.) {
+            // Up as far as the bottom needs, but never so far that the top leaves the view.
+            let slack = px(0.) - above;
+            px(0.) - if below < slack { below } else { slack }
+        } else {
+            continue;
+        };
+        if shift.abs() < px(0.5) {
+            continue;
+        }
+        let offset = area.offset();
+        area.set_offset(point(offset.x, offset.y + shift));
+        bounds.origin.y += shift;
+        // This frame has placed the area's contents already, and `refresh` does nothing while drawing: the scroll shows
+        // on the next frame, asked for here.
+        window.request_animation_frame();
     }
-    let offset = area.offset();
-    area.set_offset(point(offset.x, offset.y + shift));
-    // This frame has placed the area's contents already, and `refresh` does nothing while drawing: the scroll shows on
-    // the next frame, asked for here.
-    window.request_animation_frame();
 }

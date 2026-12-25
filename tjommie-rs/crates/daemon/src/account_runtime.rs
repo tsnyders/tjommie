@@ -25,8 +25,8 @@ use rusqlite::Connection;
 use crate::account_pricing::has_pricing;
 use crate::account_quota::{AccountUsageRead, LimitSnapshot, empty_provider_usage};
 use crate::accounts_store::{
-    AccountPatch, StoredAccount, account_budget, claim_cap_notification, get_account,
-    get_default_account, get_fallback_account, list_account_limits, list_accounts,
+    AccountPatch, StoredAccount, account_budget, chosen_account, claim_cap_notification,
+    get_account, get_default_account, get_fallback_account, list_account_limits, list_accounts,
     replace_account_limits, update_account,
 };
 use crate::bots::{StoredBot, get_stored_bot};
@@ -34,7 +34,10 @@ use crate::cli::{BoxFuture, Env};
 use crate::ids::new_id;
 use crate::providers::{ApiKey, Limit, LimitState, LimitWindow, js_iso};
 use crate::server::RpcError;
-use crate::setup::{Account, OnDone, SANDBOX_SETUP_TIMEOUT, Setup, could_not_check};
+use crate::setup::{
+    Account, NEW_PROVIDERS, OnDone, SANDBOX_SETUP_TIMEOUT, Setup, could_not_check,
+    sign_in_instruction,
+};
 use crate::win::cred::{CredentialError, Namespace};
 
 /// Where API keys live. Keys never reach the database, metadata or events.
@@ -177,6 +180,16 @@ impl AccountOps for Setup {
     fn account_env(&self, account: &Account) -> Env {
         Setup::account_env(self, account)
     }
+}
+
+/// Refuses a key that is clearly not this provider's. The message never repeats the key.
+pub(crate) fn check_key(provider: Provider, key: &str) -> Result<(), &'static str> {
+    if provider == Provider::Openrouter && !key.starts_with("sk-or-") {
+        return Err(
+            "That is not an OpenRouter key: they start with sk-or-. Copy the key from openrouter.ai/keys.",
+        );
+    }
+    Ok(())
 }
 
 /// The account one turn runs on, fixed when the turn is selected.
@@ -350,6 +363,9 @@ fn closed() -> RpcError {
     RpcError::new(ErrorCode::Internal, "Accounts are closed.")
 }
 
+/// A turn could not claim its account: another one holds it.
+pub(crate) const ACCOUNT_BUSY: &str =
+    "Another turn is using this API account. Queued work will wait.";
 const CHANGING: &str = "This account is changing. Work will continue when it is ready.";
 const API_KEY_PLAN: &str = "API key (configured locally)";
 
@@ -363,17 +379,25 @@ fn account_of(stored: &StoredAccount) -> Account {
     }
 }
 
-fn fields(setup: &ProviderSetup) -> &SetupFields {
+fn fields(setup: &ProviderSetup) -> Option<&SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => fields,
-        ProviderSetup::Codex(codex) => &codex.setup,
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
+        ProviderSetup::Codex(codex) => Some(&codex.setup),
+        ProviderSetup::Unknown => None,
     }
 }
 
-fn fields_mut(setup: &mut ProviderSetup) -> &mut SetupFields {
+fn fields_mut(setup: &mut ProviderSetup) -> Option<&mut SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => fields,
-        ProviderSetup::Codex(codex) => &mut codex.setup,
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
+        ProviderSetup::Codex(codex) => Some(&mut codex.setup),
+        ProviderSetup::Unknown => None,
     }
 }
 
@@ -580,11 +604,12 @@ impl AccountRuntime {
         let ops = &self.0.options.ops;
         ops.prepare_folder(account, &self.0.options.root)?;
         let mut setup = ops.check(account).await?;
-        if stored.kind == AccountKind::ApiKey {
+        if stored.kind == AccountKind::ApiKey
+            && let Some(fields) = fields_mut(&mut setup)
+        {
             let configured = stored.credential_ref.is_some()
                 && self.0.options.credentials.read(&stored.id).await?.is_some();
             // This checks local installation and configuration only. No paid API request validates the key.
-            let fields = fields_mut(&mut setup);
             fields.signed_in = configured && fields.installed;
             fields.account = None;
             fields.plan = Some(API_KEY_PLAN.into());
@@ -599,6 +624,9 @@ impl AccountRuntime {
 
     async fn run_check(&self, id: &str) -> Result<AccountInfo, RpcError> {
         let stored = get_account(&self.db(), id, false)?;
+        if stored.provider == Provider::Unknown {
+            return self.info(id);
+        }
         let revision = self.state().revision(id);
         let account = account_of(&stored);
         let setup = match self.probe(&stored, &account).await {
@@ -613,10 +641,12 @@ impl AccountRuntime {
             !state.closed && state.revision(id) == revision
         };
         if current {
-            let signed_in = fields(&setup).signed_in;
+            let signed_in = fields(&setup).is_some_and(|setup| setup.signed_in);
             {
                 let mut state = self.state();
-                if signed_in && let Some(email) = &fields(&setup).account {
+                if signed_in
+                    && let Some(email) = fields(&setup).and_then(|setup| setup.account.as_ref())
+                {
                     state.emails.insert(id.into(), email.clone());
                 }
                 state.setups.insert(id.into(), setup);
@@ -770,7 +800,12 @@ impl AccountRuntime {
     pub fn check_all(&self) -> BoxFuture<'static, Result<Vec<AccountInfo>, RpcError>> {
         let runtime = self.clone();
         Box::pin(async move {
-            let pending = Mutex::new(VecDeque::from(list_accounts(&runtime.db(), false)?));
+            let pending = Mutex::new(VecDeque::from(
+                list_accounts(&runtime.db(), false)?
+                    .into_iter()
+                    .filter(|account| account.provider != Provider::Unknown)
+                    .collect::<Vec<_>>(),
+            ));
             let workers = pending.lock().map_or(0, |pending| pending.len().min(3));
             try_join_all((0..workers).map(|_| async {
                 loop {
@@ -792,6 +827,9 @@ impl AccountRuntime {
 
     pub async fn set_api_key(&self, id: &str, key: &str) -> Result<(), RpcError> {
         let account = get_account(&self.db(), id, false)?;
+        if account.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         if account.kind != AccountKind::ApiKey {
             return Err(fail("Only API-key accounts can store an API key."));
         }
@@ -800,6 +838,7 @@ impl AccountRuntime {
                 "Stop the agents using this account before replacing its key.",
             ));
         }
+        check_key(account.provider, key).map_err(fail)?;
         self.changed(id);
         let credentials = &self.0.options.credentials;
         credentials.write(id, key).await?;
@@ -809,8 +848,9 @@ impl AccountRuntime {
             ..AccountPatch::default()
         };
         update_account(&self.db(), id, patch)?;
-        if let Some(previous) = self.state().setups.get_mut(id) {
-            let fields = fields_mut(previous);
+        if let Some(previous) = self.state().setups.get_mut(id)
+            && let Some(fields) = fields_mut(previous)
+        {
             fields.signed_in = fields.installed;
             fields.account = None;
             fields.plan = Some(API_KEY_PLAN.into());
@@ -822,9 +862,27 @@ impl AccountRuntime {
         Ok(())
     }
 
+    /// The stored key of the chosen account, when that account runs on a key.
+    pub async fn chosen_key(
+        &self,
+        provider: Provider,
+        id: Option<&str>,
+    ) -> Result<Option<String>, RpcError> {
+        let account = chosen_account(&self.db(), provider, id);
+        match account {
+            Ok(account) if account.kind == AccountKind::ApiKey => {
+                self.0.options.credentials.read(&account.id).await
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Removes an API key, or signs a subscription out through its provider.
     pub async fn delete_credential(&self, id: &str) -> Result<(), RpcError> {
         let account = get_account(&self.db(), id, false)?;
+        if account.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         if self.in_use(id) {
             return Err(fail(
                 "Stop the agents using this account before removing its key.",
@@ -838,7 +896,8 @@ impl AccountRuntime {
                 ..AccountPatch::default()
             };
             update_account(&self.db(), id, patch)?;
-        } else {
+        } else if !NEW_PROVIDERS.contains(&account.provider) {
+            // A newer provider's own sign-in belongs to the program: removing the account leaves it alone.
             if self.state().waiting(id) {
                 return Err(fail("Cancel this account's sign-in before removing it."));
             }
@@ -880,6 +939,13 @@ impl AccountRuntime {
 
     async fn run_sign_in(&self, id: &str) -> Result<SignInStart, RpcError> {
         let stored = get_account(&self.db(), id, false)?;
+        if stored.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        if NEW_PROVIDERS.contains(&stored.provider) {
+            // Nothing for Tjommie to start: the answer is the instruction.
+            return Err(fail(&sign_in_instruction(stored.provider)));
+        }
         if stored.kind != AccountKind::Subscription {
             return Err(fail("API-key accounts do not use subscription sign-in."));
         }
@@ -979,7 +1045,11 @@ impl AccountRuntime {
 
     pub async fn cancel_sign_in(&self, id: &str, attempt: &str) -> Result<(), RpcError> {
         const OVER: &str = "That sign-in attempt is no longer active.";
-        let account = account_of(&get_account(&self.db(), id, false)?);
+        let stored = get_account(&self.db(), id, false)?;
+        if stored.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        let account = account_of(&stored);
         {
             let mut state = self.state();
             if !state.waiting_on(id, attempt) {
@@ -1027,6 +1097,9 @@ impl AccountRuntime {
 
     pub async fn prepare_sandbox(&self, id: &str) -> Result<(), RpcError> {
         let stored = get_account(&self.db(), id, false)?;
+        if stored.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         if stored.provider != Provider::Codex || self.in_use(id) {
             return Err(fail(
                 "Stop this Codex account's agents before setting up its sandbox.",
@@ -1130,6 +1203,9 @@ impl AccountRuntime {
                 return Err(fail("Accounts are closed."));
             }
             let account = get_account(&db, id, false)?;
+            if account.provider == Provider::Unknown {
+                return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+            }
             if state.in_use(id) {
                 return Err(fail(
                     "Stop the agents using this account before retrying its limit.",
@@ -1138,7 +1214,7 @@ impl AccountRuntime {
             let ready = state
                 .setups
                 .get(id)
-                .map(fields)
+                .and_then(fields)
                 .is_some_and(|setup| setup.installed && setup.signed_in);
             if !ready || state.waiting(id) {
                 return Err(fail(
@@ -1256,13 +1332,16 @@ impl AccountRuntime {
         if state.closed || state.holds.contains_key(id) {
             return Ok(Some(CHANGING));
         }
+        if account.provider == Provider::Unknown {
+            return Ok(Some(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         if state.waiting(id) {
             return Ok(Some("Finish signing in to this account."));
         }
         let Some(setup) = state
             .setups
             .get(id)
-            .filter(|setup| fields(setup).installed && fields(setup).signed_in)
+            .filter(|setup| fields(setup).is_some_and(|setup| setup.installed && setup.signed_in))
         else {
             return Ok(Some("Check or sign in to this account in Accounts."));
         };
@@ -1278,7 +1357,7 @@ impl AccountRuntime {
             return Ok(Some("Set up this account's Codex sandbox in Accounts."));
         }
         if account.kind == AccountKind::ApiKey {
-            let version = fields(setup).version.as_deref();
+            let version = fields(setup).and_then(|setup| setup.version.as_deref());
             if account.provider == Provider::Claude && !version_at_least(version, [2.0, 1.0, 251.0])
             {
                 return Ok(Some(
@@ -1299,7 +1378,10 @@ impl AccountRuntime {
                     "This account's local spending cap is reached or its recorded cost is unknown.",
                 ));
             }
-            if account.provider == Provider::Codex && !has_pricing(account.provider, &bot.model) {
+            // OpenCode and OpenRouter report their own cost, so any of their models can be capped.
+            if matches!(account.provider, Provider::Codex | Provider::Antigravity)
+                && !has_pricing(account.provider, &bot.model)
+            {
                 return Ok(Some(
                     "This model has no supported local price. Choose a priced model before using an API key.",
                 ));
@@ -1345,6 +1427,13 @@ impl AccountRuntime {
             account_id: account_id.into(),
             limited_until,
         };
+        if bot.provider == Provider::Unknown {
+            return Ok(blocked(
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+                bot.account_id.as_deref().unwrap_or_default(),
+                None,
+            ));
+        }
         let pinned = match present(bot.account_id.as_deref()) {
             Some(id) => get_account(db, id, false),
             None => get_default_account(db, bot.provider),
@@ -1417,6 +1506,9 @@ impl AccountRuntime {
         }
         let account = get_account(db, &context.effective_account_id, false)?;
         let bot = get_stored_bot(db, &context.bot_id)?;
+        if bot.provider == Provider::Unknown || account.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         let repinned =
             present(bot.account_id.as_deref()).is_some_and(|id| id != context.pinned_account_id);
         if bot.provider != context.provider || repinned || bot.model != context.model {
@@ -1490,9 +1582,7 @@ impl AccountRuntime {
             .values()
             .any(|run| run.effective_account_id == account.id && run.run_id != context.run_id);
         if (account.kind == AccountKind::ApiKey || retrying) && shared {
-            return Err(fail(
-                "Another turn is using this API account. Queued work will wait.",
-            ));
+            return Err(fail(ACCOUNT_BUSY));
         }
         state.runs.insert(context.run_id.clone(), context.clone());
         if retrying && let Some(permit) = state.limit_retries.get_mut(&account.id) {
@@ -1503,6 +1593,9 @@ impl AccountRuntime {
 
     async fn prepared(&self, context: &AccountRunContext) -> Result<PreparedAccount, RpcError> {
         let stored = get_account(&self.db(), &context.effective_account_id, false)?;
+        if stored.provider == Provider::Unknown {
+            return Err(fail(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         let account = account_of(&stored);
         self.0
             .options

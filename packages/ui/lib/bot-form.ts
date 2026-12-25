@@ -55,7 +55,10 @@ export function nameProblem(name: string, bots: Pick<Bot, "id" | "name">[], self
   return null;
 }
 
-export const createInput = (form: BotForm): ParamsIn<"bots.create"> => ({ ...form, name: form.name.trim() });
+export const createInput = (form: BotForm): ParamsIn<"bots.create"> => {
+  if (form.provider === "unknown") throw new Error("Choose a supported provider.");
+  return { ...form, provider: form.provider, name: form.name.trim() };
+};
 
 export const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((id) => b.includes(id));
 
@@ -69,7 +72,7 @@ export function patchFor(bot: Bot, form: BotForm, bots: Pick<Bot, "id">[]): BotP
   if (form.color !== bot.color) patch.color = form.color;
   if (form.shape !== bot.shape) patch.shape = form.shape;
   if (form.instructions !== bot.instructions) patch.instructions = form.instructions;
-  if (form.provider !== bot.provider || form.model !== bot.model) {
+  if (form.provider !== "unknown" && (form.provider !== bot.provider || form.model !== bot.model)) {
     patch.provider = form.provider;
     patch.model = form.model;
   }
@@ -104,11 +107,25 @@ export const AUTONOMY_LEVELS = [
   { value: "full", label: "Full auto" },
 ] as const satisfies readonly { value: Autonomy; label: string }[];
 
+const ANTIGRAVITY_FULL_ONLY = "Antigravity can only run on Full auto: it does not always ask before running commands.";
+
+// Why this provider can't be saved with this autonomy, or null. The daemon refuses it too.
+export const autonomyProblem = (provider: Provider, autonomy: Autonomy): string | null =>
+  provider === "antigravity" && autonomy !== "full" ? ANTIGRAVITY_FULL_ONLY : null;
+
 // The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 export function autonomyHelp(autonomy: Autonomy, provider: Provider): string {
+  if (provider === "antigravity") return ANTIGRAVITY_FULL_ONLY;
   if (autonomy === "ask") return "Always ask: asks before every change it makes.";
   if (autonomy === "full") return "Full auto: never asks. It can run any command and change any file your Windows account can.";
-  return provider === "claude"
-    ? "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
-    : "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders.";
+  switch (provider) {
+    case "claude":
+      return "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command.";
+    case "codex":
+      return "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders.";
+    case "opencode":
+    case "openrouter":
+    case "unknown":
+      return "Own folder: works freely inside its own folder and asks before anything else.";
+  }
 }

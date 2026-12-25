@@ -22,10 +22,10 @@ export function SignInNotifications({ children }: { children: ReactNode }) {
   useEffect(() => {
     // A resolved sign-in can notify again if that account later signs out.
     for (const account of accounts ?? []) {
-      if (account.setup?.signedIn) shown.delete(noticeKey(host, `account:${account.id}`));
+      if (account.setup && account.setup.provider !== "unknown" && account.setup.signedIn) shown.delete(noticeKey(host, `account:${account.id}`));
     }
     for (const provider of setup ?? []) {
-      if (provider.signedIn) shown.delete(noticeKey(host, `provider:${provider.provider}`));
+      if (provider.provider !== "unknown" && provider.signedIn) shown.delete(noticeKey(host, `provider:${provider.provider}`));
     }
   }, [accounts, setup, host, shown]);
 

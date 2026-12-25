@@ -250,6 +250,21 @@ mod tests {
         assert!(node("settings.about.license").is_some());
     }
 
+    #[gpui::test]
+    fn a_paired_pcs_unreported_app_version_stays_unknown(cx: &mut TestAppContext) {
+        let host: HostDiagnostics = serde_json::from_value(json!({
+            "appVersion": null, "daemonVersion": "0.3.3", "providers": [], "relay": "off", "storage": "ok"
+        }))
+        .unwrap();
+        let rpc = FakeRpc::new().on::<method::DiagnosticsGet>(move |_| Ok(host.clone()));
+        let paired = crate::model::state::AppState {
+            host: Some("selected-host".into()),
+            ..state(vec![], vec![], vec![])
+        };
+        let (_, _) = app(cx, Route::Settings(Section::About), paired, rpc);
+        assert_eq!(text("settings.about.host_version"), "Unknown");
+    }
+
     /// diagnostics-section.test.tsx: "opens bundled notices inside the app without a blocked new window" — the test
     /// runner has no notices beside it, so the dialog says they are unavailable.
     #[gpui::test]
@@ -266,7 +281,6 @@ mod tests {
             state(vec![], vec![], vec![]),
             rpc,
         );
-        assert_eq!(text("settings.about.host_version"), "Unknown");
         click(cx, "settings.about.notices");
         draw(cx);
         assert_eq!(text("dialog.title"), "Third-party notices");

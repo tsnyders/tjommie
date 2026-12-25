@@ -637,6 +637,9 @@ impl Team {
         if to.id == from.id {
             return Err(plain("You can't message yourself."));
         }
+        if to.provider == protocol::model::Provider::Unknown {
+            return Err(plain(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         if !from.can_message.contains(&to.id) {
             return Err(plain(format!(
                 "You're not allowed to message {}. The person can add {} to your Can message list.",

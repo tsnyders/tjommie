@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-24
+
+- **Update Tjommie on every phone and paired computer before you add an account for one of the new providers.** A phone or computer still on 0.9.1 can't load your accounts and agents once there is one.
+- Three new providers for your agents: OpenCode, Antigravity and OpenRouter. Add an account in Settings, Accounts, then choose the provider and model in the agent's settings. OpenCode takes its own sign-in, an OpenCode key or an Anthropic key. Antigravity takes its own sign-in or a Gemini key. OpenRouter takes an OpenRouter key and runs through OpenCode.
+- Antigravity agents run on Full auto only, because Antigravity does not always ask before it runs a command. Tjommie says so and does not start one on another autonomy.
+- OpenCode and OpenRouter agents can't use OpenCode's own timed jobs, helper agents or worktrees, because OpenCode starts those without asking you. Use Tjommie's routines and project teams instead.
+- An agent on an account you just added with a key works right away. Before, it stayed on "Needs setup" until you chose Check again or restarted Tjommie.
+- When two agents that share a key account start at the same moment, the second one waits its turn and then runs. Before, its message failed.
+- Prompt caching is always on, so an agent's follow-up messages cost much less. With Claude, and with Claude models through OpenRouter or an Anthropic key in OpenCode, Tjommie asks to keep the conversation cached for an hour where it can. The other providers decide for themselves.
+- There is a user guide: how to start, accounts, chats, routines, costs, prompt caching, and which model to choose for which job. It is in the `docs/guide` folder on GitHub.
+- New agent and agent settings: "Account and model" is no longer printed over by its own value in a narrower window, and more of the value shows. The Autonomy choice goes onto a second line instead of sticking out of its card.
+- Agent settings: Save changes and Cancel stay whole at every window width. Before, a middle-sized window cut them off at the right edge.
+- Longer text boxes, such as "What should this agent do?", grow with what you type, up to eight lines, instead of cutting through the second line.
+- New agent warns right away when a name is longer than 40 characters.
+- In dark mode, the close cross on dialogs is clearly visible.
+- Settings, Logins keeps its message readable at small window sizes, with its buttons underneath. On a Mac it says plainly that Logins isn't available yet, without Windows wording or buttons that can't work.
+- Each Settings page now opens at the top.
+- Settings, About shows the connected host's app version instead of "Unknown".
+- The message box no longer shows a microphone where dictation isn't available, such as on a Mac.
+- The browser panel's details say that each agent has a browser profile of its own, separate from yours.
+- If an agent uses an AI provider that only a newer Tjommie knows, it stays in your list with its chat readable, and says to update Tjommie, instead of stopping the lists from loading. This prepares the PC, Mac and Android apps for the new providers to come.
+
 ## 0.9.1 — 2026-12-23
 
 - On a Mac, the app is smaller: the older built-in browser it no longer used is gone. Agents keep browsing in the Google Chrome you already have.
@@ -12,7 +34,7 @@
 
 ## 0.9.0 — 2026-12-22
 
-- On a Mac, agents now have a browser. They can open pages, read them, click, type, fill in forms, upload and download files, and sign in from the vault without seeing the password. It runs on the Google Chrome you already have, which stays invisible: no Chrome window, Dock icon or Cmd+Tab entry. Each agent gets a Chrome profile of its own, apart from yours. Without Chrome, the browser stays off and the panel says Chrome is needed; Tjommie never downloads it.
+- On a Mac, agents now have a browser. They can open pages, read them, click, type, fill in forms, and upload and download files. It runs on the Google Chrome you already have, which stays invisible: no Chrome window, Dock icon or Cmd+Tab entry. Each agent gets a Chrome profile of its own, apart from yours. Without Chrome, the browser stays off and the panel says Chrome is needed; Tjommie never downloads it.
 - On a Mac, the browser panel shows the agent's page live and sharp. Choose Take control to click, scroll and type in the page yourself, and to copy and paste text between the page and your other apps, then Return to agent.
 - On a Mac, agents' browsers are built to cope with real sites: pages that never stop loading ads, cookie banners, long pages, and links or buttons that are partly covered.
 - On a Mac, Tjommie now updates itself: it downloads the new version, checks it is genuine and newer, and swaps it in when you choose Restart or next quit. It only does this from the Applications folder, and says so when it can't. Settings, About shows the same update status as Settings, General. Version 0.8.2 can't do this yet, so install 0.9.0 by hand from the disk image.

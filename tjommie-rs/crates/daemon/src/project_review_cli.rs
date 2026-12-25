@@ -298,6 +298,7 @@ pub async fn run_review_cli(options: ReviewCliOptions<'_>) -> Result<ReviewCliRe
         cwd: options.cwd.clone(),
         env: options.env.clone(),
         claude_api_key: api_key.clone().map(ApiKey),
+        provider_key: None,
     };
     let mut child = match options
         .host
@@ -475,6 +476,7 @@ pub async fn review_cli_version(
                 cwd: cwd.to_owned(),
                 env,
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await

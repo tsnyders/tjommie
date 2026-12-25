@@ -16,15 +16,21 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
+use crate::account_pricing::GEMINI_MODELS;
 use crate::account_quota::{
     AccountUsageRead, ClaudeUsageOptions, LimitSnapshot, UsageFetch, normalize_codex_usage, now_ms,
     read_claude_account_usage,
 };
-use crate::accounts_store::{bind_legacy_bots, get_default_account, list_accounts, provider_name};
-use crate::cli::{BoxFuture, CliExit, CliHost, Env, LaunchOptions, process_env};
+use crate::accounts_store::{
+    StoredAccount, bind_legacy_bots, chosen_account, get_default_account, list_accounts,
+    try_provider_name,
+};
+use crate::cli::{
+    BoxFuture, CliCommand, CliExit, CliHost, CliOutput, Env, LaunchOptions, process_env,
+};
 use crate::ids::{new_id, now_iso};
 use crate::providers::codex_rpc::{CodexServer, JsonRpcLines};
-use crate::providers::{LimitState, LimitWindow, ProviderError, js};
+use crate::providers::{ApiKey, LimitState, LimitWindow, ProviderError, js};
 use crate::server::RpcError;
 
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -212,11 +218,24 @@ pub fn parse_claude_status(text: &str) -> ClaudeStatus {
     try_parse_claude_status(text).unwrap_or_default()
 }
 
-fn provider_title(provider: Provider) -> &'static str {
+pub(crate) fn provider_title(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Opencode => "OpenCode",
+        Provider::Antigravity => "Antigravity",
+        Provider::Openrouter => "OpenRouter",
+        Provider::Unknown => "Unknown provider",
     }
+}
+
+/// What a provider answers while its sessions (WP1) or its setup, sign-in, accounts and models (WP2) aren't built.
+pub(crate) fn not_ready_text(provider: Provider) -> String {
+    format!("{} is not ready yet.", provider_title(provider))
+}
+
+fn not_ready(provider: Provider) -> RpcError {
+    RpcError::new(ErrorCode::Unavailable, not_ready_text(provider))
 }
 
 fn setup_of(
@@ -230,7 +249,123 @@ fn setup_of(
             setup: fields,
             sandbox,
         }),
+        Provider::Opencode => ProviderSetup::Opencode(fields),
+        Provider::Antigravity => ProviderSetup::Antigravity(fields),
+        Provider::Openrouter => ProviderSetup::Openrouter(fields),
+        Provider::Unknown => ProviderSetup::Unknown,
     }
+}
+
+/// The providers added with one adapter (`providers/acp.rs`). None has an account until the owner adds one.
+pub const NEW_PROVIDERS: [Provider; 3] = [
+    Provider::Opencode,
+    Provider::Antigravity,
+    Provider::Openrouter,
+];
+
+const SIGN_IN_NOT_CHECKED: &str =
+    "Sign-in not checked. If you are already signed in, choose Check again.";
+
+/// A model list larger than this is not a model list.
+const MODELS_OUTPUT_LIMIT: usize = 256 * 1024;
+
+pub(crate) fn sign_in_instruction(provider: Provider) -> String {
+    let command = match provider {
+        Provider::Antigravity => "agy login",
+        _ => "opencode auth login",
+    };
+    format!("Open a terminal, run `{command}`, then choose Check again.")
+}
+
+fn sign_out_instruction(provider: Provider) -> String {
+    let command = match provider {
+        Provider::Antigravity => "agy logout",
+        _ => "opencode auth logout",
+    };
+    format!(
+        "Sign out in {} itself: open a terminal and run `{command}`.",
+        provider_title(provider)
+    )
+}
+
+/// Whether the program says someone is signed in; `None` when its answer says neither.
+fn own_sign_in(provider: Provider, output: &CliOutput) -> Option<bool> {
+    if provider == Provider::Antigravity {
+        let text = format!("{}{}", output.stdout, output.stderr);
+        if text.contains("Please sign in") {
+            return Some(false);
+        }
+        return (output.code == Some(0) && !antigravity_models(&output.stdout).is_empty())
+            .then_some(true);
+    }
+    if output.code != Some(0) {
+        return None;
+    }
+    let listed: Value = serde_json::from_str(&output.stdout).ok()?;
+    listed.as_array().map(|entries| !entries.is_empty())
+}
+
+/// The environment variable `providers/acp.rs` hands this key to the program in.
+fn key_variable(provider: Provider, key: &str) -> &'static str {
+    match provider {
+        Provider::Openrouter => "OPENROUTER_API_KEY",
+        Provider::Antigravity => "GEMINI_API_KEY",
+        _ if key.starts_with("sk-ant-") => "ANTHROPIC_API_KEY",
+        _ => "OPENCODE_API_KEY",
+    }
+}
+
+/// `opencode models`: one `service/model` per line, kept to the services the account may use.
+fn opencode_models(stdout: &str, provider: Provider, key: Option<&str>) -> Vec<ModelInfo> {
+    let services: &[&str] = match (provider, key) {
+        (Provider::Openrouter, _) => &["openrouter"],
+        (_, Some(key)) if key.starts_with("sk-ant-") => &["anthropic"],
+        (_, Some(_)) => &["opencode", "opencode-go"],
+        (_, None) => &[],
+    };
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.contains(char::is_whitespace))
+        .filter(|line| {
+            line.split_once('/')
+                .is_some_and(|(service, _)| services.is_empty() || services.contains(&service))
+        })
+        .map(|line| ModelInfo {
+            id: line.to_string(),
+            label: line.to_string(),
+            is_default: false,
+        })
+        .collect()
+}
+
+/// `agy models`: `id<TAB>Label (Level)` lines. The ACP session takes the model and its thought level apart, so the
+/// levels of one model are one entry.
+fn antigravity_models(stdout: &str) -> Vec<ModelInfo> {
+    let mut models: Vec<ModelInfo> = Vec::new();
+    for line in stdout.lines() {
+        let Some((id, label)) = line.trim().split_once('\t') else {
+            continue;
+        };
+        let (id, label) = match ["-low", "-medium", "-high", "-xhigh"]
+            .iter()
+            .find_map(|level| id.strip_suffix(level))
+        {
+            Some(base) => (
+                base,
+                label.rsplit_once(" (").map_or(label, |(name, _)| name),
+            ),
+            None => (id, label),
+        };
+        if !models.iter().any(|model| model.id == id) {
+            models.push(ModelInfo {
+                id: id.to_string(),
+                label: label.to_string(),
+                is_default: models.is_empty(),
+            });
+        }
+    }
+    models
 }
 
 fn not_installed(provider: Provider) -> ProviderSetup {
@@ -513,21 +648,32 @@ impl Setup {
             {
                 continue;
             }
-            let id = format!("{}-main", provider_name(provider));
+            let name = try_provider_name(provider)?;
+            let id = format!("{name}-main");
             let folder = accounts_dir.join(&id);
             std::fs::create_dir_all(&folder)?;
             db.execute(
                 "INSERT OR IGNORE INTO accounts (id, provider, label, kind, folder, created_at) VALUES (?1, ?2, ?3, 'subscription', ?4, ?5)",
                 rusqlite::params![
                     id,
-                    provider_name(provider),
-                    if provider == Provider::Claude { "Claude" } else { "Codex" },
+                    name,
+                    match provider {
+                        Provider::Claude => "Claude",
+                        Provider::Codex => "Codex",
+                        Provider::Opencode => "OpenCode",
+                        Provider::Antigravity => "Antigravity",
+                        Provider::Openrouter => "OpenRouter",
+                        Provider::Unknown => return Err(RpcError::new(ErrorCode::BadParams, crate::bots::UNKNOWN_PROVIDER_ERROR)),
+                    },
                     folder.to_string_lossy(),
                     now_iso()
                 ],
             )?;
         }
         for account in list_accounts(db, false)? {
+            if account.provider == Provider::Unknown {
+                continue;
+            }
             let account = Account {
                 id: account.id,
                 provider: account.provider,
@@ -564,6 +710,9 @@ impl Setup {
     }
 
     pub fn prepare_account_folder(&self, account: &Account, data_root: &Path) -> io::Result<()> {
+        if account.provider == Provider::Unknown {
+            return Ok(());
+        }
         let account = self.mapped(account);
         let folder = Path::new(&account.folder);
         std::fs::create_dir_all(folder)?;
@@ -578,14 +727,17 @@ impl Setup {
     }
 
     pub fn account_for(&self, db: &Connection, provider: Provider) -> Result<Account, RpcError> {
-        let account = get_default_account(db, provider)?;
-        Ok(self.mapped(&Account {
+        Ok(self.program_account(get_default_account(db, provider)?))
+    }
+
+    fn program_account(&self, account: StoredAccount) -> Account {
+        self.mapped(&Account {
             id: account.id,
-            provider,
+            provider: account.provider,
             kind: account.kind,
             label: account.label,
             folder: account.folder,
-        }))
+        })
     }
 
     /// `accountEnv`: the account folder as the CLI's config home, over a scrubbed environment. Every `claude` launch
@@ -595,10 +747,25 @@ impl Setup {
     }
 
     pub fn account_env_from(&self, account: &Account, base: &Env) -> Env {
-        let key = if account.provider == Provider::Claude {
-            "CLAUDE_CONFIG_DIR"
-        } else {
-            "CODEX_HOME"
+        let key = match account.provider {
+            Provider::Claude => "CLAUDE_CONFIG_DIR",
+            Provider::Codex => "CODEX_HOME",
+            // OpenCode prefers a sign-in it saved itself over the key it is given, which would charge the wrong
+            // account, and copies its old sign-in file into any new database. So a key gets its own data folder.
+            Provider::Opencode | Provider::Openrouter if account.kind == AccountKind::ApiKey => {
+                const DATA: &str = "XDG_DATA_HOME";
+                let mut env = self.0.cli.cli_env_from(&Env::new(), base);
+                // Windows ignores the case of a name.
+                env.retain(|name, _| !name.eq_ignore_ascii_case(DATA));
+                let folder = self.0.cli.provider_account_folder(&account.folder);
+                env.insert(DATA.into(), folder);
+                return env;
+            }
+            // No config home of ours: an own sign-in is the program's, and a key travels in the environment.
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return self.0.cli.cli_env_from(&Env::new(), base);
+            }
+            Provider::Unknown => return Env::new(),
         };
         let mut env = self.0.cli.cli_env_from(
             &Env::from([(key.to_string(), account.folder.clone())]),
@@ -610,11 +777,17 @@ impl Setup {
         env
     }
 
-    /// `checkSetup`: both providers' default accounts. TypeScript's version rejects when a check ends in a worker
+    /// `checkSetup`: Claude's and Codex's default accounts, and a newer provider's once it has an account. TypeScript's version rejects when a check ends in a worker
     /// termination; here the account runtime's outcome stands in, "could not be checked".
     pub fn check_setup(&self, db: &Connection) -> BoxFuture<'static, Vec<ProviderSetup>> {
-        let accounts = [Provider::Claude, Provider::Codex]
-            .map(|provider| (provider, self.account_for(db, provider)));
+        let added = NEW_PROVIDERS
+            .into_iter()
+            .filter(|provider| get_default_account(db, *provider).is_ok());
+        let accounts: Vec<_> = [Provider::Claude, Provider::Codex]
+            .into_iter()
+            .chain(added)
+            .map(|provider| (provider, self.account_for(db, provider)))
+            .collect();
         let setup = self.clone();
         Box::pin(async move {
             let mut setups = Vec::new();
@@ -643,7 +816,63 @@ impl Setup {
         match account.provider {
             Provider::Claude => self.claude_setup(account).await,
             Provider::Codex => self.codex_setup(account).await,
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                self.acp_setup(account).await
+            }
+            Provider::Unknown => Ok(ProviderSetup::Unknown),
         }
+    }
+
+    /// OpenCode, Antigravity and OpenRouter. An own sign-in is asked of the program; what it prints is only counted,
+    /// never kept. For a key account the runtime decides `signed_in` from the stored key.
+    async fn acp_setup(&self, account: &Account) -> Result<ProviderSetup, ProviderError> {
+        let provider = account.provider;
+        let Some(cmd) = self.0.cli.find_cli(provider) else {
+            return Ok(not_installed(provider));
+        };
+        let env = self.account_env(account);
+        let version = self
+            .0
+            .cli
+            .run_cli(&cmd, &["--version".to_string()], &env, RUN_TIMEOUT)
+            .await?;
+        if version.code != Some(0) {
+            let error = format!("{} version check failed", provider_title(provider));
+            return Ok(failed_check(provider, None, &error));
+        }
+        let mut fields = SetupFields {
+            installed: true,
+            version: parse_version(&version.stdout),
+            signed_in: false,
+            account: None,
+            plan: None,
+            error: None,
+        };
+        if account.kind == AccountKind::Subscription {
+            let args: &[&str] = match provider {
+                Provider::Antigravity => &["models"],
+                _ => &["auth", "list", "--format", "json", "--standalone"],
+            };
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let output = self.0.cli.run_cli(&cmd, &args, &env, RUN_TIMEOUT).await?;
+            match own_sign_in(provider, &output) {
+                Some(true) => fields.signed_in = true,
+                Some(false) => {
+                    fields.error =
+                        Some(format!("Not signed in. {}", sign_in_instruction(provider)));
+                }
+                // Not known: agents may try, and the note says why.
+                None => {
+                    fields.signed_in = true;
+                    fields.error = Some(SIGN_IN_NOT_CHECKED.into());
+                }
+            }
+        }
+        Ok(setup_of(
+            provider,
+            fields,
+            CodexSandboxReadiness::Unavailable,
+        ))
     }
 
     async fn claude_setup(&self, account: &Account) -> Result<ProviderSetup, ProviderError> {
@@ -801,19 +1030,28 @@ impl Setup {
             .cli
             .worker_accounts_root()
             .unwrap_or_else(|| accounts_root.to_path_buf());
-        if account.provider == Provider::Claude {
-            let options = ClaudeUsageOptions {
-                accounts_root: root,
-                fetch: self.0.fetch.as_ref(),
-                now: &now_ms,
-            };
-            return read_claude_account_usage(&account, &options).await;
+        match account.provider {
+            Provider::Claude => {
+                let options = ClaudeUsageOptions {
+                    accounts_root: root,
+                    fetch: self.0.fetch.as_ref(),
+                    now: &now_ms,
+                };
+                read_claude_account_usage(&account, &options).await
+            }
+            Provider::Codex => {
+                let value = self
+                    .read_codex_account_limits(&account)
+                    .await
+                    .unwrap_or(Value::Null);
+                normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
+            }
+            // These report no usage windows.
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => AccountUsageRead::Unavailable { error: None },
         }
-        let value = self
-            .read_codex_account_limits(&account)
-            .await
-            .unwrap_or(Value::Null);
-        normalize_codex_usage(&value, parse_codex_account_limits(&value).as_deref())
     }
 
     pub fn prepare_codex_sandbox(
@@ -899,6 +1137,19 @@ impl Setup {
     /// Explicit owner removal only. The provider removes its own authentication using the selected account home;
     /// Tjommie never reads or copies a credential file.
     pub async fn logout_account(&self, account: &Account) -> Result<(), RpcError> {
+        let args: Vec<String> = match account.provider {
+            Provider::Claude => vec!["auth".into(), "logout".into()],
+            Provider::Codex => vec!["logout".into()],
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(bad_state(&sign_out_instruction(account.provider)));
+            }
+            Provider::Unknown => {
+                return Err(RpcError::new(
+                    ErrorCode::BadParams,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
+        };
         let account = self.mapped(account);
         let cmd = self.0.cli.find_cli(account.provider).ok_or_else(|| {
             RpcError::new(
@@ -906,11 +1157,6 @@ impl Setup {
                 "Install this account's provider before removing its local sign-in.",
             )
         })?;
-        let args: Vec<String> = if account.provider == Provider::Claude {
-            vec!["auth".into(), "logout".into()]
-        } else {
-            vec!["logout".into()]
-        };
         match self
             .0
             .cli
@@ -971,15 +1217,23 @@ impl Setup {
     ) -> Result<SignInStart, RpcError> {
         let account = self.mapped(account);
         let provider = account.provider;
+        let name = match provider {
+            Provider::Claude => "Claude",
+            Provider::Codex => "Codex",
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                return Err(bad_state(&sign_in_instruction(provider)));
+            }
+            Provider::Unknown => {
+                return Err(RpcError::new(
+                    ErrorCode::BadParams,
+                    crate::bots::UNKNOWN_PROVIDER_ERROR,
+                ));
+            }
+        };
         let attempt = {
             let mut sign_ins = self.0.sign_ins.lock().expect("sign-ins lock");
             if let Some(running) = sign_ins.get(&account.folder) {
                 let url = running.url.lock().expect("url lock").clone();
-                let name = if provider == Provider::Claude {
-                    "Claude"
-                } else {
-                    "Codex"
-                };
                 let Some(url) = url.filter(|_| running.provider == provider) else {
                     return Err(RpcError::new(
                         ErrorCode::Busy,
@@ -1011,6 +1265,14 @@ impl Setup {
         let started = match provider {
             Provider::Claude => self.start_claude_sign_in(&account, &attempt).await,
             Provider::Codex => self.start_codex_sign_in(&account, &attempt).await,
+            // Answered above; kept so the match stays complete.
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                Err(not_ready(provider))
+            }
+            Provider::Unknown => Err(RpcError::new(
+                ErrorCode::BadParams,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            )),
         };
         if started.is_err() {
             attempt.finish(false);
@@ -1049,6 +1311,7 @@ impl Setup {
             cwd: account.folder.clone(),
             env,
             claude_api_key: None,
+            provider_key: None,
         };
         let child = self
             .0
@@ -1268,8 +1531,35 @@ impl Setup {
         db: &Connection,
         provider: Provider,
     ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
-        if provider == Provider::Claude {
-            return Box::pin(async { Ok(crate::models::claude_models()) });
+        self.list_models_of(db, provider, None, None)
+    }
+
+    /// `list_models` for the chosen account of OpenCode, Antigravity or OpenRouter, with its stored key when it runs
+    /// on one. Claude's and Codex's lists don't follow the account.
+    pub fn list_models_of(
+        &self,
+        db: &Connection,
+        provider: Provider,
+        account_id: Option<&str>,
+        key: Option<String>,
+    ) -> BoxFuture<'static, Result<Vec<ModelInfo>, RpcError>> {
+        match provider {
+            Provider::Claude => return Box::pin(async { Ok(crate::models::claude_models()) }),
+            Provider::Unknown => {
+                return Box::pin(async {
+                    Err(RpcError::new(
+                        ErrorCode::BadParams,
+                        crate::bots::UNKNOWN_PROVIDER_ERROR,
+                    ))
+                });
+            }
+            Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                let account = chosen_account(db, provider, account_id)
+                    .map(|account| self.program_account(account));
+                let setup = self.clone();
+                return Box::pin(async move { setup.acp_models(&account?, key).await });
+            }
+            Provider::Codex => {}
         }
         let account = self.account_for(db, Provider::Codex);
         let setup = self.clone();
@@ -1302,6 +1592,86 @@ impl Setup {
                 })
                 .collect())
         })
+    }
+
+    /// The models of OpenCode, Antigravity or OpenRouter, asked of the program.
+    async fn acp_models(
+        &self,
+        account: &Account,
+        key: Option<String>,
+    ) -> Result<Vec<ModelInfo>, RpcError> {
+        let provider = account.provider;
+        let keyed = account.kind == AccountKind::ApiKey;
+        if keyed && key.is_none() {
+            return Err(bad_state("Add an API key in Accounts."));
+        }
+        let cmd = self.0.cli.find_cli(provider).ok_or_else(|| {
+            let text = format!("{} is not installed", provider_title(provider));
+            RpcError::new(ErrorCode::NotInstalled, text)
+        })?;
+        // `agy models` answers only for a signed-in user, whatever key it is given: a key account offers the
+        // models it can be charged for.
+        if provider == Provider::Antigravity && keyed {
+            return Ok(GEMINI_MODELS
+                .iter()
+                .enumerate()
+                .map(|(index, (id, label, ..))| ModelInfo {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    is_default: index == 0,
+                })
+                .collect());
+        }
+        let args: &[&str] = match provider {
+            Provider::Antigravity => &["models"],
+            // Standalone: the shared background service would not see this child's key.
+            _ => &["models", "--standalone"],
+        };
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        let listed = self
+            .run_with_key(&cmd, &args, account, key.as_deref())
+            .await;
+        let failed = || {
+            let text = format!(
+                "{} could not list its models. Check the account in Accounts.",
+                provider_title(provider)
+            );
+            RpcError::new(ErrorCode::Unavailable, text)
+        };
+        let output = listed.map_err(|_| failed())?;
+        if output.code != Some(0) || output.stdout.len() > MODELS_OUTPUT_LIMIT {
+            return Err(failed());
+        }
+        let models = match provider {
+            Provider::Antigravity => antigravity_models(&output.stdout),
+            _ => opencode_models(&output.stdout, provider, key.as_deref()),
+        };
+        if models.is_empty() {
+            return Err(failed());
+        }
+        Ok(models)
+    }
+
+    /// `run_cli`, handing over a pasted key the only way a child may get one (`LaunchOptions::provider_key`).
+    async fn run_with_key(
+        &self,
+        cmd: &CliCommand,
+        args: &[String],
+        account: &Account,
+        key: Option<&str>,
+    ) -> io::Result<CliOutput> {
+        let env = self.account_env(account);
+        let Some(key) = key else {
+            return self.0.cli.run_cli(cmd, args, &env, RUN_TIMEOUT).await;
+        };
+        let options = LaunchOptions {
+            cwd: std::env::current_dir()?.to_string_lossy().into_owned(),
+            env,
+            claude_api_key: None,
+            provider_key: Some((key_variable(account.provider, key), ApiKey(key.into()))),
+        };
+        let child = self.0.cli.launch(cmd, args.to_vec(), options).await?;
+        crate::cli::collect(child, RUN_TIMEOUT).await
     }
 }
 

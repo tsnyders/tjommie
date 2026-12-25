@@ -21,6 +21,20 @@ use crate::providers::ProviderError;
 use crate::server::{Handlers, RpcError};
 use crate::win::acl::{BotHome, Protection};
 
+pub const UNKNOWN_PROVIDER_ERROR: &str =
+    "This agent uses a provider this version of Tjommie doesn't know. Update Tjommie to use it.";
+
+pub(crate) fn known_provider_text(provider: Provider) -> Result<&'static str, RpcError> {
+    match provider {
+        Provider::Claude => Ok("claude"),
+        Provider::Codex => Ok("codex"),
+        Provider::Opencode => Ok("opencode"),
+        Provider::Antigravity => Ok("antigravity"),
+        Provider::Openrouter => Ok("openrouter"),
+        Provider::Unknown => Err(bad_params(UNKNOWN_PROVIDER_ERROR)),
+    }
+}
+
 /// A bot as stored: everything but its live state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredBot {
@@ -186,12 +200,27 @@ pub fn default_autonomy_on(macos: bool) -> Autonomy {
     }
 }
 
+/// Refused on create and update, and again when the agent starts (`providers/acp.rs`).
+pub(crate) const ANTIGRAVITY_FULL_ONLY: &str = "Antigravity can only run on Full auto. Change this agent's autonomy or choose another provider.";
+
+fn check_autonomy(provider: Provider, autonomy: Autonomy) -> Result<(), RpcError> {
+    if provider == Provider::Antigravity && autonomy != Autonomy::Full {
+        return Err(bad_params(ANTIGRAVITY_FULL_ONLY));
+    }
+    Ok(())
+}
+
 /// Makes the home folder with `notes.md` and an `inbox`, then the row, its chat and its links in one transaction.
 pub fn create_bot(
     db: &Connection,
     bots_dir: &Path,
     input: &BotInput,
 ) -> Result<StoredBot, RpcError> {
+    let provider_text = known_provider_text(input.provider)?;
+    check_autonomy(
+        input.provider,
+        input.autonomy.unwrap_or_else(default_autonomy),
+    )?;
     assert_name_free(db, &input.name, None)?;
     let account_id = account_pin(db, input.provider, input.account_id.clone().flatten())?;
     let project_folder = check_project_folder(input.project_folder.clone().flatten(), bots_dir)?;
@@ -210,7 +239,7 @@ pub fn create_bot(
                 text(&input.color),
                 text(&input.shape),
                 input.instructions,
-                text(&input.provider),
+                provider_text,
                 input.model,
                 account_id,
                 text(&input.autonomy.unwrap_or_else(default_autonomy)),
@@ -254,7 +283,15 @@ pub fn update_bot(db: &Connection, id: &str, patch: &BotPatch) -> Result<StoredB
         None => bot.project_folder.clone(),
         Some(folder) => check_project_folder(folder.clone(), home_parent(&bot))?,
     };
+    if bot.provider == Provider::Unknown
+        && (patch.provider.is_some() || patch.model.is_some() || patch.account_id.is_some())
+    {
+        return Err(bad_params(UNKNOWN_PROVIDER_ERROR));
+    }
     let provider = patch.provider.unwrap_or(bot.provider);
+    if let Some(requested) = patch.provider {
+        known_provider_text(requested)?;
+    }
     let account_id = if patch.account_id.is_some() || provider != bot.provider {
         account_pin(db, provider, patch.account_id.clone().flatten())?
     } else {
@@ -266,24 +303,48 @@ pub fn update_bot(db: &Connection, id: &str, patch: &BotPatch) -> Result<StoredB
         bot.limited_until.clone()
     };
     let transaction = db.unchecked_transaction()?;
-    transaction.execute(
-        "UPDATE bots SET name = ?1, color = ?2, shape = ?3, instructions = ?4, provider = ?5, model = ?6, account_id = ?7, autonomy = ?8,
-         project_folder = ?9, browser = ?10, limited_until = ?11 WHERE id = ?12",
-        params![
-            patch.name.as_ref().unwrap_or(&bot.name),
-            text(&patch.color.unwrap_or(bot.color)),
-            text(&patch.shape.unwrap_or(bot.shape)),
-            patch.instructions.as_ref().unwrap_or(&bot.instructions),
-            text(&provider),
-            patch.model.as_ref().unwrap_or(&bot.model),
-            account_id,
-            text(&patch.autonomy.unwrap_or(bot.autonomy)),
-            project_folder,
-            patch.browser.unwrap_or(bot.browser),
-            limited_until,
-            id,
-        ],
-    )?;
+    match patch.provider {
+        Some(requested) => {
+            let provider_text = known_provider_text(requested)?;
+            transaction.execute(
+                "UPDATE bots SET name = ?1, color = ?2, shape = ?3, instructions = ?4, provider = ?5, model = ?6, account_id = ?7, autonomy = ?8,
+                 project_folder = ?9, browser = ?10, limited_until = ?11 WHERE id = ?12",
+                params![
+                    patch.name.as_ref().unwrap_or(&bot.name),
+                    text(&patch.color.unwrap_or(bot.color)),
+                    text(&patch.shape.unwrap_or(bot.shape)),
+                    patch.instructions.as_ref().unwrap_or(&bot.instructions),
+                    provider_text,
+                    patch.model.as_ref().unwrap_or(&bot.model),
+                    account_id,
+                    text(&patch.autonomy.unwrap_or(bot.autonomy)),
+                    project_folder,
+                    patch.browser.unwrap_or(bot.browser),
+                    limited_until,
+                    id,
+                ],
+            )?;
+        }
+        None => {
+            transaction.execute(
+                "UPDATE bots SET name = ?1, color = ?2, shape = ?3, instructions = ?4, model = ?5, account_id = ?6, autonomy = ?7,
+                 project_folder = ?8, browser = ?9, limited_until = ?10 WHERE id = ?11",
+                params![
+                    patch.name.as_ref().unwrap_or(&bot.name),
+                    text(&patch.color.unwrap_or(bot.color)),
+                    text(&patch.shape.unwrap_or(bot.shape)),
+                    patch.instructions.as_ref().unwrap_or(&bot.instructions),
+                    patch.model.as_ref().unwrap_or(&bot.model),
+                    account_id,
+                    text(&patch.autonomy.unwrap_or(bot.autonomy)),
+                    project_folder,
+                    patch.browser.unwrap_or(bot.browser),
+                    limited_until,
+                    id,
+                ],
+            )?;
+        }
+    }
     if let Some(targets) = &patch.can_message {
         set_links(&transaction, id, targets)?;
     }
@@ -299,12 +360,26 @@ pub fn validate_bot_patch(
     bot: &StoredBot,
     patch: &BotPatch,
 ) -> Result<(), RpcError> {
+    if let Some(provider) = patch.provider {
+        known_provider_text(provider)?;
+    }
+    if bot.provider == Provider::Unknown
+        && (patch.provider.is_some() || patch.model.is_some() || patch.account_id.is_some())
+    {
+        return Err(bad_params(UNKNOWN_PROVIDER_ERROR));
+    }
     if patch
         .provider
         .is_some_and(|provider| provider != bot.provider)
         && patch.model.is_none()
     {
         return Err(bad_params("A model is required when changing provider"));
+    }
+    if patch.provider.is_some() || patch.autonomy.is_some() {
+        check_autonomy(
+            patch.provider.unwrap_or(bot.provider),
+            patch.autonomy.unwrap_or(bot.autonomy),
+        )?;
     }
     if let Some(name) = &patch.name {
         assert_name_free(db, name, Some(&bot.id))?;
@@ -331,12 +406,13 @@ fn account_pin(
     provider: Provider,
     requested: Option<String>,
 ) -> Result<Option<String>, RpcError> {
+    let provider_text = known_provider_text(provider)?;
     let read = |row: &Row<'_>| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
     let row = match &requested {
         None => db
             .query_row(
                 "SELECT id, provider FROM accounts WHERE provider = ?1 AND deleted_at IS NULL ORDER BY is_default DESC, created_at, id LIMIT 1",
-                [text(&provider)],
+                [provider_text],
                 read,
             )
             .optional()?,
@@ -348,7 +424,7 @@ fn account_pin(
         }
         return Ok(None); // Legacy unit fixtures can have no accounts; the daemon makes them before creating bots.
     };
-    if account_provider != text(&provider) {
+    if account_provider != provider_text {
         return Err(bad_params("The account must use the agent's provider."));
     }
     Ok(Some(id))

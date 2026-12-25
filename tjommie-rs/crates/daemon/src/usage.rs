@@ -13,7 +13,7 @@ use regex::Regex;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
-use crate::accounts_store::{bad, iso, provider_from, provider_name};
+use crate::accounts_store::{bad, iso, provider_from, try_provider_name};
 use crate::ids::{new_id, now_iso};
 use crate::server::RpcError;
 
@@ -138,9 +138,9 @@ pub fn record_usage(db: &Connection, input: &UsageInput) -> Result<bool, RpcErro
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
+    let provider_text = try_provider_name(input.provider)?;
     let Some((_, account_kind)) = account.filter(|(provider, kind)| {
-        provider == provider_name(input.provider)
-            && matches!(kind.as_str(), "subscription" | "api_key")
+        provider == provider_text && matches!(kind.as_str(), "subscription" | "api_key")
     }) else {
         return Err(bad("Usage must identify its actual provider account"));
     };
@@ -152,7 +152,7 @@ pub fn record_usage(db: &Connection, input: &UsageInput) -> Result<bool, RpcErro
         id: input.id.clone().unwrap_or_else(new_id),
         bot_id: input.bot_id.clone(),
         account_id: input.account_id.clone(),
-        provider: provider_name(input.provider).into(),
+        provider: provider_text.into(),
         model: input.model.clone(),
         input: input.input as i64,
         cached_input: input.cached_input as i64,
@@ -322,7 +322,9 @@ pub fn query_usage(db: &Connection, query: &UsageQuery) -> Result<UsageReport, R
     let mut values: Vec<Sql> = vec![Sql::Text(from.clone()), Sql::Text(to.clone())];
     let provider = query
         .provider
-        .map(|provider| provider_name(provider).to_string());
+        .map(try_provider_name)
+        .transpose()?
+        .map(str::to_owned);
     for (filter, value) in [
         ("bot_id = ?", &query.bot_id),
         ("account_id = ?", &query.account_id),

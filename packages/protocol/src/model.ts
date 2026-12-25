@@ -7,8 +7,15 @@ export const TEAM_ROOM_ID = "team";
 export const SETUP_SIGN_IN_PREFIX = "Sign in to";
 export const SETUP_CODEX_SANDBOX_REASON = "Set up Codex's sandbox";
 
-export const Provider = z.enum(["claude", "codex"]);
-export type Provider = z.infer<typeof Provider>;
+export const KnownProvider = z.enum(["claude", "codex", "opencode", "antigravity", "openrouter"]);
+export type KnownProvider = z.infer<typeof KnownProvider>;
+
+const ProviderValue = z.enum([...KnownProvider.options, "unknown"]);
+export const Provider = z.codec(z.string(), ProviderValue, {
+  decode: (value) => KnownProvider.safeParse(value).data ?? "unknown",
+  encode: (value) => value,
+});
+export type Provider = z.output<typeof Provider>;
 
 // ask: every change needs you. folder: free inside its own folders. full: never asks.
 export const Autonomy = z.enum(["ask", "folder", "full"]);
@@ -52,7 +59,7 @@ const botFields = {
   color: BotColor,
   shape: BotShape,
   instructions: z.string().max(20_000),
-  provider: Provider,
+  provider: KnownProvider,
   model: z.string().min(1).max(100),
   accountId: z.string().min(1).max(256).nullable().optional(),
   autonomy: Autonomy,
@@ -112,11 +119,44 @@ const ProviderSetupFields = {
 };
 export const CodexSandboxReadiness = z.enum(["ready", "notConfigured", "updateRequired", "unavailable"]);
 export type CodexSandboxReadiness = z.infer<typeof CodexSandboxReadiness>;
-export const ProviderSetup = z.discriminatedUnion("provider", [
-  z.object({ provider: z.literal("claude"), ...ProviderSetupFields }),
-  z.object({ provider: z.literal("codex"), ...ProviderSetupFields, sandbox: CodexSandboxReadiness }),
+export const ClaudeProviderSetup = z.object({ provider: z.literal("claude"), ...ProviderSetupFields });
+export type ClaudeProviderSetup = z.infer<typeof ClaudeProviderSetup>;
+export const CodexProviderSetup = z.object({ provider: z.literal("codex"), ...ProviderSetupFields, sandbox: CodexSandboxReadiness });
+export type CodexProviderSetup = z.infer<typeof CodexProviderSetup>;
+export const OpencodeProviderSetup = z.object({ provider: z.literal("opencode"), ...ProviderSetupFields });
+export const AntigravityProviderSetup = z.object({ provider: z.literal("antigravity"), ...ProviderSetupFields });
+export const OpenrouterProviderSetup = z.object({ provider: z.literal("openrouter"), ...ProviderSetupFields });
+export const UnknownProviderSetup = z.object({ provider: z.literal("unknown") });
+const ProviderSetupOutput = z.discriminatedUnion("provider", [
+  ClaudeProviderSetup,
+  CodexProviderSetup,
+  OpencodeProviderSetup,
+  AntigravityProviderSetup,
+  OpenrouterProviderSetup,
+  UnknownProviderSetup,
 ]);
-export type ProviderSetup = z.infer<typeof ProviderSetup>;
+const UnknownProviderSetupInput = z.object({
+  provider: z.string().refine((value) => !KnownProvider.safeParse(value).success),
+});
+const KnownProviderSetup = z.union([
+  ClaudeProviderSetup,
+  CodexProviderSetup,
+  OpencodeProviderSetup,
+  AntigravityProviderSetup,
+  OpenrouterProviderSetup,
+]);
+export const ProviderSetup = z.codec(
+  z.union([...KnownProviderSetup.options, UnknownProviderSetupInput]),
+  ProviderSetupOutput,
+  {
+    decode: (value) => {
+      const known = KnownProviderSetup.safeParse(value);
+      return known.success ? known.data : { provider: "unknown" as const };
+    },
+    encode: (value) => value,
+  },
+);
+export type ProviderSetup = z.output<typeof ProviderSetup>;
 
 export const ModelInfo = z.object({ id: z.string(), label: z.string(), isDefault: z.boolean() });
 export type ModelInfo = z.infer<typeof ModelInfo>;

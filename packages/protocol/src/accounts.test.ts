@@ -108,4 +108,22 @@ describe("account and usage contracts", () => {
     expect(cancel.params.safeParse({ attemptId: "attempt-1", id: "claude-main" }).success).toBe(false);
     expect(cancel.result.parse({})).toEqual({});
   });
+
+  it("maps unknown providers to unknown in account lists while refusing them in requests", () => {
+    const list = accountMethods["accounts.list"].result.parse([{
+      id: "future-main", provider: "future", label: "Future", kind: "subscription", isDefault: true,
+      isFallback: false, spendingCapUsd: null, createdAt: "2026-10-22T00:00:00.000Z", hasCredential: false,
+      setup: { provider: "future", installed: true }, limits: [], signIn: null,
+      spending: { knownUsd: 0, unknownRows: 0, capUsd: null, blocked: false },
+    }]);
+    expect(list[0].provider).toBe("unknown");
+    expect(list[0].setup).toEqual({ provider: "unknown" });
+
+    const range = { from: "2026-10-01T00:00:00.000Z", to: "2026-11-01T00:00:00.000Z" };
+    for (const provider of ["future", "unknown"]) {
+      expect(accountMethods["accounts.create"].params.safeParse({ provider, label: "Work", kind: "subscription" }).success).toBe(false);
+      expect(accountMethods["accounts.create"].params.safeParse({ provider, label: "API", kind: "api_key", apiKey: "synthetic", spendingCapUsd: 1 }).success).toBe(false);
+      expect(accountMethods["usage.query"].params.safeParse({ ...range, provider }).success).toBe(false);
+    }
+  });
 });

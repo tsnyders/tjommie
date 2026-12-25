@@ -14,7 +14,7 @@ use protocol::model::{Provider, ProviderSetup};
 use protocol::wire::{Empty, ProviderParams, method};
 
 use crate::guard::guarded_async;
-use crate::model::accounts::accounts_of;
+use crate::model::accounts::{accounts_of, signs_in_here};
 use crate::model::labels::error_text;
 use crate::model::setup::{
     CardView, LocalState, SandboxView, SignIn, SignIns, card_view, live_sign_ins, plan_label,
@@ -29,7 +29,13 @@ use crate::ui::shell::route::{Navigate as _, Route};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
 
-const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+const PROVIDERS: [Provider; 5] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Opencode,
+    Provider::Antigravity,
+    Provider::Openrouter,
+];
 
 const CLAUDE_CODE: &str = "https://claude.com/claude-code";
 const NPM: &str = "npm install -g @openai/codex";
@@ -83,6 +89,10 @@ fn key_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Opencode => "opencode",
+        Provider::Antigravity => "antigravity",
+        Provider::Openrouter => "openrouter",
+        Provider::Unknown => "unknown",
     }
 }
 
@@ -93,6 +103,9 @@ fn entry_for(setup: Option<&[ProviderSetup]>, provider: Provider) -> Option<&Pro
             (entry, provider),
             (ProviderSetup::Claude(_), Provider::Claude)
                 | (ProviderSetup::Codex(_), Provider::Codex)
+                | (ProviderSetup::Opencode(_), Provider::Opencode)
+                | (ProviderSetup::Antigravity(_), Provider::Antigravity)
+                | (ProviderSetup::Openrouter(_), Provider::Openrouter)
         )
     })
 }
@@ -126,14 +139,14 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let cards = provider_cards(window, cx);
     let intro = if remote_mac(cx) {
-        "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps \
-         its own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on the host PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     } else if crate::ui::this_mac::this_mac(cx) {
-        "Tjommie runs your agents with Claude Code and Codex on this Mac. Sign in to each one once. Tjommie keeps its \
-         own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on this Mac. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     } else {
-        "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its \
-         own sign-in, separate from how you use these tools yourself, and never sees your password."
+        "Tjommie runs your agents on this PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps \
+         its own sign-in, apart from how you use them yourself, and never sees your password."
     };
     let theme = theme(cx);
     let colors = palette(cx);
@@ -181,10 +194,15 @@ pub fn first_run(window: &mut Window, cx: &mut App) -> AnyElement {
             )
             .mt(r(theme.space.s12)),
         )
+        .child(paragraph(
+            "setup.more",
+            "You can also use OpenCode, Antigravity or OpenRouter: add them in Settings → Accounts.",
+            true,
+        ))
         .into_any_element()
 }
 
-/// Claude Code and Codex side by side (`ProviderCards`).
+/// Claude Code and Codex side by side (`ProviderCards`), then each other provider that has an account.
 pub fn provider_cards(window: &mut Window, cx: &mut App) -> AnyElement {
     let cards = window.use_keyed_state("setup.cards", cx, |_, _| Cards::default());
     let (setup, ended) = {
@@ -210,6 +228,10 @@ pub fn provider_cards(window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let shown: Vec<AnyElement> = PROVIDERS
         .iter()
+        .filter(|provider| {
+            // The daemon sends no entry for one of the others until it has an account.
+            signs_in_here(**provider) || entry_for(setup.as_deref(), **provider).is_some()
+        })
         .map(|provider| card(&cards, *provider, setup.as_deref(), cx))
         .collect();
     div()
@@ -261,7 +283,8 @@ fn card(
                 .child(text.clone())
         });
     let version = entry
-        .and_then(|entry| report_of(entry).version.clone())
+        .and_then(report_of)
+        .and_then(|report| report.version.clone())
         .filter(|version| !version.is_empty())
         .map(|version| format!("Version {version}"))
         .or_else(|| (view == CardView::NotInstalled).then(|| "Not installed".to_owned()));
@@ -296,6 +319,10 @@ fn card(
                         .path(match provider {
                             Provider::Claude => "icons/i/175/sparkles.svg",
                             Provider::Codex => "icons/i/175/terminal.svg",
+                            Provider::Opencode => "icons/i/175/terminal.svg",
+                            Provider::Antigravity => "icons/i/175/sparkles.svg",
+                            Provider::Openrouter => "icons/i/175/terminal.svg",
+                            Provider::Unknown => "icons/i/175/sparkles.svg",
                         })
                         .size(r(18.))
                         .text_color(hsla(colors.icon.base)),
@@ -393,6 +420,9 @@ fn content(
             .on_press(move |_, cx| start_sign_in(&cards, provider, cx))
             .into_any_element()
     };
+    if !signs_in_here(provider) {
+        return terminal_content(provider, view, check_again(), &body, cx);
+    }
     match view {
         CardView::Checking => (
             vec![body("Checking".into(), Some("loader-circle"), false)],
@@ -554,6 +584,59 @@ fn content(
             }
             (said, offered)
         }
+    }
+}
+
+/// A card of a provider that signs in by itself, in a terminal, or with a key: only Check again is offered. The
+/// daemon's words are shown as they are; "Sign-in not checked" comes with a signed-in report.
+fn terminal_content(
+    provider: Provider,
+    view: &CardView,
+    check_again: AnyElement,
+    body: &dyn Fn(String, Option<&'static str>, bool) -> AnyElement,
+    cx: &App,
+) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    let state = store::state(cx);
+    let error = entry_for(state.setup.as_deref(), provider)
+        .and_then(report_of)
+        .and_then(|report| report.error.clone())
+        .filter(|error| !error.is_empty());
+    match view {
+        CardView::Checking => (
+            vec![body("Checking".into(), Some("loader-circle"), false)],
+            Vec::new(),
+        ),
+        CardView::NotInstalled => {
+            // OpenRouter runs through OpenCode.
+            let (program, address) = if provider == Provider::Antigravity {
+                ("Antigravity", "antigravity.google/docs/cli/install")
+            } else {
+                ("OpenCode", "opencode.ai/docs")
+            };
+            let on_host = if remote_mac(cx) {
+                " on the host PC"
+            } else {
+                ""
+            };
+            let link = Link::new(format!("setup.{}.install", key_of(provider)), address)
+                .quiet()
+                .on_press(move |_, _| open(&format!("https://{address}")))
+                .into_any_element();
+            let text = format!("Install {program}{on_host} from {address}, then check again.");
+            (vec![body(text, None, true)], vec![check_again, link])
+        }
+        CardView::SignedIn { .. } if error.is_none() => (
+            vec![body("Signed in".into(), Some("check"), false)],
+            Vec::new(),
+        ),
+        _ => (
+            vec![body(
+                error.unwrap_or_else(|| "Not signed in.".into()),
+                None,
+                true,
+            )],
+            vec![check_again],
+        ),
     }
 }
 
@@ -827,15 +910,16 @@ mod tests {
     };
     use protocol::accounts::{AccountInfo, SignInStart};
     use protocol::model::{
-        CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup, SetupFields,
+        BotState, CodexSandboxReadiness, CodexSetup, Provider, ProviderSetup, SetupFields,
     };
     use protocol::wire::{Empty, SetupSignInEnded, method};
     use serde_json::{Value, json};
 
+    use super::wanted;
     use crate::model::setup::SignIn;
     use crate::model::testing::FakeRpc;
     use crate::ui::shell::Chrome;
-    use crate::ui::testing::{click, draw, node, state, text};
+    use crate::ui::testing::{bot, click, draw, node, state, text};
 
     /// An installed, signed-out report, then `edit`ed. Invented versions and accounts.
     fn fields(version: &str, edit: impl FnOnce(&mut SetupFields)) -> SetupFields {
@@ -1195,7 +1279,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.intro"),
-            "Tjommie runs your agents with Claude Code and Codex on the host PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+            "Tjommie runs your agents on the host PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps its own sign-in, apart from how you use them yourself, and never sees your password."
         );
         assert_eq!(
             text("setup.claude.body"),
@@ -1287,7 +1371,7 @@ mod tests {
         );
         assert_eq!(
             text("setup.intro"),
-            "Tjommie runs your agents with Claude Code and Codex on this PC. Sign in to each one once. Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password."
+            "Tjommie runs your agents on this PC. Sign in to Claude Code and Codex once each. For those two, Tjommie keeps its own sign-in, apart from how you use them yourself, and never sees your password."
         );
         assert_eq!(
             text("setup.claude.body"),
@@ -1812,5 +1896,45 @@ mod tests {
         );
         assert!(node("setup.claude.sign_in").is_none());
         assert_eq!(text("setup.claude.cancel"), "Cancel");
+    }
+
+    #[gpui::test]
+    fn unknown_provider_setup_is_omitted_and_does_not_count_as_signed_in(cx: &mut TestAppContext) {
+        let mut s = state(vec![], vec![], vec![]);
+        s.setup = Some(vec![ProviderSetup::Unknown]);
+        assert!(wanted(&s), "no agents yet");
+        let (cx, _) = first_run_as(
+            cx,
+            Chrome::Windows,
+            None,
+            vec![ProviderSetup::Unknown],
+            FakeRpc::new(),
+        );
+        draw(cx);
+        assert!(node("setup.claude").is_some());
+        assert!(node("setup.codex").is_some());
+        assert!(node("setup.unknown").is_none());
+
+        let mut with_unknown_bot = bot("b1", "FutureBot", BotState::NeedsSetup);
+        with_unknown_bot.provider = Provider::Unknown;
+        let with_bot = state(vec![with_unknown_bot], vec![], vec![]);
+        assert!(!wanted(&with_bot), "an unknown agent still exists");
+    }
+
+    #[gpui::test]
+    fn a_new_provider_has_a_card_only_with_an_entry_and_only_offers_a_check(
+        cx: &mut TestAppContext,
+    ) {
+        let note = "Sign-in not checked. If you are already signed in, choose Check again.";
+        let mut setup = both_signed_out();
+        setup.push(ProviderSetup::Opencode(fields("1.0.0", |report| {
+            report.signed_in = true;
+            report.error = Some(note.into());
+        })));
+        cards_with_accounts(cx, setup, vec![], started());
+        assert_eq!(text("setup.opencode.body"), note);
+        assert!(node("setup.opencode.check").is_some());
+        assert!(node("setup.opencode.sign_in").is_none());
+        assert!(node("setup.antigravity").is_none());
     }
 }

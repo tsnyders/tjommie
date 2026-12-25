@@ -20,6 +20,49 @@ pub const SETUP_CODEX_SANDBOX_REASON: &str = "Set up Codex's sandbox";
 pub enum Provider {
     Claude,
     Codex,
+    Opencode,
+    Antigravity,
+    Openrouter,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KnownProvider {
+    Claude,
+    Codex,
+    Opencode,
+    Antigravity,
+    Openrouter,
+}
+
+impl From<KnownProvider> for Provider {
+    fn from(provider: KnownProvider) -> Self {
+        match provider {
+            KnownProvider::Claude => Provider::Claude,
+            KnownProvider::Codex => Provider::Codex,
+            KnownProvider::Opencode => Provider::Opencode,
+            KnownProvider::Antigravity => Provider::Antigravity,
+            KnownProvider::Openrouter => Provider::Openrouter,
+        }
+    }
+}
+
+pub(crate) fn deserialize_known_provider<'de, D>(deserializer: D) -> Result<Provider, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    KnownProvider::deserialize(deserializer).map(Provider::from)
+}
+
+pub(crate) fn deserialize_opt_known_provider<'de, D>(
+    deserializer: D,
+) -> Result<Option<Provider>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<KnownProvider>::deserialize(deserializer).map(|opt| opt.map(Provider::from))
 }
 
 /// ask: every change needs you. folder: free inside its own folders. full: never asks.
@@ -115,6 +158,7 @@ pub struct BotInput {
     pub color: BotColor,
     pub shape: BotShape,
     pub instructions: String,
+    #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
     pub provider: Provider,
     pub model: String,
     #[serde(
@@ -149,7 +193,11 @@ pub struct BotPatch {
     pub shape: Option<BotShape>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_opt_known_provider",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -285,6 +333,11 @@ pub struct CodexSetup {
 pub enum ProviderSetup {
     Claude(SetupFields),
     Codex(CodexSetup),
+    Opencode(SetupFields),
+    Antigravity(SetupFields),
+    Openrouter(SetupFields),
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -375,3 +375,72 @@ fn bounds_the_chain_limit_between_1_and_20() {
         json!({ "chainLimit": 21, "relayUrl": null }),
     );
 }
+
+#[test]
+fn maps_unknown_providers_to_unknown_on_read_while_keeping_requests_strict() {
+    use protocol::model::{BotInput, BotPatch, Provider};
+    use protocol::wire::ProviderParams;
+    let base = json!({ "installed": true, "version": "1.0.0", "signedIn": true, "account": null, "plan": null, "error": null });
+    let minimal_bot = with(
+        bot(),
+        json!({
+            "id": "b", "provider": "future", "autonomy": "folder", "homeFolder": "C:\\b",
+            "projectFolder": null, "browser": false, "paused": false, "canMessage": [],
+            "state": "needs_setup", "setupReason": "Update", "limitedUntil": null, "createdAt": "t"
+        }),
+    );
+    let bots: Vec<Bot> = serde_json::from_value(json!([minimal_bot.clone()])).unwrap();
+    assert_eq!(bots[0].provider, Provider::Unknown);
+    assert!(serde_json::from_value::<Bot>(without(minimal_bot.clone(), "provider")).is_err());
+    assert!(serde_json::from_value::<Bot>(with(minimal_bot, json!({ "provider": 123 }))).is_err());
+
+    let setup: Vec<ProviderSetup> =
+        serde_json::from_value(json!([{ "provider": "future", "installed": true, "extra": 1 }]))
+            .unwrap();
+    assert_eq!(setup, vec![ProviderSetup::Unknown]);
+    let changed: Vec<ProviderSetup> =
+        serde_json::from_value(json!([{ "provider": "future", "installed": true }])).unwrap();
+    assert_eq!(changed, vec![ProviderSetup::Unknown]);
+    assert!(serde_json::from_value::<ProviderSetup>(json!({ "provider": "claude" })).is_err());
+    assert!(
+        serde_json::from_value::<ProviderSetup>(with(base, json!({ "provider": "codex" })))
+            .is_err()
+    );
+    assert!(serde_json::from_value::<ProviderSetup>(json!({ "installed": true })).is_err());
+    assert!(serde_json::from_value::<ProviderSetup>(json!({ "provider": 42 })).is_err());
+
+    for provider in ["future", "unknown"] {
+        rejects("bots.create", with(bot(), json!({ "provider": provider })));
+        rejects(
+            "bots.update",
+            json!({ "id": "b", "patch": { "provider": provider } }),
+        );
+        rejects("setup.signIn", json!({ "provider": provider }));
+        rejects("models.list", json!({ "provider": provider }));
+        assert!(
+            serde_json::from_value::<BotInput>(with(bot(), json!({ "provider": provider })))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<BotPatch>(json!({ "provider": provider })).is_err());
+        assert!(serde_json::from_value::<ProviderParams>(json!({ "provider": provider })).is_err());
+    }
+}
+
+#[test]
+fn reads_and_requests_the_acp_providers() {
+    use protocol::model::{Provider, ProviderSetup};
+    use protocol::wire::ProviderParams;
+    let base = json!({ "installed": false, "version": null, "signedIn": false, "account": null, "plan": null, "error": null });
+    for (name, provider) in [
+        ("opencode", Provider::Opencode),
+        ("antigravity", Provider::Antigravity),
+        ("openrouter", Provider::Openrouter),
+    ] {
+        let read: ProviderParams =
+            serde_json::from_value(json!({ "provider": name })).expect("a known provider");
+        assert_eq!(read.provider, provider);
+        let report = with(base.clone(), json!({ "provider": name }));
+        let setup: Vec<ProviderSetup> = round_trip("setup.status", json!([report]));
+        assert_ne!(setup[0], ProviderSetup::Unknown);
+    }
+}

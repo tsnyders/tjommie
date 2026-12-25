@@ -268,6 +268,38 @@ fn rejects_changing_provider_without_a_model() {
 }
 
 #[test]
+fn antigravity_is_refused_unless_the_agent_is_on_full_auto() {
+    let refused = "Antigravity can only run on Full auto. Change this agent's autonomy or choose another provider.";
+    let f = fixture();
+    let agy = |extra: Value| {
+        let mut value = json!({ "provider": "antigravity", "model": "gemini-helium" });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    };
+    for extra in [json!({}), json!({ "autonomy": "ask" })] {
+        assert_eq!(
+            fails(create_bot(&f.db, &f.bots_dir, &input(agy(extra)))),
+            refused
+        );
+    }
+    let full = input(agy(json!({ "autonomy": "full" })));
+    let bot = create_bot(&f.db, &f.bots_dir, &full).unwrap();
+    let change = |id: &str, value: Value| update_bot(&f.db, id, &patch(value));
+    assert_eq!(
+        fails(change(&bot.id, json!({ "autonomy": "folder" }))),
+        refused
+    );
+    change(&bot.id, json!({ "name": "Renamed" })).unwrap();
+    let other = input(json!({ "name": "Other", "autonomy": "ask" }));
+    let other = create_bot(&f.db, &f.bots_dir, &other).unwrap();
+    assert_eq!(fails(change(&other.id, agy(json!({})))), refused);
+    change(&other.id, agy(json!({ "autonomy": "full" }))).unwrap();
+}
+
+#[test]
 fn pauses_and_deletes_the_bot_with_its_chat_and_home_folder() {
     let f = fixture();
     let bot = create_bot(&f.db, &f.bots_dir, &input(json!({}))).unwrap();

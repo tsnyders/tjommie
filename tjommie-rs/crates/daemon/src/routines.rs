@@ -311,7 +311,12 @@ pub fn create_routine(
     input: &RoutineInput,
     now_ms: i64,
 ) -> Result<Routine, RpcError> {
-    get_stored_bot(db, &input.bot_id)?;
+    if get_stored_bot(db, &input.bot_id)?.provider == protocol::model::Provider::Unknown {
+        return Err(RpcError::new(
+            ErrorCode::BadState,
+            crate::bots::UNKNOWN_PROVIDER_ERROR,
+        ));
+    }
     let id = new_id();
     let days = sorted_days(&input.days);
     let times = sorted_times(&input.times);

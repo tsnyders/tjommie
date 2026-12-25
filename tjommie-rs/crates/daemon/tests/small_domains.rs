@@ -275,7 +275,7 @@ async fn serves_bounded_diagnostics_through_the_running_daemon() {
             report["storage"].clone(),
             report["relay"].clone()
         ),
-        (Value::Null, json!("ok"), json!("off"))
+        (json!(env!("TJOMMIE_VERSION")), json!("ok"), json!("off"))
     );
     assert!(
         report["providers"]

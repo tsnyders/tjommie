@@ -150,8 +150,8 @@ pub(crate) fn chip(
         .into_any_element()
 }
 
-/// The action bar: a problem at the left, the actions at the right. In a narrow window it grows: the problem goes on a
-/// line above the actions, which wrap.
+/// The action bar: a problem at the left, the actions at the right. What doesn't fit beside the rest wraps, whatever the
+/// window's width (the sidebar takes part of it), and the bar grows: a problem goes on a line above the actions.
 fn footer(
     problem: Option<AnyElement>,
     actions: Vec<AnyElement>,
@@ -160,13 +160,12 @@ fn footer(
 ) -> AnyElement {
     let theme = theme(cx);
     let narrow = crate::ui::shell::narrow(window);
-    let has_problem = problem.is_some();
     div()
         .min_h(r(64.))
         .flex_none()
-        .when(narrow, |bar| bar.flex_wrap().py(r(theme.space.s12)))
-        .when(!narrow, |bar| bar.h(r(64.)))
         .flex()
+        .flex_wrap()
+        .py(r(theme.space.s10))
         .items_center()
         .gap(r(theme.space.s8))
         .px(r(if narrow {
@@ -178,14 +177,9 @@ fn footer(
         .border_color(hsla(palette(cx).line.base))
         .child(
             div()
-                .min_w_0()
-                .map(|slot| {
-                    if narrow && has_problem {
-                        slot.w_full()
-                    } else {
-                        slot.flex_1()
-                    }
-                })
+                .flex_1()
+                // Room for a problem's words; with less than this beside the actions, it takes a line of its own.
+                .min_w(r(if problem.is_some() { 240. } else { 0. }))
                 .children(problem),
         )
         .children(actions)

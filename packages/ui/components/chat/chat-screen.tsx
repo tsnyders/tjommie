@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Bot, Message } from "@tjommie/protocol";
 import { botHistory, loadConversation, loadOlder, retryConversation } from "@/lib/connection";
 import { handoffStatus } from "@/lib/exchange";
-import { AUTONOMY_HINT } from "@/lib/labels";
+import { AUTONOMY_HINT, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { choosePane, coversChat, isOverlay, panelFor, setExpanded, type PanelView } from "@/lib/panel-layout";
 import { usePhone } from "@/lib/use-phone";
 import { useApp } from "@/lib/store";
@@ -163,7 +163,7 @@ function EmptyChat({ bot }: { bot: Bot }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
       <BotAvatar color={bot.color} shape={bot.shape} size={40} className="opacity-35" />
       <p className="max-w-[360px] text-[14px] leading-[21px] text-body">
-        Say hi to {bot.name}. {AUTONOMY_HINT[bot.autonomy]}
+        {bot.provider === "unknown" ? UNKNOWN_PROVIDER_MESSAGE : `Say hi to ${bot.name}. ${AUTONOMY_HINT[bot.autonomy]}`}
       </p>
     </div>
   );

@@ -1,4 +1,5 @@
-//! JSON-RPC over newline-delimited JSON, as spoken by `codex app-server` (it omits the "jsonrpc" field).
+//! JSON-RPC over newline-delimited JSON, as spoken by `codex app-server` (it omits the "jsonrpc" field)
+//! and by ACP programs (they require it).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -71,6 +72,8 @@ type OnRequest = Arc<dyn Fn(RpcId, &str, Value) + Send + Sync>;
 /// `params` stay JSON (`unknown` in TypeScript): the session's mappers decode them.
 pub struct JsonRpcLines {
     write: Write,
+    /// Send `"jsonrpc":"2.0"`, and keep a numeric `error.data.status` in the error message.
+    versioned: bool,
     next_id: AtomicU64,
     pending: Pending,
     on_notification: Mutex<Option<OnNotification>>,
@@ -84,11 +87,29 @@ impl JsonRpcLines {
     ) -> Self {
         JsonRpcLines {
             write: Box::new(write),
+            versioned: false,
             next_id: AtomicU64::new(1),
             pending: Arc::default(),
             on_notification: Mutex::new(None),
             on_request: Mutex::new(None),
         }
+    }
+
+    /// The ACP form of the framing.
+    pub fn versioned(
+        write: impl Fn(String) -> Result<(), ProviderError> + Send + Sync + 'static,
+    ) -> Self {
+        JsonRpcLines {
+            versioned: true,
+            ..Self::new(write)
+        }
+    }
+
+    fn send(&self, mut message: Value) -> Result<(), ProviderError> {
+        if self.versioned {
+            message["jsonrpc"] = "2.0".into();
+        }
+        (self.write)(message.to_string())
     }
 
     pub fn set_on_notification(&self, handler: impl Fn(&str, Value) + Send + Sync + 'static) {
@@ -121,8 +142,7 @@ impl JsonRpcLines {
             .expect("pending lock")
             .insert(id, sender);
         // Not under the lock: a test's write can answer at once.
-        let written =
-            (self.write)(json!({ "id": id, "method": method, "params": params }).to_string());
+        let written = self.send(json!({ "id": id, "method": method, "params": params }));
         if written.is_err() {
             self.pending.lock().expect("pending lock").remove(&id);
         }
@@ -146,18 +166,16 @@ impl JsonRpcLines {
             None => json!({ "method": method }),
             Some(params) => json!({ "method": method, "params": params }),
         };
-        let _ = (self.write)(message.to_string()); // a closed stdin already failed every pending request
+        let _ = self.send(message); // a closed stdin already failed every pending request
     }
 
     pub fn respond(&self, id: &RpcId, result: Value) {
-        let _ = (self.write)(json!({ "id": id.to_value(), "result": result }).to_string());
+        let _ = self.send(json!({ "id": id.to_value(), "result": result }));
     }
 
     pub fn respond_error(&self, id: &RpcId, code: i64, message: &str) {
-        let _ = (self.write)(
-            json!({ "id": id.to_value(), "error": { "code": code, "message": message } })
-                .to_string(),
-        );
+        let _ = self
+            .send(json!({ "id": id.to_value(), "error": { "code": code, "message": message } }));
     }
 
     pub fn handle_line(&self, line: &str) {
@@ -197,10 +215,11 @@ impl JsonRpcLines {
                     .get("message")
                     .and_then(Value::as_str)
                     .map_or_else(|| error.to_string(), str::to_string);
-                Err(ProviderError::Remote {
-                    code,
-                    message: text,
-                })
+                let message = match error.pointer("/data/status").and_then(Value::as_u64) {
+                    Some(status) if self.versioned => format!("{status}: {text}"),
+                    _ => text,
+                };
+                Err(ProviderError::Remote { code, message })
             }
             None => Ok(message.remove("result").unwrap_or(Value::Null)),
         };
@@ -247,6 +266,7 @@ pub async fn start_codex_server<H: CliHost + ?Sized>(
         cwd: cwd.into(),
         env: env.clone(),
         claude_api_key: None,
+        provider_key: None,
     };
     let CliChild {
         pid,

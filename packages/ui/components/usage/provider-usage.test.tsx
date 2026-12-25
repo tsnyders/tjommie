@@ -68,6 +68,14 @@ describe("ProviderUsage", () => {
     expect(busy.match(/disabled=""/g)?.length).toBeGreaterThanOrEqual(2);
     expect(html([key()])).toBe("");
   });
+
+  it("omits unknown provider subscriptions from provider usage cards", () => {
+    const unknown = account({ id: "u1", provider: "unknown", label: "Future", setup: { provider: "unknown" } });
+    expect(html([unknown])).toBe("");
+    const out = html([account(), unknown]);
+    expect(out).toContain("Claude Code");
+    expect(out).not.toContain("Future");
+  });
 });
 
 describe("ProviderUsage's clock", () => {

@@ -18,11 +18,11 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::account_quota::now_ms;
 use crate::account_runtime::{
-    AccountHold, AccountOps, AccountRuntime, AccountRuntimeOptions, CredentialStore,
+    AccountHold, AccountOps, AccountRuntime, AccountRuntimeOptions, CredentialStore, check_key,
 };
 use crate::accounts_store::{
-    AccountInput, AccountPatch, create_account, get_account, get_default_account, list_accounts,
-    remove_account, update_account,
+    AccountInput, AccountPatch, StoredAccount, create_account, get_account, get_default_account,
+    list_accounts, remove_account, update_account,
 };
 use crate::bots::list_stored_bots;
 use crate::context::{BotView, Context, Db};
@@ -31,7 +31,7 @@ use crate::protect::FolderProtection;
 use crate::remote_sign_in::RemoteSignIn;
 use crate::runner::Runner;
 use crate::server::{Broadcaster, Handlers, RequestContext, RpcError};
-use crate::setup::Setup;
+use crate::setup::{NEW_PROVIDERS, Setup};
 use crate::usage::query_usage;
 use crate::win::acl::{BotHome, Protection};
 
@@ -51,9 +51,30 @@ fn bad_params(message: &str) -> RpcError {
 fn default_setups(accounts: &[AccountInfo]) -> Vec<ProviderSetup> {
     accounts
         .iter()
-        .filter(|account| account.is_default)
+        .filter(|account| account.is_default && account.provider != Provider::Unknown)
         .filter_map(|account| account.setup.clone())
+        .filter(|setup| !matches!(setup, ProviderSetup::Unknown))
         .collect()
+}
+
+/// A newer provider's own sign-in is the program's, one per computer. OpenRouter has none.
+fn own_sign_in_allowed(accounts: &[StoredAccount], provider: Provider) -> Result<(), RpcError> {
+    if provider == Provider::Openrouter {
+        return Err(bad_params(
+            "OpenRouter has no sign-in of its own. Add an account with an OpenRouter API key.",
+        ));
+    }
+    if NEW_PROVIDERS.contains(&provider)
+        && accounts.iter().any(|account| {
+            account.provider == provider && account.kind == AccountKind::Subscription
+        })
+    {
+        let name = crate::setup::provider_title(provider);
+        return Err(bad_params(&format!(
+            "There is already an account for {name}'s own sign-in on this computer. Add an API key account instead."
+        )));
+    }
+    Ok(())
 }
 
 /// What account changes tell clients.
@@ -126,7 +147,11 @@ impl Feed {
     fn log_version_drift(&self, setup: &[ProviderSetup]) {
         let version = setup.iter().find_map(|status| match status {
             ProviderSetup::Codex(codex) => codex.setup.version.clone(),
-            _ => None,
+            ProviderSetup::Claude(_)
+            | ProviderSetup::Opencode(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::Openrouter(_)
+            | ProviderSetup::Unknown => None,
         });
         // The ACL recipe is a Windows one; a Mac has no ACL pass to measure (#65).
         let Some(version) = version.filter(|_| !cfg!(target_os = "macos")) else {
@@ -149,7 +174,9 @@ impl Feed {
     ) -> Result<Vec<ProviderSetup>, RpcError> {
         self.protect(force_acl, None).await?;
         let accounts = list_accounts(&lock(&self.db), false)?;
-        let defaults = accounts.iter().filter(|account| account.is_default);
+        let defaults = accounts
+            .iter()
+            .filter(|account| account.is_default && account.provider != Provider::Unknown);
         try_join_all(defaults.map(|account| runtime.check(&account.id))).await?;
         let setup = default_setups(&runtime.list()?);
         self.log_version_drift(&setup);
@@ -393,6 +420,9 @@ impl Accounts {
         provider: Provider,
         requested: Option<&str>,
     ) -> Result<(), RpcError> {
+        if provider == Provider::Unknown {
+            return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
         let id = match requested {
             Some(id) => id.to_string(),
             None => get_default_account(db, provider)?.id,
@@ -450,9 +480,6 @@ impl Accounts {
     }
 
     async fn create(&self, input: NewAccount) -> Result<AccountInfo, RpcError> {
-        let id = new_id();
-        let folder = self.accounts_dir.join(&id);
-        std::fs::create_dir_all(&folder)?;
         let (provider, label, kind, key, cap, fallback) = match input {
             NewAccount::Subscription { provider, label } => (
                 provider,
@@ -477,6 +504,14 @@ impl Accounts {
                 is_fallback.unwrap_or(false),
             ),
         };
+        if provider == Provider::Unknown {
+            return Err(bad_params(crate::bots::UNKNOWN_PROVIDER_ERROR));
+        }
+        if let Some(key) = &key {
+            check_key(provider, key.as_str()).map_err(bad_params)?;
+        }
+        let id = new_id();
+        let folder = self.accounts_dir.join(&id);
         let input = AccountInput {
             id: Some(id.clone()),
             provider,
@@ -488,7 +523,15 @@ impl Accounts {
             is_fallback: fallback,
             spending_cap_usd: cap,
         };
-        create_account(&self.db(), input)?;
+        {
+            // One lock over both, so two requests can't each add the only own sign-in.
+            let db = self.db();
+            if kind == AccountKind::Subscription {
+                own_sign_in_allowed(&list_accounts(&db, false)?, provider)?;
+            }
+            std::fs::create_dir_all(&folder)?;
+            create_account(&db, input)?;
+        }
         let _change = self.enter(&id, false, true)?;
         let made = async {
             self.protect(true, None).await?;
@@ -496,6 +539,10 @@ impl Accounts {
                 self.runtime.set_api_key(&id, key.as_str()).await?;
             }
             self.runtime.changed(&id);
+            if key.is_some() {
+                // Agents wait for an account's first check, and no sign-in follows a key to ask for one. It's spawned.
+                drop(self.runtime.check(&id));
+            }
             self.runtime.info(&id)
         }
         .await;
@@ -708,8 +755,16 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
         }))
         .on::<method::ModelsList, _>(serve(
             accounts,
-            |a, params: protocol::wire::ProviderParams| {
-                a.setup.list_models(&a.db(), params.provider)
+            |a, params: protocol::wire::ModelsList| async move {
+                let provider = params.provider;
+                let id = params.account_id.as_deref();
+                let key = if NEW_PROVIDERS.contains(&provider) {
+                    a.runtime.chosen_key(provider, id).await?
+                } else {
+                    None
+                };
+                let listed = a.setup.list_models_of(&a.db(), provider, id, key);
+                listed.await
             },
         ))
 }

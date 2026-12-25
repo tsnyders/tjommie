@@ -2,36 +2,40 @@
 
 import { useState, type ReactNode } from "react";
 import { CircleCheck, Loader, Sparkles, Terminal } from "lucide-react";
-import type { Provider, ProviderSetup } from "@tjommie/protocol";
+import type { KnownProvider, ProviderSetup } from "@tjommie/protocol";
 import { request } from "@/lib/connection";
 import { errorText } from "@/lib/labels";
-import { cardView, liveSignIns, planLabel, PROVIDER_NAME, type CardView, type SignIns } from "@/lib/setup";
+import { cardView, checkOnly, liveSignIns, planLabel, PROVIDER_NAME, type CardView, type SignIns } from "@/lib/setup";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Pill } from "../pill";
+import { InstallLine, withCode } from "./install-line";
 
-const PROVIDERS: Provider[] = ["claude", "codex"];
+const NEW_PROVIDERS: KnownProvider[] = ["opencode", "antigravity", "openrouter"];
+
+// Claude and Codex always have a card; a new provider only when the daemon sends a setup entry for it.
+export const cardProviders = (setup: ProviderSetup[] | null): KnownProvider[] => ["claude", "codex", ...NEW_PROVIDERS.filter((provider) => setup?.some((entry) => entry.provider === provider))];
 
 type Handlers = { onSignIn: () => void; onCancel: () => void; onPrepare: () => void; onCheck: () => void };
 
-// Claude Code and Codex side by side (WF9 first run, and Settings: General). Each card says what's missing and
+// The providers side by side (WF9 first run, and Settings: General). Each card says what's missing and
 // offers the one thing that fixes it.
 export function ProviderCards() {
   const setup = useApp((state) => state.setup);
   const signInsEnded = useApp((state) => state.signInsEnded);
   const [signing, setSigning] = useState<SignIns>({});
-  const [pending, setPending] = useState<Provider[]>([]); // setup.signIn calls still waiting for the daemon
+  const [pending, setPending] = useState<KnownProvider[]>([]); // setup.signIn calls still waiting for the daemon
   const [preparing, setPreparing] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [problem, setProblem] = useState<{ provider: Provider; text: string } | null>(null);
-  const setupFor = (provider: Provider): ProviderSetup | undefined => setup?.find((entry) => entry.provider === provider);
+  const [problem, setProblem] = useState<{ provider: KnownProvider; text: string } | null>(null);
+  const setupFor = (provider: KnownProvider) => setup?.find((entry): entry is Exclude<ProviderSetup, { provider: "unknown" }> => entry.provider === provider);
   // Signing in lasts until the daemon reports the provider signed in (or signed in as another account), or says the
   // sign-in ended: a closed window, the time running out or a failed login change nothing else. Once it's over it
   // stays over, even if a later report reads like the one before it (the account signed out elsewhere).
   const live = liveSignIns(signing, signInsEnded, setup);
   if (live !== signing) setSigning(live);
 
-  async function run(provider: Provider, action: () => Promise<unknown>): Promise<boolean> {
+  async function run(provider: KnownProvider, action: () => Promise<unknown>): Promise<boolean> {
     setProblem((current) => (current?.provider === provider ? null : current));
     try {
       await action();
@@ -44,7 +48,7 @@ export function ProviderCards() {
 
   // The daemon can take seconds to answer (Codex starts its app server first). Until it does, Sign in and "Use a
   // different account" stay disabled, so a second click can't open a second sign-in.
-  async function signIn(provider: Provider): Promise<void> {
+  async function signIn(provider: KnownProvider): Promise<void> {
     const since = setupFor(provider);
     setPending((list) => [...list, provider]);
     const started: { attempt?: string } = {};
@@ -63,7 +67,7 @@ export function ProviderCards() {
   }
 
   // setup.status runs both CLIs' checks, so only this button asks for it.
-  async function checkAgain(provider: Provider): Promise<void> {
+  async function checkAgain(provider: KnownProvider): Promise<void> {
     setChecking(true);
     await run(provider, () => request("setup.status", {}));
     setChecking(false);
@@ -71,16 +75,17 @@ export function ProviderCards() {
 
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-5">
-      {PROVIDERS.map((provider) => {
+      {cardProviders(setup).map((provider) => {
         const entry = setupFor(provider);
         const view = cardView(entry, { signingIn: signing[provider] !== undefined, preparing: provider === "codex" && preparing });
-        const { body, actions } = content(view, provider === "claude", checking, pending.includes(provider), {
+        const handlers = {
           onSignIn: () => void signIn(provider),
           onCancel: () => setSigning((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== provider))),
           onPrepare: () => void prepare(),
           onCheck: () => void checkAgain(provider),
-        });
-        const Icon = provider === "claude" ? Sparkles : Terminal;
+        };
+        const { body, actions } = cardContent(view, provider, checking, pending.includes(provider), handlers, entry?.error ?? null);
+        const Icon = provider === "claude" || provider === "antigravity" ? Sparkles : Terminal;
         return (
           <section key={provider} aria-label={PROVIDER_NAME[provider]} className="flex min-h-[200px] flex-col rounded-[14px] border border-card-stroke bg-card p-5">
             <div className="flex items-center gap-4">
@@ -119,32 +124,30 @@ function Line({ icon, className, children }: { icon: ReactNode; className?: stri
 const spinner = <Loader className="size-4 shrink-0 animate-spin text-icon" aria-hidden />;
 const helper = "text-[13px] leading-[18px] text-secondary";
 
-function content(view: CardView, claude: boolean, busy: boolean, requesting: boolean, on: Handlers): { body: ReactNode; actions: ReactNode } {
+export function cardContent(view: CardView, provider: KnownProvider, busy: boolean, requesting: boolean, on: Handlers, error: string | null): { body: ReactNode; actions: ReactNode } {
   const checkAgain = (
     <Pill disabled={busy} onClick={on.onCheck}>
       Check again
     </Pill>
   );
+  const install = (
+    <p className={helper}>
+      <InstallLine provider={provider} />
+    </p>
+  );
+  // Nothing is signed in from here: the daemon's own words, and Check again.
+  if (checkOnly(provider)) {
+    if (view.kind === "not_installed") return { body: install, actions: checkAgain };
+    if (error) return { body: <p className={helper}>{withCode(error)}</p>, actions: checkAgain };
+    const body = view.kind === "signed_in" ? <Line icon={<CircleCheck className="size-4 shrink-0 text-working" aria-hidden />}>Signed in</Line> : <p className={helper}>Not signed in. Agents on it wait.</p>;
+    return { body, actions: checkAgain };
+  }
+  const claude = provider === "claude";
   switch (view.kind) {
     case "checking":
       return { body: <Line icon={spinner}>Checking</Line>, actions: null };
     case "not_installed":
-      return {
-        body: claude ? (
-          <p className={helper}>
-            Install Claude Code from{" "}
-            <a href="https://claude.com/claude-code" target="_blank" rel="noreferrer" className="text-accent hover:underline">
-              claude.com/claude-code
-            </a>
-            , then check again.
-          </p>
-        ) : (
-          <p className={helper}>
-            Install Codex with <code className="rounded-[6px] bg-code px-1 py-0.5 text-[12px]">npm install -g @openai/codex</code>, then check again.
-          </p>
-        ),
-        actions: checkAgain,
-      };
+      return { body: install, actions: checkAgain };
     case "problem":
       return { body: <p className={helper}>{view.reason}</p>, actions: checkAgain };
     case "signed_out":

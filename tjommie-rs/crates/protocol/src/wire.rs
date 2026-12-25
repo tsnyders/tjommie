@@ -62,7 +62,19 @@ pub struct Id {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderParams {
+    #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
     pub provider: Provider,
+}
+
+/// The models an agent on this provider can choose from: those of the account it is set to, or of the provider's
+/// default account when none is named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsList {
+    #[serde(deserialize_with = "crate::model::deserialize_known_provider")]
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -432,7 +444,7 @@ methods! {
     "setup.status" => SetupStatus(Empty) -> Vec<model::ProviderSetup>,
     "setup.signIn" => SetupSignIn(ProviderParams) -> accounts::SignInStart,
     "setup.prepareCodexSandbox" => SetupPrepareCodexSandbox(Empty) -> model::ProviderSetup,
-    "models.list" => ModelsList(ProviderParams) -> Vec<model::ModelInfo>,
+    "models.list" => ModelsList(ModelsList) -> Vec<model::ModelInfo>,
     "bots.list" => BotsList(Empty) -> Vec<model::Bot>,
     "bots.create" => BotsCreate(model::BotInput) -> model::Bot,
     "bots.update" => BotsUpdate(BotsUpdate) -> model::Bot,

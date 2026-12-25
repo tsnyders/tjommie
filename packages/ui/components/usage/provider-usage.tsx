@@ -3,6 +3,7 @@
 import { RefreshCw } from "lucide-react";
 import type { AccountInfo } from "@tjommie/protocol";
 import { providerName, providerView, quotaCard } from "@/lib/accounts";
+import { checkOnly } from "@/lib/setup";
 import { cn } from "@/lib/utils";
 import { Meter } from "../accounts/limit-meter";
 import { IconButton } from "../icon-button";
@@ -11,7 +12,7 @@ import { IconButton } from "../icon-button";
 // who is signed in. A refresh asks the provider's own free quota check; it never signs in and never runs a paid turn. Extra usage and Credits show
 // only when the provider reported them, with or without limit windows, and are never guessed.
 export function ProviderUsage({ accounts, now, busy, problem, onRefresh }: { accounts: AccountInfo[]; now: Date; busy: string | null; problem: string | null; onRefresh: (id?: string) => void }) {
-  const subscriptions = accounts.filter((account) => account.kind === "subscription");
+  const subscriptions = accounts.filter((account) => account.kind === "subscription" && account.provider !== "unknown" && !checkOnly(account.provider));
   if (subscriptions.length === 0) return null;
   return (
     <section aria-label="Provider usage" className="mt-5 flex max-w-[760px] flex-col gap-3">
@@ -85,7 +86,7 @@ function ProviderCard({ account, now, busy, disabled, onRefresh }: { account: Ac
           {card.text}
         </p>
       )}
-      <p className="truncate text-[12px] leading-[18px] text-secondary">{[account.label, account.setup?.account].filter(Boolean).join(" · ")}</p>
+      <p className="truncate text-[12px] leading-[18px] text-secondary">{[account.label, account.setup && account.setup.provider !== "unknown" ? account.setup.account : null].filter(Boolean).join(" · ")}</p>
     </section>
   );
 }

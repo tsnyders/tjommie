@@ -787,6 +787,13 @@ impl BrowserPanel {
                 &jiff::tz::TimeZone::system(),
             )
         });
+        // Each agent's browser keeps its own folder of sign-ins, apart from the person's own browser. A Mac runs it in
+        // Google Chrome (`chrome::launch::profile_dir`); a Windows PC runs it in the app's own web view, a profile each.
+        let profile: SharedString = if crate::ui::this_mac::this_mac(cx) {
+            "Each agent has its own Chrome profile, separate from yours.".into()
+        } else {
+            "Each agent has its own browser profile, separate from yours.".into()
+        };
         let row = |id: &'static str, text: String| {
             div()
                 .semantic(id, Role::Paragraph)
@@ -886,6 +893,14 @@ impl BrowserPanel {
                                         .type_style(&theme.typography.desktop.small)
                                         .text_color(hsla(colors.text.secondary))
                                         .child("Built into Tjommie, with its own sign-ins. Watch the agent use it, or take over."),
+                                )
+                                .child(
+                                    div()
+                                        .semantic("browser.details.profile", Role::Paragraph)
+                                        .aria_label(profile.clone())
+                                        .type_style(&theme.typography.desktop.small)
+                                        .text_color(hsla(colors.text.secondary))
+                                        .child(profile),
                                 ),
                         )
                         .child(

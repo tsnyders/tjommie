@@ -6,7 +6,7 @@ import { ApprovalData, type Bot, type Message } from "@tjommie/protocol";
 import { IconButton } from "@/components/icon-button";
 import { addFiles, fileName, MAX_FILES } from "@/lib/attachments";
 import { daemon } from "@/lib/connection";
-import { errorText } from "@/lib/labels";
+import { errorText, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { localFileActions, pcName, useLocalFileActions } from "@/lib/native-capability";
 import { useApp } from "@/lib/store";
 import { attachPaths, useRevision, useSendGuard, withoutSent, type Attachment } from "@/lib/use-draft";
@@ -31,6 +31,19 @@ export function canStop(bot: Pick<Bot, "state">, messages: Message[]): boolean {
 // a running bot while the field is empty. Files go with a message: chat.send needs text, so Send stays off
 // until there is some. Sending is done all day, so nothing here animates.
 export function Composer({ bot, messages }: { bot: Bot; messages: Message[] }) {
+  if (bot.provider === "unknown") {
+    return (
+      <div className="shrink-0 px-4 pb-4">
+        <p className="rounded-[12px] border border-card-stroke bg-card px-4 py-3 text-[14px] leading-[21px] text-secondary">
+          {UNKNOWN_PROVIDER_MESSAGE}
+        </p>
+      </div>
+    );
+  }
+  return <KnownComposer bot={bot} messages={messages} />;
+}
+
+function KnownComposer({ bot, messages }: { bot: Bot; messages: Message[] }) {
   const [text, setDraftText] = useState("");
   const [files, setFileState] = useState<Attachment[]>([]);
   const field = useRef<HTMLTextAreaElement>(null);

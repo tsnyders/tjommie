@@ -1,7 +1,5 @@
 //! `diagnostics.ts`: cached versions and one bounded, read-only database check. No account access, no CLI or model run.
 
-use std::fs;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use protocol::diagnostics::{HostDiagnostics, ProviderVersion, StorageState};
@@ -13,6 +11,7 @@ use rusqlite::Connection;
 
 use crate::context::Context;
 use crate::server::Handlers;
+use crate::setup::NEW_PROVIDERS;
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?$")
@@ -41,7 +40,13 @@ pub fn host_diagnostics(
         Some(Ok(result)) if result == "ok" => StorageState::Ok,
         Some(_) => StorageState::Error,
     };
+    // A newer provider is listed once it has a setup, so an app from before them sees no change.
+    let added = NEW_PROVIDERS
+        .into_iter()
+        .filter(|provider| setup.iter().any(|(entry, _)| entry == provider));
     let providers = [Provider::Claude, Provider::Codex]
+        .into_iter()
+        .chain(added)
         .map(|provider| ProviderVersion {
             provider,
             version: version(
@@ -51,7 +56,7 @@ pub fn host_diagnostics(
                     .and_then(|(_, version)| version.as_deref()),
             ),
         })
-        .to_vec();
+        .collect();
     HostDiagnostics {
         app_version: version(app_version),
         daemon_version: version(daemon_version),
@@ -59,17 +64,6 @@ pub fn host_diagnostics(
         relay,
         storage,
     }
-}
-
-/// The desktop app's version from a packaged `build-info.json` in `directory`: a small regular file, never a link.
-pub fn read_app_version(directory: &Path) -> Option<String> {
-    let file = directory.join("build-info.json");
-    let metadata = fs::symlink_metadata(&file).ok()?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
-    version(value.get("appVersion")?.as_str())
 }
 
 pub fn register(handlers: Handlers, context: &Context) -> Handlers {
@@ -80,9 +74,13 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
             .accounts
             .provider_setup()
             .into_iter()
-            .map(|setup| match setup {
-                ProviderSetup::Claude(fields) => (Provider::Claude, fields.version),
-                ProviderSetup::Codex(codex) => (Provider::Codex, codex.setup.version),
+            .filter_map(|setup| match setup {
+                ProviderSetup::Claude(fields) => Some((Provider::Claude, fields.version)),
+                ProviderSetup::Codex(codex) => Some((Provider::Codex, codex.setup.version)),
+                ProviderSetup::Opencode(fields) => Some((Provider::Opencode, fields.version)),
+                ProviderSetup::Antigravity(fields) => Some((Provider::Antigravity, fields.version)),
+                ProviderSetup::Openrouter(fields) => Some((Provider::Openrouter, fields.version)),
+                ProviderSetup::Unknown => None,
             })
             .collect();
         let report = context.with_db(|db| {
@@ -90,8 +88,9 @@ pub fn register(handlers: Handlers, context: &Context) -> Handlers {
                 Some(db),
                 &setup,
                 RelayState::Off,
-                context.app_version.as_deref(),
-                // The app's version (the root package.json, through build.rs), which releases bump. Cargo.toml's stays put.
+                // The app and its daemon are built and installed together, so both are the app's version (the root
+                // package.json, through build.rs), which releases bump. Cargo.toml's stays put.
+                Some(env!("TJOMMIE_VERSION")),
                 Some(env!("TJOMMIE_VERSION")),
             ))
         });

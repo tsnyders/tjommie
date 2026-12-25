@@ -204,11 +204,20 @@ pub fn plan_targets(
                 .push(format!("{id}: account folder does not match its id"));
         }
     }
-    for account in valid
-        .iter()
-        .filter(|account| account.provider == Provider::Claude)
-    {
-        planner.account(&account.folder, Mode::Deny, true, false);
+    for account in valid.iter() {
+        match account.provider {
+            Provider::Claude => {
+                planner.account(&account.folder, Mode::Deny, true, false);
+            }
+            // Their folders hold no program files of ours: no bot may read them.
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => {
+                planner.account(&account.folder, Mode::Deny, false, false);
+            }
+            Provider::Codex => {}
+        }
     }
     for folder in [&paths.logs, &paths.data, &paths.shared_files] {
         planner.add(
@@ -267,6 +276,10 @@ pub fn plan_targets(
         let (mode, name) = match bot.provider {
             Provider::Claude => (Mode::Deny, "Claude"),
             Provider::Codex => (Mode::RemoveDeny, "Codex"),
+            Provider::Opencode => (Mode::Deny, "OpenCode"),
+            Provider::Antigravity => (Mode::Deny, "Antigravity"),
+            Provider::Openrouter => (Mode::Deny, "OpenRouter"),
+            Provider::Unknown => (Mode::Deny, "Unknown-provider"),
         };
         let missing = format!("{name} bot folder is missing; nothing to protect.");
         let present = planner.add(

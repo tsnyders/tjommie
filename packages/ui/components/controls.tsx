@@ -39,7 +39,7 @@ export function Switch({ label, checked, onChange, disabled = false }: { label: 
 export function Segmented<T extends string>({ label, value, options, onChange, full = false, className }: {
   label: string;
   value: T;
-  options: readonly { value: T; label: string }[];
+  options: readonly { value: T; label: string; disabled?: boolean }[];
   onChange: (value: T) => void;
   full?: boolean;
   className?: string;
@@ -55,8 +55,9 @@ export function Segmented<T extends string>({ label, value, options, onChange, f
         <Radio.Root
           key={option.value}
           value={option.value}
+          disabled={option.disabled}
           className={cn(
-            "mobile-motion-choice flex h-6 cursor-default items-center whitespace-nowrap rounded-full px-3 text-[13px] text-secondary hover:text-body data-[checked]:bg-selected data-[checked]:font-semibold data-[checked]:text-text",
+            "mobile-motion-choice flex h-6 cursor-default items-center whitespace-nowrap rounded-full px-3 text-[13px] text-secondary hover:text-body data-[checked]:bg-selected data-[checked]:font-semibold data-[checked]:text-text data-[disabled]:opacity-40 data-[disabled]:hover:text-secondary",
             full && "flex-1 justify-center",
           )}
         >

@@ -10,7 +10,9 @@ use gpui::{
 };
 use protocol::model::{Autonomy, Bot, Provider};
 
-use crate::model::bot_form::{AUTONOMY_LEVELS, AgentHost, autonomy_help_on, full_auto_confirm};
+use crate::model::bot_form::{
+    AUTONOMY_LEVELS, AgentHost, autonomy_allowed, autonomy_help_on, full_auto_confirm,
+};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::{Look, RadioGroup};
 use crate::ui::primitives::avatar::BotAvatar;
@@ -75,6 +77,7 @@ pub fn row(
     let narrow = narrow(window);
     let theme = theme(cx);
     div()
+        .debug_selector(|| format!("{id}.card"))
         .rounded(r(12.))
         .bg(hsla(palette(cx).surface.raised))
         .child(header)
@@ -134,17 +137,18 @@ pub fn header(
             beside_or_under(
                 header,
                 div()
+                    .debug_selector(|| format!("{id}.title"))
                     .whitespace_nowrap()
                     .type_style(&theme.typography.desktop.ui)
                     .text_color(hsla(colors.text.primary))
                     .child(SharedString::from(title.to_owned())),
                 value.map(|value| {
                     div()
+                        .debug_selector(|| format!("{id}.value"))
                         .flex()
                         .items_center()
                         .gap(r(theme.space.s6))
                         .min_w_0()
-                        .when(!narrow, |value| value.max_w(gpui::relative(0.6)))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .type_style(&theme.typography.desktop.ui)
@@ -177,7 +181,9 @@ fn beside_or_under<T: ParentElement>(
         let both = div().flex_1().min_w_0().flex().flex_col();
         row.child(both.child(title).children(value))
     } else {
-        row.child(title.flex_1().min_w_0()).children(value)
+        // The title keeps its whole width; the value takes what is left, at the right, and shortens when it must.
+        row.child(title.flex_none())
+            .children(value.map(|value| value.ml_auto()))
     }
 }
 
@@ -309,7 +315,12 @@ pub fn autonomy(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let open = *open_state(id, true, window, cx).read(cx);
+    let state = open_state(id, true, window, cx);
+    // A choice that stops the save is never folded away.
+    if !autonomy_allowed(provider, autonomy) {
+        state.update(cx, |open, _| *open = true);
+    }
+    let open = *state.read(cx);
     let label = AUTONOMY_LEVELS
         .iter()
         .find(|(level, _)| *level == autonomy)
@@ -336,8 +347,12 @@ pub fn autonomy(
             );
             let on_change = on_change.clone();
             let name = name.clone();
+            let off = AUTONOMY_LEVELS
+                .iter()
+                .map(|(level, _)| *level)
+                .filter(|level| !autonomy_allowed(provider, *level));
             div()
-                .child(levels.on_choose(move |next, window, cx| {
+                .child(levels.off(off).on_choose(move |next, window, cx| {
                     if next == Autonomy::Full {
                         let on_change = on_change.clone();
                         open_confirm(

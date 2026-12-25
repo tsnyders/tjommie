@@ -42,7 +42,6 @@ async fn api_with(h: &Harness, files: bool) -> Api {
         bots_dir: h.root.0.join("bots"),
         events: server.broadcaster(),
         bot_view: Arc::new(h.runner.clone()),
-        app_version: None,
         accounts,
         late: daemon::context::Late::default(),
     };

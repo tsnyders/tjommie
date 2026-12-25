@@ -585,7 +585,9 @@ async fn stores_instructions_and_mcp_config_in_private_files_and_removes_them_wh
     };
     let claude = session(&host, options);
     claude.start().await.unwrap();
-    let (_, args, _) = host.last_launch();
+    let (_, args, launch) = host.last_launch();
+    // A subscription keeps its own cache lifetime.
+    assert!(!launch.env.contains_key("ENABLE_PROMPT_CACHING_1H"));
     let prompt_file = PathBuf::from(arg_after(&args, "--append-system-prompt-file"));
     let mcp_file = PathBuf::from(arg_after(&args, "--mcp-config"));
     assert_eq!(std::fs::read_to_string(&prompt_file).unwrap(), instructions);
@@ -755,6 +757,7 @@ async fn keeps_api_authentication_out_of_argv_and_redacts_provider_errors_while_
         launch.claude_api_key,
         Some(ApiKey("synthetic-private-key".into()))
     );
+    assert_eq!(launch.env["ENABLE_PROMPT_CACHING_1H"], "1");
 
     let result = json!({ "type": "result", "uuid": "result-one", "subtype": "success", "total_cost_usd": 0.1 }).to_string();
     fake.print(&result).await;

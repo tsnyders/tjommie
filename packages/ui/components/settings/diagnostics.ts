@@ -24,7 +24,8 @@ export function diagnosticReport(input: { device: unknown; host: unknown; speech
     host: {
       selection: input.paired ? "paired" : "this-device",
       appVersion: diagnosticVersion(host.appVersion), daemonVersion: diagnosticVersion(host.daemonVersion),
-      providers: ["claude", "codex"].map((provider) => ({ provider, version: diagnosticVersion(object(providers.find((entry) => object(entry).provider === provider)).version) })),
+      // Claude and Codex always; a new provider when the daemon reports it.
+      providers: ["claude", "codex", ...["opencode", "antigravity", "openrouter"].filter((provider) => providers.some((entry) => object(entry).provider === provider))].map((provider) => ({ provider, version: diagnosticVersion(object(providers.find((entry) => object(entry).provider === provider)).version) })),
       relay: oneOf(host.relay, ["off", "connecting", "online", "error", "unknown"] as const, "unknown"),
       storage: oneOf(host.storage, ["ok", "unavailable", "error", "unknown"] as const, "unknown"),
     },

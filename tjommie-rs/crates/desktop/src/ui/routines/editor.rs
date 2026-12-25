@@ -28,7 +28,7 @@ use crate::model::routine_form::{
     RunIcon, WEEK, add_time, routine_problem, run_line, stop_after_options, toggle_day, zone_line,
 };
 use crate::semantic::SemanticExt as _;
-use crate::ui::fields::{Look, RadioGroup, TextArea, TextField, label, problem};
+use crate::ui::fields::{Look, RadioGroup, TextArea, TextField, area_state, label, problem};
 use crate::ui::primitives::button::{IconButton, Pill, PillVariant, pressable};
 use crate::ui::primitives::dialog::{open_dialog, title};
 use crate::ui::primitives::focus_handle;
@@ -89,7 +89,7 @@ struct Editor {
 pub fn open_routine_editor(spec: RoutineEditor, window: &mut Window, cx: &mut App) {
     let draft = spec.initial;
     let name = cx.new(|cx| InputState::new(window, cx).default_value(draft.name.clone()));
-    let prompt = cx.new(|cx| TextareaState::new(window, cx).default_value(draft.prompt.clone()));
+    let prompt = cx.new(|cx| area_state(draft.prompt.clone(), window, cx));
     let time = cx.new(|cx| InputState::new(window, cx).placeholder("08:30"));
     let editor = cx.new(|_| Editor {
         title: spec.title,
