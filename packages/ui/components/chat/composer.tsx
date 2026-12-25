@@ -9,6 +9,7 @@ import { daemon } from "@/lib/connection";
 import { errorText, UNKNOWN_PROVIDER_MESSAGE } from "@/lib/labels";
 import { localFileActions, pcName, useLocalFileActions } from "@/lib/native-capability";
 import { useApp } from "@/lib/store";
+import { lastQuestionOpen } from "@/lib/question";
 import { attachPaths, useRevision, useSendGuard, withoutSent, type Attachment } from "@/lib/use-draft";
 import { cn } from "@/lib/utils";
 import { useDictation } from "@/lib/use-dictation";
@@ -182,7 +183,7 @@ function KnownComposer({ bot, messages }: { bot: Bot; messages: Message[] }) {
           onKeyDown={onKeyDown}
           rows={1}
           aria-label={`Message ${bot.name}`}
-          placeholder={`Message ${bot.name}`}
+          placeholder={lastQuestionOpen(messages) ? "Type your answer, or talk about something else" : `Message ${bot.name}`}
           className="block max-h-[200px] min-h-8 w-full min-w-0 resize-none bg-transparent px-3 py-2 text-[14px] leading-[21px] text-text outline-none [field-sizing:content] placeholder:text-placeholder max-sm:max-h-[min(200px,25dvh)] max-sm:min-h-11"
         />
         <div role="group" aria-label="Message actions" className="flex min-h-8 min-w-0 flex-wrap items-center gap-1 max-sm:min-h-11">
