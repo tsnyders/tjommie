@@ -510,9 +510,9 @@ fn start(
                     Notice::Listed(bots) => {
                         if let Some(engine) = &applying {
                             // Each bot's browser as listed, and what the list no longer has closed, as the events would have.
-                            // unguarded: the engine's own method inside guarded_async, not a handler registration
                             let listed: Vec<(String, bool)> =
                                 bots.into_iter().map(|bot| (bot.id, bot.browser)).collect();
+                            // unguarded: the engine's own method inside guarded_async, not a handler registration
                             engine.on_bot_list(&listed).await;
                             let ids: Vec<String> = listed.into_iter().map(|(id, _)| id).collect();
                             if let Err(error) = engine.prune_profiles(&ids).await {

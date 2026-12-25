@@ -295,7 +295,11 @@ fn settle(message: &Message, fold: &Entity<Fold>, window: &mut Window, cx: &mut 
     if cx.has_global::<Failed>() && cx.global_mut::<Failed>().0.remove(&message.id) {
         let conversation = message.conversation_id.clone();
         // After this frame: its message box may be drawn already.
-        cx.defer(move |cx| tell(&conversation, None, cx));
+        cx.defer(move |cx| {
+            guarded("clear a question's failure", || {
+                tell(&conversation, None, cx)
+            });
+        });
     }
     if !fold.read(cx).open {
         return;
