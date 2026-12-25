@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script>/* sent here by today's pick: keep the plain address. Opened directly, this page stays put. */if(location.search==='?today')history.replaceState(null,'','./'+location.hash)</script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tjommie: hand it to your tjommies</title>
+<meta name="description" content="Tjommie is a free, open-source app for AI agents that run on your own Windows PC or Mac. Send a job and follow it all the way to done.">
+<meta name="theme-color" content="#F2F2EF">
+<link rel="icon" href="shared/icon.svg" type="image/svg+xml">
+<link rel="preload" href="shared/fonts/ArchivoExpandedTight-ExtraBold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="shared/fonts.css">
+<link rel="stylesheet" href="shared/tokens.css">
+<link rel="stylesheet" href="relay.css">
+</head>
+<body>
+<a class="skip" href="#downloads">Skip to downloads</a>
+
+<div class="bar"><a class="mark" href="#top" aria-label="Tjommie, back to top"><span class="mark-bot"></span><b>Tjommie</b></a>
+  <div class="holder" aria-hidden="true"><span class="holder-bot"></span><span class="holder-job" data-job></span><span class="holder-state"></span></div>
+  <a class="btn" href="#downloads">Download</a></div>
+
+<main id="run">
+  <svg class="tone" aria-hidden="true"><path/></svg>
+  <svg class="track" aria-hidden="true"></svg>
+  <i class="probe probe-l"></i><i class="probe probe-r"></i><i class="probe probe-g"></i>
+
+  <section class="hero" id="top">
+    <header class="nav">
+      <a class="mark" href="#top" aria-label="Tjommie, back to top"><span class="mark-bot"></span><b>Tjommie</b></a>
+      <nav aria-label="Main"><a class="link" href="https://github.com/tsnyders/tjommie">Source</a><a class="link" href="#downloads">Downloads</a></nav>
+    </header>
+    <div class="pitch">
+      <h1>Hand it to your tjommies.</h1>
+      <p class="lede">Tjommie is a free, open-source app for AI agents that run on your own Windows PC or Mac. Send them a job, then scroll to follow it.</p>
+      <div class="get">
+        <a class="btn btn-big" id="main-dl" data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe"><i class="i" style="--i:url(shared/icons/download.svg)"></i><span id="main-dl-text">Download for Windows</span></a>
+        <a class="link" href="#downloads">Mac and Android too</a>
+      </div>
+      <p class="fine" id="main-dl-note"><span data-size="windows">22.2 MB</span>, Windows 11. Tjommie is South African for a mate.</p>
+    </div>
+    <form class="desk" id="composer" autocomplete="off">
+      <div class="ledge" aria-hidden="true"></div>
+      <div class="composer">
+        <label class="sr" for="job">The job</label>
+        <textarea id="job" name="job" rows="2" maxlength="72" placeholder="Give them a job" enterkeyhint="send">Fix the date bug on the Orders page</textarea>
+        <div class="composer-row">
+          <div class="presets" role="group" aria-label="Pick a job">
+            <button type="button" class="chip" data-preset="dates" aria-pressed="true">Date bug</button>
+            <button type="button" class="chip" data-preset="search" aria-pressed="false">Search</button>
+            <button type="button" class="chip" data-preset="readme" aria-pressed="false">Readme</button>
+          </div>
+          <button class="send" type="submit" aria-label="Send the job"><i class="i" style="--i:url(shared/icons/arrow-up.svg)"></i></button>
+        </div>
+      </div>
+      <p class="fine demo-note">Just a demo, with made-up agents. Nothing runs on this page.</p>
+    </form>
+    <span class="you-tag" aria-hidden="true">You</span>
+  </section>
+
+  <section class="stop ltr" id="scout">
+    <div class="perch" data-shape="blob" data-color="teal" data-name="Scout"></div>
+    <div class="say">
+      <h2>Scout has a look first.</h2>
+      <p>Every agent has the work it's good at. Scout reads the code, finds the spot and passes on its notes.</p>
+      <div class="frag">
+        <div class="frag-head"><i class="i" style="--i:url(shared/icons/message-circle.svg)"></i><b data-job>Fix the date bug on the Orders page</b></div>
+        <div class="code" data-fill="scout"></div>
+        <p class="note settle" style="--n:4" data-fill="note">Prints 11/3/26. Is that November or March?</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="stop rtl" id="forge">
+    <div class="perch" data-shape="hexagon" data-color="blue" data-name="Forge"></div>
+    <div class="say">
+      <h2>Forge writes the fix.</h2>
+      <p>On a project, each task gets its own Git worktree, so your copy stays exactly how you left it.</p>
+      <div class="frag">
+        <div class="frag-head"><i class="i" style="--i:url(shared/icons/file-pen.svg)"></i><b class="mono" data-fill="file">src/orders.rs</b><span class="mono dim" data-fill="stat">+1 -1</span></div>
+        <div class="code diff" data-fill="forge"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="gate" id="gate">
+    <div class="barrier" aria-hidden="true">
+      <svg viewBox="0 0 280 240">
+        <rect x="24" y="216" width="72" height="16" rx="8" fill="#191A1C"/>
+        <rect x="52" y="58" width="16" height="166" fill="#191A1C"/>
+        <circle cx="60" cy="38" r="30" fill="#191A1C"/>
+        <circle class="lamp" cx="60" cy="38" r="17"/>
+        <path class="lamp-tick" d="M52 38.5l5.5 5.5L68 33" fill="none" stroke="#191A1C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <g class="boom">
+          <rect x="24" y="128" width="30" height="28" rx="8" fill="#191A1C"/>
+          <rect x="50" y="132" width="212" height="20" rx="10" fill="#fff" stroke="#191A1C" stroke-width="3"/>
+          <g class="stripes"><path d="M96 133.5h20l-8 17H88zM146 133.5h20l-8 17h-20zM196 133.5h20l-8 17h-20z"/></g>
+          <circle cx="60" cy="142" r="15" fill="#191A1C"/><circle cx="60" cy="142" r="5" fill="#F2F2EF"/>
+        </g>
+      </svg>
+      <i class="gate-axis"></i>
+    </div>
+    <div class="say">
+      <h2>Then it has to ask.</h2>
+      <p>You decide how much each agent may do without you. When it needs a yes, you see the exact command.</p>
+      <div class="frag approval" data-state="waiting">
+        <div class="ap-head"><span class="ap-bot"></span><b>Forge wants to push the change</b><span class="needs"><i></i><span class="needs-text">Needs you</span></span></div>
+        <div class="cmd"><i class="i" style="--i:url(shared/icons/terminal.svg)"></i><code data-fill="cmd">git push origin fix-dates</code></div>
+        <div class="ap-foot">
+          <div class="ap-actions">
+            <button type="button" class="btn" data-ap="approve">Approve</button>
+            <button type="button" class="link" data-ap="always">Always allow</button>
+            <button type="button" class="link" data-ap="deny">Deny</button>
+          </div>
+          <p class="ap-record" role="status"></p>
+        </div>
+      </div>
+      <fieldset class="levels">
+        <legend class="sr">How much an agent may do without asking</legend>
+        <div class="seg">
+          <label><input type="radio" name="lvl" value="ask" checked><span>Always ask</span></label>
+          <label><input type="radio" name="lvl" value="own"><span>Own folder</span></label>
+          <label><input type="radio" name="lvl" value="auto"><span>Full auto</span></label>
+        </div>
+        <p class="seg-note" aria-live="polite">Checks with you before every change.</p>
+      </fieldset>
+    </div>
+  </section>
+
+  <section class="stop ltr" id="atlas">
+    <div class="perch" data-shape="triangle" data-color="green" data-name="Atlas"></div>
+    <div class="say">
+      <h2>Atlas runs the checks.</h2>
+      <p>Tests first. Then the real thing: agents can have their own built-in browser, and you can take the wheel any time.</p>
+    </div>
+    <ol class="ticks" data-fill="checks">
+      <li><b>Tests</b><span>42 passed</span></li><li><b>Build</b><span>Clean</span></li><li><b>Orders page</b><span>Opened it and looked</span></li>
+    </ol>
+  </section>
+
+  <section class="stop rtl" id="quill">
+    <div class="perch" data-shape="droplet" data-color="purple" data-name="Quill"></div>
+    <div class="say">
+      <h2>Quill reads it twice.</h2>
+      <p>Agents ask each other things and hand work around. You can open every exchange and read the lot.</p>
+      <div class="room" data-fill="room"></div>
+    </div>
+  </section>
+
+  <section class="back" id="back">
+    <h2>And it comes back to you.</h2>
+    <div class="loop-mark" aria-hidden="true"></div>
+  </section>
+
+  <section class="done" id="done">
+    <div class="receipt">
+      <div class="receipt-in">
+        <p class="from"><span class="from-bot"></span><b>Quill</b><span class="mono dim">to you</span></p>
+        <p class="result" data-fill="done">Done. Dates now read 3 Nov 2026.</p>
+        <p class="asked">You asked: <span data-job>Fix the date bug on the Orders page</span></p>
+        <table><caption class="sr">What changed</caption><tbody data-fill="rows"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <section class="also" id="also">
+    <h2 class="sr">More that Tjommie does</h2>
+    <div class="also-item"><i class="i" style="--i:url(shared/icons/calendar-clock.svg)"></i><h3>Same job every Monday?</h3><p>Make it a routine. A prompt, a schedule, and it runs without you typing it again.</p></div>
+    <div class="also-item"><i class="i" style="--i:url(shared/icons/folder-git-2.svg)"></i><h3>Bigger than one job?</h3><p>Start a project. A lead, a developer, a reviewer and a tester, all on one Git repo.</p></div>
+    <div class="also-item"><i class="i" style="--i:url(shared/icons/bot.svg)"></i><h3>Want a different crew?</h3><p>Scout, Forge, Atlas and Quill are only examples. Make your own, with any name, look and job.</p></div>
+  </section>
+
+  <section class="downloads" id="downloads" aria-labelledby="dl-h">
+    <h2 id="dl-h">Everyone off here.</h2>
+    <p class="dl-lede">PC or Mac, your agents live on your own computer. Connect any of them, and take your phone along.</p>
+    <i class="junction-at"></i>
+    <div class="yard">
+      <div class="dev dev-mac" aria-hidden="true"><div class="screen"><div class="home home-mac"></div></div><div class="base"></div></div>
+      <div class="dev dev-pc" aria-hidden="true"><div class="screen"><b>Tjommie</b><div class="home"></div></div><div class="stand"></div></div>
+      <div class="dev dev-phone" aria-hidden="true"><div class="screen"><span class="mini-ap"><em></em><u></u></span></div></div>
+      <span class="remote-tag tag-l" aria-hidden="true">Paired</span><span class="remote-tag tag-r" aria-hidden="true">Paired</span>
+
+      <article class="dl dl-win">
+        <h3>Windows</h3>
+        <p>Runs your agents on your PC.</p>
+        <a class="btn btn-big" data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe"><i class="i" style="--i:url(shared/icons/download.svg)"></i>Download for Windows</a>
+        <p class="spec"><span data-size="windows">22.2 MB</span> · v<span data-version>0.9.2</span> · Windows 11</p>
+        <p class="help"><b>First open:</b> Windows may say the publisher is unknown. Choose More info, then Run anyway.</p>
+      </article>
+      <article class="dl dl-mac">
+        <h3>Mac</h3>
+        <p>Runs your agents on your Mac. No Windows PC needed.</p>
+        <a class="btn" data-dl="mac" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-0.9.2-arm64.dmg"><i class="i" style="--i:url(shared/icons/download.svg)"></i>Download for Mac</a>
+        <p class="spec"><span data-size="mac">27.7 MB</span> · v<span data-version>0.9.2</span> · Apple silicon, macOS 15+</p>
+        <p class="help"><b>First open:</b> macOS blocks it once. Go to System Settings, Privacy &amp; Security, Open Anyway.</p>
+        <p class="help"><b>Not on Mac yet:</b> saved logins, project reviews and dictation. Agents browse with your own Chrome.</p>
+      </article>
+      <article class="dl dl-and">
+        <h3>Android</h3>
+        <p>Follow and answer your agents from anywhere. They keep running on your PC or Mac.</p>
+        <a class="btn btn-soft" data-dl="android" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Android-0.9.2.apk"><i class="i" style="--i:url(shared/icons/download.svg)"></i>Download for Android</a>
+        <p class="spec"><span data-size="android">8.1 MB</span> · v<span data-version>0.9.2</span> · APK</p>
+        <p class="help"><b>First open:</b> Android asks you to allow installs from outside the Play Store.</p>
+      </article>
+    </div>
+    <div class="bring">
+      <p><b>Connect any of them.</b> PC to Mac, Mac to PC, phone to either. Pair them once with a code. Away from home they meet through a relay that can't read your messages, and you can <a class="link" href="https://github.com/tsnyders/tjommie/blob/main/docs/relay-self-host.md">host your own</a>.</p>
+      <p><b>Bring your own AI.</b> Claude, Codex, OpenCode, Antigravity or OpenRouter. You need an account with one of them.</p>
+    </div>
+  </section>
+  <div class="capsule" aria-hidden="true"><div class="cap-in"><i class="i cap-icon"></i><s></s><s></s><s></s><s></s></div></div>
+  <div class="fold" aria-hidden="true"></div>
+</main>
+
+<footer>
+  <p>Free and open source, Apache-2.0. Not affiliated with the makers of Claude Code, Codex, OpenCode, Antigravity or OpenRouter.</p>
+  <nav aria-label="Footer"><a class="link" href="https://github.com/tsnyders/tjommie">Source</a><a class="link" href="https://github.com/tsnyders/tjommie/releases">All versions</a><a class="link" href="https://github.com/tsnyders/tjommie/blob/main/CHANGELOG.md">Changelog</a></nav>
+</footer>
+
+<script src="shared/vendor/gsap/gsap.min.js"></script>
+<script src="shared/vendor/gsap/ScrollTrigger.min.js"></script>
+<script src="shared/vendor/gsap/MotionPathPlugin.min.js"></script>
+<script src="shared/vendor/gsap/CustomEase.min.js"></script>
+<script type="module" src="relay/main.js"></script>
+</body>
+</html>

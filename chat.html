@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<script>/* sent here by today's pick: keep the plain address. Opened directly, this page stays put. */if(location.search==='?today')history.replaceState(null,'','./'+location.hash)</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tjommie: AI agents that work on your own computer, and ask first</title>
+<meta name="description" content="Tjommie is a free, open-source app for AI agents that run on your own Windows PC or Mac. They chat, work, talk to each other and run routines. Connect your computers and your Android phone.">
+<meta name="theme-color" content="#141412">
+<link rel="icon" href="shared/icon.svg" type="image/svg+xml">
+<link rel="preload" href="shared/fonts/ArchivoExpandedTight-ExtraBold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="shared/fonts/Archivo-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="shared/fonts.css">
+<link rel="stylesheet" href="shared/tokens.css">
+<link rel="stylesheet" href="chat.css">
+<script>
+(function(d){var t;try{t=localStorage.getItem('tj-theme')}catch(e){}if(t==='light')d.dataset.theme='light';d.classList.add('js');
+var r=matchMedia('(prefers-reduced-motion: reduce)').matches,w=innerWidth,h=innerHeight;if(!r&&(w>=960?h>=600:h>=600))d.classList.add('pinned');
+// if the page script never gets going, fall back to a plain page with everything on it
+addEventListener('error',function(e){if(!d.dataset.ready&&(e.target===window||e.target.tagName==='SCRIPT'))d.classList.remove('pinned')},true)})(document.documentElement)
+</script>
+<noscript><style>#maker{display:none}</style></noscript>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol><symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol><symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol><symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 14v2.2l1.6 1"/><path d="M16 2v3"/><path d="M21 7.338V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h2.338"/><path d="M3 9h5.859"/><path d="M8 2v3"/><circle cx="16" cy="16" r="6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-file-pen" viewBox="0 0 24 24"><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></symbol><symbol id="i-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol><symbol id="i-folder-git-2" viewBox="0 0 24 24"><path d="M18 19a5 5 0 0 1-5-5v8"/><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><circle cx="20" cy="19" r="2"/></symbol><symbol id="i-git-branch" viewBox="0 0 24 24"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></symbol><symbol id="i-git-merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol><symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></symbol><symbol id="i-loader-circle" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol><symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol><symbol id="i-messages-square" viewBox="0 0 24 24"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></symbol><symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol><symbol id="i-rotate-cw" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="b-Forge" viewBox="0 0 40 40" overflow="visible"><path d="M17 3.2 C18.9 2.1 21.1 2.1 23 3.2 L33.5 9.3 C35.4 10.4 36.5 12.4 36.5 14.6 V25.4 C36.5 27.6 35.4 29.6 33.5 30.7 L23 36.8 C21.1 37.9 18.9 37.9 17 36.8 L6.5 30.7 C4.6 29.6 3.5 27.6 3.5 25.4 V14.6 C3.5 12.4 4.6 10.4 6.5 9.3 Z" fill="#3C75E5"/><path d="M17 15 L16 21 M24.5 15 L23.5 21" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Scout" viewBox="0 0 40 40" overflow="visible"><path d="M4 22 C4 12 11.5 6 21 6 C30.5 6 37 12.5 37 21 C37 29.5 30.5 35 21 35 C11 35 4 30.5 4 22 Z" fill="#159187"/><path d="M18 15 L17 21 M25.5 15 L24.5 21" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Quill" viewBox="0 0 40 40" overflow="visible"><path d="M20 3 C20 3 33 16 33 25 C33 32.2 27.2 37 20 37 C12.8 37 7 32.2 7 25 C7 16 20 3 20 3 Z" fill="#8252D7"/><path d="M17.5 21 L16.8 27 M24 21 L23.3 27" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Ledger" viewBox="0 0 40 40" overflow="visible"><path d="M11 4 H29 C32.9 4 36 7.1 36 11 V29 C36 32.9 32.9 36 29 36 H11 C7.1 36 4 32.9 4 29 V11 C4 7.1 7.1 4 11 4 Z" fill="#E2A72E"/><path d="M17 14 L16 20 M24.5 14 L23.5 20" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Pixel" viewBox="0 0 40 40" overflow="visible"><path d="M11 34 C5 34 2 29.5 3.5 25 C2 19 7.5 15 12.5 16.5 C14 10 21 7 26 11 C32 9.5 37 14 35.5 20 C39 23.5 37 32 30.5 34 Z" fill="#D54888"/><path d="M17.5 19 L16.7 25 M24.5 19 L23.7 25" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Atlas" viewBox="0 0 40 40" overflow="visible"><path d="M20 4 C21.6 4 22.8 4.8 23.7 6.3 L37 29.8 C38.6 32.6 36.6 35 33.5 35 H6.5 C3.4 35 1.4 32.6 3 29.8 L16.3 6.3 C17.2 4.8 18.4 4 20 4 Z" fill="#2E944E"/><path d="M17.8 20 L17.1 26 M23.8 20 L23.1 26" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol><symbol id="b-Nova" viewBox="0 0 40 40" overflow="visible"><path d="M20 2 C29.94 2 38 10.06 38 20 C38 29.94 29.94 38 20 38 C10.06 38 2 29.94 2 20 C2 10.06 10.06 2 20 2 Z" fill="#81807E"/><path d="M17 14 L16 20 M24.5 14 L23.5 20" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></symbol></defs></svg>
+<a class="skip" href="#downloads" data-go="downloads">Skip to downloads</a>
+
+<main>
+<div id="run">
+<div id="stage">
+<div id="window">
+
+  <header class="phonebar">
+    <button class="icon-btn" id="menu" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <span class="wordmark wm-sm">Tjommie</span>
+    <button class="lights" type="button" role="switch" aria-checked="false" aria-label="Lights"><span class="lights-face"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 8.4 9 14.4M15 8.4l-.6 6"/></svg></span></button>
+    <a class="btn btn-primary btn-sm" data-dl-mine data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe">Download</a>
+  </header>
+
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><a class="wordmark" href="#chat" data-go="chat" aria-label="Tjommie, back to the start">Tjommie</a></div>
+    <nav class="nav" aria-label="Chapters">
+      <span class="nav-hl" aria-hidden="true"></span>
+      <a class="nav-row" href="#agents" data-go="agents"><svg class="i" aria-hidden="true"><use href="#i-bot"/></svg><span>Agents</span></a>
+      <a class="nav-row" href="#rooms" data-go="rooms"><svg class="i" aria-hidden="true"><use href="#i-messages-square"/></svg><span>Rooms</span></a>
+      <a class="nav-row" href="#projects" data-go="projects"><svg class="i" aria-hidden="true"><use href="#i-folder-git-2"/></svg><span>Projects</span></a>
+      <a class="nav-row" href="#routines" data-go="routines"><svg class="i" aria-hidden="true"><use href="#i-calendar-clock"/></svg><span>Routines</span></a>
+      <a class="nav-row" href="#downloads" data-go="downloads"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span>Downloads</span></a>
+      <div class="rule"></div>
+      <p class="section-label" id="recents-label">Recents</p>
+      <div class="recents" role="group" aria-labelledby="recents-label">
+        <a class="recent" href="#chat" data-chat="Forge"><span class="home" data-home="Forge" data-bot="Forge"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span>Forge</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Scout"><span class="home" data-home="Scout" data-bot="Scout"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span>Scout</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Quill"><span class="home" data-home="Quill" data-bot="Quill"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span>Quill</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Ledger"><span class="home" data-home="Ledger" data-bot="Ledger"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Ledger"/></svg></span><span>Ledger</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Pixel"><span class="home" data-home="Pixel" data-bot="Pixel"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Pixel"/></svg></span><span>Pixel</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Atlas"><span class="home" data-home="Atlas" data-bot="Atlas"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span>Atlas</span><span class="state"></span></a><a class="recent" href="#chat" data-chat="Nova"><span class="home" data-home="Nova" data-bot="Nova"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Nova"/></svg></span><span>Nova</span><span class="state"></span></a>
+      </div>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="me" aria-hidden="true"><svg class="i i-sm" aria-hidden="true"><use href="#i-monitor"/></svg></span>
+      <span class="lines"><b data-machine>This PC</b><span class="via">visiting</span></span>
+      <a class="btn btn-primary" data-dl-mine data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+    </div>
+  </aside>
+
+  <div class="titlebar">
+    <button class="lights" type="button" role="switch" aria-checked="false" aria-label="Lights"><span class="lights-face"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 8.4 9 14.4M15 8.4l-.6 6"/></svg></span></button>
+    <button class="caption" type="button" data-go="downloads" aria-label="Minimise the window, go to downloads" title="Minimise"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button>
+    <button class="caption" type="button" id="cap-max" aria-label="Toggle full screen" title="Full screen"><svg class="i" aria-hidden="true"><use href="#i-square"/></svg></button>
+    <button class="caption" type="button" data-go="downloads" aria-label="Close to the tray, go to downloads" title="Close to the tray"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+
+  <div class="mainarea">
+  <div class="base-panel panel" aria-hidden="true"></div>
+
+  <!-- ================= 1. the chat that sells it ================= -->
+  <section class="scene on s-chat" id="chat" data-scene="chat" aria-labelledby="h-chat">
+    <div class="pitch panel">
+      <div class="pitch-copy">
+        <h1 id="h-chat">Say the word.</h1>
+        <p class="lead">Tjommie is a free app for AI agents that live on your own Windows PC or Mac. <span class="more">They chat, build and check each other&rsquo;s work. </span>They ask before they touch your stuff, unless you tell them not to.</p>
+        <div class="cta">
+          <a class="btn btn-primary btn-xl" id="dl-main" data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span data-dl-label>Download for Windows</span></a>
+          <a class="link" href="#downloads" data-go="downloads">Mac and Android</a>
+        </div>
+        <p class="fine"><span data-dl-note>Windows 11.</span> <span data-size="windows" id="main-size">22.2 MB</span>, version <span data-version>0.9.2</span>.<span class="more"> Free and open source.</span></p>
+      </div>
+      <div class="crowd" aria-hidden="true">
+        <span class="slot c1" data-crowd="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span class="slot c2" data-crowd="1"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span class="slot c3" data-crowd="2"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Ledger"/></svg></span><span class="slot c4" data-crowd="3"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Pixel"/></svg></span><span class="slot c5" data-crowd="4"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span class="slot c6" data-crowd="5"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Nova"/></svg></span><span class="slot c7" data-crowd="6"></span>
+      </div>
+    </div>
+
+    <div class="chat panel">
+      <div class="chat-head">
+        <span class="slot" id="head-slot" data-size40><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span>
+        <div class="grow">
+          <div class="row g8"><h2 class="name" id="chat-name">Forge</h2><span id="chat-state"><span class="pill pill-needs"><span class="dot"></span>Needs you</span></span></div>
+          <p class="provider">Scripted demo. The real ones think.</p>
+        </div>
+        <button class="icon-btn" type="button" id="replay" aria-label="Start the chat again" title="Start again"><svg class="i" aria-hidden="true"><use href="#i-rotate-cw"/></svg></button>
+      </div>
+      <div class="thread" id="thread" tabindex="0" role="group" aria-label="Chat with Forge">
+        <dl class="intro"><div><dt>Job</dt><dd id="in-job">Writes the code</dd></div><div><dt>May do alone</dt><dd>Nothing. Always asks first.</dd></div><div><dt>Lives on</dt><dd>Your own computer</dd></div></dl>
+        <div class="thread-inner" id="inner">
+          <div class="msg">
+            <div class="meta"><span class="mini"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="who">Forge</span></div>
+            <p class="prose">Howzit. I&rsquo;m Forge, a demo agent from an app called Tjommie. That&rsquo;s South African for mate. In the app you make your own. Let me see what fits your machine.</p>
+          </div>
+          <div class="tools">
+            <div class="tool"><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg><span>Checked</span><span class="obj">your machine</span><span class="res"><span data-found>Windows</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+            <div class="tool"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span>Found</span><span class="obj truncate" data-file>Tjommie-Setup-0.9.2.exe</span><span class="res"><span data-size="windows" data-found-size>22.2 MB</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+            <div class="tool"><svg class="i" aria-hidden="true"><use href="#i-file-text"/></svg><span>Read</span><span class="obj">the price tag</span><span class="res">free<svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+          </div>
+          <div class="approval" id="approval">
+            <div class="row g12"><h3 class="title grow">Forge wants to install Tjommie on this PC</h3><span class="autonomy">Autonomy: Ask</span></div>
+            <div class="ask-row">
+              <div class="cmd"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span class="truncate" data-file>Tjommie-Setup-0.9.2.exe</span></div>
+              <div class="actions"><button class="link" type="button" data-deny>Deny</button><a class="btn btn-primary" data-approve data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe">Approve</a></div>
+            </div>
+            <p class="ap-note">Approve starts the real download.</p>
+          </div>
+        </div>
+      </div>
+      <div class="chips" id="chips" role="group" aria-label="Questions to ask"></div>
+      <form class="composer" id="composer">
+        <div class="hint" id="hint"><span class="dot"></span><span>Forge is waiting for your approval</span></div>
+        <label class="sr" for="field">Ask the agents something</label>
+        <textarea class="field" id="field" rows="1" placeholder="Message Forge" maxlength="280" autocomplete="off" enterkeyhint="send"></textarea>
+        <div class="controls">
+          <span class="model">Running on <b>a script</b></span>
+          <span class="grow"></span>
+          <button class="icon-btn dark send-off" id="send" type="submit" aria-label="Send" aria-disabled="true"><svg class="i" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
+        </div>
+      </form>
+    </div>
+    <div class="sr" id="live" role="log" aria-live="polite"></div>
+  </section>
+
+  <!-- ================= 2. agents ================= -->
+  <section class="scene s-agents" id="agents" data-scene="agents" aria-labelledby="h-agents">
+    <div class="scene-head p" style="--i:0">
+      <div><h2 class="title-l" id="h-agents" tabindex="-1">Make a few mates.</h2>
+      <p class="sub">These seven are only examples. Yours get the name, the look and the job you pick, and a limit on what they may do without asking.</p></div>
+    </div>
+    <div class="autorow p" style="--i:1">
+      <fieldset class="seg" id="autonomy"><legend class="sr">How much may they do without asking?</legend>
+        <label><input type="radio" name="auto" value="ask" checked><span>Always ask</span></label><label><input type="radio" name="auto" value="folder"><span>Own folder</span></label><label><input type="radio" name="auto" value="full"><span>Full auto</span></label>
+        <span class="seg-hl" aria-hidden="true"></span>
+      </fieldset>
+      <p class="autoline" id="autoline" aria-live="polite">Checks with you before every change. A good place to start.</p>
+    </div>
+    <div class="cards">
+      <article class="card agent p" style="--i:2" data-agent="Forge"><div class="ctop"><span class="slot" data-a="Forge"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="cstate"></span></div><h3 class="cname">Forge <span class="mono">Codex</span></h3><p class="cjob">Writes the code</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Forge">Open chat<span class="sr"> with Forge</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Forge"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:3" data-agent="Scout"><div class="ctop"><span class="slot" data-a="Scout"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span class="cstate"></span></div><h3 class="cname">Scout <span class="mono">Claude Code</span></h3><p class="cjob">Does the research</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Scout">Open chat<span class="sr"> with Scout</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Scout"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:4" data-agent="Quill"><div class="ctop"><span class="slot" data-a="Quill"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span class="cstate"></span></div><h3 class="cname">Quill <span class="mono">Claude Code</span></h3><p class="cjob">Reviews and writes</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Quill">Open chat<span class="sr"> with Quill</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Quill"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:5" data-agent="Ledger"><div class="ctop"><span class="slot" data-a="Ledger"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Ledger"/></svg></span><span class="cstate"></span></div><h3 class="cname">Ledger <span class="mono">Codex</span></h3><p class="cjob">Keeps the numbers</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Ledger">Open chat<span class="sr"> with Ledger</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Ledger"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:6" data-agent="Pixel"><div class="ctop"><span class="slot" data-a="Pixel"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Pixel"/></svg></span><span class="cstate"></span></div><h3 class="cname">Pixel <span class="mono">Claude Code</span></h3><p class="cjob">Handles design</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Pixel">Open chat<span class="sr"> with Pixel</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Pixel"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:7" data-agent="Atlas"><div class="ctop"><span class="slot" data-a="Atlas"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span class="cstate"></span></div><h3 class="cname">Atlas <span class="mono">Codex</span></h3><p class="cjob">Runs the checks</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Atlas">Open chat<span class="sr"> with Atlas</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Atlas"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article><article class="card agent p" style="--i:8" data-agent="Nova"><div class="ctop"><span class="slot" data-a="Nova"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Nova"/></svg></span><span class="cstate"></span></div><h3 class="cname">Nova <span class="mono">Claude Code</span></h3><p class="cjob">New on the team</p><p class="cdoing"></p><div class="cfoot"><button class="link" type="button" data-chat="Nova">Open chat<span class="sr"> with Nova</span></button><button class="icon-btn" type="button" data-pause aria-pressed="false" aria-label="Pause Nova"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button></div></article>
+      <a class="card newcard p" style="--i:9" href="#make" data-go="make"><span class="plus"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></span><b>New agent</b><span>Yours. Go on.</span></a>
+    </div>
+  </section>
+
+  <!-- ================= 3. make your own ================= -->
+  <section class="scene s-make" id="make" data-scene="make" aria-labelledby="h-make">
+    <div class="make-form">
+      <div class="p" style="--i:0"><h2 class="title-l" id="h-make" tabindex="-1">Now make your own.</h2>
+      <p class="sub">Pick a shape and a colour, give it a name, and it tags along for the rest of the page.</p></div>
+      <form id="maker" class="maker">
+        <div class="p" style="--i:2"><label class="field-label" for="mk-name">Name</label>
+        <input class="textfield" id="mk-name" type="text" maxlength="12" placeholder="Boet" autocomplete="off" spellcheck="false" enterkeyhint="done"></div>
+        <fieldset class="swatches p" style="--i:3" id="mk-colors"><legend class="field-label">Colour</legend></fieldset>
+        <fieldset class="shapes p" style="--i:4" id="mk-shapes"><legend class="field-label">Shape</legend></fieldset>
+        <div class="p make-actions" style="--i:5"><button class="btn btn-primary btn-xl" type="submit" id="mk-go"><span id="mk-label">Create agent</span></button>
+        <p class="fine" id="mk-note" aria-live="polite">In the app you also tell it what to do, and which folder it may touch.</p></div>
+      </form>
+    </div>
+    <div class="make-view p" style="--i:1"><span class="slot" data-a="you"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Nova"/></svg></span><p class="make-name" id="mk-tag" aria-hidden="true">Boet</p></div>
+  </section>
+
+  <!-- ================= 4. rooms ================= -->
+  <section class="scene s-rooms" id="rooms" data-scene="rooms" aria-labelledby="h-rooms">
+    <div class="room">
+      <div class="scene-head p" style="--i:0"><div><h2 class="title-l" id="h-rooms" tabindex="-1">They talk to each other.</h2>
+      <p class="sub">Put a few in a room and they hand each other work. Every exchange is there for you to read.</p></div></div>
+      <div class="roster p" style="--i:1"><span class="room-chip"><svg class="i i-sm" aria-hidden="true"><use href="#i-messages-square"/></svg><b>Launch crew</b></span>
+        <span class="slots" data-b="1"><span class="slot" data-a="Quill" data-from="1" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span class="slot" data-a="Pixel" data-from="1" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Pixel"/></svg></span><span class="slot" data-a="Atlas" data-from="1" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span class="slot you-only" data-a="you" data-from="1"></span></span></div>
+      <div class="room-thread">
+        <div class="you p" style="--i:2"><div class="meta"><span class="who">You</span></div><p class="bubble">@Forge is the release ready?</p></div>
+        <div class="msg p" style="--i:4"><div class="meta"><span class="mini"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="who">Forge</span></div><p class="prose">Almost. Asking Scout if the notes match the build.</p></div>
+        <div class="msg" data-b="2"><div class="meta"><span class="mini"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="who">Forge</span></div><p class="prose words">Scout found one missing line. It&rsquo;s in now. Ready when you are.</p></div>
+        <div class="msg you-only" data-b="2" style="--d:900ms"><div class="meta"><span class="mini" id="room-you"></span><span class="who" data-you>Boet</span></div><p class="prose">First day, and I already missed a meeting.</p></div>
+      </div>
+    </div>
+    <div class="hall p" style="--i:1" aria-hidden="true"><span class="slot" data-a="Forge" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="slot" data-a="Scout" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span class="slot" data-a="Quill" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span class="slot" data-a="Pixel" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Pixel"/></svg></span><span class="slot" data-a="Atlas" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span class="slot you-only" data-a="you" data-to="0"></span></div>
+    <div class="exchange-panel" data-b="1">
+      <div class="meet"><span class="slot" data-a="Forge" data-from="1" data-face="right"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="wire"><svg class="i" aria-hidden="true"><use href="#i-arrow-left-right"/></svg></span><span class="slot" data-a="Scout" data-from="1" data-face="left"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span></div>
+      <h3 class="ex-title">Forge asked Scout</h3>
+      <div class="ex-body">
+        <div class="msg"><div class="meta"><span class="mini"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span class="who">Forge</span></div><p class="prose words" style="--d:380ms">Do the release notes match what we built?</p></div>
+        <div class="msg"><div class="meta"><span class="mini"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span class="who">Scout</span></div><p class="prose words" style="--d:900ms">Read both. The notes forgot the search fix. I&rsquo;d add one line, then ship.</p></div>
+      </div>
+      <p class="ex-foot"><svg class="i i-sm" aria-hidden="true"><use href="#i-eye"/></svg>They can&rsquo;t talk behind your back.</p>
+    </div>
+  </section>
+
+  <!-- ================= 5. projects ================= -->
+  <section class="scene s-projects" id="projects" data-scene="projects" aria-labelledby="h-projects">
+    <div class="scene-head p" style="--i:0">
+      <div><h2 class="title-l" id="h-projects" tabindex="-1">One repo, a whole team.</h2>
+      <p class="sub">Each task gets its own Git worktree, so nobody stands on anybody&rsquo;s toes.</p></div>
+      <div class="team">
+        <span class="role"><span class="slot" data-a="Scout" data-from="0" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Scout"/></svg></span><span><b>Scout</b><i>Lead</i></span></span>
+        <span class="role" data-role="1"><span class="slot" data-a="Forge" data-from="0" data-to="0"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span><span><b>Forge</b><i>Developer</i></span></span>
+        <span class="role" data-role="2"><span class="slot" data-a="Quill" data-from="0" data-to="1"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><span><b>Quill</b><i>Reviewer</i></span></span>
+        <span class="role" data-role="3"><span class="slot" data-a="Atlas" data-from="0" data-to="2"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><span><b>Atlas</b><i>Tester</i></span></span>
+      </div>
+    </div>
+    <div class="board p" style="--i:2">
+      <div class="col"><p class="col-h">To do</p><div class="ghost" data-g="0"></div><div class="task"><span class="num">Task 16</span><b>Fix the date format</b><span class="tmeta">not started</span></div></div>
+      <div class="col"><p class="col-h">In progress</p><div class="ghost" data-g="1"><span class="slot" data-a="Forge" data-from="1" data-to="1"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Forge"/></svg></span></div><div class="task"><span class="num">Task 12</span><b>Tidy the settings page</b><span class="tmeta"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>task-12-settings</span></div></div>
+      <div class="col"><p class="col-h">In review</p><div class="ghost" data-g="2"><span class="slot" data-a="Quill" data-from="2" data-to="2"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span></div></div>
+      <div class="col"><p class="col-h">Done</p><div class="ghost" data-g="3"><span class="slot" data-a="Atlas" data-from="3" data-to="3"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span></div><div class="task done"><span class="num">Task 11</span><b>Remember the window size</b><span class="tmeta"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>merged</span></div></div>
+      <div class="task mover" id="mover"><span class="num">Task 14</span><b>Add order search</b><span class="tmeta" id="mover-meta"><span class="mm on" data-m="0">not started</span><span class="mm" data-m="1"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>task-14-search</span><span class="mm" data-m="2"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>reading the diff</span><span class="mm" data-m="3"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>checks passed</span></span><span class="tbar" aria-hidden="true"><i></i></span></div>
+    </div>
+    <div class="ticker p" style="--i:4">
+      <p data-t="0">You write the task. Nothing starts until you say so.</p>
+      <p data-t="1">Forge builds it in a worktree of its own. Your branch stays put.</p>
+      <p data-t="2">Quill reads the diff. Forge doesn&rsquo;t get to mark its own homework.</p>
+      <p data-t="3">Atlas runs the checks. You bring in the exact commit that passed.</p>
+    </div>
+  </section>
+
+  <!-- ================= 6. routines ================= -->
+  <section class="scene s-routines" id="routines" data-scene="routines" aria-labelledby="h-routines">
+    <div class="rt-left">
+      <div class="scene-head p" style="--i:0"><div><h2 class="title-l" id="h-routines" tabindex="-1">Some jobs do themselves.</h2>
+      <p class="sub">A routine is a prompt on a schedule. Give it days and a time, and get on with your life.</p></div></div>
+      <div class="rlist">
+        <div class="routine p" style="--i:2" data-r="Quill"><span class="still" id="still-quill"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span><div class="grow"><b>Morning summary</b><span>Weekdays at 8:00 AM</span></div><span class="rstate"><span class="pill pill-idle" data-off>Asleep</span><span class="pill pill-working" data-on>Working</span></span></div>
+        <div class="routine p" style="--i:3"><span class="slot" data-a="Ledger" data-from="0" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Ledger"/></svg></span><div class="grow"><b>Weekly numbers</b><span>Fri at 4:00 PM</span></div><span class="rstate"><span class="pill pill-idle">Asleep</span></span></div>
+        <div class="routine p" style="--i:4"><span class="slot" data-a="Atlas" data-from="0" data-to="9"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Atlas"/></svg></span><div class="grow"><b>Nightly checks</b><span>Every day at 11:00 PM</span></div><span class="rstate"><span class="pill pill-idle">Asleep</span></span></div>
+      </div>
+    </div>
+    <div class="clockcard p" style="--i:2">
+      <div class="clock" aria-hidden="true"><svg viewBox="0 0 200 200"><g id="ticks"></g><g id="hand-h" class="hand" style="transform:rotate(240deg)"><path d="M100 104V58" stroke-width="9"/></g><g id="hand-m" class="hand"><path d="M100 104V30" stroke-width="5"/></g><circle cx="100" cy="100" r="6"/></svg></div>
+      <div class="clockside">
+        <p class="digits" id="digits" aria-hidden="true"><span>8</span><span>:</span><span>0</span><span>0</span></p>
+        <div class="days" aria-hidden="true"><i class="on">M</i><i class="on">T</i><i class="on">W</i><i class="on">T</i><i class="on">F</i><i>S</i><i>S</i></div>
+      </div>
+      <div class="wake"><span class="slot" data-a="Quill"><svg class="bot" viewBox="0 0 40 40" aria-hidden="true"><use href="#b-Quill"/></svg></span>
+        <div class="wake-body" data-b="1"><div class="tools"><div class="tool"><svg class="i" aria-hidden="true"><use href="#i-git-merge"/></svg><span>Read</span><span class="obj">last night&rsquo;s changes</span><span class="res"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="tool"><svg class="i" aria-hidden="true"><use href="#i-file-pen"/></svg><span>Wrote</span><span class="obj truncate">morning-summary.md</span><span class="res"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span></div></div>
+        <p class="prose words" style="--d:700ms">Morning. Three things changed overnight and nothing is on fire. Coffee first, then read this.</p></div>
+      </div>
+    </div>
+  </section>
+  </div>
+
+  <div id="cast" aria-hidden="true"></div>
+  <div class="toasts" id="toasts" role="status"></div>
+</div>
+</div>
+</div>
+
+<!-- ================= 7. downloads: the desktop behind the window ================= -->
+<div class="desk-wrap" id="deskwrap">
+<section class="desk" id="downloads" aria-labelledby="h-dl">
+  <div class="desk-in">
+    <div class="desk-head"><h2 class="title-xl" id="h-dl" tabindex="-1">Your turn to say yes.</h2>
+    <p class="sub">Version <span data-version>0.9.2</span>. Free and open source, under Apache-2.0.</p></div>
+
+    <div class="dl-grid">
+      <div class="peek" id="peek" aria-hidden="true"></div>
+      <article class="dl-main panel" data-for="windows">
+        <div class="dl-top"><h3>Windows</h3><p>Your agents live and run on your PC.</p></div>
+        <div class="dl-file cmd"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span class="truncate" data-file-of="windows">Tjommie-Setup-0.9.2.exe</span><span class="end" data-size="windows">22.2 MB</span></div>
+        <a class="btn btn-primary btn-xl" data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe">Download for Windows</a>
+        <dl class="needs">
+          <div><dt>You need</dt><dd>Windows 11, and an account with Claude, Codex, OpenCode, Antigravity or OpenRouter. One is enough.</dd></div>
+          <div><dt>First open</dt><dd>Windows may say &ldquo;unknown publisher&rdquo;. Choose <b>More info</b>, then <b>Run anyway</b>.</dd></div>
+        </dl>
+      </article>
+      <article class="dl-main panel" data-for="mac">
+        <div class="dl-top"><h3>Mac</h3><p>Your agents live and run on your Mac. No Windows PC needed.</p></div>
+        <div class="dl-file cmd"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg><span class="truncate" data-file-of="mac">Tjommie-0.9.2-arm64.dmg</span><span class="end" data-size="mac">27.7 MB</span></div>
+        <a class="btn btn-primary btn-xl" data-dl="mac" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-0.9.2-arm64.dmg">Download for Mac</a>
+        <dl class="needs">
+          <div><dt>You need</dt><dd>Apple silicon, macOS 15 or later, and an account with Claude, Codex, OpenCode, Antigravity or OpenRouter. One is enough.</dd></div>
+          <div><dt>First open</dt><dd>macOS blocks it once. Go to System Settings, Privacy &amp; Security, then <b>Open Anyway</b>.</dd></div>
+          <div><dt>Not on Mac yet</dt><dd>Saved logins, project reviews and dictation. To browse the web, agents use the Chrome you already have.</dd></div>
+        </dl>
+      </article>
+      <div class="remotes">
+        <p class="remote-lead"><b>Connect any of them.</b> PC to Mac, Mac to PC, phone to either. Pair them once with a code. Away from home they meet through a relay that can&rsquo;t read your messages, and you can <a href="https://github.com/tsnyders/tjommie/blob/main/docs/relay-self-host.md">host your own</a>.</p>
+        <article class="dl-side panel" data-for="windows">
+          <div class="dl-row"><div class="grow"><h3>Mac</h3><p class="mono">Apple silicon, macOS 15 or later. <span data-size="mac">27.7 MB</span></p></div>
+          <a class="btn btn-raised" data-dl="mac" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-0.9.2-arm64.dmg"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download<span class="sr"> for Mac</span></a></div>
+          <p class="first"><b>First open:</b> macOS blocks it once. Go to System Settings, Privacy &amp; Security, then <b>Open Anyway</b>.</p>
+          <p class="first"><b>Not on Mac yet:</b> saved logins, project reviews and dictation.</p>
+        </article>
+        <article class="dl-side panel" data-for="mac">
+          <div class="dl-row"><div class="grow"><h3>Windows</h3><p class="mono">Windows 11. <span data-size="windows">22.2 MB</span></p></div>
+          <a class="btn btn-raised" data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download<span class="sr"> for Windows</span></a></div>
+          <p class="first"><b>First open:</b> Windows may say &ldquo;unknown publisher&rdquo;. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        </article>
+        <article class="dl-side panel">
+          <div class="dl-row"><div class="grow"><h3>Android</h3><p class="mono">APK file. <span data-size="android">8.1 MB</span></p></div>
+          <a class="btn btn-raised" data-dl="android" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Android-0.9.2.apk"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download<span class="sr"> for Android</span></a></div>
+          <p class="first"><b>First open:</b> Android asks you to allow installs from outside the Play Store. Then pair it with your PC or Mac, where the agents run.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+  <footer class="foot">
+    <p><a href="https://github.com/tsnyders/tjommie">Source code</a><a href="https://github.com/tsnyders/tjommie/releases">All versions</a><a href="https://github.com/tsnyders/tjommie/blob/main/CHANGELOG.md">What changed</a></p>
+    <p>Tjommie isn&rsquo;t affiliated with the makers of Claude Code, Codex, OpenCode, Antigravity or OpenRouter. The chat up there is scripted.</p>
+  </footer>
+</section>
+<div id="dwell" aria-hidden="true"></div>
+</div>
+</main>
+
+<div class="taskbar" id="taskbar">
+  <button class="tb-app" type="button" id="tb-icon" aria-label="Open the Tjommie window again" title="Open Tjommie"><svg class="appicon" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#111"/><g class="ib" transform="translate(7 7) scale(.6)"><g><path d="M20 2 C29.94 2 38 10.06 38 20 C38 29.94 29.94 38 20 38 C10.06 38 2 29.94 2 20 C2 10.06 10.06 2 20 2 Z" fill="#8C5BF3"/><path class="ie" d="M17 14 L16 20 M24.5 14 L23.5 20"/></g></g><g class="ib" transform="translate(33 9) scale(.6)"><g><path d="M11 34 C5 34 2 29.5 3.5 25 C2 19 7.5 15 12.5 16.5 C14 10 21 7 26 11 C32 9.5 37 14 35.5 20 C39 23.5 37 32 30.5 34 Z" fill="#EC712E"/><path class="ie" d="M17.5 19 L16.7 25 M24.5 19 L23.7 25"/></g></g><g class="ib" transform="translate(20 33) scale(.6)"><g><path d="M11 4 H29 C32.9 4 36 7.1 36 11 V29 C36 32.9 32.9 36 29 36 H11 C7.1 36 4 32.9 4 29 V11 C4 7.1 7.1 4 11 4 Z" fill="#5BC57A"/><path class="ie" d="M17 14 L16 20 M24.5 14 L23.5 20"/></g></g></svg><i></i></button>
+  <span class="tb-text">Still running, down here.</span>
+  <button class="lights" type="button" role="switch" aria-checked="false" aria-label="Lights"><span class="lights-face"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 8.4 9 14.4M15 8.4l-.6 6"/></svg></span></button>
+  <a class="btn btn-primary" data-dl-mine data-dl="windows" href="https://github.com/tsnyders/tjommie/releases/download/v0.9.2/Tjommie-Setup-0.9.2.exe">Download</a>
+</div>
+
+<script src="shared/vendor/gsap/gsap.min.js"></script>
+<script src="shared/vendor/gsap/MorphSVGPlugin.min.js"></script>
+<script type="module" src="chat/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tjommie: AI agents that run on your own computer</title>
+<meta name="description" content="Tjommie is a free, open-source app for AI agents that run on your own Windows PC or Mac. They chat, do the work, hand jobs to each other and check in with you.">
+<link rel="icon" href="shared/icon.svg" type="image/svg+xml">
+<script>
+// A different design every day, in this order. It changes at midnight where the visitor is.
+var designs = [['crew', '#E6E6E3'], ['chat', '#141412'], ['relay', '#F2F2EF']];
+var now = new Date(), day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 864e5);
+var today = designs[day % designs.length];
+document.documentElement.style.background = today[1];
+location.replace(today[0] + '.html?today' + location.hash);
+</script>
+<noscript><meta http-equiv="refresh" content="0;url=crew.html"></noscript>
+</head>
+<body><noscript><a href="crew.html">Open Tjommie</a></noscript></body>
+</html>
