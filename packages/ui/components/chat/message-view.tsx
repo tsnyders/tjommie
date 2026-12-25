@@ -26,7 +26,7 @@ export function MessageView({ message, bot, bots, conversationId, onOpenExchange
       return <UserBubble message={message} files={files} />;
     }
     case "activity":
-      return <ActivityRow summary={message.body} items={payload.data.items} />;
+      return <ActivityRow items={payload.data.items} live={message.status === "streaming"} />;
     case "approval":
       return <ApprovalCard summary={message.body} data={payload.data} bot={bot} />;
     case "notice":

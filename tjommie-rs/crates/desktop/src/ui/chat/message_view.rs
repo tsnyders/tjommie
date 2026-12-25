@@ -162,7 +162,7 @@ fn view(
             };
             bubbles::you(message, &files, cx)
         }
-        MessageData::Activity(activity) => rows::tools(&message.id, &activity.items, window, cx),
+        MessageData::Activity(activity) => rows::tools(message, &activity.items, window, cx),
         MessageData::Approval(card) => {
             let bot = context
                 .bots()
