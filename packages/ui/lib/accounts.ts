@@ -1,7 +1,8 @@
-import type { AccountInfo, AccountLimitWindow, Bot, Provider } from "@tjommie/protocol";
+import type { AccountInfo, AccountLimitWindow, Bot, KnownProvider, Provider } from "@tjommie/protocol";
 import { SETUP_CODEX_SANDBOX_REASON, SETUP_SIGN_IN_PREFIX } from "@tjommie/protocol";
 import { clock, dayName, timeAgo } from "./format";
-import { PROVIDER_NAME, planLabel } from "./setup";
+import { UNKNOWN_PROVIDER_MESSAGE } from "./labels";
+import { PROVIDER_NAME, checkOnly, planLabel } from "./setup";
 
 const HOUR_MS = 3_600_000;
 const NEAR = 0.8; // a spending meter turns to the accent at this share of its cap
@@ -14,12 +15,16 @@ export function when(value: string, now: Date): string {
 }
 
 export const accountsOf = (accounts: AccountInfo[], provider: Provider): AccountInfo[] =>
-  accounts.filter((account) => account.provider === provider).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.createdAt.localeCompare(b.createdAt));
+  provider === "unknown"
+    ? []
+    : accounts.filter((account) => account.provider === provider).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.createdAt.localeCompare(b.createdAt));
 
-export const defaultAccount = (accounts: AccountInfo[], provider: Provider): AccountInfo | undefined => accounts.find((account) => account.provider === provider && account.isDefault);
+export const defaultAccount = (accounts: AccountInfo[], provider: Provider): AccountInfo | undefined =>
+  provider === "unknown" ? undefined : accounts.find((account) => account.provider === provider && account.isDefault);
 
 // The account a bot runs on: the one it is using now, else its pin, else its provider's default.
 export function accountFor(bot: Pick<Bot, "provider" | "accountId" | "effectiveAccountId">, accounts: AccountInfo[]): AccountInfo | undefined {
+  if (bot.provider === "unknown") return undefined;
   const id = bot.effectiveAccountId ?? bot.accountId;
   return (id ? accounts.find((account) => account.id === id) : undefined) ?? defaultAccount(accounts, bot.provider);
 }
@@ -99,8 +104,8 @@ function limitActions(account: AccountInfo, now: Date): StatusAction[] {
 
 // Whether the control a link pointed at is on the card right now. A card that is still checking has no Sign in or Retry yet; the focus waits
 // for it, and happens once when it appears.
-export function focusReady(focus: "signin" | "cap" | "retry", account: Pick<AccountInfo, "kind">, actions: StatusAction[]): boolean {
-  if (focus === "signin") return actions.includes("signIn") || actions.includes("tryAgain");
+export function focusReady(focus: "signin" | "cap" | "retry", account: Pick<AccountInfo, "kind" | "provider">, actions: StatusAction[]): boolean {
+  if (focus === "signin") return actions.includes("signIn") || actions.includes("tryAgain") || (checkOnly(account.provider) && actions.includes("check"));
   if (focus === "retry") return actions.includes("retryLimit");
   return account.kind === "api_key"; // Edit cap is always on an API key's card
 }
@@ -114,12 +119,14 @@ export function statusLine(account: AccountInfo, now: Date, flags: { stuck?: boo
   if (signIn?.state === "waiting") return { tone: "busy", text: "Finish signing in in your browser", actions: flags.canReopen ? ["openAgain", "cancel"] : ["cancel"] };
   if (signIn?.state === "failed") return { tone: "problem", text: signIn.message ?? "Sign-in didn't finish.", actions: ["tryAgain"] };
   if (account.kind === "subscription") {
-    if (account.setup === null) return flags.stuck ? { tone: "muted", text: "Couldn't check yet", actions: ["check"] } : { tone: "busy", text: "Checking", actions: [] };
-    if (account.setup.error) return { tone: "problem", text: account.setup.error, actions: ["check"] };
-    if (!account.setup.signedIn) return { tone: "muted", text: "Not signed in. Agents on it wait.", actions: ["signIn"] };
+    if (!account.setup || account.setup.provider === "unknown") return flags.stuck ? { tone: "muted", text: "Couldn't check yet", actions: ["check"] } : { tone: "busy", text: "Checking", actions: [] };
+    const own = checkOnly(account.provider);
+    // "Sign-in not checked" comes with signedIn true: a note, since agents on it may run.
+    if (account.setup.error) return { tone: own && account.setup.signedIn ? "muted" : "problem", text: account.setup.error, actions: ["check"] };
+    if (!account.setup.signedIn) return { tone: "muted", text: "Not signed in. Agents on it wait.", actions: [own ? "check" : "signIn"] };
     const limit = limitState(account, now);
     if (limit) return { tone: "limited", text: limitedText(limit, now), actions: limitActions(account, now) };
-    return { tone: "ok", text: "Signed in", actions: [] };
+    return { tone: "ok", text: "Signed in", actions: own ? ["check"] : [] };
   }
   if (!account.hasCredential) return { tone: "muted", text: "No key saved", actions: ["addKey"] };
   if (account.spending.blocked) {
@@ -135,7 +142,7 @@ export function statusLine(account: AccountInfo, now: Date, flags: { stuck?: boo
 export function pickerState(account: AccountInfo, now: Date): string {
   const limit = limitState(account, now);
   if (limit) return limit.kind === "until" ? `Limited until ${when(limit.at, now)}` : "Limited";
-  if (account.kind === "subscription" && account.setup && !account.setup.signedIn) return "Not signed in";
+  if (account.kind === "subscription" && account.setup && account.setup.provider !== "unknown" && !account.setup.signedIn) return "Not signed in";
   if (account.isDefault) return "Default";
   return account.kind === "api_key" ? "API key" : "";
 }
@@ -148,7 +155,7 @@ export function chosenAccount(accounts: AccountInfo[], provider: Provider, curre
 // A sentence under the Account and model row when the account in use can't take work, or when changing it has a cost.
 export function accountHelp(account: AccountInfo | undefined, now: Date, changed: boolean): string | null {
   if (account) {
-    if (account.kind === "subscription" && account.setup && !account.setup.signedIn) return `${account.label} isn't signed in.`;
+    if (account.kind === "subscription" && account.setup && account.setup.provider !== "unknown" && !account.setup.signedIn) return `${account.label} isn't signed in.`;
     const limit = limitState(account, now);
     if (limit) return limit.kind === "until" ? `${account.label} is limited until ${when(limit.at, now)}.` : `${account.label} is limited, and its reset time isn't known.`;
     if (account.spending.blocked) return `${account.label} reached its cap.`;
@@ -157,8 +164,9 @@ export function accountHelp(account: AccountInfo | undefined, now: Date, changed
 }
 
 export const subscriptionLabel = (account: AccountInfo): string => {
-  const parts = [planLabel(account.setup?.plan ?? null), account.setup?.account ?? null].filter((part): part is string => part !== null);
-  return ["Subscription", ...parts].join(" · ");
+  const setup = account.setup && account.setup.provider !== "unknown" ? account.setup : null;
+  const parts = [planLabel(setup?.plan ?? null), setup?.account ?? null].filter((part): part is string => part !== null);
+  return [checkOnly(account.provider) ? "Own sign-in" : "Subscription", ...parts].join(" · ");
 };
 
 export type UsageRow = { key: string; label: string; share: number | null; value: string; near: boolean };
@@ -191,7 +199,8 @@ export function creditsText(credits: { balance: string | null; unlimited: boolea
 // failed or unavailable check after a good one keeps the old windows, marked with when they were last updated: never shown as zero or as fresh.
 export function providerView(account: AccountInfo, now: Date): ProviderView {
   const live = account.providerUsage;
-  const plan = live?.planLabel ?? account.setup?.plan ?? null;
+  const setup = account.setup && account.setup.provider !== "unknown" ? account.setup : null;
+  const plan = live?.planLabel ?? setup?.plan ?? null;
   if (live && live.windows.length > 0) {
     const rows = live.windows.map((window) => ({
       key: window.id,
@@ -233,7 +242,7 @@ export type QuotaCard =
 // Credits are shown only when the provider reported them. A card with only those (no windows) is still a card.
 export function quotaCard(account: AccountInfo): QuotaCard {
   if (account.signIn?.state === "waiting") return { kind: "checking" };
-  if (account.setup === null) return { kind: "checking" };
+  if (!account.setup || account.setup.provider === "unknown") return { kind: "checking" };
   if (account.setup.error) return { kind: "problem", text: account.setup.error };
   if (!account.setup.signedIn) return { kind: "signedOut" };
   const live = account.providerUsage;
@@ -243,10 +252,28 @@ export function quotaCard(account: AccountInfo): QuotaCard {
   return { kind: "unavailable" };
 }
 
-export const providerName = (provider: Provider): string => PROVIDER_NAME[provider];
+export const providerName = (provider: Provider): string =>
+  provider === "unknown" ? UNKNOWN_PROVIDER_MESSAGE : PROVIDER_NAME[provider];
 
-const canTakeWork = (account: AccountInfo, now: Date): boolean =>
-  !account.spending.blocked && limitState(account, now) === null && (account.kind === "api_key" ? account.hasCredential : account.setup !== null && account.setup.signedIn);
+// Signed in or has its key, and not stopped by its cap.
+const isReady = (account: AccountInfo): boolean =>
+  account.provider !== "unknown" &&
+  !account.spending.blocked &&
+  (account.kind === "api_key"
+    ? account.hasCredential
+    : account.setup !== null && account.setup.provider !== "unknown" && account.setup.signedIn);
+
+const canTakeWork = (account: AccountInfo, now: Date): boolean => isReady(account) && limitState(account, now) === null;
+
+// What a new agent starts on: the first provider with a ready account, Claude first and when none has. A limit passes, so it doesn't count.
+// `accountId` is null for the provider's default account.
+export function startAccount(accounts: AccountInfo[]): { provider: KnownProvider; accountId: string | null } {
+  for (const provider of ["claude", "codex", "opencode", "antigravity", "openrouter"] as const) {
+    const account = accountsOf(accounts, provider).find(isReady);
+    if (account) return { provider, accountId: provider === "claude" || account.isDefault ? null : account.id };
+  }
+  return { provider: "claude", accountId: null };
+}
 
 export type Banner =
   | { kind: "setup"; text: string; sandbox: boolean; signIn: boolean }
@@ -259,17 +286,21 @@ export type Banner =
 // The banner for a bot, by the first rule that fits; null for none. It only ever offers to switch accounts: no switch happens by
 // itself, and none is remembered.
 export function bannerFor(bot: Bot, accounts: AccountInfo[] | null, now: Date): Banner | null {
+  if (bot.provider === "unknown") return null;
   const account = accounts ? accountFor(bot, accounts) : undefined;
   if (bot.state === "needs_setup") {
     const reason = bot.setupReason ?? "";
     if (account?.kind === "subscription" && reason === "Check or sign in to this account in Accounts.") {
-      if (!account.setup || account.setup.signedIn || account.signIn?.state === "waiting") return null;
-      if (account.setup.installed && !account.setup.error) return { kind: "signIn", account };
-      return { kind: "accountCheck", account, text: account.setup.installed ? `${account.label} could not be checked.` : `${account.label} needs setup.` };
+      if (!account.setup || account.setup.provider === "unknown" || account.setup.signedIn || account.signIn?.state === "waiting") return null;
+      // The new providers' daemon sends its signed-out instruction as the error.
+      const signedOut = checkOnly(account.provider) && account.setup.error?.startsWith("Not signed in.");
+      const ready = account.setup.installed && (!account.setup.error || signedOut);
+      if (ready && !checkOnly(account.provider)) return { kind: "signIn", account };
+      return { kind: "accountCheck", account, text: ready ? `${account.label} isn't signed in.` : account.setup.installed ? `${account.label} could not be checked.` : `${account.label} needs setup.` };
     }
     if (reason === SETUP_CODEX_SANDBOX_REASON) return { kind: "setup", text: "Codex's sandbox isn't set up yet. Windows asks for admin permission once.", sandbox: true, signIn: false };
     if (reason.startsWith(SETUP_SIGN_IN_PREFIX) && account) return { kind: "signIn", account };
-    return { kind: "setup", text: reason.startsWith(SETUP_SIGN_IN_PREFIX) ? `${PROVIDER_NAME[bot.provider]} isn't signed in for Tjommie yet.` : reason, sandbox: false, signIn: reason.startsWith(SETUP_SIGN_IN_PREFIX) };
+    return { kind: "setup", text: reason.startsWith(SETUP_SIGN_IN_PREFIX) ? `${providerName(bot.provider)} isn't signed in for Tjommie yet.` : reason, sandbox: false, signIn: reason.startsWith(SETUP_SIGN_IN_PREFIX) };
   }
   if (!accounts || !account) return null;
   if (account.spending.blocked) return { kind: "cap", account, unknownPrices: account.spending.unknownRows };

@@ -9,6 +9,7 @@ use protocol::model::{
 
 use super::format::{clock, day_name, time_ago};
 use super::labels::{bot_name, state_label};
+use super::question::question_of;
 
 /// The filter chips in the order they show, with their labels.
 const FILTERS: [(OverviewFilter, &str); 4] = [
@@ -296,6 +297,8 @@ pub fn room_line(messages: Option<&[Message]>, bots: &[Bot], now: &Zoned) -> Str
     }
     if post.author == "you" {
         format!("You posted {ago}")
+    } else if question_of(post).is_some() {
+        format!("{} asked a question {ago}", bot_name(bots, &post.author))
     } else {
         format!("{} answered {ago}", bot_name(bots, &post.author))
     }
@@ -516,10 +519,18 @@ mod tests {
             "2026-09-27T13:56:00Z",
         );
         assert_eq!(
-            room_line(Some(&[post][..]), &bots, &now()),
+            room_line(Some(std::slice::from_ref(&post)), &bots, &now()),
             "CV Writer and Pnet apply talked 4 minutes ago"
         );
         assert_eq!(room_line(Some(&[][..]), &bots, &now()), "No posts yet");
+        let mut asked = post;
+        asked.data = json!({ "question": { "text": "Which?", "options": ["A", "B"] } })
+            .as_object()
+            .cloned();
+        assert_eq!(
+            room_line(Some(&[asked][..]), &bots, &now()),
+            "CV Writer asked a question 4 minutes ago"
+        );
     }
 
     #[test]

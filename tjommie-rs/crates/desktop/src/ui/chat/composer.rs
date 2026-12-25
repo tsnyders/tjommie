@@ -40,12 +40,12 @@ use protocol::attachments::{
 };
 use protocol::model::{
     ApprovalData, ApprovalStatus, Bot, BotPatch, BotState, Message, MessageData, MessageKind,
-    ModelInfo, Provider, message_data,
+    ModelInfo, message_data,
 };
 use protocol::speech::{SpeechEvent, SpeechPhase};
-use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ProviderParams, method};
+use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ModelsList, method};
 
-use super::voice;
+use super::{question, voice};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap::{self, MentionClose, MentionDown, MentionPick, MentionUp, Send};
 use crate::model::attachments::{MAX_FILES, add_files, file_name};
@@ -56,6 +56,7 @@ use crate::model::document_ranges::Signal;
 use crate::model::labels::{error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
+use crate::model::question::open_in_chat;
 use crate::model::state::Connection;
 use crate::model::upload::{
     ProgressSteps, UPLOADS_UNSUPPORTED, UploadError, UploadSupport, percent, upload_file,
@@ -70,7 +71,6 @@ use crate::ui::primitives::button::{IconButton, IconVariant};
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::liquid::{self, Liquid as _, Look};
 use crate::ui::primitives::menu::{Menu, MenuItem};
-use crate::ui::shell::Chrome;
 use crate::ui::store;
 use crate::ui::style::{
     TypeExt as _, focus_visible, hsla, palette, r, ring_or_reveal, shadows, spacing, theme,
@@ -94,6 +94,8 @@ fn holds_turn(message: &Message) -> bool {
         )
 }
 
+/// The placeholder while the agent's last question is open.
+const ANSWER_HINT: &str = "Type your answer, or talk about something else";
 /// Kiln's glass field (design/macos/liquid/index.html, `.lq.field`): its corners.
 const FIELD_RADIUS: f32 = 20.;
 /// How far inside the field's glass its @, its model chip and its files sit.
@@ -159,14 +161,6 @@ impl Round {
             Round::Stop => ("square", false, format!("Stop {bot}").into()),
             Round::Dictate => ("mic", false, "Start dictation".into()),
         }
-    }
-}
-
-/// What the mic says on a device with no dictation. A Mac is no PC.
-fn no_dictation(chrome: Chrome) -> &'static str {
-    match chrome {
-        Chrome::Windows => "Dictation isn't available on this PC yet.",
-        Chrome::Mac => "Dictation isn't available on this Mac yet.",
     }
 }
 
@@ -313,6 +307,8 @@ pub struct Composer {
     field: Entity<TextareaState>,
     /// The agent's name as the placeholder says it ("Message <name>"), which follows a rename.
     named: String,
+    /// The placeholder asks for an answer.
+    asked: bool,
     /// The draft as of its last change, to move a dictation's range by each edit.
     text: String,
     files: Vec<Attachment>,
@@ -326,7 +322,7 @@ pub struct Composer {
     /// The agent's models, and the PC (`None`: this one) and provider they were asked of: a list is never shown for
     /// another PC or provider.
     models: Option<Vec<ModelInfo>>,
-    models_for: Option<(Option<String>, Provider)>,
+    models_for: Option<(Option<String>, ModelsList)>,
     /// Whether the connection was Ready when last drawn: a list that never came is asked for again when it's back.
     ready: bool,
     dictation: Option<Dictating>,
@@ -377,6 +373,7 @@ impl Composer {
             bot_id: SharedString::from(bot.id.clone()),
             field,
             named: bot.name.clone(),
+            asked: false,
             text: String::new(),
             files: Vec::new(),
             next_file: 0,
@@ -400,15 +397,15 @@ impl Composer {
     }
 
     /// Asks for the agent's models once the connection is Ready, and again when it comes back if the list never came.
-    /// The list is for one PC and provider: on another PC's chat, or after a provider change, it's asked for afresh
-    /// and the old one isn't shown meanwhile (M4 review A2).
-    fn list_models(&mut self, provider: Provider, cx: &mut Context<Self>) {
+    /// The list is for one PC, provider and account: on another PC's chat, or after a change of either, it's asked for
+    /// afresh and the old one isn't shown meanwhile (M4 review A2).
+    fn list_models(&mut self, wanted: ModelsList, cx: &mut Context<Self>) {
         let state = store::state(cx);
         let ready = state.connection == Connection::Ready;
         let current = self
             .models_for
             .as_ref()
-            .is_some_and(|(host, listed)| *host == state.host && *listed == provider);
+            .is_some_and(|(host, listed)| *host == state.host && *listed == wanted);
         if !current {
             self.models = None;
         }
@@ -417,14 +414,14 @@ impl Composer {
         if !ask {
             return;
         }
-        let wanted = (state.host.clone(), provider);
+        let call = store::request::<method::ModelsList>(cx, wanted.clone());
+        let wanted = (store::state(cx).host.clone(), wanted);
         self.models_for = Some(wanted.clone());
-        let call = store::request::<method::ModelsList>(cx, ProviderParams { provider });
         cx.spawn(async move |this, cx| {
             guarded_async("list the models", async move {
                 if let Ok(models) = call.await {
                     let _ = this.update(cx, |this, cx| {
-                        // A list for a PC or provider no longer shown is dropped.
+                        // A list for a PC, provider or account no longer shown is dropped.
                         if this.models_for.as_ref() == Some(&wanted) {
                             this.models = Some(models);
                             cx.notify();
@@ -437,13 +434,25 @@ impl Composer {
         .detach();
     }
 
-    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same).
-    fn follow_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.named == name {
+    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same), and
+    /// asks for an answer while the agent's question waits for one.
+    fn follow_name(
+        &mut self,
+        name: &str,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.named == name && self.asked == asked {
             return;
         }
         self.named = name.to_owned();
-        let placeholder = format!("Message {name}");
+        self.asked = asked;
+        let placeholder = if asked {
+            ANSWER_HINT.to_owned()
+        } else {
+            format!("Message {name}")
+        };
         self.field.update(cx, |field, cx| {
             field.set_placeholder(placeholder, window, cx)
         });
@@ -1093,9 +1102,8 @@ impl Composer {
 
     /// The mic: starts dictating where the caret is, or finishes; the words land in the draft.
     fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
+        // The mic isn't drawn without a backend, so this is only a guard.
         let Some(backend) = voice::backend(cx) else {
-            self.voice_note = Some(no_dictation(Chrome::of(cx)).into());
-            cx.notify();
             return;
         };
         if let Some(dictation) = &self.dictation {
@@ -1233,8 +1241,20 @@ impl Render for Composer {
         else {
             return div().into_any_element();
         };
-        self.list_models(bot.provider, cx);
-        self.follow_name(&bot.name, window, cx);
+        let list = ModelsList {
+            provider: bot.provider,
+            account_id: bot.account_id.clone().flatten(),
+        };
+        self.list_models(list, cx);
+        let asked = store::state(cx)
+            .conversations
+            .get(self.bot_id.as_ref())
+            .is_some_and(|conversation| open_in_chat(&conversation.messages).is_some());
+        self.follow_name(&bot.name, asked, window, cx);
+        // An answer from a question's card that didn't go says so here, as a message does.
+        if let Some(problem) = question::take_problem(&self.bot_id, cx) {
+            self.problem = problem;
+        }
         let state = store::state(cx);
         let messages = state
             .conversations
@@ -1639,7 +1659,8 @@ impl Render for Composer {
             })
         };
         let dictating = self.dictation.is_some();
-        let mic = {
+        // Where the device has no dictation the card has no mic, as Kiln's one button has none.
+        let mic = can_dictate.then(|| {
             let entity = entity.clone();
             IconButton::new(
                 format!("composer.{id}.dictate"),
@@ -1658,7 +1679,7 @@ impl Render for Composer {
             .on_press(move |_, cx| {
                 let _ = entity.update(cx, |this, cx| this.toggle_dictation(cx));
             })
-        };
+        });
         // Stop and Send are one button under one id, so a focused Stop that turns into Send keeps the focus (M4 review
         // A4). Send with nothing to send is unavailable: no Tab stop, though a focused one keeps the focus.
         let round = if kiln {
@@ -1972,7 +1993,7 @@ impl Render for Composer {
                                         .child(attach)
                                         .child(mention)
                                         .child(div().flex_1())
-                                        .child(mic)
+                                        .children(mic)
                                         .child(round),
                                 )
                         } else {
@@ -1982,7 +2003,7 @@ impl Render for Composer {
                                     .child(mention)
                                     .child(model_pill)
                                     .child(div().flex_1())
-                                    .child(mic)
+                                    .children(mic)
                                     .child(round),
                             )
                         }
@@ -2211,20 +2232,6 @@ mod tests {
         }
         assert_eq!(Round::now(false, false, false, true), Round::Dictate);
         assert_eq!(Round::now(false, false, false, false), Round::Send);
-    }
-
-    /// What the mic says where the device has no dictation. Windows' words are origin/main's
-    /// (`Composer::toggle_dictation`); a Mac is no PC.
-    #[test]
-    fn a_device_without_dictation_is_called_what_it_is() {
-        assert_eq!(
-            no_dictation(Chrome::Windows),
-            "Dictation isn't available on this PC yet."
-        );
-        assert_eq!(
-            no_dictation(Chrome::Mac),
-            "Dictation isn't available on this Mac yet."
-        );
     }
 
     /// Each thing Kiln's round button does has its own glyph and its own name for a screen reader. Send's arrow is the
@@ -2461,6 +2468,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             // A test window starts inactive: it's activated first, then the person goes elsewhere.
             cx.update(|window, _| window.activate_window());
@@ -2492,6 +2501,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             let session = began(&fake);
             assert_eq!(text("composer.b1.dictation"), "Preparing voice…");
@@ -2535,6 +2546,8 @@ mod tests {
             let fake = Rc::new(FakeVoice::default());
             let backend: Rc<dyn VoiceBackend> = fake.clone();
             cx.update(|_, cx| voice::install(backend, cx));
+            // The mic is drawn once the device has dictation.
+            draw(cx);
             click(cx, "composer.b1.dictate");
             let session = began(&fake);
             let why = "No microphone could be opened.";
@@ -2781,6 +2794,36 @@ mod tests {
             // There, a file goes up to that PC (M1.U3): Attach stays available until that PC says it can't take
             // uploads, which `an_older_pc_refuses_uploads_once_and_attach_says_to_update` covers.
             assert_eq!(text("composer.b1.attach"), "Attach files");
+        }
+
+        #[gpui::test]
+        fn the_arrows_reach_the_last_model_of_a_long_menu(cx: &mut TestAppContext) {
+            let rpc = FakeRpc::new().on::<method::ModelsList>(|_| {
+                Ok((0..20)
+                    .map(|at| ModelInfo {
+                        id: format!("m{at}"),
+                        label: format!("Model {at}"),
+                        is_default: false,
+                    })
+                    .collect())
+            });
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), rpc);
+            draw(cx);
+            click(cx, "composer.b1.model.open");
+            draw(cx);
+            for _ in 0..19 {
+                cx.simulate_keystrokes("down");
+                draw(cx);
+                draw(cx);
+            }
+            let last = node("composer.b1.model.m19").expect("the last model");
+            assert!(last.focused);
+            let chip = node("composer.b1.model.open").expect("the chip").bounds;
+            assert!(
+                last.bounds.y >= 0. && last.bounds.y + last.bounds.height <= chip.y,
+                "in view above the chip: {:?}, {chip:?}",
+                last.bounds
+            );
         }
 
         use std::path::PathBuf;
@@ -3732,26 +3775,24 @@ mod tests {
             }
         }
 
-        /// The card's mic on a device with no dictation says so, and names the device for what it is. Windows' words
-        /// are origin/main's (`Composer::toggle_dictation`). No backend is installed here: the device has none.
+        /// A device with no dictation (a Mac, or a PC that reaches only saved PCs) offers no mic in the card, as Kiln's
+        /// one button has none: nothing is shown that can only answer "unavailable". No backend is installed here.
         #[gpui::test]
-        fn the_cards_mic_says_dictation_isnt_on_this_device(cx: &mut TestAppContext) {
-            for (chrome, says) in [
-                (Chrome::Windows, "Dictation isn't available on this PC yet."),
-                (Chrome::Mac, "Dictation isn't available on this Mac yet."),
-            ] {
+        fn the_card_has_no_mic_where_the_device_has_no_dictation(cx: &mut TestAppContext) {
+            for chrome in [Chrome::Windows, Chrome::Mac] {
                 cx.update(|cx| cx.set_global(chrome));
                 let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
                 assert!(
                     cx.update(|_, cx| voice::backend(cx).is_none()),
                     "{chrome:?}: this device has no dictation"
                 );
-                click(cx, "composer.b1.dictate");
-                assert_eq!(text("composer.b1.voice"), says, "{chrome:?}");
-                assert_eq!(
-                    text("composer.b1.dictate"),
-                    "Start dictation",
-                    "{chrome:?}: nothing started"
+                assert!(
+                    node("composer.b1.dictate").is_none(),
+                    "{chrome:?}: no mic to press"
+                );
+                assert!(
+                    node("composer.b1.round").is_some(),
+                    "{chrome:?}: Send stays"
                 );
             }
         }
@@ -3875,6 +3916,9 @@ mod tests {
                 cx.update(|cx| cx.set_global(chrome));
                 let route = Route::Chat("b1".into());
                 let (cx, _) = app(cx, route, chat(turns(2), false), sends());
+                // The card shows its mic only where the device has dictation.
+                let backend: Rc<dyn VoiceBackend> = Rc::new(FakeVoice::default());
+                cx.update(|_, cx| voice::install(backend, cx));
                 for large in [false, true] {
                     larger_text_and_zoom(cx, large);
                     for width in [chrome.min_width(), 500., 640., 700., 1000.] {

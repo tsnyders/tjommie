@@ -267,7 +267,8 @@ impl Render for BotSettings {
                 run(&screen, call, |_| {}, cx);
             })
         };
-        let can_save = !self.busy && dirty && name_error.is_none();
+        let blocked = self.form.read(cx).blocked();
+        let can_save = !self.busy && dirty && name_error.is_none() && blocked.is_none();
         let save = {
             let (screen, id, patch, chat) =
                 (screen.clone(), bot.id.clone(), patch.clone(), chat.clone());
@@ -289,15 +290,23 @@ impl Render for BotSettings {
         let failed = self
             .problem
             .clone()
+            .or(blocked)
             .map(|text| problem("bot_settings.problem", text, cx));
         let actions = vec![
             delete.into_any_element(),
             pause.into_any_element(),
             div().flex_1().into_any_element(),
-            Pill::new("bot_settings.cancel", "Cancel")
-                .on_press(move |_, cx| cx.navigate(chat.clone()))
+            // One group: they wrap together, and stay at the right.
+            div()
+                .flex()
+                .gap(r(theme(cx).space.s8))
+                .ml_auto()
+                .child(
+                    Pill::new("bot_settings.cancel", "Cancel")
+                        .on_press(move |_, cx| cx.navigate(chat.clone())),
+                )
+                .child(save)
                 .into_any_element(),
-            save.into_any_element(),
         ];
         let zone = jiff::tz::TimeZone::system();
         let status = state_label(bot.state, bot.limited_until.as_deref(), &zone);

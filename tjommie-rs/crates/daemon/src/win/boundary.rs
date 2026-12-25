@@ -1095,13 +1095,9 @@ impl CliHost for WorkerBoundary {
         Box::pin(async move {
             let mut all = cmd.args.clone();
             all.extend(args);
-            let mut env = options.env;
-            if let Some(key) = options.claude_api_key {
-                env.insert("ANTHROPIC_API_KEY".into(), key.0);
-                env.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".into(), "1".into());
-                env.insert("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into());
-            }
-            let env: Vec<(String, String)> = env.into_iter().collect();
+            let env: Vec<(String, String)> = crate::cli::with_keys(options.env.clone(), &options)
+                .into_iter()
+                .collect();
             self.spawn(&cmd.file, &all, Path::new(&options.cwd), &env)
                 .await
                 .map_err(std::io::Error::other)

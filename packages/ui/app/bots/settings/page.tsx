@@ -13,7 +13,7 @@ import { BackLink } from "@/components/back-link";
 import { BAR_PILL, Pill } from "@/components/pill";
 import { RoutineEditor } from "@/components/routines/routine-editor";
 import { RoutineRows } from "@/components/routines/routine-rows";
-import { formFromBot, nameProblem, patchFor, routinesSummary, type BotForm } from "@/lib/bot-form";
+import { autonomyProblem, formFromBot, nameProblem, patchFor, routinesSummary, type BotForm } from "@/lib/bot-form";
 import { request } from "@/lib/connection";
 import { localFileActions, phoneCaptionClear, useLocalFileActions } from "@/lib/native-capability";
 import { cn } from "@/lib/utils";
@@ -125,6 +125,7 @@ function BotSettings({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             {problem}
           </p>
         )}
+        {autonomyProblem(form.provider, form.autonomy) && <p className="ml-auto min-w-0 text-[13px] leading-[18px] text-secondary max-sm:w-full">{autonomyProblem(form.provider, form.autonomy)}</p>}
         <span className="ml-auto flex shrink-0 gap-2">
           <Pill className={BAR_PILL} onClick={() => router.push(chat)}>
             Cancel
@@ -132,7 +133,7 @@ function BotSettings({ bot, bots }: { bot: Bot; bots: Bot[] }) {
           <Pill
             primary
             className={BAR_PILL}
-            disabled={busy || !dirty || nameError !== null}
+            disabled={busy || !dirty || nameError !== null || autonomyProblem(form.provider, form.autonomy) !== null}
             onClick={() => void run(() => request("bots.update", { id: bot.id, patch }), () => router.push(chat))}
           >
             Save changes

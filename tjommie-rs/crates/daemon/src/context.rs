@@ -115,8 +115,6 @@ pub struct Context {
     pub bots_dir: PathBuf,
     pub events: Broadcaster,
     pub bot_view: Arc<dyn BotView>,
-    /// The desktop app's version, from the packaged `build-info.json`.
-    pub app_version: Option<String>,
     pub accounts: Accounts,
     pub late: Late,
 }

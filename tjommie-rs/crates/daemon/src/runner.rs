@@ -44,7 +44,7 @@ use tokio::task::AbortHandle;
 
 use crate::account_pricing::price_usage;
 use crate::account_runtime::{
-    AccountRunContext, AccountRuntime, AccountSelection, PreparedAccount,
+    ACCOUNT_BUSY, AccountRunContext, AccountRuntime, AccountSelection, PreparedAccount,
 };
 use crate::accounts_store::get_account;
 use crate::approvals::{
@@ -58,9 +58,10 @@ use crate::bots::{
 use crate::chat::{
     MessagePatch, NewMessage, add_message, build_recap, get_message, history, update_message,
 };
-use crate::cli::CliHost;
+use crate::cli::{CliCommand, CliHost};
 use crate::context::{BotView, Context, Db};
 use crate::ids::{new_id, now_iso};
+use crate::providers::acp::{AcpKind, AcpSession};
 use crate::providers::claude::ClaudeSession;
 use crate::providers::codex::CodexSession;
 use crate::providers::{
@@ -209,23 +210,41 @@ pub type SessionFactory =
 /// `console.error(context, error)`.
 pub type Log = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// `cliSessionFactory`: a Claude or Codex session whose CLI launches through `host`. The host also finds the CLI
+fn acp(
+    host: &Arc<dyn CliHost>,
+    cmd: CliCommand,
+    kind: AcpKind,
+    options: StartOptions,
+) -> Arc<dyn ProviderSession> {
+    Arc::new(AcpSession::new(host.clone(), cmd, kind, options))
+}
+
+/// `cliSessionFactory`: a provider session whose CLI launches through `host`. The host also finds the CLI
 /// (`find_cli`, TypeScript's `resolveCli`): a `SystemCli` with its worker boundary launches and finds inside the
 /// boundary when Windows isolation is on, and directly otherwise (`cli.ts:153-154`). A launch whose stop the boundary
 /// can't confirm ends as `CliExit::Failed`, which the providers report as an exit with an error: a crashed turn.
 pub fn cli_session_factory(host: Arc<dyn CliHost>) -> SessionFactory {
     Arc::new(move |bot: &StoredBot, options: StartOptions| {
-        let claude = bot.provider == Provider::Claude;
-        let Some(cmd) = host.find_cli(bot.provider) else {
-            return Err(format!(
-                "{} is not installed",
-                if claude { "Claude Code" } else { "Codex" }
-            ));
+        let title = match bot.provider {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex",
+            // OpenRouter runs through OpenCode.
+            Provider::Opencode | Provider::Openrouter => "OpenCode",
+            Provider::Antigravity => "Antigravity",
+            Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         };
-        Ok(if claude {
-            Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
-        } else {
-            Arc::new(CodexSession::new(host.clone(), cmd, options))
+        let Some(cmd) = host.find_cli(bot.provider) else {
+            return Err(format!("{title} is not installed"));
+        };
+        Ok(match bot.provider {
+            Provider::Claude => {
+                Arc::new(ClaudeSession::new(host.clone(), cmd, options)) as Arc<dyn ProviderSession>
+            }
+            Provider::Codex => Arc::new(CodexSession::new(host.clone(), cmd, options)),
+            Provider::Opencode => acp(&host, cmd, AcpKind::Opencode, options),
+            Provider::Antigravity => acp(&host, cmd, AcpKind::Antigravity, options),
+            Provider::Openrouter => acp(&host, cmd, AcpKind::Openrouter, options),
+            Provider::Unknown => return Err(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()),
         })
     })
 }
@@ -1103,6 +1122,9 @@ impl Core<'_> {
         self.recover()?;
         self.st.ready = true;
         for bot in list_stored_bots(self.db)? {
+            if bot.provider == Provider::Unknown {
+                continue;
+            }
             if let Some(until) = &bot.limited_until {
                 self.arm_limit_timer(&bot.id, until);
             }
@@ -1122,23 +1144,31 @@ impl Core<'_> {
             .accounts
             .as_ref()
             .map(|accounts| accounts.inspect(self.db, &bot));
-        let signed_in = match &selected {
-            Some(AccountSelection::Ready(_)) => true,
-            Some(AccountSelection::NotReady { limited_until, .. }) => limited_until.is_some(),
-            None => (deps.is_signed_in)(bot.provider),
-        };
-        let setup_reason = match &selected {
-            Some(AccountSelection::Ready(_)) => (deps.setup_issue)(&bot),
-            Some(AccountSelection::NotReady { reason, .. }) => Some(reason.clone()),
-            None if signed_in => (deps.setup_issue)(&bot),
-            None => Some(format!(
-                "{SETUP_SIGN_IN_PREFIX} {}",
-                if bot.provider == Provider::Codex {
-                    "Codex"
-                } else {
-                    "Claude"
+        let (signed_in, setup_reason) = if bot.provider == Provider::Unknown {
+            (false, Some(crate::bots::UNKNOWN_PROVIDER_ERROR.to_owned()))
+        } else {
+            let signed_in = match &selected {
+                Some(AccountSelection::Ready(_)) => true,
+                Some(AccountSelection::NotReady { limited_until, .. }) => limited_until.is_some(),
+                None => (deps.is_signed_in)(bot.provider),
+            };
+            let setup_reason = match &selected {
+                Some(AccountSelection::Ready(_)) => (deps.setup_issue)(&bot),
+                Some(AccountSelection::NotReady { reason, .. }) => Some(reason.clone()),
+                None if signed_in => (deps.setup_issue)(&bot),
+                None => {
+                    let name = match bot.provider {
+                        Provider::Claude => "Claude",
+                        Provider::Codex => "Codex",
+                        Provider::Opencode => "OpenCode",
+                        Provider::Antigravity => "Antigravity",
+                        Provider::Openrouter => "OpenRouter",
+                        Provider::Unknown => unreachable!(),
+                    };
+                    Some(format!("{SETUP_SIGN_IN_PREFIX} {name}"))
                 }
-            )),
+            };
+            (signed_in, setup_reason)
         };
         let routine_waiting = self
             .db
@@ -1285,6 +1315,12 @@ impl Core<'_> {
         uploads: Option<Uploads<'_>>,
     ) -> Result<Message, RpcError> {
         let bot = get_stored_bot(self.db, bot_id)?;
+        if bot.provider == Provider::Unknown {
+            return Err(RpcError::new(
+                ErrorCode::BadState,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            ));
+        }
         for file in files {
             if !fs::metadata(file).is_ok_and(|metadata| metadata.is_file()) {
                 return Err(RpcError::new(
@@ -1386,8 +1422,22 @@ impl Core<'_> {
     pub fn deliver(&mut self, work: impl Into<Delivery>) -> Result<WorkItem, RpcError> {
         let item = match work.into() {
             Delivery::Queued(item) => get_work_item(self.db, &item.id)?,
-            Delivery::New(work) => enqueue(self.db, &work)?,
+            Delivery::New(work) => {
+                if get_stored_bot(self.db, &work.bot_id)?.provider == Provider::Unknown {
+                    return Err(RpcError::new(
+                        ErrorCode::BadState,
+                        crate::bots::UNKNOWN_PROVIDER_ERROR,
+                    ));
+                }
+                enqueue(self.db, &work)?
+            }
         };
+        if get_stored_bot(self.db, &item.bot_id)?.provider == Provider::Unknown {
+            return Err(RpcError::new(
+                ErrorCode::BadState,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
+            ));
+        }
         if let Some(deleting) = self.st.deleting.get_mut(&item.bot_id) {
             if !deleting.items.iter().any(|captured| captured.id == item.id) {
                 deleting.items.push(item.clone());
@@ -1442,6 +1492,12 @@ impl Core<'_> {
             return Err(RpcError::new(
                 ErrorCode::BadState,
                 "Only failed or interrupted work can be retried",
+            ));
+        }
+        if get_stored_bot(self.db, &previous.bot_id)?.provider == Provider::Unknown {
+            return Err(RpcError::new(
+                ErrorCode::BadState,
+                crate::bots::UNKNOWN_PROVIDER_ERROR,
             ));
         }
         if previous.source == WorkSource::Routine {
@@ -1799,6 +1855,9 @@ impl Core<'_> {
         let bot = get_stored_bot(self.db, bot_id)?;
         // These cards refer to the closed provider session, so its replacement can't answer them.
         self.expire_approvals(live)?;
+        if bot.provider == Provider::Unknown {
+            return Ok(());
+        }
         if let Some(until) = &bot.limited_until {
             self.arm_limit_timer(bot_id, until);
         }
@@ -1843,6 +1902,10 @@ impl Core<'_> {
                 return Ok(());
             }
         };
+        if bot.provider == Provider::Unknown {
+            self.emit_bot(bot_id);
+            return Ok(());
+        }
         // A routine proposal changes the displayed state, but does not block work.
         let deps = self.deps().clone();
         let selection = deps
@@ -2086,6 +2149,16 @@ impl Core<'_> {
         {
             accounts.release(&context);
         }
+        // Another agent claimed the API account after this turn found it free. The work goes back to the queue, as at a
+        // limit, and runs once the account is released.
+        if error == ACCOUNT_BUSY
+            && turn
+                .account
+                .as_ref()
+                .is_some_and(|account| account.kind == AccountKind::ApiKey)
+        {
+            self.lv(live).limit_hit = true;
+        }
         if let Err(failure) = self.finish_turn(&turn.bot.id, false, Some(error.to_owned())) {
             self.log("Tjommie: finishing a turn failed", &failure.message);
         }
@@ -2141,6 +2214,9 @@ impl Core<'_> {
     fn turn_begin(&mut self, turn: &mut Turn) -> Step {
         let live = self.live_for(&turn.bot.id);
         turn.live = live;
+        if turn.bot.provider == Provider::Unknown {
+            return Step::Ready(Err(crate::bots::UNKNOWN_PROVIDER_ERROR.into()));
+        }
         if (self.deps().setup_issue)(&turn.bot).is_some() {
             return Step::Ready(Err("The agent needs setup before it can run.".into()));
         }
@@ -2349,6 +2425,19 @@ impl Core<'_> {
                 .and_then(|prepared| prepared.max_budget_usd),
             mcp_servers: Vec::new(),
         };
+        // A key account's `agy` gets Tjommie's own settings folder; the same one on every start, so resume works.
+        if bot.provider == Provider::Antigravity && options.api_key.is_some() {
+            // `<data>/antigravity/<account id>`; the account's folder is `<data>/accounts/<account id>`.
+            if let Some(data) = Path::new(&account.folder).ancestors().nth(2) {
+                let folder = data.join("antigravity").join(&account.id);
+                // Made here, because a protected worker is given access to it before `agy` starts.
+                let _ = std::fs::create_dir_all(&folder);
+                let folder = folder.to_string_lossy().into_owned();
+                options
+                    .env
+                    .insert(crate::providers::acp::GEMINI_DIR.into(), folder);
+            }
+        }
         let (bot, item) = (turn.bot.clone(), turn.item.clone());
         let built = self.mcp_servers(&bot, &item).and_then(|servers| {
             options.mcp_servers = servers;

@@ -1,6 +1,6 @@
 //! The tools on Tjommie's MCP server (`Team.tools()` in `team.ts`): `request_login`, `list_bots`, `message_bot`,
-//! `share_file` and `add_routine`. Each tool's arguments are checked first, with the text zod's `prettifyError` would
-//! give, and then run as the calling bot on the runner's host.
+//! `share_file`, `add_routine` and `ask_user`. Each tool's arguments are checked first, with the text zod's
+//! `prettifyError` would give, and then run as the calling bot on the runner's host.
 //!
 //! A tool body returns the text the bot reads, or an error whose message the bot reads. The bodies are public methods of
 //! [`Team`], so tests can call them on a fake host without going through the MCP endpoint.
@@ -14,8 +14,8 @@ use protocol::attachments::{
     AttachmentCompanion, AttachmentCompanions, CompanionName, MAX_ATTACHMENT_COMPANIONS,
 };
 use protocol::model::{
-    ApprovalKind, ApprovalStatus, ExchangeHandoffData, ExchangePostData, ExchangeStatus,
-    RoutineApprovalData, RoutineInput, RoutineKind, TimeZone,
+    ApprovalKind, ApprovalStatus, ExchangeHandoffData, ExchangePostData, ExchangeStatus, Question,
+    QuestionData, RoutineApprovalData, RoutineInput, RoutineKind, TimeZone,
 };
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,7 @@ use crate::queue::{get_work_item, use_chain_request};
 use crate::routines::host_time_zone;
 use crate::scheduler::duration;
 use crate::settings::get_settings;
+use crate::turn_notices::open_question;
 
 const MAX_PENDING_ROUTINE_PROPOSALS: i64 = 5;
 const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -426,6 +427,38 @@ fn parse_add_routine(arguments: &Value) -> Result<RoutineProposal, String> {
     finished(issues, parsed)
 }
 
+/// Unlike the others, `ask_user` answers a bad call with one sentence that says what to change.
+fn parse_ask_user(arguments: &Value) -> Result<Question, String> {
+    let text = |value: &Value, max: usize| {
+        let text = js::trim(value.as_str()?);
+        (1..=max)
+            .contains(&text.chars().count())
+            .then(|| text.to_owned())
+    };
+    let question = text(&arguments["question"], 500)
+        .ok_or("The question must be 1 to 500 characters long.")?;
+    let options = arguments["options"]
+        .as_array()
+        .filter(|options| (2..=6).contains(&options.len()))
+        .ok_or("Give 2 to 6 options.")?
+        .iter()
+        .map(|option| {
+            text(option, 80).filter(|text| {
+                !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            })
+        })
+        .collect::<Option<Vec<String>>>()
+        .ok_or("Each option must be 1 to 80 characters long, on one line.")?;
+    let different: HashSet<String> = options.iter().map(|option| option.to_lowercase()).collect();
+    if different.len() < options.len() {
+        return Err("Two options are the same. Make each one different.".to_owned());
+    }
+    Ok(Question {
+        text: question,
+        options,
+    })
+}
+
 // ---- the tool list ----
 
 /// A tool that runs on the host: on the blocking pool, since it takes the runner's locks.
@@ -551,6 +584,22 @@ impl Team {
                 parse_add_routine,
                 |team, host, bot_id, proposal| team.propose_routine(host, bot_id, &proposal),
             ),
+            host_tool(
+                self,
+                &access,
+                "ask_user",
+                "Ask the person a question with 2 to 6 short answers they can tap. Use it when you need their choice before you can go on. They can also answer in their own words. End your turn right after asking: their answer arrives as their next message.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string", "minLength": 1, "maxLength": 500 },
+                        "options": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 }, "minItems": 2, "maxItems": 6, "description": "Short answers, each on one line and different from the others" },
+                    },
+                    "required": ["question", "options"],
+                }),
+                parse_ask_user,
+                |team, host, bot_id, question| team.ask_user(host, bot_id, question),
+            ),
         ]
     }
 
@@ -582,6 +631,50 @@ impl Team {
             },
         )?;
         Ok("The person was asked to select a login. No credential was read or filled. Wait for their instructions before continuing browser automation.".to_owned())
+    }
+
+    /// `ask_user`: puts a question with answers to tap in the conversation the bot is working in. Never waits.
+    pub fn ask_user(
+        &self,
+        host: &mut dyn TeamHost,
+        bot_id: &str,
+        question: Question,
+    ) -> Result<String, RpcError> {
+        let work = host.current_work(bot_id);
+        let conversation_id = work
+            .as_ref()
+            .map_or(bot_id, |work| work.conversation_id.as_str());
+        // The person does not follow these conversations, so a question there would never be answered.
+        if work
+            .as_ref()
+            .is_some_and(|work| work.task_attempt_id.is_some())
+            || self.exchange(host.db(), conversation_id)?.is_some()
+        {
+            return Err(plain(
+                "You can't ask the person from here. Put the question in your reply.",
+            ));
+        }
+        if open_question(host.db(), bot_id, conversation_id)?.is_some() {
+            return Err(plain(
+                "You already asked the person a question. End your turn and wait for their answer.",
+            ));
+        }
+        let mut body = format!("{}\n", question.text);
+        for (letter, option) in ('A'..).zip(&question.options) {
+            body.push_str(&format!("\n{letter}. {option}"));
+        }
+        self.add(
+            host.db(),
+            NewMessage {
+                conversation_id: conversation_id.to_owned(),
+                author: bot_id.to_owned(),
+                kind: MessageKind::Text,
+                body,
+                data: Some(to_map(&QuestionData { question })),
+                status: MessageStatus::Done,
+            },
+        )?;
+        Ok("The question is on their screen. End your turn now. Their answer arrives as their next message.".to_owned())
     }
 
     /// `list_bots`: the bots on the caller's Can message list, with what they do and whether they're busy.
@@ -636,6 +729,9 @@ impl Team {
         };
         if to.id == from.id {
             return Err(plain("You can't message yourself."));
+        }
+        if to.provider == protocol::model::Provider::Unknown {
+            return Err(plain(crate::bots::UNKNOWN_PROVIDER_ERROR));
         }
         if !from.can_message.contains(&to.id) {
             return Err(plain(format!(

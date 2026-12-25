@@ -507,6 +507,8 @@ struct KitFieldText {
     muted_foreground: Hsla,
     caret: Hsla,
     selection: Hsla,
+    /// The icon colour of the kit's ghost buttons, such as a dialog's close cross.
+    secondary_foreground: Hsla,
 }
 
 impl Global for KitFieldText {}
@@ -517,6 +519,8 @@ impl Global for KitFieldText {}
 ///   tertiary: the kit's are 1.3:1 and 3.2:1 on a dark field.
 /// - While Kiln's Liquid controls show (plan 0.7.LG1), in light and dark, those two and the composer's selection:
 ///   the search capsule is glass, where the kit's fixed grey doesn't clear AA.
+/// - The same two cases give the kit's ghost-button icons, such as a dialog's close cross, the theme's primary text:
+///   the kit's near-black was 1.2:1 on a dark dialog.
 ///
 /// Light Aegis keeps the kit's colours exactly as before, and the kit's own are put back when the mode or Kiln goes.
 fn show_field_text(dark: bool, cx: &mut App) {
@@ -528,6 +532,7 @@ fn show_field_text(dark: bool, cx: &mut App) {
                 muted_foreground: kit.muted_foreground,
                 caret: kit.caret,
                 selection: kit.selection,
+                secondary_foreground: kit.secondary_foreground,
             };
             cx.set_global(own);
             own
@@ -539,11 +544,13 @@ fn show_field_text(dark: bool, cx: &mut App) {
             muted_foreground: hsla(colors.text.tertiary),
             caret: hsla(colors.text.primary),
             selection: hsla(colors.state.pressed),
+            secondary_foreground: hsla(colors.text.primary),
         }
     } else if dark {
         KitFieldText {
             muted_foreground: hsla(colors.text.tertiary),
             caret: hsla(colors.text.primary),
+            secondary_foreground: hsla(colors.text.primary),
             ..own
         }
     } else {
@@ -553,6 +560,7 @@ fn show_field_text(dark: bool, cx: &mut App) {
     kit.muted_foreground = text.muted_foreground;
     kit.caret = text.caret;
     kit.selection = text.selection;
+    kit.secondary_foreground = text.secondary_foreground;
 }
 
 /// Shows the appearance again after macOS's Reduce transparency or Increase contrast changed (TK.3).

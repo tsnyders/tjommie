@@ -17,6 +17,7 @@ use crate::ui::fields::problem;
 use crate::ui::primitives::button::Pill;
 use crate::ui::primitives::menu::{Menu, MenuItem};
 use crate::ui::primitives::settings_row::SettingsRow;
+use crate::ui::shell::Chrome;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, theme};
 
 const NOT_FINISHED: &str = "The local speech action could not finish. Check this device's storage and network, then try again.";
@@ -219,6 +220,16 @@ fn picker(
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state("settings.voice.state", cx, |_, _| Voice::default());
     let api = cx.has_global::<Speech>();
+    // A Mac has no local dictation yet; the rest of this page (a Windows microphone, a Windows default) isn't its.
+    if !api && Chrome::of(cx) == Chrome::Mac {
+        return super::frame(
+            "voice",
+            "Voice",
+            "Dictation isn't available on this Mac yet.",
+            cx,
+        )
+        .into_any_element();
+    }
     if api && !state.read(cx).asked {
         ask(&state, cx);
     }
@@ -531,6 +542,8 @@ mod tests {
     /// voice-section.test.tsx: "degrades honestly without the current-device bridge".
     #[gpui::test]
     fn degrades_honestly_without_local_speech(cx: &mut TestAppContext) {
+        // The Windows page; a Mac has its own line (the next test).
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Windows));
         let (_, _) = app(
             cx,
             Route::Settings(Section::Voice),
@@ -541,6 +554,20 @@ mod tests {
         assert_eq!(text("settings.voice.availability"), "Unknown");
         assert!(text("settings.voice.no_api").contains("there is no cloud fallback"));
         assert!(node("settings.voice.download").is_none());
+    }
+
+    /// A Mac has no local dictation yet: Voice says so in one line, with no Windows microphone rows and no buttons.
+    #[gpui::test]
+    fn a_mac_says_dictation_is_not_there_yet(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::ui::shell::Chrome::Mac));
+        let (_, _) = app(
+            cx,
+            Route::Settings(Section::Voice),
+            state(vec![], vec![], vec![]),
+            FakeRpc::new(),
+        );
+        let said = crate::ui::testing::ids("settings.voice.");
+        assert_eq!(said, ["settings.voice.title"], "nothing else on the page");
     }
 
     /// voice-section.test.tsx: "reads status without recording and persists supported language choices on this device".

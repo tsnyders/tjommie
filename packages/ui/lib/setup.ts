@@ -1,6 +1,12 @@
-import type { Provider, ProviderSetup } from "@tjommie/protocol";
+import type { KnownProvider, ProviderSetup, Provider } from "@tjommie/protocol";
 
-export const PROVIDER_NAME: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
+export const PROVIDER_NAME: Record<KnownProvider, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity", openrouter: "OpenRouter" };
+
+// These sign in (or take a key) outside Tjommie: it never starts a sign-in for them, and they report no limit windows.
+export const checkOnly = (provider: Provider): boolean => provider === "opencode" || provider === "antigravity" || provider === "openrouter";
+
+// The short name, where a sentence names the account rather than the program.
+export const SHORT_NAME: Record<KnownProvider, string> = { ...PROVIDER_NAME, claude: "Claude" };
 
 export type SandboxView = "ready" | "needed" | "preparing" | "unavailable";
 export type CardView =
@@ -14,7 +20,7 @@ export type CardView =
 // What a provider's setup card shows (WF9). `signingIn` and `preparing` belong to this window: the person clicked
 // Sign in or Set up, and the daemon hasn't reported the outcome yet.
 export function cardView(setup: ProviderSetup | undefined, local: { signingIn: boolean; preparing: boolean }): CardView {
-  if (!setup) return { kind: "checking" };
+  if (!setup || setup.provider === "unknown") return { kind: "checking" };
   if (!setup.installed) return { kind: "not_installed" };
   if (local.signingIn) return { kind: "signing_in" };
   if (setup.signedIn) {
@@ -30,12 +36,18 @@ export function cardView(setup: ProviderSetup | undefined, local: { signingIn: b
   return { kind: "signed_out" };
 }
 
+const reportOf = (setup: ProviderSetup | undefined) => (setup && setup.provider !== "unknown" ? setup : undefined);
+
 // Whether two reports of a provider say the same about its sign-in. A card that's signing in stays so until the
 // report changes: setup.changed also arrives for other reasons (Check again, the other provider, the sandbox).
-export const sameSignIn = (a: ProviderSetup | undefined, b: ProviderSetup | undefined): boolean => a?.signedIn === b?.signedIn && a?.account === b?.account;
+export const sameSignIn = (a: ProviderSetup | undefined, b: ProviderSetup | undefined): boolean => {
+  const first = reportOf(a);
+  const second = reportOf(b);
+  return first?.signedIn === second?.signedIn && first?.account === second?.account;
+};
 
 // Each provider's sign-in in progress: the report when Sign in was clicked, and the daemon's id for that attempt.
-export type SignIns = Partial<Record<Provider, { since: ProviderSetup | undefined; attempt: string }>>;
+export type SignIns = Partial<Record<KnownProvider, { since: ProviderSetup | undefined; attempt: string }>>;
 
 // Drops the sign-ins that are over: their attempt ended, or the provider's report changed. Returns the same
 // object when none is, so it can be compared by identity during render.

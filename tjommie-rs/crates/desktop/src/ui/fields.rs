@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
     ParentElement as _, RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Toggled, Window, div, px, svg,
 };
@@ -121,7 +121,19 @@ impl RenderOnce for TextField {
     }
 }
 
-/// A text area (`.textfield`, several lines) for what an agent or a routine should do.
+/// The state of a [`TextArea`] that starts with `text`: two lines at least, and it grows with its text to eight, then
+/// scrolls.
+pub fn area_state(
+    text: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) -> TextareaState {
+    TextareaState::new(window, cx)
+        .auto_grow(2, 8)
+        .default_value(text)
+}
+
+/// A text area (`.textfield`, several lines) for what an agent or a routine should do. Its state is [`area_state`]'s.
 #[derive(IntoElement)]
 pub struct TextArea {
     id: SharedString,
@@ -219,6 +231,7 @@ pub struct RadioGroup<V: Copy + PartialEq + 'static> {
     choices: Vec<Choice<V>>,
     look: Look,
     on_change: Option<OnChange<V>>,
+    off: Vec<V>,
 }
 
 impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
@@ -231,6 +244,7 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             choices: Vec::new(),
             look: Look::Segmented,
             on_change: None,
+            off: Vec::new(),
         }
     }
 
@@ -269,6 +283,12 @@ impl<V: Copy + PartialEq + 'static> RadioGroup<V> {
             label: label.into(),
             draw: Some(Box::new(draw)),
         });
+        self
+    }
+
+    /// Choices that are shown but can't be picked.
+    pub fn off(mut self, values: impl IntoIterator<Item = V>) -> Self {
+        self.off.extend(values);
         self
     }
 
@@ -321,11 +341,14 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .bg(hsla(colors.surface.sunk)),
             (None, false) => group.gap(r(theme.space.s10)).flex_wrap(),
         };
-        // In a narrow window the segments that don't fit go on a second line; 18 px is the round end of one line.
-        if segmented && crate::ui::shell::narrow(window) {
+        // Segments that don't fit (in a narrow window, or a little wider) go on a second line; 18 px is the round end
+        // of one line.
+        if segmented {
             group = group.min_w_0().flex_wrap().rounded(px(18.));
         }
+        let off = self.off;
         let moves = |by: isize| {
+            let off = off.clone();
             let handles = handles.clone();
             let values = values.clone();
             let on_change = self.on_change.clone();
@@ -337,7 +360,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 let to = (at as isize + by).rem_euclid(count) as usize;
                 if let (Some(handle), Some(value)) = (handles.get(to), values.get(to)) {
                     handle.focus(window, cx);
-                    if let Some(on_change) = &on_change {
+                    if let Some(on_change) = &on_change
+                        && !off.contains(value)
+                    {
                         on_change(*value, window, cx);
                     }
                 }
@@ -373,6 +398,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .when(off.contains(&choice.value), |option| {
+                    option.semantic_disabled(true).cursor_default().opacity(0.4)
+                })
                 .map(|option| match (&choice.draw, &glass) {
                     (Some(draw), _) => option.rounded(r(corner)).child(draw(on, cx)),
                     (None, Some((track, pill))) => {
@@ -419,8 +447,9 @@ impl<V: Copy + PartialEq + 'static> RenderOnce for RadioGroup<V> {
                 .when(ring, |option| option.child(focus_ring(corner, cx)));
             let value = choice.value;
             let on_change = self.on_change.clone();
-            let press: Option<crate::ui::primitives::button::Handler> =
-                on_change.map(|on_change| {
+            let press: Option<crate::ui::primitives::button::Handler> = on_change
+                .filter(|_| !off.contains(&value))
+                .map(|on_change| {
                     Rc::new(move |window: &mut Window, cx: &mut App| on_change(value, window, cx))
                         as crate::ui::primitives::button::Handler
                 });
@@ -644,6 +673,7 @@ mod tests {
     use super::*;
     use crate::ui::primitives::keyboard_window;
     use crate::ui::testing::{draw, node};
+    use gpui::AppContext as _;
     use std::cell::Cell;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -651,6 +681,36 @@ mod tests {
         Small,
         Large,
         Huge,
+    }
+
+    /// However long its text, a text area shows whole lines: two at least, eight at most. (An agent's instructions
+    /// showed a sliced second line on a Mac.)
+    #[gpui::test]
+    fn a_text_area_shows_whole_lines(cx: &mut gpui::TestAppContext) {
+        for (lines, shown) in [(1, 2.), (2, 2.), (3, 3.), (8, 8.), (20, 8.)] {
+            let made = Rc::new(std::cell::RefCell::new(None::<Entity<TextareaState>>));
+            let state = made.clone();
+            let cx = keyboard_window(cx, move |window, cx| {
+                let state = state
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            area_state(vec!["Sort the inbox."; lines].join("\n"), window, cx)
+                        })
+                    })
+                    .clone();
+                TextArea::new("test.area", "What to do", &state).into_any_element()
+            });
+            draw(cx);
+            draw(cx);
+            let state = made.borrow().clone().expect("the state");
+            let (height, line) = cx.update(|_, cx| {
+                let state = state.read(cx);
+                let line = state.line_height().expect("drawn");
+                (state.input_bounds().size.height, line)
+            });
+            assert_eq!(height / line, shown, "{lines} lines: {height} of {line}");
+        }
     }
 
     #[gpui::test]

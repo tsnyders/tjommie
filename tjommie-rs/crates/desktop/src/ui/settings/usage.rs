@@ -410,7 +410,8 @@ fn provider_card(
         account
             .setup
             .as_ref()
-            .and_then(|setup| report_of(setup).account.as_deref()),
+            .and_then(report_of)
+            .and_then(|report| report.account.as_deref()),
     ]
     .into_iter()
     .flatten()
@@ -485,7 +486,11 @@ fn providers(
 ) -> Option<AnyElement> {
     let subscriptions: Vec<&AccountInfo> = accounts
         .iter()
-        .filter(|account| matches!(account.kind, AccountKind::Subscription))
+        .filter(|account| {
+            matches!(account.kind, AccountKind::Subscription)
+                // Only these report limit windows.
+                && crate::model::accounts::signs_in_here(account.provider)
+        })
         .collect();
     if subscriptions.is_empty() {
         return None;

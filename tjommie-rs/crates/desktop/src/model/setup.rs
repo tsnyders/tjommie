@@ -10,14 +10,22 @@ pub fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "Claude Code",
         Provider::Codex => "Codex",
+        Provider::Opencode => "OpenCode",
+        Provider::Antigravity => "Antigravity",
+        Provider::Openrouter => "OpenRouter",
+        Provider::Unknown => crate::model::labels::UNKNOWN_PROVIDER_MESSAGE,
     }
 }
 
 /// The fields every provider's report has, whichever provider it is.
-pub fn report_of(setup: &ProviderSetup) -> &SetupFields {
+pub fn report_of(setup: &ProviderSetup) -> Option<&SetupFields> {
     match setup {
-        ProviderSetup::Claude(fields) => fields,
-        ProviderSetup::Codex(codex) => &codex.setup,
+        ProviderSetup::Claude(fields)
+        | ProviderSetup::Opencode(fields)
+        | ProviderSetup::Antigravity(fields)
+        | ProviderSetup::Openrouter(fields) => Some(fields),
+        ProviderSetup::Codex(codex) => Some(&codex.setup),
+        ProviderSetup::Unknown => None,
     }
 }
 
@@ -25,6 +33,10 @@ fn provider_of(setup: &ProviderSetup) -> Provider {
     match setup {
         ProviderSetup::Claude(_) => Provider::Claude,
         ProviderSetup::Codex(_) => Provider::Codex,
+        ProviderSetup::Opencode(_) => Provider::Opencode,
+        ProviderSetup::Antigravity(_) => Provider::Antigravity,
+        ProviderSetup::Openrouter(_) => Provider::Openrouter,
+        ProviderSetup::Unknown => Provider::Unknown,
     }
 }
 
@@ -82,7 +94,9 @@ pub fn card_view(setup: Option<&ProviderSetup>, local: LocalState) -> CardView {
     let Some(setup) = setup else {
         return CardView::Checking;
     };
-    let report = report_of(setup);
+    let Some(report) = report_of(setup) else {
+        return CardView::Checking;
+    };
     if !report.installed {
         return CardView::NotInstalled;
     }
@@ -91,8 +105,12 @@ pub fn card_view(setup: Option<&ProviderSetup>, local: LocalState) -> CardView {
     }
     if report.signed_in {
         let sandbox = match setup {
-            ProviderSetup::Claude(_) => None,
+            ProviderSetup::Claude(_)
+            | ProviderSetup::Opencode(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::Openrouter(_) => None,
             ProviderSetup::Codex(codex) => Some(sandbox_view(codex.sandbox, local.preparing)),
+            ProviderSetup::Unknown => None,
         };
         return CardView::SignedIn {
             account: report.account.clone(),
@@ -110,10 +128,9 @@ pub fn card_view(setup: Option<&ProviderSetup>, local: LocalState) -> CardView {
 
 /// Signed in or not, and the account: what "the same sign-in" compares. A missing report only matches a missing one.
 fn sign_in_of(setup: Option<&ProviderSetup>) -> Option<(bool, Option<&str>)> {
-    setup.map(|setup| {
-        let report = report_of(setup);
-        (report.signed_in, report.account.as_deref())
-    })
+    setup
+        .and_then(report_of)
+        .map(|report| (report.signed_in, report.account.as_deref()))
 }
 
 /// Whether two reports of a provider say the same about its sign-in: signed in or not, and the account.
@@ -345,6 +362,10 @@ mod tests {
             .map(|entry| match entry {
                 ProviderSetup::Claude(_) => Provider::Claude,
                 ProviderSetup::Codex(_) => Provider::Codex,
+                ProviderSetup::Opencode(_) => Provider::Opencode,
+                ProviderSetup::Antigravity(_) => Provider::Antigravity,
+                ProviderSetup::Openrouter(_) => Provider::Openrouter,
+                ProviderSetup::Unknown => Provider::Unknown,
             })
             .collect();
         assert_eq!(providers, vec![Provider::Claude, Provider::Codex]);

@@ -6,6 +6,7 @@ import { CircleCheck, Ellipsis, Hourglass, Loader } from "lucide-react";
 import type { AccountInfo, Bot } from "@tjommie/protocol";
 import { RETRY_CAPTION, focusReady, spendingMeter, statusLine, subscriptionLabel, type StatusAction } from "@/lib/accounts";
 import { request } from "@/lib/connection";
+import { SHORT_NAME, checkOnly } from "@/lib/setup";
 import { errorText } from "@/lib/labels";
 import { useUsage } from "@/lib/use-usage";
 import { accountUsageText } from "@/lib/usage";
@@ -14,6 +15,7 @@ import { BotAvatar } from "../bot-avatar";
 import { Switch } from "../controls";
 import { MENU_ITEM, MENU_POPUP } from "../menu";
 import { Pill } from "../pill";
+import { withCode } from "../setup/install-line";
 import { LimitMeter, Meter } from "./limit-meter";
 
 export type CardDialog = "rename" | "replaceKey" | "cap" | "remove";
@@ -122,7 +124,7 @@ export function AccountCard({
         );
       case "check":
         return (
-          <Pill key={action} disabled={busy} onClick={() => void run(() => request("accounts.check", { id: account.id }))}>
+          <Pill key={action} disabled={busy} data-account-action={checkOnly(account.provider) ? "signin" : undefined} onClick={() => void run(() => request("accounts.check", { id: account.id }))}>
             Check again
           </Pill>
         );
@@ -169,7 +171,7 @@ export function AccountCard({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <p className={cn("flex min-w-0 flex-1 items-center gap-2 text-[13px] leading-[18px] max-sm:min-w-[180px]", TONE[status.tone])} role={status.tone === "problem" ? "alert" : undefined}>
           {icon}
-          <span className="min-w-0 break-words">{status.text}</span>
+          <span className="min-w-0 break-words">{withCode(status.text)}</span>
         </p>
         {status.actions.length > 0 && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{status.actions.map(act)}</div>}
       </div>
@@ -180,13 +182,14 @@ export function AccountCard({
         </p>
       )}
       {account.kind === "subscription" &&
+        !checkOnly(account.provider) &&
         (account.limits.length > 0 ? (
           <div className="flex flex-col gap-2.5">
             {account.limits.map((window) => (
               <LimitMeter key={`${window.limitId}:${window.windowKey}`} window={window} now={now} />
             ))}
           </div>
-        ) : account.setup?.signedIn ? (
+        ) : account.setup && account.setup.provider !== "unknown" && account.setup.signedIn ? (
           <p className="text-[12px] leading-[18px] text-secondary">Limits show after this account&apos;s first message.</p>
         ) : null)}
       {spending && (
@@ -202,16 +205,16 @@ export function AccountCard({
       <p className="text-[12px] leading-[18px] text-secondary">
         Today {today.report ? accountUsageText(today.report.summary, account.kind) : "…"} · This month {month.report ? accountUsageText(month.report.summary, account.kind) : "…"}
       </p>
-      {account.kind === "api_key" && (
+      {account.kind === "api_key" && !checkOnly(account.provider) && (
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "claude" ? "Claude" : "Codex"}</p>
+            <p className="text-[13px] leading-[18px] text-text">Fallback for {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}</p>
             <p className="text-[12px] leading-[18px] text-secondary">
-              When a {account.provider === "claude" ? "Claude" : "Codex"} subscription account hits its limit, agents carry on with this key until it resets.
+              When a {account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]} subscription account hits its limit, agents carry on with this key until it resets.
               {!account.isFallback && replaces ? ` Replaces ${replaces.label}.` : ""}
             </p>
           </div>
-          <Switch label={`Fallback for ${account.provider === "claude" ? "Claude" : "Codex"}`} checked={account.isFallback} disabled={busy} onChange={(enabled) => void update({ isFallback: enabled })} />
+          <Switch label={`Fallback for ${account.provider === "unknown" ? "this provider" : SHORT_NAME[account.provider]}`} checked={account.isFallback} disabled={busy} onChange={(enabled) => void update({ isFallback: enabled })} />
         </div>
       )}
       {users.length > 0 && (
@@ -236,7 +239,7 @@ function AccountMenu({ account, busy, onDialog, onSignIn, onDefault }: { account
         <Ellipsis className="size-4" aria-hidden />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner side="bottom" align="end" sideOffset={6}>
+        <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Menu.Popup className={MENU_POPUP}>
             <Menu.Item className={MENU_ITEM} onClick={() => onDialog("rename")}>
               Rename
@@ -246,7 +249,7 @@ function AccountMenu({ account, busy, onDialog, onSignIn, onDefault }: { account
                 Make default
               </Menu.Item>
             )}
-            {account.kind === "subscription" && account.setup?.signedIn && (
+            {account.kind === "subscription" && !checkOnly(account.provider) && account.setup && account.setup.provider !== "unknown" && account.setup.signedIn && (
               <Menu.Item className={MENU_ITEM} disabled={busy} onClick={onSignIn}>
                 Use a different account
               </Menu.Item>

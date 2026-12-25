@@ -1,0 +1,33 @@
+# The browser and saved logins
+
+An agent can have its own web browser. You watch the same pages it sees, and you can take over.
+
+## Turn it on
+
+1. Turn on **Browser** in the agent's settings.
+2. Open the panel with the panel button, **Ctrl+B**, or **Open browser** in the chat's **More** menu. On a Mac, use **⇧⌘B**.
+
+On Windows the browser uses Microsoft Edge WebView2, which is built into Windows 11. On a Mac it uses your installed Google Chrome, with a separate profile.
+
+Each agent has its own browser profile, separate from yours.
+
+## Take control
+
+1. Choose **Take control** before you click or type.
+2. Do your part, for example a sign-in or a code from your phone.
+3. Choose **Return to agent**.
+
+## Saved logins (Windows)
+
+1. Open **Settings**, then **Logins**, and choose **Unlock on host**.
+2. Choose **New login on host**. A separate Logins window opens.
+3. Enter **Login name**, **Exact HTTPS origin**, **Username** and **Password**, then **Save login**.
+4. In the browser panel, use the key button: **Fill a saved login**, **Saved logins** or **Manage logins**.
+
+Before it fills anything, Tjommie asks you to confirm the exact website. The username and password do not appear in the main window or in a chat. An agent can only ask you to pick a login by name. It cannot read it.
+
+## Limits
+
+- Saved logins are not available on a Mac.
+- Google may block sign-in in automated browsers.
+- On the phone you can watch the browser, but not control it.

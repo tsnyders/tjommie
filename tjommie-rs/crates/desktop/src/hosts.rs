@@ -14,6 +14,7 @@
 //! - **Quitting.** Closing the window stops the clients, closes the bots' browsers and stops the daemon within the quit
 //!   timeout before the app exits (GPUI's own quit hook gives only 200 ms).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,12 +29,14 @@ use desktop_host::browser::login::{Request, serve as serve_logins};
 use desktop_host::hosts::{
     BotDirectory, BotInfo, DaemonBots, DirectoryError, Hosts, Local, Parts, Running,
 };
+use desktop_host::keep_awake::{self, KeepAwake};
 use desktop_host::vault::credential::LoginCredentials;
 use desktop_host::vault::login::SecretStore;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, LocalBoxFuture};
 use gpui::{App, Global, Window};
 use protocol::Event;
+use protocol::model::{Bot, BotState};
 use protocol::vault::VaultHostAction;
 use protocol::wire::{Empty, Id, Notify, PendingNotification, method};
 use tokio::sync::{broadcast, watch};
@@ -53,12 +56,13 @@ const RETRY: Duration = Duration::from_secs(1);
 /// What the watcher of this PC's daemon tells the app: the engine what happened to the bots (the TypeScript's
 /// `nativeClient` subscription), and the services the notices to show (its `notifier` client).
 pub enum Notice {
-    /// The daemon's bots now: each id, and whether its browser is on.
-    Listed(Vec<(String, bool)>),
+    /// The daemon's bots now.
+    Listed(Vec<Bot>),
     Deleted(String),
     Updated {
         id: String,
         browser: bool,
+        state: BotState,
     },
     /// The watcher lost the daemon: the vault locks, as the TypeScript's `retry` does.
     Lost,
@@ -201,7 +205,6 @@ async fn watch_bots(
             if !listed {
                 match client.call::<method::BotsList>(Empty {}).await {
                     Ok(bots) => {
-                        let bots = bots.into_iter().map(|bot| (bot.id, bot.browser)).collect();
                         let _ = notices.send(Notice::Listed(bots)).await;
                     }
                     Err(_) => break,
@@ -226,7 +229,11 @@ async fn watch_bots(
                     }
                     Ok(Event::BotUpdated(bot)) => {
                         let _ = notices
-                            .send(Notice::Updated { id: bot.id, browser: bot.browser })
+                            .send(Notice::Updated {
+                                id: bot.id,
+                                browser: bot.browser,
+                                state: bot.state,
+                            })
                             .await;
                     }
                     Ok(Event::Notify(notice)) => {
@@ -250,6 +257,69 @@ async fn watch_bots(
             _ = current.changed() => return,
         }
     }
+}
+
+// ---- keeping the computer awake --------------------------------------------------------------------------------------
+
+/// The agents of this computer's daemon, as its watcher hears them, and the hold on the computer's sleep while the setting
+/// is on and one of them works. Agents on a paired computer never come this way.
+#[derive(Default)]
+struct Awake {
+    /// Bumped with each daemon's clients: what an older watcher left in its channel is ignored.
+    daemon: u64,
+    /// `None` with no connection to the daemon.
+    agents: Option<HashMap<String, BotState>>,
+    held: Option<KeepAwake>,
+}
+
+impl Global for Awake {}
+
+/// Takes or lets go of the hold to match the setting and the agents. Run after either changes.
+pub fn keep_awake(cx: &mut App) {
+    let on = cx
+        .try_global::<crate::live::DeviceFile>()
+        .is_some_and(|file| file.0.read().keep_awake);
+    let awake = cx.default_global::<Awake>();
+    if keep_awake::wanted(on, awake.agents.as_ref()) {
+        awake.held.get_or_insert_with(KeepAwake::new);
+    } else {
+        awake.held = None;
+    }
+}
+
+/// The daemon's clients stop or are replaced: its agents no longer count. The number is the next watcher's.
+fn forget_agents(cx: &mut App) -> u64 {
+    let awake = cx.default_global::<Awake>();
+    awake.daemon += 1;
+    awake.agents = None;
+    let daemon = awake.daemon;
+    keep_awake(cx);
+    daemon
+}
+
+fn hear_agents(daemon: u64, notice: &Notice, cx: &mut App) {
+    let awake = cx.default_global::<Awake>();
+    if awake.daemon != daemon {
+        return;
+    }
+    match notice {
+        Notice::Listed(bots) => {
+            awake.agents = Some(bots.iter().map(|bot| (bot.id.clone(), bot.state)).collect());
+        }
+        Notice::Updated { id, state, .. } => {
+            if let Some(agents) = &mut awake.agents {
+                agents.insert(id.clone(), *state);
+            }
+        }
+        Notice::Deleted(id) => {
+            if let Some(agents) = &mut awake.agents {
+                agents.remove(id);
+            }
+        }
+        Notice::Lost => awake.agents = None,
+        _ => return,
+    }
+    keep_awake(cx);
 }
 
 // ---- the UI thread -----------------------------------------------------------------------------------------------------
@@ -338,6 +408,9 @@ pub fn serve(app: AppHosts, orders: Receiver<Order>, requests: Receiver<Request>
                         );
                     }
                     Order::Stop { browsers, done } => {
+                        cx.update(|cx| {
+                            forget_agents(cx);
+                        });
                         #[cfg(target_os = "macos")]
                         crate::ui::browser::local::set_stream(None);
                         if let Some(old) = running.take() {
@@ -428,16 +501,20 @@ fn start(
             .detach();
     }
     let (applying, locking) = (engine.cloned(), hosts.clone());
+    let daemon = forget_agents(cx);
     cx.spawn(async move |cx| {
         guarded_async("hear the daemon's bots", async move {
             while let Ok(notice) = notices.recv().await {
+                cx.update(|cx| hear_agents(daemon, &notice, cx));
                 match notice {
                     Notice::Listed(bots) => {
                         if let Some(engine) = &applying {
                             // Each bot's browser as listed, and what the list no longer has closed, as the events would have.
+                            let listed: Vec<(String, bool)> =
+                                bots.into_iter().map(|bot| (bot.id, bot.browser)).collect();
                             // unguarded: the engine's own method inside guarded_async, not a handler registration
-                            engine.on_bot_list(&bots).await;
-                            let ids: Vec<String> = bots.into_iter().map(|(id, _)| id).collect();
+                            engine.on_bot_list(&listed).await;
+                            let ids: Vec<String> = listed.into_iter().map(|(id, _)| id).collect();
                             if let Err(error) = engine.prune_profiles(&ids).await {
                                 log::warn!(
                                     "Some deleted browser profiles could not be cleaned up: {error}"
@@ -451,7 +528,7 @@ fn start(
                             engine.on_bot_event(BotEvent::Deleted { id }).await;
                         }
                     }
-                    Notice::Updated { id, browser } => {
+                    Notice::Updated { id, browser, .. } => {
                         if let Some(engine) = &applying {
                             let updated = BotEvent::Updated { id, browser };
                             // unguarded: the engine's own method inside guarded_async, not a handler registration
@@ -645,6 +722,57 @@ mod tests {
 
     fn started(inbox: &Receiver<Order>) -> bool {
         matches!(inbox.try_recv(), Ok(Order::Start { .. }))
+    }
+
+    #[gpui::test]
+    fn the_computer_is_held_only_while_an_agent_of_this_daemon_works(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        let file = Arc::new(crate::live::LocalSettings::load(root.path()));
+        let set = |on| file.update(|stored| stored.keep_awake = on);
+        let held = |cx: &App| cx.global::<Awake>().held.is_some();
+        let state = |state| Notice::Updated {
+            id: "bot".to_owned(),
+            browser: false,
+            state,
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::live::DeviceFile(file.clone()));
+            set(true);
+            let daemon = forget_agents(cx);
+            hear_agents(daemon, &Notice::Listed(Vec::new()), cx);
+            assert!(!held(cx));
+            hear_agents(daemon, &state(BotState::Working), cx);
+            assert!(held(cx));
+            hear_agents(daemon, &state(BotState::Idle), cx);
+            assert!(!held(cx), "the last one stopped");
+
+            hear_agents(daemon, &state(BotState::Working), cx);
+            set(false);
+            keep_awake(cx);
+            assert!(!held(cx), "switched off");
+            set(true);
+            keep_awake(cx);
+            assert!(held(cx), "switched on while an agent works");
+
+            hear_agents(daemon, &Notice::Deleted("bot".to_owned()), cx);
+            assert!(!held(cx), "deleted");
+
+            hear_agents(daemon, &state(BotState::Working), cx);
+            hear_agents(daemon, &Notice::Lost, cx);
+            assert!(!held(cx), "connection lost");
+            hear_agents(daemon, &state(BotState::Working), cx);
+            assert!(!held(cx), "nothing counts until the daemon lists again");
+
+            hear_agents(daemon, &Notice::Listed(Vec::new()), cx);
+            hear_agents(daemon, &state(BotState::Working), cx);
+            forget_agents(cx);
+            assert!(!held(cx), "the clients stopped, as at quit");
+            hear_agents(daemon, &Notice::Listed(Vec::new()), cx);
+            hear_agents(daemon, &state(BotState::Working), cx);
+            assert!(!held(cx), "a stopped watcher's leftovers");
+        });
     }
 
     /// Review Minor 3: a daemon that dies while the app quits is restarted by its supervisor, and its new `Running` must

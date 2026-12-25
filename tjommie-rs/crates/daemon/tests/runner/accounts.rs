@@ -200,6 +200,34 @@ async fn holds_the_api_account_lease_until_the_old_process_exits_before_another_
     assert!(s.session(0).closed());
 }
 
+/// Two agents started in the same instant both find the API account free, and only one can claim it. The other's work goes
+/// back to the queue instead of failing, and runs once the account is free.
+#[tokio::test]
+async fn work_that_loses_the_race_for_an_api_account_waits_and_then_runs() {
+    let s = stack().await;
+    s.api("api", false, 1.0).await;
+    let a = codex_bot(&s, json!({ "accountId": "api" }));
+    let b = codex_bot(&s, json!({ "accountId": "api" }));
+    let sent = [
+        s.runner.submit(&a.id, "First", &[]).unwrap(),
+        s.runner.submit(&b.id, "Second", &[]).unwrap(),
+    ];
+    wait_for(|| s.sent(0) > 0).await;
+    settle().await;
+    assert_eq!(s.session_count(), 1);
+    let waiting = |status| {
+        sent.iter()
+            .filter(|message| s.message(&message.id).status == status)
+            .count()
+    };
+    assert_eq!(waiting(MessageStatus::Queued), 1);
+    assert_eq!(waiting(MessageStatus::Sent), 1);
+    s.session(0).emit(codex_usage("one"));
+    s.session(0).emit(turn_done(true, None));
+    wait_for(|| s.sent(1) > 0).await;
+    assert_eq!(waiting(MessageStatus::Sent), 2);
+}
+
 #[tokio::test]
 async fn requeues_subscription_limit_work_on_an_opted_in_api_fallback_and_returns_to_a_fresh_pinned_thread_after_reset()
  {

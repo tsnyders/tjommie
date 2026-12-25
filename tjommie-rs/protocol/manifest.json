@@ -551,7 +551,7 @@
             ]
           },
           "providers": {
-            "maxItems": 2,
+            "maxItems": 16,
             "type": "array",
             "items": {
               "type": "object",
@@ -560,7 +560,11 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "opencode",
+                    "antigravity",
+                    "openrouter",
+                    "unknown"
                   ]
                 },
                 "version": {
@@ -5774,7 +5778,11 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "opencode",
+                "antigravity",
+                "openrouter",
+                "unknown"
               ]
             },
             "label": {
@@ -5922,6 +5930,166 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "openrouter"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -6337,7 +6505,10 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "opencode",
+                  "antigravity",
+                  "openrouter"
                 ]
               },
               "label": {
@@ -6365,7 +6536,10 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "opencode",
+                  "antigravity",
+                  "openrouter"
                 ]
               },
               "label": {
@@ -6417,7 +6591,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "label": {
@@ -6565,6 +6743,166 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "openrouter"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -7027,7 +7365,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "label": {
@@ -7175,6 +7517,166 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "openrouter"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -7630,7 +8132,11 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "opencode",
+                "antigravity",
+                "openrouter",
+                "unknown"
               ]
             },
             "label": {
@@ -7778,6 +8284,166 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "openrouter"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -8211,7 +8877,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "label": {
@@ -8359,6 +9029,166 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "openrouter"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -8861,7 +9691,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "label": {
@@ -9009,6 +9843,166 @@
                       "plan",
                       "error",
                       "sandbox"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "opencode"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "antigravity"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "openrouter"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "version": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "signedIn": {
+                        "type": "boolean"
+                      },
+                      "account": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "plan": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "error": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "installed",
+                      "version",
+                      "signedIn",
+                      "account",
+                      "plan",
+                      "error"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    },
+                    "required": [
+                      "provider"
                     ],
                     "additionalProperties": false
                   }
@@ -9504,7 +10498,11 @@
                     "type": "string",
                     "enum": [
                       "claude",
-                      "codex"
+                      "codex",
+                      "opencode",
+                      "antigravity",
+                      "openrouter",
+                      "unknown"
                     ]
                   },
                   "label": {
@@ -9652,6 +10650,166 @@
                               "plan",
                               "error",
                               "sandbox"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "opencode"
+                              },
+                              "installed": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "signedIn": {
+                                "type": "boolean"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "installed",
+                              "version",
+                              "signedIn",
+                              "account",
+                              "plan",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "antigravity"
+                              },
+                              "installed": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "signedIn": {
+                                "type": "boolean"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "installed",
+                              "version",
+                              "signedIn",
+                              "account",
+                              "plan",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "openrouter"
+                              },
+                              "installed": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "signedIn": {
+                                "type": "boolean"
+                              },
+                              "account": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "plan": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "provider",
+                              "installed",
+                              "version",
+                              "signedIn",
+                              "account",
+                              "plan",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string",
+                                "const": "unknown"
+                              }
+                            },
+                            "required": [
+                              "provider"
                             ],
                             "additionalProperties": false
                           }
@@ -10149,7 +11307,10 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter"
             ]
           },
           "model": {
@@ -11552,7 +12713,11 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "opencode",
+                    "antigravity",
+                    "openrouter",
+                    "unknown"
                   ]
                 },
                 "model": {
@@ -13787,7 +14952,11 @@
                       "type": "string",
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "opencode",
+                        "antigravity",
+                        "openrouter",
+                        "unknown"
                       ]
                     }
                   }
@@ -13880,7 +15049,11 @@
                   "type": "string",
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "opencode",
+                    "antigravity",
+                    "openrouter",
+                    "unknown"
                   ]
                 },
                 "model": {
@@ -14070,7 +15243,11 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "opencode",
+                "antigravity",
+                "openrouter",
+                "unknown"
               ]
             }
           }
@@ -14220,6 +15397,166 @@
                 "sandbox"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "opencode"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "antigravity"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "openrouter"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -14235,7 +15572,10 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter"
             ]
           }
         },
@@ -14342,8 +15682,14 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter"
             ]
+          },
+          "accountId": {
+            "type": "string"
           }
         },
         "required": [
@@ -14429,7 +15775,11 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "opencode",
+                "antigravity",
+                "openrouter",
+                "unknown"
               ]
             },
             "model": {
@@ -14577,7 +15927,10 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter"
             ]
           },
           "model": {
@@ -14675,7 +16028,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "model": {
@@ -14828,7 +16185,10 @@
                 "type": "string",
                 "enum": [
                   "claude",
-                  "codex"
+                  "codex",
+                  "opencode",
+                  "antigravity",
+                  "openrouter"
                 ]
               },
               "model": {
@@ -14924,7 +16284,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "model": {
@@ -15107,7 +16471,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "model": {
@@ -17825,7 +19193,11 @@
               "type": "string",
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "opencode",
+                "antigravity",
+                "openrouter",
+                "unknown"
               ]
             },
             "label": {
@@ -17973,6 +19345,166 @@
                         "plan",
                         "error",
                         "sandbox"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "opencode"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "antigravity"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "openrouter"
+                        },
+                        "installed": {
+                          "type": "boolean"
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "signedIn": {
+                          "type": "boolean"
+                        },
+                        "account": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "plan": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "installed",
+                        "version",
+                        "signedIn",
+                        "account",
+                        "plan",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "provider"
                       ],
                       "additionalProperties": false
                     }
@@ -18837,7 +20369,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "model": {
@@ -19224,6 +20760,166 @@
                 "sandbox"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "opencode"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "antigravity"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "openrouter"
+                },
+                "installed": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "signedIn": {
+                  "type": "boolean"
+                },
+                "account": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "plan": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "installed",
+                "version",
+                "signedIn",
+                "account",
+                "plan",
+                "error"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "unknown"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -19239,7 +20935,11 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "opencode",
+              "antigravity",
+              "openrouter",
+              "unknown"
             ]
           },
           "attempt": {
@@ -19818,6 +21518,34 @@
                         "required": [
                           "exchangeId",
                           "toBotId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "question": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "options": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "text",
+                              "options"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "question"
                         ],
                         "additionalProperties": false
                       }
@@ -22481,17 +24209,13 @@
                 ]
               },
               "providers": {
-                "maxItems": 2,
+                "maxItems": 16,
                 "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
                     "provider": {
-                      "type": "string",
-                      "enum": [
-                        "claude",
-                        "codex"
-                      ]
+                      "type": "string"
                     },
                     "version": {
                       "anyOf": [

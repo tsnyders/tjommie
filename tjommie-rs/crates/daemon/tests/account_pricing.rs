@@ -93,3 +93,22 @@ fn rejects_invalid_token_counts_while_preserving_genuinely_zero_cost() {
         );
     }
 }
+
+#[test]
+fn prices_antigravity_gemini_models_and_nothing_else_of_the_new_providers() {
+    let price = price_usage(
+        Provider::Antigravity,
+        "gemini-4-neon",
+        usage(1_000_000.0, 1_000_000.0, 1_000_000.0, 500.0),
+    )
+    .unwrap();
+    assert!(close(price.cost_usd, 18.15));
+    for (provider, model) in [
+        (Provider::Antigravity, "claude-opus-5-5"),
+        (Provider::Antigravity, "gemini-pro-orchestrator"),
+        (Provider::Opencode, "gemini-4-neon"),
+        (Provider::Openrouter, "openrouter/google/gemini-4-neon"),
+    ] {
+        assert!(!has_pricing(provider, model), "{model}");
+    }
+}

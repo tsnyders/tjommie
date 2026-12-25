@@ -152,6 +152,27 @@ async fn coalesces_by_device_kind_and_bot_then_enforces_30_non_approval_pushes_p
     assert_eq!(relay.calls.lock().unwrap().len(), 32);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_question_and_an_approval_of_the_same_agent_never_hide_each_other() {
+    let (sender, _, relay) = setup(1);
+    let approval = Notify::Approval {
+        bot_id: "bot-1".into(),
+        title: "private content".into(),
+        body: "private detail".into(),
+        approval_id: Some("approval-1".into()),
+    };
+    // No approval id: the agent's question.
+    let question = notice();
+    sender.send(&question);
+    assert_eq!(relay.calls.lock().unwrap().len(), 1);
+    sender.send(&approval);
+    assert_eq!(relay.calls.lock().unwrap().len(), 2);
+    sender.send(&approval);
+    assert_eq!(relay.calls.lock().unwrap().len(), 2);
+    sender.send(&question);
+    assert_eq!(relay.calls.lock().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn filters_per_device_and_relay_capability_and_forwards_only_room_routing_metadata() {
     let (sender, host, relay) = setup(2);

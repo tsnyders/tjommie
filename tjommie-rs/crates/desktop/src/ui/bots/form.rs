@@ -16,19 +16,23 @@ use gpui::{
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use protocol::model::{Bot, BotColor, BotShape, ModelInfo, Provider};
-use protocol::wire::{ProviderParams, method};
+use protocol::wire::{ModelsList, method};
 
 use super::rows;
 use crate::guard::{guarded, guarded_async};
 use crate::model::accounts::{account_help, accounts_of, chosen_account, picker_state};
 use crate::model::attachments::file_name;
-use crate::model::bot_form::{BotForm, LeftChoice, can_message_summary, switch_provider};
-use crate::model::labels::{error_text, model_label};
+use crate::model::bot_form::{
+    ANTIGRAVITY_FULL_ONLY, BotForm, LeftChoice, autonomy_allowed, can_message_summary,
+    switch_provider,
+};
+use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, error_text, model_label};
 use crate::semantic::SemanticExt as _;
-use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, label, problem};
+use crate::ui::fields::{Link, Look, RadioGroup, TextArea, TextField, area_state, label, problem};
 use crate::ui::primitives::avatar::{BotAvatar, bot_color};
 use crate::ui::primitives::button::pressable;
 use crate::ui::primitives::focus_handle;
+use crate::ui::primitives::scroll::{follow_focus, scroll_handle};
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, focus_ring, focus_visible, hsla, palette, r, theme};
 
@@ -56,6 +60,9 @@ pub const SHAPES: [(BotShape, &str, &str); 8] = [
     (BotShape::Droplet, "droplet", "droplet"),
 ];
 
+/// Whose models: a provider's account, or its default one.
+type ListOf = (Provider, Option<String>);
+
 /// The form's values, and the fields the text lives in while it is edited.
 pub struct FormState {
     pub form: BotForm,
@@ -65,9 +72,13 @@ pub struct FormState {
     pub folder: Entity<InputState>,
     /// The Account and model row's open tab, and each provider's models as read.
     tab: Provider,
-    models: HashMap<Provider, Vec<ModelInfo>>,
-    model_problems: HashMap<Provider, SharedString>,
-    reading: HashSet<Provider>,
+    /// What the model list is filtered by.
+    filter: Entity<InputState>,
+    models: HashMap<ListOf, Vec<ModelInfo>>,
+    model_problems: HashMap<ListOf, SharedString>,
+    reading: HashSet<ListOf>,
+    /// The account was changed, and its list hasn't been held against the model yet.
+    refit: bool,
     /// The account and model each provider had before the tabs switched away from it.
     left: LeftChoice,
     _fields: Vec<Subscription>,
@@ -76,13 +87,20 @@ pub struct FormState {
 impl FormState {
     pub fn new(form: BotForm, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(form.name.clone()));
-        let instructions =
-            cx.new(|cx| TextareaState::new(window, cx).default_value(form.instructions.clone()));
+        let instructions = cx.new(|cx| area_state(form.instructions.clone(), window, cx));
         let folder = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(form.project_folder.clone().unwrap_or_default())
         });
+        let filter = cx.new(|cx| InputState::new(window, cx));
         let fields = vec![
+            cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+                guarded("filter the models", || {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                });
+            }),
             cx.subscribe(&name, |this, field, event: &InputEvent, cx| {
                 guarded("name an agent", || {
                     if matches!(event, InputEvent::Change) {
@@ -114,12 +132,51 @@ impl FormState {
             name,
             instructions,
             folder,
+            filter,
             models: HashMap::new(),
             model_problems: HashMap::new(),
             reading: HashSet::new(),
+            refit: false,
             left: LeftChoice::new(),
             _fields: fields,
         }
+    }
+
+    /// Which list a provider's tab shows: the one of the account the agent is set to, or of the default account.
+    fn list_of(&self, tab: Provider) -> ListOf {
+        let account = self.form.account_id.clone();
+        (tab, account.filter(|_| self.form.provider == tab))
+    }
+
+    /// The account's default when no model is chosen yet, or when a new provider's other account doesn't have this one.
+    fn fit_model(&mut self) {
+        let provider = self.form.provider;
+        let Some(models) = self.models.get(&self.list_of(provider)) else {
+            return;
+        };
+        let changed = std::mem::take(&mut self.refit)
+            && !matches!(provider, Provider::Claude | Provider::Codex)
+            && !models.iter().any(|model| model.id == self.form.model);
+        if changed || self.form.model.is_empty() {
+            self.form.model = provider_default(models).unwrap_or_default();
+        }
+    }
+
+    /// Why the form can't be sent as it stands, apart from its name.
+    pub fn blocked(&self) -> Option<SharedString> {
+        let form = &self.form;
+        if !autonomy_allowed(form.provider, form.autonomy) {
+            return Some(ANTIGRAVITY_FULL_ONLY.into());
+        }
+        if !form.model.is_empty() {
+            return None;
+        }
+        let list = self.list_of(form.provider);
+        Some(match self.model_problems.get(&list) {
+            Some(problem) => problem.clone(),
+            None if self.models.contains_key(&list) => "No model is listed.".into(),
+            None => "Loading the models".into(),
+        })
     }
 
     /// Puts a whole form in (a suggestion): the fields show it too.
@@ -436,7 +493,7 @@ fn choice(
     pressable(button, press).into_any_element()
 }
 
-/// Account and model (`ModelRow`, WF11): Claude or Codex, that provider's accounts and models, and a caption; under the
+/// Account and model (`ModelRow`, WF11): the provider, that provider's accounts and models, and a caption; under the
 /// row, what the account in use means for this agent. Each provider's models are read once, when the row first shows
 /// that provider.
 fn model_row(
@@ -446,6 +503,25 @@ fn model_row(
     cx: &mut App,
 ) -> AnyElement {
     const ID: &str = "bot_form.model";
+    if state.read(cx).form.provider == Provider::Unknown {
+        let colors = palette(cx);
+        let theme = theme(cx);
+        return div()
+            .semantic("bot_form.model.unknown", Role::Paragraph)
+            .aria_label(UNKNOWN_PROVIDER_MESSAGE)
+            .flex()
+            .items_center()
+            .gap(r(theme.space.s12))
+            .h(r(56.))
+            .px(r(theme.space.s16))
+            .rounded(r(theme.radius.card))
+            .bg(hsla(colors.surface.raised))
+            .type_style(&theme.typography.desktop.ui)
+            .text_color(hsla(colors.text.secondary))
+            .child(div().flex_1().child("Account and model"))
+            .child(UNKNOWN_PROVIDER_MESSAGE)
+            .into_any_element();
+    }
     let open = rows::is_open(ID, false, window, cx);
     let accounts = store::state(cx).accounts.clone();
     let now = jiff::Zoned::now();
@@ -504,37 +580,62 @@ fn model_row(
         .into_any_element()
 }
 
+/// Starts the form on another provider's account, and reads its models though the row is shut: the default one is
+/// chosen as they arrive.
+pub fn start_on(
+    state: &Entity<FormState>,
+    provider: Provider,
+    account_id: Option<String>,
+    cx: &mut App,
+) {
+    state.update(cx, |state, cx| {
+        state.form.provider = provider;
+        state.form.account_id = account_id;
+        state.form.model.clear();
+        state.tab = provider;
+        cx.notify();
+    });
+    read_models(state, provider, cx);
+}
+
 fn read_models(state: &Entity<FormState>, tab: Provider, cx: &mut App) {
+    if tab == Provider::Unknown {
+        return;
+    }
+    let list = state.read(cx).list_of(tab);
     {
         let state = state.read(cx);
-        if state.models.contains_key(&tab)
-            || state.model_problems.contains_key(&tab)
-            || state.reading.contains(&tab)
+        if state.models.contains_key(&list)
+            || state.model_problems.contains_key(&list)
+            || state.reading.contains(&list)
         {
             return;
         }
     }
     state.update(cx, |state, _| {
-        state.reading.insert(tab);
+        state.reading.insert(list.clone());
     });
-    let call = store::request::<method::ModelsList>(cx, ProviderParams { provider: tab });
+    let (provider, account_id) = list.clone();
+    let params = ModelsList {
+        provider,
+        account_id,
+    };
+    let call = store::request::<method::ModelsList>(cx, params);
     let state = state.clone();
     cx.spawn(async move |cx| {
         guarded_async("read a provider's models", async move {
             let read = call.await;
             cx.update(|cx| {
                 state.update(cx, |state, cx| {
-                    state.reading.remove(&tab);
+                    state.reading.remove(&list);
                     match read {
                         Ok(models) => {
+                            state.models.insert(list, models);
                             // A switch to this provider before its models were read gets its default now (#72).
-                            if state.form.provider == tab && state.form.model.is_empty() {
-                                state.form.model = provider_default(&models).unwrap_or_default();
-                            }
-                            state.models.insert(tab, models);
+                            state.fit_model();
                         }
                         Err(error) => {
-                            state.model_problems.insert(tab, error_text(&error).into());
+                            state.model_problems.insert(list, error_text(&error).into());
                         }
                     }
                     cx.notify();
@@ -553,13 +654,19 @@ fn model_controls(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let (filter, query) = {
+        let filter = state.read(cx).filter.clone();
+        let query = filter.read(cx).value().trim().to_lowercase();
+        (filter, query)
+    };
     let (form, tab, models, failed) = {
         let state = state.read(cx);
+        let list = state.list_of(state.tab);
         (
             state.form.clone(),
             state.tab,
-            state.models.get(&state.tab).cloned(),
-            state.model_problems.get(&state.tab).cloned(),
+            state.models.get(&list).cloned(),
+            state.model_problems.get(&list).cloned(),
         )
     };
     let list = accounts.unwrap_or(&[]);
@@ -578,31 +685,53 @@ fn model_controls(
     let default_model = models.as_deref().and_then(provider_default);
     let tabs = {
         let state = state.clone();
-        RadioGroup::new("bot_form.model.provider", "Provider", tab)
-            .choice(Provider::Claude, "claude", "Claude")
-            .choice(Provider::Codex, "codex", "Codex")
-            .on_choose(move |next, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.tab = next;
-                    state.model_problems.clear();
-                    // The tab is the provider: its default account and model, or what it had (#72).
-                    let default = state
-                        .models
-                        .get(&next)
-                        .map(Vec::as_slice)
-                        .and_then(provider_default);
-                    switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
-                    cx.notify();
-                })
+        // Claude and Codex always; the rest once they have an account, or while the agent uses one.
+        let tabs = [
+            (Provider::Opencode, "opencode", "OpenCode"),
+            (Provider::Antigravity, "antigravity", "Antigravity"),
+            (Provider::Openrouter, "openrouter", "OpenRouter"),
+        ]
+        .into_iter()
+        .filter(|(provider, ..)| {
+            !accounts_of(list, *provider).is_empty()
+                || form.provider == *provider
+                || tab == *provider
+        })
+        .fold(
+            RadioGroup::new("bot_form.model.provider", "Provider", tab)
+                .choice(Provider::Claude, "claude", "Claude")
+                .choice(Provider::Codex, "codex", "Codex"),
+            |tabs, (provider, key, label)| tabs.choice(provider, key, label),
+        );
+        tabs.on_choose(move |next, window, cx| {
+            state.update(cx, |state, cx| {
+                state
+                    .filter
+                    .update(cx, |filter, cx| filter.set_value("", window, cx));
+                state.tab = next;
+                state.model_problems.clear();
+                // The tab is the provider: its default account and model, or what it had (#72).
+                let account = state.left.get(&next).and_then(|left| left.0.clone());
+                let default = state
+                    .models
+                    .get(&(next, account))
+                    .map(Vec::as_slice)
+                    .and_then(provider_default);
+                switch_provider(&mut state.form, next, &mut state.left, default.as_deref());
+                cx.notify();
             })
+        })
     };
     let account_rows: AnyElement = match accounts {
         None => note("Loading the accounts", cx),
         Some(_) if here.is_empty() => note(
-            if tab == Provider::Codex {
-                "No Codex accounts. Add one in Settings → Accounts."
-            } else {
-                "No Claude accounts. Add one in Settings → Accounts."
+            match tab {
+                Provider::Codex => "No Codex accounts. Add one in Settings → Accounts.",
+                Provider::Claude => "No Claude accounts. Add one in Settings → Accounts.",
+                Provider::Opencode => "No OpenCode accounts. Add one in Settings → Accounts.",
+                Provider::Antigravity => "No Antigravity accounts. Add one in Settings → Accounts.",
+                Provider::Openrouter => "No OpenRouter accounts. Add one in Settings → Accounts.",
+                Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE,
             },
             cx,
         ),
@@ -631,6 +760,8 @@ fn model_controls(
                             };
                             state.form.provider = tab;
                             state.form.account_id = Some(id.clone());
+                            state.refit = true;
+                            state.fit_model();
                             cx.notify();
                         })
                     },
@@ -643,42 +774,73 @@ fn model_controls(
     let model_rows: AnyElement = match (&failed, &models) {
         (Some(failed), _) => problem("bot_form.model.problem", failed.clone(), cx),
         (None, None) => note("Loading the models", cx),
-        (None, Some(models)) => div()
-            .flex()
-            .flex_col()
-            .gap(r(theme(cx).space.s4))
-            .children(models.iter().map(|info| {
-                let selected = form.provider == tab && form.model == info.id;
-                let shown = if tab == Provider::Claude {
-                    info.label.trim_start_matches("Claude ").to_owned()
-                } else {
-                    info.label.clone()
-                };
-                let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
-                let (provider, account) = (form.provider, form.account_id.clone());
-                choice(
-                    format!("bot_form.model.model.{}", info.id),
-                    shown,
-                    None,
-                    selected,
-                    true,
-                    move |_, cx| {
-                        state.update(cx, |state, cx| {
-                            state.form.account_id = if provider == tab {
-                                account.clone()
-                            } else {
-                                in_tab.clone()
-                            };
-                            state.form.provider = tab;
-                            state.form.model = id.clone();
-                            cx.notify();
-                        })
-                    },
-                    window,
-                    cx,
+        (None, Some(models)) => {
+            // A long list (OpenRouter's) gets a filter box and scrolls in place.
+            let long = models.len() > 12;
+            let shown: Vec<&ModelInfo> = models
+                .iter()
+                .filter(|info| {
+                    !long
+                        || info.label.to_lowercase().contains(&query)
+                        || info.id.to_lowercase().contains(&query)
+                })
+                .collect();
+            let none = shown.is_empty() && !query.is_empty();
+            let scroll = scroll_handle("bot_form.model.list", window, cx);
+            let rows = div()
+                .id("bot_form.model.list")
+                .track_scroll(&scroll)
+                .flex()
+                .flex_col()
+                .gap(r(theme(cx).space.s4))
+                .when(long, |rows| rows.max_h(r(320.)).overflow_y_scroll())
+                .children(shown.into_iter().map(|info| {
+                    let selected = form.provider == tab && form.model == info.id;
+                    let shown = if tab == Provider::Claude {
+                        info.label.trim_start_matches("Claude ").to_owned()
+                    } else {
+                        info.label.clone()
+                    };
+                    let (state, id, in_tab) = (state.clone(), info.id.clone(), in_tab.clone());
+                    let (provider, account) = (form.provider, form.account_id.clone());
+                    choice(
+                        format!("bot_form.model.model.{}", info.id),
+                        shown,
+                        None,
+                        selected,
+                        true,
+                        move |_, cx| {
+                            state.update(cx, |state, cx| {
+                                state.form.account_id = if provider == tab {
+                                    account.clone()
+                                } else {
+                                    in_tab.clone()
+                                };
+                                state.form.provider = tab;
+                                state.form.model = id.clone();
+                                cx.notify();
+                            })
+                        },
+                        window,
+                        cx,
+                    )
+                }));
+            div()
+                .flex()
+                .flex_col()
+                .gap(r(theme(cx).space.s4))
+                .children(
+                    long.then(|| TextField::new("bot_form.model.filter", "Filter models", &filter)),
                 )
-            }))
-            .into_any_element(),
+                // A list that doesn't scroll leaves revealing to the page.
+                .child(if long {
+                    follow_focus(&scroll, rows).into_any_element()
+                } else {
+                    rows.into_any_element()
+                })
+                .children(none.then(|| note("No model matches.", cx)))
+                .into_any_element()
+        }
     };
     let theme = theme(cx);
     let colors = palette(cx);
@@ -703,10 +865,13 @@ fn model_controls(
                 .pt(r(theme.space.s8))
                 .type_style(&theme.typography.desktop.meta)
                 .text_color(hsla(colors.text.tertiary))
-                .child(if tab == Provider::Claude {
-                    "Latest versions are picked automatically."
-                } else {
-                    "Models from Codex's own list."
+                .child(match tab {
+                    Provider::Claude => "Latest versions are picked automatically.",
+                    Provider::Codex => "Models from Codex's own list.",
+                    Provider::Opencode | Provider::Antigravity | Provider::Openrouter => {
+                        "Models from the provider's own list."
+                    }
+                    Provider::Unknown => UNKNOWN_PROVIDER_MESSAGE,
                 }),
         )
         .into_any_element()

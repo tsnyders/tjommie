@@ -3,24 +3,46 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Plus } from "lucide-react";
-import type { AccountInfo, Provider } from "@tjommie/protocol";
+import type { AccountInfo, KnownProvider, ProviderSetup } from "@tjommie/protocol";
 import { accountsOf, closeEpoch, rememberUrl } from "@/lib/accounts";
 import { request } from "@/lib/connection";
 import { errorText } from "@/lib/labels";
-import { PROVIDER_NAME } from "@/lib/setup";
+import { PROVIDER_NAME, SHORT_NAME, checkOnly } from "@/lib/setup";
 import { useApp } from "@/lib/store";
 import { AccountCard, type CardDialog } from "./account-card";
 import { AddKeyDialog, AddSubscriptionDialog, CapDialog, RemoveDialog, RenameDialog, ReplaceKeyDialog } from "./account-dialogs";
 import { MENU_ITEM, MENU_POPUP } from "../menu";
 import { Pill } from "../pill";
+import { InstallLine } from "../setup/install-line";
 
-const PROVIDERS: Provider[] = ["claude", "codex"];
+const PROVIDERS: KnownProvider[] = ["claude", "codex", "opencode", "antigravity", "openrouter"];
 const MINUTE_MS = 60_000;
 
-type Dialog = { kind: "subscription" | "key"; provider: Provider } | { kind: CardDialog; id: string };
+type Dialog = { kind: "subscription" | "key"; provider: KnownProvider } | { kind: CardDialog; id: string };
 type Open = (Dialog & { epoch: number }) | null;
+type KnownSetup = Exclude<ProviderSetup, { provider: "unknown" }>;
 
-// Settings: Accounts. Bots run Claude Code and Codex on these accounts; subscriptions sign in on the provider's own page and API keys stay
+// What the Add menu offers. A provider's own sign-in can have only one account (the daemon refuses a second), and OpenRouter has none.
+export function addChoices(provider: KnownProvider, accounts: AccountInfo[]): { kind: "subscription" | "key"; label: string }[] {
+  const key = { kind: "key" as const, label: "API key" };
+  if (!checkOnly(provider)) return [{ kind: "subscription", label: "Subscription" }, key];
+  if (provider === "openrouter" || accounts.some((each) => each.provider === provider && each.kind === "subscription")) return [key];
+  return [{ kind: "subscription", label: `Use ${PROVIDER_NAME[provider]}'s own sign-in` }, key];
+}
+
+// A create that is refused stays in the dialog. Once the account exists, a failed sign-in or check is reported beside the list
+// (the card offers it again); creating it again would only collide.
+export async function addSubscription(provider: KnownProvider, label: string, signedIn: (id: string, url: string | null) => void, failed: (problem: string) => void): Promise<void> {
+  const created = await request("accounts.create", { provider, label, kind: "subscription" });
+  try {
+    if (checkOnly(provider)) await request("accounts.check", { id: created.id });
+    else signedIn(created.id, (await request("accounts.signIn", { id: created.id })).url);
+  } catch (error) {
+    failed(errorText(error));
+  }
+}
+
+// Settings: Accounts. Bots run on these accounts; subscriptions sign in on the provider's own page and API keys stay
 // in Windows Credential Manager. `account` and `action` come from a link (a banner's Sign in or Raise cap): they point at a card and never
 // start anything.
 export function AccountsSection({ account, action }: { account: string | null; action: "signin" | "cap" | "retry" | null }) {
@@ -41,7 +63,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
   // still hasn't answered, so nothing waits forever).
   const checked = useRef(false);
   useEffect(() => {
-    if (checked.current || !accounts?.some((each) => each.kind === "subscription" && each.setup === null)) return;
+    if (checked.current || !accounts?.some((each) => each.provider !== "unknown" && each.kind === "subscription" && each.setup === null)) return;
     checked.current = true;
     request("accounts.check", {}).catch(() => {});
   }, [accounts]);
@@ -57,7 +79,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
     <>
       <h2 className="text-[20px] font-semibold leading-[26px] text-title">Accounts</h2>
       <p className="mt-2 max-w-[700px] text-[13px] leading-[18px] text-secondary">
-        Agents run Claude Code and Codex on these accounts. Subscriptions sign in on the provider&apos;s own page; Tjommie never sees your password. API keys stay in Windows Credential Manager.
+        Agents run on these accounts. Claude and Codex subscriptions sign in on the provider&apos;s own page, and OpenCode and Antigravity use the sign-in they already have; Tjommie never sees your password. API keys stay in Windows Credential Manager.
       </p>
       {problem && (
         <p role="alert" className="mt-3 text-[12px] leading-[18px] text-danger">
@@ -72,7 +94,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
             key={provider}
             provider={provider}
             accounts={accountsOf(accounts, provider)}
-            fallbackSetup={setup?.find((entry) => entry.provider === provider)}
+            fallbackSetup={setup?.find((entry): entry is KnownSetup => entry.provider === provider)}
             render={(each, siblings) => (
               <AccountCard
                 key={each.id}
@@ -94,16 +116,7 @@ export function AccountsSection({ account, action }: { account: string | null; a
         <AddSubscriptionDialog
           provider={open.provider}
           onClose={closer(open.epoch)}
-          onSubmit={async (label) => {
-            const created = await request("accounts.create", { provider: open.provider, label, kind: "subscription" });
-            // The account exists now. If its sign-in can't start, the card says so and offers Try again; creating it again would only collide.
-            try {
-              const started = await request("accounts.signIn", { id: created.id });
-              signedIn(created.id, started.url);
-            } catch (error) {
-              setProblem(errorText(error));
-            }
-          }}
+          onSubmit={(label) => addSubscription(open.provider, label, signedIn, setProblem)}
         />
       )}
       {open?.kind === "key" && <AddKeyDialog provider={open.provider} onClose={closer(open.epoch)} onSubmit={async (key) => void (await request("accounts.create", { provider: open.provider, kind: "api_key", ...key }))} />}
@@ -122,19 +135,20 @@ function Group({
   render,
   onAdd,
 }: {
-  provider: Provider;
+  provider: KnownProvider;
   accounts: AccountInfo[];
-  fallbackSetup: { installed: boolean; version: string | null; sandbox?: string } | undefined;
+  fallbackSetup: KnownSetup | undefined;
   render: (account: AccountInfo, siblings: AccountInfo[]) => React.ReactNode;
   onAdd: (kind: "subscription" | "key") => void;
 }) {
-  const setup = accounts.find((each) => each.setup)?.setup ?? fallbackSetup;
+  const knownSetup = accounts.find((each): each is AccountInfo & { setup: KnownSetup } => each.setup !== null && each.setup.provider !== "unknown")?.setup;
+  const setup = knownSetup ?? fallbackSetup;
   const installed = setup ? setup.installed : true;
   const sandbox = setup && "sandbox" in setup ? setup.sandbox : undefined;
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const first = accounts[0];
-  const name = provider === "claude" ? "Claude" : "Codex";
+  const name = SHORT_NAME[provider];
   return (
     <section aria-label={PROVIDER_NAME[provider]} className="mt-9">
       <div className="flex items-center gap-3">
@@ -147,14 +161,13 @@ function Group({
             Add
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side="bottom" align="end" sideOffset={6}>
+            <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
               <Menu.Popup className={MENU_POPUP}>
-                <Menu.Item className={MENU_ITEM} onClick={() => onAdd("subscription")}>
-                  Subscription
-                </Menu.Item>
-                <Menu.Item className={MENU_ITEM} onClick={() => onAdd("key")}>
-                  API key
-                </Menu.Item>
+                {addChoices(provider, accounts).map((choice) => (
+                  <Menu.Item key={choice.kind} className={MENU_ITEM} onClick={() => onAdd(choice.kind)}>
+                    {choice.label}
+                  </Menu.Item>
+                ))}
               </Menu.Popup>
             </Menu.Positioner>
           </Menu.Portal>
@@ -162,19 +175,7 @@ function Group({
       </div>
       {!installed && (
         <p className="mt-3 max-w-[700px] text-[13px] leading-[18px] text-secondary">
-          {provider === "claude" ? (
-            <>
-              Install Claude Code from{" "}
-              <a href="https://claude.com/claude-code" target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                claude.com/claude-code
-              </a>
-              , then check again.
-            </>
-          ) : (
-            <>
-              Install Codex with <code className="rounded-[6px] bg-code px-1 py-0.5 text-[12px]">npm install -g @openai/codex</code>, then check again.
-            </>
-          )}
+          <InstallLine provider={provider} />
         </p>
       )}
       {installed && provider === "codex" && sandbox !== undefined && sandbox !== "ready" && (

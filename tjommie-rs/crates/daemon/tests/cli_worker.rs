@@ -190,6 +190,7 @@ async fn maps_accounts_into_fresh_worker_folders_routes_launches_and_grants_and_
             cwd: owner_account.clone(),
             env: built,
             claude_api_key: None,
+            provider_key: None,
         },
     )
     .await
@@ -261,6 +262,7 @@ async fn permits_only_an_explicit_private_claude_api_key_through_the_transport()
                 cwd: cwd.clone(),
                 env: env(&[("ANTHROPIC_API_KEY", "inherited"), ("TOKEN", "discard")]),
                 claude_api_key: Some(ApiKey("synthetic-explicit-key".into())),
+                provider_key: None,
             },
         )
         .await
@@ -332,6 +334,7 @@ async fn installs_one_provider_and_review_pair_whose_exclusivity_ends_with_unins
         cwd: text(&f.path("worker")),
         env: Env::new(),
         claude_api_key: None,
+        provider_key: None,
     };
     f.cli()
         .reporting_to(install.clone())

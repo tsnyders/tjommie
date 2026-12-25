@@ -742,7 +742,6 @@ pub fn test_context_with(
         bots_dir: root.join("bots"),
         events,
         bot_view,
-        app_version: None,
         accounts,
         late: daemon::context::Late::default(),
     }
@@ -777,6 +776,10 @@ impl daemon::account_runtime::AccountOps for HealthyOps {
                 setup: fields("0.160.0"),
                 sandbox: CodexSandboxReadiness::Ready,
             }),
+            Provider::Opencode => ProviderSetup::Opencode(fields("2.4.6")),
+            Provider::Antigravity => ProviderSetup::Antigravity(fields("1.6.4")),
+            Provider::Openrouter => ProviderSetup::Openrouter(fields("2.4.6")),
+            Provider::Unknown => ProviderSetup::Unknown,
         };
         Box::pin(async move { Ok(setup) })
     }

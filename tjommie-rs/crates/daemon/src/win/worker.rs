@@ -576,7 +576,8 @@ pub fn unreceipted_provider(
     let provider_script = line.is_some_and(|line| {
         line.contains(r"\@anthropic-ai\claude-code\") || line.contains(r"\@openai\codex\")
     });
-    Ok(name == "claude.exe" || name == "codex.exe" || (node && provider_script))
+    let provider = ["claude.exe", "codex.exe", "opencode.exe", "agy.exe"].contains(&name.as_str());
+    Ok(provider || (node && provider_script))
 }
 
 /// What waiting on the review mutex returned.

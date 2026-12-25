@@ -1,16 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { Bot } from "@tjommie/protocol";
 import { BotAvatar } from "@/components/bot-avatar";
 import { BotFormFields } from "@/components/bot-form/bot-form";
+import { defaultOf, type ModelChoice } from "@/components/bot-form/model-row";
 import { RoutinesRow } from "@/components/bot-form/rows";
 import { BackLink } from "@/components/back-link";
 import { BAR_PILL, Pill } from "@/components/pill";
 import { RoutineEditor } from "@/components/routines/routine-editor";
 import { RoutineRows } from "@/components/routines/routine-rows";
-import { createInput, nameProblem, NEW_BOT, routinesSummary, type BotForm, type RoutineDraft } from "@/lib/bot-form";
+import { startAccount } from "@/lib/accounts";
+import { autonomyProblem, createInput, nameProblem, NEW_BOT, routinesSummary, type BotForm, type RoutineDraft } from "@/lib/bot-form";
 import { request } from "@/lib/connection";
 import { phoneCaptionClear } from "@/lib/native-capability";
 import { cn } from "@/lib/utils";
@@ -25,7 +27,29 @@ const chatOf = (bot: Bot): string => `/chat/?bot=${encodeURIComponent(bot.id)}`;
 export default function NewBotPage() {
   const router = useRouter();
   const bots = useApp((state) => state.bots);
-  const [form, setForm] = useState<BotForm>(NEW_BOT);
+  const [fields, setFields] = useState<BotForm>(NEW_BOT);
+  // Account and model as the person chose them. Until then they follow the accounts there are.
+  const [choice, setChoice] = useState<ModelChoice | null>(null);
+  const { provider, accountId } = startAccount(useApp((state) => state.accounts) ?? []);
+  const [started, setStarted] = useState<ModelChoice | null>(null);
+  useEffect(() => {
+    if (provider === "claude") return;
+    request("models.list", { provider, accountId: accountId ?? undefined }).then(
+      (models) => {
+        const model = defaultOf(models);
+        if (model) setStarted({ provider, model, accountId });
+      },
+      () => {}, // the form stays on Claude, and the picker shows the reason
+    );
+  }, [provider, accountId]);
+  const ready = started?.provider === provider && started.accountId === accountId ? started : null;
+  const form: BotForm = { ...fields, ...(choice ?? ready ?? { provider: NEW_BOT.provider, model: NEW_BOT.model, accountId: null }) };
+  function setForm(next: BotForm): void {
+    setFields(next);
+    if (next.provider !== form.provider || next.model !== form.model || next.accountId !== form.accountId) {
+      setChoice({ provider: next.provider as ModelChoice["provider"], model: next.model, accountId: next.accountId });
+    }
+  }
   const [routines, setRoutines] = useState<RoutineDraft[]>([]);
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [touched, setTouched] = useState(false);
@@ -36,7 +60,8 @@ export default function NewBotPage() {
   const nameError = touched && !busy && !created ? nameProblem(form.name, bots, null) : null;
 
   function applySuggestion(suggestion: Suggestion): void {
-    setForm({ ...NEW_BOT, ...suggestion.form });
+    setFields({ ...NEW_BOT, ...suggestion.form });
+    setChoice(null);
     setRoutines(suggestion.routines);
     setTouched(false);
     setProblem(null);
@@ -44,7 +69,7 @@ export default function NewBotPage() {
 
   async function create(): Promise<void> {
     setTouched(true);
-    if (busy || nameProblem(form.name, bots, null)) return;
+    if (busy || nameProblem(form.name, bots, null) || autonomyProblem(form.provider, form.autonomy)) return;
     setBusy(true);
     setProblem(null);
     let bot: Bot;
@@ -133,6 +158,7 @@ export default function NewBotPage() {
             {problem}
           </p>
         )}
+        {!created && autonomyProblem(form.provider, form.autonomy) && <p className="mr-auto min-w-0 text-[13px] leading-[18px] text-secondary max-sm:w-full">{autonomyProblem(form.provider, form.autonomy)}</p>}
         {created ? (
           <Pill primary className={BAR_PILL} onClick={() => router.push(chatOf(created))}>
             Open {created.name}
@@ -142,7 +168,7 @@ export default function NewBotPage() {
             <Pill className={BAR_PILL} onClick={() => router.back()}>
               Cancel
             </Pill>
-            <Pill primary className={BAR_PILL} disabled={busy} onClick={() => void create()}>
+            <Pill primary className={BAR_PILL} disabled={busy || autonomyProblem(form.provider, form.autonomy) !== null} onClick={() => void create()}>
               Create agent
             </Pill>
           </>

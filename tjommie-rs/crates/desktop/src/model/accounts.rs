@@ -258,6 +258,9 @@ pub fn when(value: &str, now: &Zoned) -> String {
 
 /// The provider's accounts: the default first, then the oldest (`accountsOf`).
 pub fn accounts_of(accounts: &[AccountInfo], provider: Provider) -> Vec<&AccountInfo> {
+    if provider == Provider::Unknown {
+        return Vec::new();
+    }
     let mut listed: Vec<&AccountInfo> = accounts
         .iter()
         .filter(|account| account.provider == provider)
@@ -272,6 +275,9 @@ pub fn accounts_of(accounts: &[AccountInfo], provider: Provider) -> Vec<&Account
 }
 
 pub fn default_account(accounts: &[AccountInfo], provider: Provider) -> Option<&AccountInfo> {
+    if provider == Provider::Unknown {
+        return None;
+    }
     accounts
         .iter()
         .find(|account| account.provider == provider && account.is_default)
@@ -279,6 +285,9 @@ pub fn default_account(accounts: &[AccountInfo], provider: Provider) -> Option<&
 
 /// The account a bot runs on: the one it is using now, else its pin, else its provider's default (`accountFor`).
 pub fn account_for<'a>(bot: &Bot, accounts: &'a [AccountInfo]) -> Option<&'a AccountInfo> {
+    if bot.provider == Provider::Unknown {
+        return None;
+    }
     let id = bot
         .effective_account_id
         .clone()
@@ -459,6 +468,11 @@ fn line(tone: Tone, text: impl Into<String>, actions: Vec<StatusAction>) -> Stat
     }
 }
 
+/// Whether Tjommie runs this provider's sign-in. The others sign in in a terminal and are only checked again.
+pub fn signs_in_here(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude | Provider::Codex)
+}
+
 /// The one line an account card shows, by the first rule that fits (`statusLine`).
 pub fn status_line(account: &AccountInfo, now: &Zoned, flags: StatusFlags) -> StatusLine {
     if let Some(sign_in) = &account.sign_in {
@@ -481,22 +495,33 @@ pub fn status_line(account: &AccountInfo, now: &Zoned, flags: StatusFlags) -> St
         }
     }
     if account.kind == AccountKind::Subscription {
-        let Some(setup) = &account.setup else {
+        let Some(report) = account.setup.as_ref().and_then(report_of) else {
             return if flags.stuck {
                 line(Tone::Muted, "Couldn't check yet", vec![StatusAction::Check])
             } else {
                 line(Tone::Busy, "Checking", vec![])
             };
         };
-        let report = report_of(setup);
+        let here = signs_in_here(account.provider);
         if let Some(error) = non_empty(report.error.as_deref()) {
-            return line(Tone::Problem, error, vec![StatusAction::Check]);
+            // "Not checked" from an own sign-in is a note: the account still takes work.
+            let tone = if !here && report.signed_in {
+                Tone::Muted
+            } else {
+                Tone::Problem
+            };
+            return line(tone, error, vec![StatusAction::Check]);
         }
         if !report.signed_in {
+            let action = if here {
+                StatusAction::SignIn
+            } else {
+                StatusAction::Check
+            };
             return line(
                 Tone::Muted,
                 "Not signed in. Agents on it wait.",
-                vec![StatusAction::SignIn],
+                vec![action],
             );
         }
         if let Some(block) = limit_state(account, now) {
@@ -551,7 +576,8 @@ pub fn picker_state(account: &AccountInfo, now: &Zoned) -> String {
             && account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| !report_of(setup).signed_in) =>
+                .and_then(report_of)
+                .is_some_and(|report| !report.signed_in) =>
         {
             "Not signed in".to_owned()
         }
@@ -584,7 +610,8 @@ pub fn account_help(account: Option<&AccountInfo>, now: &Zoned, changed: bool) -
             && account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| !report_of(setup).signed_in)
+                .and_then(report_of)
+                .is_some_and(|report| !report.signed_in)
         {
             return Some(format!("{} isn't signed in.", account.label));
         }
@@ -610,8 +637,13 @@ pub fn account_help(account: Option<&AccountInfo>, now: &Zoned, changed: bool) -
 
 /// "Subscription · Max plan · name". Only a missing plan or account is left out (`subscriptionLabel`).
 pub fn subscription_label(account: &AccountInfo) -> String {
-    let report = account.setup.as_ref().map(report_of);
-    let mut parts = vec!["Subscription".to_owned()];
+    let report = account.setup.as_ref().and_then(report_of);
+    let kind = if signs_in_here(account.provider) {
+        "Subscription"
+    } else {
+        "Own sign-in"
+    };
+    let mut parts = vec![kind.to_owned()];
     parts.extend(plan_label(report.and_then(|report| report.plan.as_deref())));
     parts.extend(report.and_then(|report| report.account.clone()));
     parts.join(" · ")
@@ -685,7 +717,8 @@ pub fn provider_view(account: &AccountInfo, now: &Zoned) -> ProviderView {
         account
             .setup
             .as_ref()
-            .and_then(|setup| report_of(setup).plan.clone())
+            .and_then(report_of)
+            .and_then(|report| report.plan.clone())
     });
     if let Some(live) = live.filter(|live| !live.windows.is_empty()) {
         let rows = live
@@ -766,10 +799,9 @@ pub fn quota_card(account: &AccountInfo) -> QuotaCard {
     {
         return QuotaCard::Checking;
     }
-    let Some(setup) = &account.setup else {
+    let Some(report) = account.setup.as_ref().and_then(report_of) else {
         return QuotaCard::Checking;
     };
-    let report = report_of(setup);
     if let Some(error) = non_empty(report.error.as_deref()) {
         return QuotaCard::Problem {
             text: error.to_owned(),
@@ -793,15 +825,40 @@ pub fn quota_card(account: &AccountInfo) -> QuotaCard {
 
 /// Whether the account could take a bot's work now (`canTakeWork`).
 fn can_take_work(account: &AccountInfo, now: &Zoned) -> bool {
-    !account.spending.blocked
-        && limit_state(account, now).is_none()
+    is_ready(account) && limit_state(account, now).is_none()
+}
+
+/// Signed in or has its key, and not stopped by its cap (`isReady`).
+fn is_ready(account: &AccountInfo) -> bool {
+    account.provider != Provider::Unknown
+        && !account.spending.blocked
         && match account.kind {
             AccountKind::ApiKey => account.has_credential,
             AccountKind::Subscription => account
                 .setup
                 .as_ref()
-                .is_some_and(|setup| report_of(setup).signed_in),
+                .and_then(report_of)
+                .is_some_and(|report| report.signed_in),
         }
+}
+
+/// The account a new agent starts on when that isn't Claude's: none while Claude has a ready account, or while no
+/// provider has one. A limit passes, so it doesn't count.
+pub fn start_account(accounts: &[AccountInfo]) -> Option<&AccountInfo> {
+    [
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Opencode,
+        Provider::Antigravity,
+        Provider::Openrouter,
+    ]
+    .into_iter()
+    .find_map(|provider| {
+        accounts_of(accounts, provider)
+            .into_iter()
+            .find(|account| is_ready(account))
+    })
+    .filter(|account| account.provider != Provider::Claude)
 }
 
 /// `Date.parse(next.resetsAt ?? "") > Date.parse(latest.resetsAt ?? "")`: false when either doesn't parse, as NaN compares.
@@ -822,8 +879,7 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
         && account.kind == AccountKind::Subscription
         && reason == CHECK_REASON
     {
-        let setup = account.setup.as_ref()?;
-        let report = report_of(setup);
+        let report = account.setup.as_ref().and_then(report_of)?;
         if report.signed_in
             || account
                 .sign_in
@@ -832,13 +888,24 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
         {
             return None;
         }
-        if report.installed && non_empty(report.error.as_deref()).is_none() {
+        if report.installed
+            && signs_in_here(account.provider)
+            && non_empty(report.error.as_deref()).is_none()
+        {
             return Some(Banner::SignIn { account });
         }
-        let text = if report.installed {
-            format!("{} could not be checked.", account.label)
-        } else {
+        // The daemon gives a new provider's signed-out sign-in as an error too.
+        let out = !signs_in_here(account.provider)
+            && report
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Not signed in"));
+        let text = if !report.installed {
             format!("{} needs setup.", account.label)
+        } else if out {
+            format!("{} isn't signed in.", account.label)
+        } else {
+            format!("{} could not be checked.", account.label)
         };
         return Some(Banner::AccountCheck { account, text });
     }
@@ -854,7 +921,12 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
     if let Some(account) = account
         && signs_in
     {
-        return Some(Banner::SignIn { account });
+        return Some(if signs_in_here(account.provider) {
+            Banner::SignIn { account }
+        } else {
+            let text = format!("{} isn't signed in.", account.label);
+            Banner::AccountCheck { account, text }
+        });
     }
     let text = if signs_in {
         format!(
@@ -867,7 +939,7 @@ fn setup_banner<'a>(bot: &Bot, account: Option<&'a AccountInfo>) -> Option<Banne
     Some(Banner::Setup {
         text,
         sandbox: false,
-        sign_in: signs_in,
+        sign_in: signs_in && signs_in_here(bot.provider),
     })
 }
 
@@ -878,6 +950,9 @@ pub fn banner_for<'a>(
     accounts: Option<&'a [AccountInfo]>,
     now: &Zoned,
 ) -> Option<Banner<'a>> {
+    if bot.provider == Provider::Unknown {
+        return None;
+    }
     let account = accounts.and_then(|accounts| account_for(bot, accounts));
     if bot.state == BotState::NeedsSetup {
         return setup_banner(bot, account);
@@ -2178,6 +2253,61 @@ mod tests {
         assert_eq!(
             subscription_label(&account(json!({}))),
             "Subscription · Max plan · me@example.com"
+        );
+    }
+
+    #[test]
+    fn a_signed_out_own_sign_in_says_so_in_the_chat() {
+        let out = "Not signed in. Open a terminal, run `agy login`, then choose Check again.";
+        let list = [account(json!({"provider": "antigravity", "setup": {
+            "provider": "antigravity", "installed": true, "version": null, "signedIn": false,
+            "account": null, "plan": null, "error": out
+        }}))];
+        let waiting = bot(
+            json!({"provider": "antigravity", "state": "needs_setup", "setupReason": CHECK_REASON}),
+        );
+        assert!(matches!(
+            banner_for(&waiting, Some(list.as_slice()), &now()),
+            Some(Banner::AccountCheck { text, .. }) if text == "Claude (Personal) isn't signed in."
+        ));
+    }
+
+    #[test]
+    fn a_new_agent_leaves_claude_only_for_another_ready_account() {
+        let claude = key(json!({}));
+        let other = key(json!({"id": "o1", "provider": "openrouter"}));
+        let both = [claude, other.clone()];
+        assert!(start_account(&both).is_none());
+        assert_eq!(
+            start_account(&[other]).map(|account| account.id.as_str()),
+            Some("o1")
+        );
+        assert!(start_account(&[]).is_none());
+        // A limit passes, so Claude keeps the place.
+        let limited = key(json!({"limits": [limited_window()]}));
+        assert!(start_account(&[limited, both[1].clone()]).is_none());
+    }
+
+    #[test]
+    fn an_own_sign_in_is_only_checked_and_not_checked_is_a_note() {
+        let own = |signed_in: bool, error: &str| {
+            account(json!({"provider": "opencode", "setup": {
+                "provider": "opencode", "installed": true, "version": null, "signedIn": signed_in,
+                "account": null, "plan": null, "error": error
+            }}))
+        };
+        let note = "Sign-in not checked. If you are already signed in, choose Check again.";
+        let line = status_line(&own(true, note), &now(), StatusFlags::default());
+        assert_eq!(
+            (line.tone, line.text.as_str(), line.actions),
+            (Tone::Muted, note, vec![StatusAction::Check])
+        );
+        let out =
+            "Not signed in. Open a terminal, run `opencode auth login`, then choose Check again.";
+        let line = status_line(&own(false, out), &now(), StatusFlags::default());
+        assert_eq!(
+            (line.tone, line.actions),
+            (Tone::Problem, vec![StatusAction::Check])
         );
     }
 }

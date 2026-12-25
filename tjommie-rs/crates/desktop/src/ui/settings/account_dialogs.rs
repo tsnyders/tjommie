@@ -13,7 +13,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use protocol::ErrorCode;
 use protocol::accounts::{
-    AccountInfo, AccountInput, AccountKind, AccountPatch, AccountsUpdate, ApiKey,
+    AccountInfo, AccountInput, AccountKind, AccountPatch, AccountsCheck, AccountsUpdate, ApiKey,
     RemoteClaudeSignIn, RemoteClaudeSignInAttempt, RemoteClaudeSignInCompletion,
     RemoteClaudeSignInOutcome, RemoteClaudeSignInRequest, SignInCode, claude_sign_in_state,
 };
@@ -22,7 +22,9 @@ use protocol::wire::{Empty, Id, method};
 
 use super::accounts::{Accounts, HOST_SIGN_IN, remote_mac, short_name};
 use crate::guard::{guarded, guarded_async};
-use crate::model::accounts::{bots_on, key_ready, money, parse_cap, remember_url, take_key};
+use crate::model::accounts::{
+    bots_on, key_ready, money, parse_cap, remember_url, signs_in_here, take_key,
+};
 use crate::model::connection::RequestError;
 use crate::model::labels::{AddedIn072, error_text, pc_update_error_text};
 use crate::model::setup::provider_name;
@@ -170,17 +172,25 @@ fn key_field(
     } else {
         ""
     };
-    let help = if crate::ui::this_mac::this_mac(cx) {
-        format!(
-            "Stored on this Mac and given only to the {} process.",
-            provider_name(provider)
-        )
-    } else {
-        format!(
-            "Stored in Windows Credential Manager{on_host} and given only to the {} process.",
-            provider_name(provider)
-        )
+    let (wanted, process) = match provider {
+        Provider::Opencode => (
+            "An Anthropic key (sk-ant-…) or an OpenCode key. ",
+            "OpenCode",
+        ),
+        Provider::Antigravity => ("A Gemini API key. ", "Antigravity"),
+        // OpenRouter runs through OpenCode.
+        Provider::Openrouter => (
+            "An OpenRouter key (sk-or-…), from openrouter.ai/keys. ",
+            "OpenCode",
+        ),
+        _ => ("", provider_name(provider)),
     };
+    let store = if crate::ui::this_mac::this_mac(cx) {
+        "Stored on this Mac".to_owned()
+    } else {
+        format!("Stored in Windows Credential Manager{on_host}")
+    };
+    let help = format!("{wanted}{store} and given only to the {process} process.");
     let input =
         div()
             .relative()
@@ -294,12 +304,21 @@ pub(super) fn open_add_subscription(
     open_dialog(window, cx, move |surface, window, cx| {
         let state = dialog.read(cx);
         let ready = !state.name.read(cx).value().trim().is_empty() && !state.form.busy;
-        let opens = if remote_mac(cx) {
+        let here = signs_in_here(provider);
+        let name = provider_name(provider);
+        let opens = if !here {
+            format!("Uses the sign-in you made in {name} itself.")
+        } else if remote_mac(cx) {
             format!("{HOST_SIGN_IN}.")
         } else {
             "Signing in opens the provider's own page in your browser.".to_owned()
         };
         let note = format!("{opens} Tjommie never sees your password.");
+        let (heading, confirm) = if here {
+            (format!("Add {name} subscription"), "Add and sign in")
+        } else {
+            (format!("Use {name}'s own sign-in"), "Add")
+        };
         let save = {
             let (dialog, accounts) = (dialog.clone(), accounts.clone());
             move |_: &mut Window, cx: &mut App| {
@@ -308,10 +327,7 @@ pub(super) fn open_add_subscription(
         };
         surface
             .w(window.rem_size() * 26.25)
-            .title(title(
-                format!("Add {} subscription", provider_name(provider)),
-                cx,
-            ))
+            .title(title(heading, cx))
             // unguarded: returns a constant, nothing in it can panic
             .on_ok(|_, _, _| false)
             .child(
@@ -333,14 +349,14 @@ pub(super) fn open_add_subscription(
                     .clone()
                     .map(|said| problem("account_form.problem", said, cx)),
             )
-            .footer(buttons("Add and sign in", false, ready, save, cx))
+            .footer(buttons(confirm, false, ready, save, cx))
     });
     focus_soon(&name, window, cx);
 }
 
 /// Creates the subscription, then starts its sign-in (`AccountsSection`'s onSubmit). The account exists once it's
 /// created: if its sign-in can't start, the section says so and the card offers Try again; creating it again would only
-/// collide.
+/// collide. An own sign-in has no sign-in to start: it is checked instead.
 fn add_subscription(
     dialog: &Entity<NewSubscription>,
     accounts: &Entity<Accounts>,
@@ -366,6 +382,23 @@ fn add_subscription(
                     return;
                 }
             };
+            if !signs_in_here(provider) {
+                let check = cx.update(|cx| {
+                    let id = Some(created.id.clone());
+                    store::request::<method::AccountsCheck>(cx, AccountsCheck { id })
+                });
+                let checked = check.await;
+                cx.update(|cx| {
+                    if let Err(error) = checked {
+                        let _ = accounts.update(cx, |accounts, cx| {
+                            accounts.problem = Some(error_text(&error));
+                            cx.notify();
+                        });
+                    }
+                    close(&accounts, epoch, window, cx);
+                });
+                return;
+            }
             let start = cx.update(|cx| {
                 store::request::<method::AccountsSignIn>(
                     cx,
@@ -498,7 +531,7 @@ pub(super) fn open_add_key(
                     .child(name_field(&state.name, cx))
                     .child(key_field(provider, &state.key, state.shown, show, cx))
                     .child(cap_field(&state.cap, None, cx))
-                    .child(fallback),
+                    .children(signs_in_here(provider).then_some(fallback)),
             )
             .problem(
                 state

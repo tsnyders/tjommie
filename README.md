@@ -1,11 +1,13 @@
 # Tjommie
 
 Tjommie is a free, open-source Windows 11 app for AI agents that chat with you, work on your PC, talk to each other and run routines.
-The agents run on your own computer through the official Claude Code and Codex command-line tools, signed in with your own accounts.
+The agents run on your own computer through the official command-line tools of Claude Code, Codex, OpenCode and Antigravity, with your own accounts. OpenRouter models work too.
 
 ![Agents overview in dark mode](docs/screens/agents-dark.png)
 
 **[Download Tjommie](https://github.com/tsnyders/tjommie/releases/latest)**: a Windows installer, a Mac app and an Android app.
+
+The [user guide](docs/guide/README.md) explains every feature in plain language.
 
 ## How it works
 
@@ -17,21 +19,21 @@ Your agents, chats and settings are kept in `%LOCALAPPDATA%\Tjommie`. Uninstalli
 
 #### On a Mac
 
-Tjommie on a Mac drives the agents on your Windows PC; it doesn't run agents itself yet. You need a Mac with Apple silicon and macOS 15 or later, and a PC with Tjommie installed.
+Tjommie runs your agents on the Mac itself, listed as **This Mac** in the sidebar, and can also drive the agents on your Windows PC. You need a Mac with Apple silicon and macOS 15 or later. Agents browse with Google Chrome, so install it if you want them to have a browser.
 
 1. Download `Tjommie-<version>-arm64.dmg` from the [latest release](https://github.com/tsnyders/tjommie/releases/latest).
 2. Open the disk image and drag **Tjommie** onto **Applications**.
 3. Open Tjommie from Applications. macOS blocks it the first time, because the app isn't signed with an Apple Developer ID.
 4. Open **System Settings**, then **Privacy & Security**, scroll down, and choose **Open Anyway** next to the message about Tjommie. macOS then asks for your password, and may ask whether to open it: choose **Open Anyway**.
-5. On the PC, open Tjommie, then **Settings**, then **Devices**, then **Pair a device**, and choose **Show pairing code**, then **Copy code**. Windows and macOS don't share a clipboard, so get the code to the Mac yourself, and paste it into **Pair with your PC**. Keep **Pair a device** open on the PC until the Mac says it has paired: closing it cancels the code. A code works once and lasts ten minutes, and the PC has to be awake with Tjommie open.
+5. To use the agents on a Windows PC as well, open Tjommie on the PC, then **Settings**, then **Devices**, then **Pair a device**, and choose **Show pairing code**, then **Copy code**. Windows and macOS don't share a clipboard, so get the code to the Mac yourself, and paste it into **Pair with your PC**. Keep **Pair a device** open on the PC until the Mac says it has paired: closing it cancels the code. A code works once and lasts ten minutes, and the PC has to be awake with Tjommie open.
 
 If macOS asks whether Tjommie may find devices on your local network, allow it, so it can reach your PC.
-Tjommie on a Mac doesn't update itself yet: download the new disk image from the latest release and replace the app. macOS blocks each new version once, so repeat step 4, and choose **Always Allow** when macOS asks to let Tjommie use your keychain.
+Tjommie updates itself when it runs from the Applications folder: choose **Restart** when it offers a new version, or it updates the next time you quit. Version 0.8.2 and older can't, so replace those by hand from the disk image and repeat step 4. If macOS asks to let Tjommie use your keychain, choose **Always Allow**.
 Its settings and the PCs it has paired with are kept in `~/Library/Application Support/Tjommie`, and the keys for those PCs in your keychain.
 
 ### 2. Sign in
 
-Tjommie runs your agents with Claude Code and Codex, so install at least one of them first: Claude Code from [claude.com/claude-code](https://claude.com/claude-code), or Codex with `npm install -g @openai/codex`.
+Tjommie runs your agents with Claude Code and Codex, so install at least one of them first: Claude Code from [claude.com/claude-code](https://claude.com/claude-code), or Codex with `npm install -g @openai/codex`. For OpenCode, Antigravity and OpenRouter, add an account in Settings, then Accounts. The [user guide](docs/guide/README.md) explains each one.
 The first screen has a card for each, and says what is missing. Once a tool is installed, click **Sign in to Claude** or **Sign in to Codex**. Your browser opens the provider's sign-in page, and Tjommie notices when you are done.
 Tjommie keeps its own sign-in, separate from how you use these tools yourself, and never sees your password.
 Codex agents that work in their own folder need Codex's sandbox. The Codex card offers **Set up Codex's sandbox**, and Windows asks for administrator permission once.
@@ -124,7 +126,7 @@ See [`packages/mobile/README.md`](packages/mobile/README.md) for signing and bui
 |---|---|---|
 | ![Accounts settings](docs/screens/accounts-dark.png) | ![Usage settings](docs/screens/usage-dark.png) | ![Agents screen in light mode](docs/screens/agents-light.png) |
 
-- **Accounts and usage**: Settings, then Accounts, holds your Claude Code and Codex accounts, each a subscription or an API key. Settings, then Usage, shows tokens and cost for today, this week, this month and this year, by agent, account or model.
+- **Accounts and usage**: Settings, then Accounts, holds your Claude Code, Codex, OpenCode, Antigravity and OpenRouter accounts, each a subscription or an API key (OpenRouter: a key only). Settings, then Usage, shows tokens and cost for today, this week, this month and this year, by agent, account or model.
 - **Spending caps**: An API-key account has a spending cap in dollars. Agents stop using the key once its total spend reaches the cap. The figure is an estimate from the prices Tjommie knows, not an invoice, so your provider's bill may be higher.
 - **Autonomy levels**: Each agent is set to **Always ask**, **Own folder** or **Full auto**. Always ask checks with you before every change. Own folder lets the agent work freely in its own folder and asks before anything else. Full auto never asks, and Tjommie asks you to confirm before it turns it on.
 - **Dictation**: Use the dictate button in a message box and speak. The words land in the box for you to edit, and dictation never sends. Speech recognition runs on this PC, in English, with a model you download in Settings, then Voice. It listens on the Windows default microphone, and Windows has to let desktop apps use the microphone (in Windows Settings, then Privacy & security, then Microphone).
@@ -150,4 +152,4 @@ See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for building, running from sour
 
 ## License
 
-[Apache-2.0](LICENSE). Tjommie is an independent project, not affiliated with the makers of Grok Bot, Claude Code or Codex.
+[Apache-2.0](LICENSE). Tjommie is an independent project, not affiliated with the makers of Grok Bot, Claude Code, Codex, OpenCode, Antigravity or OpenRouter.

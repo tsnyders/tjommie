@@ -72,6 +72,9 @@ pub fn claude_args(
         "--append-system-prompt-file",
         &files.instructions,
         "--strict-mcp-config",
+        // Claude Code's own question waits for an answer nobody can see here; `ask_user` takes its place.
+        "--disallowedTools",
+        "AskUserQuestion",
     ]
     .map(String::from)
     .into();
@@ -479,10 +482,16 @@ impl Inner {
         // A crash during spawn may leave a live CLI whose PID was not recorded.
         record_claude_session_owner(dir, SessionPhase::Starting)?;
         let args = claude_args(&self.options, &files)?;
+        let mut env = self.options.env.clone();
+        // An API key is billed per token, where the 1-hour cache is the owner's choice. Subscriptions set their own.
+        if self.options.api_key.is_some() {
+            env.insert("ENABLE_PROMPT_CACHING_1H".into(), "1".into());
+        }
         let options = LaunchOptions {
             cwd: self.options.cwd.clone(),
-            env: self.options.env.clone(),
+            env,
             claude_api_key: self.options.api_key.clone(),
+            provider_key: None,
         };
         Ok(self.host.launch(&self.cmd, args, options).await?)
     }

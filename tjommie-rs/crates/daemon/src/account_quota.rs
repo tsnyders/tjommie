@@ -747,8 +747,16 @@ pub async fn read_claude_account_usage(
     account: &Account,
     options: &ClaudeUsageOptions<'_>,
 ) -> AccountUsageRead {
-    if account.provider != protocol::model::Provider::Claude {
-        return AccountUsageRead::Unavailable { error: None };
+    match account.provider {
+        protocol::model::Provider::Claude => {}
+        // WP2
+        protocol::model::Provider::Codex
+        | protocol::model::Provider::Opencode
+        | protocol::model::Provider::Antigravity
+        | protocol::model::Provider::Openrouter
+        | protocol::model::Provider::Unknown => {
+            return AccountUsageRead::Unavailable { error: None };
+        }
     }
     let now = options.now;
     {

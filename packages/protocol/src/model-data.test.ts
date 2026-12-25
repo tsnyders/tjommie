@@ -9,6 +9,7 @@ import {
   HandoffData,
   Message,
   NoticeData,
+  QuestionData,
   RoomHandoffData,
   RoutineLabelData,
   RoutineRun,
@@ -96,6 +97,24 @@ describe("message payload contract", () => {
     expect(ExchangePostData.parse({ exchangeId: "exchange", toBotId: "reader" })).toEqual({ exchangeId: "exchange", toBotId: "reader" });
     expect(() => UserMessageData.parse({ files: exchange.files })).toThrow();
     expect(() => ExchangePostData.parse({ ...exchange, files: attachments.files })).toThrow();
+  });
+
+  it("reads a question only as a question", () => {
+    const question = { question: { text: "Which colour?", options: ["Blue", "Green"] } };
+    const attachments = { files: ["report.txt"] };
+    const exchange = { exchangeId: "exchange", toBotId: "reader" };
+    const parsed = messageData(message("text", question));
+    if (parsed.kind !== "text" || parsed.data === null || !("question" in parsed.data)) throw new Error("Expected a question");
+    expectTypeOf(parsed.data).toEqualTypeOf<QuestionData>();
+    expect(parsed.data).toEqual(question);
+    expect(UserMessageData.safeParse(question).success).toBe(false);
+    expect(ExchangePostData.safeParse(question).success).toBe(false);
+    for (const other of [attachments, exchange]) {
+      expect(QuestionData.safeParse(other).success).toBe(false);
+      expect(() => messageData(message("text", { ...question, ...other }))).toThrow();
+    }
+    expect(() => QuestionData.parse({ question: { text: "Which colour?" } })).toThrow();
+    expect(() => QuestionData.parse({ question: { ...question.question, answer: "Blue" } })).toThrow();
   });
 
   it("keeps the raw wire data compatible while validating data at the typed reader", () => {

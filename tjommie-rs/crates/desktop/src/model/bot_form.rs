@@ -97,7 +97,7 @@ pub fn switch_provider(
     left: &mut LeftChoice,
     default_model: Option<&str>,
 ) {
-    if form.provider == to {
+    if form.provider == to || form.provider == Provider::Unknown || to == Provider::Unknown {
         return;
     }
     left.insert(
@@ -139,6 +139,11 @@ fn still_there(ids: &[String], bots: &[Bot]) -> Vec<String> {
         .collect()
 }
 
+/// Whether the name is over the limit once trimmed, counted in JavaScript's UTF-16 units.
+pub fn name_too_long(name: &str) -> bool {
+    name.trim().encode_utf16().count() > 40
+}
+
 /// Why the name can't be saved yet, or `None`. The daemon checks again (name_taken). The length is counted in
 /// JavaScript's UTF-16 units, as `String.length` counts them.
 pub fn name_problem(name: &str, bots: &[Bot], self_id: Option<&str>) -> Option<String> {
@@ -147,7 +152,7 @@ pub fn name_problem(name: &str, bots: &[Bot], self_id: Option<&str>) -> Option<S
     if trimmed.is_empty() {
         return Some("Give the agent a name.".to_owned());
     }
-    if trimmed.encode_utf16().count() > 40 {
+    if name_too_long(name) {
         return Some("Keep the name to 40 characters or fewer.".to_owned());
     }
     let lower = trimmed.to_lowercase();
@@ -197,7 +202,9 @@ pub fn patch_for(bot: &Bot, form: &BotForm, bots: &[Bot]) -> BotPatch {
     if form.instructions != bot.instructions {
         patch.instructions = Some(form.instructions.clone());
     }
-    if form.provider != bot.provider || form.model != bot.model {
+    if form.provider != Provider::Unknown
+        && (form.provider != bot.provider || form.model != bot.model)
+    {
         patch.provider = Some(form.provider);
         patch.model = Some(form.model.clone());
     }
@@ -257,6 +264,15 @@ pub const AUTONOMY_LEVELS: [(Autonomy, &str); 3] = [
     (Autonomy::Full, "Full auto"),
 ];
 
+/// Said under Autonomy for Antigravity, which has no other way to run.
+pub const ANTIGRAVITY_FULL_ONLY: &str =
+    "Antigravity can only run on Full auto: it does not always ask before running commands.";
+
+/// Whether an agent of `provider` can run on `autonomy`. The form never changes either one for the owner.
+pub fn autonomy_allowed(provider: Provider, autonomy: Autonomy) -> bool {
+    provider != Provider::Antigravity || autonomy == Autonomy::Full
+}
+
 /// The line under Autonomy. What "Own folder" doesn't protect is said plainly (spec 5.4).
 pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
     autonomy_help_on(AgentHost::Windows, autonomy, provider)
@@ -264,6 +280,9 @@ pub fn autonomy_help(autonomy: Autonomy, provider: Provider) -> &'static str {
 
 /// [`autonomy_help`] for `host`: Full auto names the account, and Codex's Own folder the home folder (#77).
 pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider) -> &'static str {
+    if provider == Provider::Antigravity {
+        return ANTIGRAVITY_FULL_ONLY;
+    }
     match autonomy {
         Autonomy::Ask => "Always ask: asks before every change it makes.",
         Autonomy::Full => match host {
@@ -274,15 +293,23 @@ pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider)
                 "Full auto: never asks. It can run any command and change any file your Mac account can."
             }
         },
-        Autonomy::Folder if provider == Provider::Claude => {
-            "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
-        }
-        Autonomy::Folder => match host {
-            AgentHost::Windows => {
-                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+        Autonomy::Folder => match provider {
+            Provider::Claude => {
+                "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
             }
-            AgentHost::ThisMac => {
-                "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+            Provider::Codex => match host {
+                AgentHost::Windows => {
+                    "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders."
+                }
+                AgentHost::ThisMac => {
+                    "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your home folder, and Codex agents can read each other's folders."
+                }
+            },
+            Provider::Opencode
+            | Provider::Antigravity
+            | Provider::Openrouter
+            | Provider::Unknown => {
+                "Own folder: works freely inside its own folder and asks before anything else."
             }
         },
     }

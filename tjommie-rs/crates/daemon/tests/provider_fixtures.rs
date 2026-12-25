@@ -922,6 +922,7 @@ async fn the_host_refuses_every_launch_clearly_and_counts_the_asks() {
                 cwd: String::new(),
                 env: Default::default(),
                 claude_api_key: None,
+                provider_key: None,
             },
         )
         .await;
@@ -947,7 +948,8 @@ async fn the_host_refuses_every_launch_clearly_and_counts_the_asks() {
             LaunchOptions {
                 cwd: String::new(),
                 env: Default::default(),
-                claude_api_key: None
+                claude_api_key: None,
+                provider_key: None,
             }
         )
         .await
@@ -975,6 +977,10 @@ async fn providers_look_installed_and_signed_in_without_any_cli_or_network() {
         let (fields, sandbox) = match checked {
             ProviderSetup::Claude(fields) => (fields, None),
             ProviderSetup::Codex(codex) => (codex.setup, Some(codex.sandbox)),
+            ProviderSetup::Opencode(_)
+            | ProviderSetup::Antigravity(_)
+            | ProviderSetup::Openrouter(_)
+            | ProviderSetup::Unknown => panic!("{provider:?} has no fixtures"),
         };
         assert!(fields.installed, "{provider:?}");
         assert!(fields.signed_in, "{provider:?}");

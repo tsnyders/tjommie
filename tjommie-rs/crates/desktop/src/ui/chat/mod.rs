@@ -9,6 +9,7 @@ pub mod exchange;
 pub mod header;
 pub mod message_view;
 pub mod notices;
+pub mod question;
 pub mod rows;
 pub mod setup_banner;
 pub mod sign_in_toast;
@@ -30,7 +31,7 @@ use self::header::HeaderActions;
 use self::message_view::{MessageContext, shown};
 use self::thread::Thread;
 use crate::guard::{guarded, guarded_async};
-use crate::model::labels::autonomy_hint;
+use crate::model::labels::{UNKNOWN_PROVIDER_MESSAGE, autonomy_hint};
 use crate::model::state::{Connection, ConversationStatus};
 use crate::motion::keyboard::Trigger;
 use crate::semantic::SemanticExt as _;
@@ -203,10 +204,22 @@ impl Render for ChatScreen {
         sign_in_toast::forget_resolved(cx);
         // An account notice it raises is the shell's to draw: it stays through a navigation (M4 review A9).
         let banner = setup_banner::banner(&bot, window, cx);
-        let composer = self
-            .composer
-            .get_or_insert_with(|| cx.new(|cx| Composer::new(&bot, window, cx)))
-            .clone();
+        let footer: AnyElement = if bot.provider == protocol::model::Provider::Unknown {
+            div()
+                .semantic("chat.unknown_provider", Role::Paragraph)
+                .aria_label(UNKNOWN_PROVIDER_MESSAGE)
+                .px(r(theme(cx).space.s20))
+                .py(r(theme(cx).space.s16))
+                .type_style(&theme(cx).typography.desktop.ui)
+                .text_color(hsla(palette(cx).text.secondary))
+                .child(UNKNOWN_PROVIDER_MESSAGE)
+                .into_any_element()
+        } else {
+            self.composer
+                .get_or_insert_with(|| cx.new(|cx| Composer::new(&bot, window, cx)))
+                .clone()
+                .into_any_element()
+        };
         div()
             .semantic("screen.chat", Role::Group)
             .aria_label(SharedString::from(format!("Chat with {}", bot.name)))
@@ -219,7 +232,7 @@ impl Render for ChatScreen {
             .child(header)
             .children(banner)
             .child(body)
-            .child(composer)
+            .child(footer)
     }
 }
 
@@ -227,7 +240,16 @@ impl Render for ChatScreen {
 fn empty_chat(bot: &protocol::model::Bot, cx: &App) -> AnyElement {
     let theme = theme(cx);
     let colors = palette(cx);
-    let title = SharedString::from(format!("{} is ready", bot.name));
+    let title = if bot.provider == protocol::model::Provider::Unknown {
+        SharedString::from(bot.name.clone())
+    } else {
+        SharedString::from(format!("{} is ready", bot.name))
+    };
+    let subtitle = if bot.provider == protocol::model::Provider::Unknown {
+        UNKNOWN_PROVIDER_MESSAGE
+    } else {
+        autonomy_hint(bot.autonomy)
+    };
     div()
         .flex_1()
         .flex()
@@ -256,7 +278,7 @@ fn empty_chat(bot: &protocol::model::Bot, cx: &App) -> AnyElement {
                 .text_center()
                 .type_style(&theme.typography.desktop.ui)
                 .text_color(hsla(colors.text.secondary))
-                .child(autonomy_hint(bot.autonomy)),
+                .child(subtitle),
         )
         .into_any_element()
 }

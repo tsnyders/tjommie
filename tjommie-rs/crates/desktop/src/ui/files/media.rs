@@ -1,7 +1,7 @@
-//! Audio and video in the viewer (`MediaPreview` in `file-viewer.tsx`; owner decision 5): WebView2's own player, in a
-//! media viewer created when the preview first shows and closed when it goes (`desktop_host::media`). It sits over
-//! the preview's place in the window, reads the file through the transfer, and reaches nothing else. The player is
-//! Win32 work: it's created, placed and closed after a frame, never inside an entity update. Tab reaches it like any
+//! Audio and video in the viewer (`MediaPreview` in `file-viewer.tsx`; owner decision 5): WebView2's own player (WebKit's
+//! on macOS), in a media viewer created when the preview first shows and closed when it goes (`desktop_host::media`). It
+//! sits over the preview's place in the window, reads the file through the transfer, and reaches nothing else. The player
+//! is native work: it's created, placed and closed after a frame, never inside an entity update. Tab reaches it like any
 //! control and leaves it at its ends; Escape in it closes the viewer.
 
 use std::cell::{Cell, RefCell};
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use desktop_host::browser::Bounds as PageBounds;
 use desktop_host::browser::keyboard::FocusDirection;
-use desktop_host::media::{MediaError, MediaSource, MediaViewer, Spawn};
+use desktop_host::media::{MediaSource, MediaViewer, Spawn};
 use futures::future::LocalBoxFuture;
 use gpui::{
     App, AppContext as _, Bounds, Context, EntityId, InteractiveElement as _, IntoElement,
@@ -22,15 +22,16 @@ use gpui_kit::component::WindowExt as _;
 use super::source::Opened;
 use crate::guard::{guarded, guarded_async};
 use crate::semantic::SemanticExt as _;
-use crate::ui::browser::local::{LocalBrowser, parent_of, physical};
+#[cfg(not(target_os = "macos"))]
+use crate::ui::browser::local::parent_of;
+use crate::ui::browser::local::{LocalBrowser, physical};
+#[cfg(target_os = "macos")]
+use crate::ui::browser::mac_panel::media_parent as parent_of;
 use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::shield::BrowserShield;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, theme};
 
 const FAILED: &str = "This media is corrupt or its codec is unsupported on this device. Download is still available.";
-/// Where there is no player yet (macOS, until the macOS plan's M3): said plainly, and the file can still be downloaded.
-const NO_PLAYER: &str =
-    "Audio and video play here in a later version of Tjommie for Mac. Download is still available.";
 /// The virtual-key code of Escape.
 const ESCAPE: u32 = 0x1B;
 
@@ -129,13 +130,9 @@ impl MediaView {
     }
 }
 
+/// The preview shows [`FAILED`] in the player's place.
 fn fail(shared: &Shared, view: EntityId, cx: &mut App) {
-    say(shared, view, FAILED, cx);
-}
-
-/// The preview shows `problem` in the player's place.
-fn say(shared: &Shared, view: EntityId, problem: &'static str, cx: &mut App) {
-    *shared.problem.borrow_mut() = Some(problem.into());
+    *shared.problem.borrow_mut() = Some(FAILED.into());
     cx.notify(view);
 }
 
@@ -200,10 +197,6 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
             let made = MediaViewer::open(parent, rect, source, shared.video, &root, spawn).await;
             let viewer = match made {
                 Ok(viewer) => viewer,
-                Err(MediaError::Unsupported) => {
-                    cx.update(|cx| say(&shared, view, NO_PLAYER, cx));
-                    return;
-                }
                 Err(error) => {
                     log::warn!("The media player didn't open: {error}");
                     cx.update(|cx| fail(&shared, view, cx));
@@ -217,7 +210,7 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
             if let Some(rect) = shared.at.get() {
                 viewer.set_bounds(rect);
             }
-            // Inside WebView2's callbacks: the news only, each guarded.
+            // Inside the player's callbacks: the news only, each guarded.
             let (leaving, keys) = (shared.news.clone(), shared.news.clone());
             let leave = move |direction: FocusDirection| {
                 guarded("hear the media player's Tab", || {

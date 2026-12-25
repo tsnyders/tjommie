@@ -14,9 +14,10 @@ use protocol::model::{Bot, Message, MessageData, MessageKind, TextData, message_
 
 use crate::model::format::clock;
 use crate::model::labels::DELETED_BOT;
+use crate::model::question::question_of;
 use crate::semantic::SemanticExt as _;
-use crate::ui::chat::bubbles;
 use crate::ui::chat::message_view::{self, MessageContext};
+use crate::ui::chat::{bubbles, question};
 use crate::ui::fields::Link;
 use crate::ui::files::card::{FileFacts, card};
 use crate::ui::primitives::avatar::BotAvatar;
@@ -72,6 +73,7 @@ pub fn post(
         Ok(MessageData::Text(Some(TextData::ExchangePost(post)))) => Some(post),
         _ => None,
     };
+    let question = question_of(message);
     let (bubble, files) = if message.author == "you" {
         (None, Vec::new())
     } else {
@@ -92,7 +94,11 @@ pub fn post(
                 )
             })
             .collect();
-        (Some(bubbles::bot(message, window, cx)), files)
+        let bubble = match &question {
+            Some(asked) => question::card(message, asked, &context.state, window, cx),
+            None => bubbles::bot(message, window, cx),
+        };
+        (Some(bubble), files)
     };
     let theme = theme(cx);
     let colors = palette(cx);
@@ -173,7 +179,11 @@ pub fn post(
     };
     div()
         .semantic(id, Role::Article)
-        .aria_label(format!("{name}: {}", message.body))
+        // The card reads its options itself.
+        .aria_label(format!(
+            "{name}: {}",
+            question.as_ref().map_or(&message.body, |asked| &asked.text)
+        ))
         .max_w(r(640.))
         .flex()
         .flex_col()

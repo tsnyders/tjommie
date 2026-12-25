@@ -15,6 +15,7 @@ use gpui_kit::base::{Popover, PopoverState};
 
 use super::button::pressable;
 use super::focus_handle;
+use super::scroll::{follow_focus, scroll_handle};
 use super::shield::{BrowserShield, ShieldGuard};
 use crate::guard::guarded;
 use crate::semantic::SemanticExt as _;
@@ -224,10 +225,18 @@ impl RenderOnce for Menu {
                     .zip(focuses)
                     .map(|(entry, focus)| entry_row(entry, focus, &popover, window, cx))
                     .collect();
+                // A long menu (OpenRouter's models) scrolls instead of running off the window.
+                let long = rows.len() > 12;
+                let tallest = window.viewport_size().height * 0.6;
+                let scroll = scroll_handle("menu", window, cx);
                 let theme = theme(cx);
                 let colors = palette(cx);
-                arrows(div(), &list)
+                let menu = arrows(div(), &list)
+                    .id("menu.list")
+                    .track_scroll(&scroll)
+                    .when(long, |menu| menu.max_h(tallest).overflow_y_scroll())
                     .min_w(r(240.))
+                    .max_w(r(420.))
                     .p(r(theme.space.s6))
                     .flex()
                     .flex_col()
@@ -236,7 +245,8 @@ impl RenderOnce for Menu {
                     .border_t_1()
                     .border_color(hsla(colors.overlay.highlight))
                     .shadow(shadows(&theme.shadow.light.raised))
-                    .children(rows)
+                    .children(rows);
+                follow_focus(&scroll, menu)
             })
     }
 }
@@ -343,6 +353,7 @@ fn row(
                     .child(
                         div()
                             .type_style(&theme.typography.desktop.ui_strong)
+                            .truncate()
                             .child(item.label),
                     )
                     .child(
@@ -352,7 +363,7 @@ fn row(
                             .child(detail),
                     ),
             ),
-            None => row.child(item.label),
+            None => row.child(div().min_w_0().truncate().child(item.label)),
         })
         .when_some(item.end, |row, end| {
             row.child(

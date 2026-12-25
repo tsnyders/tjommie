@@ -4,7 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Clock, Folder, Globe, MessageCircle, Shield, type LucideIcon } from "lucide-react";
 import type { Autonomy, Bot, Provider } from "@tjommie/protocol";
 import { fileName } from "@/lib/attachments";
-import { AUTONOMY_LEVELS, autonomyHelp } from "@/lib/bot-form";
+import { AUTONOMY_LEVELS, autonomyHelp, autonomyProblem } from "@/lib/bot-form";
 import { localFileActions, pcName, useLocalFileActions } from "@/lib/native-capability";
 import { useApp } from "@/lib/store";
 import { BotAvatar } from "../bot-avatar";
@@ -91,7 +91,7 @@ export function AutonomyRow({ autonomy, provider, botName, onChange }: { autonom
   const name = botName.trim() || "this agent";
   return (
     <Row icon={Shield} title="Autonomy" value={open ? undefined : AUTONOMY_LEVELS.find((level) => level.value === autonomy)?.label} open={open} onToggle={() => setOpen(!open)}>
-      <Segmented label="Autonomy" value={autonomy} options={AUTONOMY_LEVELS} onChange={(next) => (next === "full" ? setConfirming(true) : onChange(next))} />
+      <Segmented label="Autonomy" value={autonomy} options={AUTONOMY_LEVELS.map((level) => ({ ...level, disabled: autonomyProblem(provider, level.value) !== null }))} onChange={(next) => (next === "full" ? setConfirming(true) : onChange(next))} />
       <p className="mt-1.5 text-[12px] leading-[18px] text-secondary">{autonomyHelp(autonomy, provider)}</p>
       <ConfirmDialog
         open={confirming}

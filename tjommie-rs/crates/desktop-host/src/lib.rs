@@ -12,6 +12,7 @@ pub mod device_settings;
 pub mod diagnostics;
 pub mod hosts;
 pub mod identity;
+pub mod keep_awake;
 pub mod links;
 pub mod log;
 pub mod media;

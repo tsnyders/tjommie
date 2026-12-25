@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
@@ -50,6 +51,8 @@ pub struct LaunchOptions {
     pub env: Env,
     /// Only this explicit private capability restores a key after inherited-environment scrubbing.
     pub claude_api_key: Option<ApiKey>,
+    /// The same for another provider's pasted key, under the name its program reads it by.
+    pub provider_key: Option<(&'static str, ApiKey)>,
 }
 
 /// How a child ended: Node's `exit` event, or its `error` event (it failed to start or was lost).
@@ -422,7 +425,12 @@ pub fn cli_env(extra: &Env, base: &Env) -> Env {
 }
 
 fn cli_env_mapped(extra: &Env, base: &Env, map_folder: &dyn Fn(&str) -> String) -> Env {
-    let allowed = |key: &str| !SECRET_ENV.is_match(key) && !CLOUD_ENV.is_match(key);
+    // Prompt caching is always on, so nothing may switch it off.
+    let allowed = |key: &str| {
+        !SECRET_ENV.is_match(key)
+            && !CLOUD_ENV.is_match(key)
+            && !key.to_uppercase().starts_with("DISABLE_PROMPT_CACHING")
+    };
     let mut env: Env = base
         .iter()
         .filter(|(key, _)| !STRIPPED_ENV.contains(&key.to_uppercase().as_str()) && allowed(key))
@@ -483,8 +491,12 @@ fn node_env_mapped(cmd: &CliCommand, env: &Env, map_folder: &dyn Fn(&str) -> Str
     safe
 }
 
-fn with_claude_key(mut env: Env, key: Option<&ApiKey>) -> Env {
-    if let Some(key) = key {
+/// Puts the explicitly selected keys back after scrubbing.
+pub(crate) fn with_keys(mut env: Env, options: &LaunchOptions) -> Env {
+    if let Some((name, key)) = &options.provider_key {
+        env.insert((*name).into(), key.0.clone());
+    }
+    if let Some(key) = &options.claude_api_key {
         env.insert("ANTHROPIC_API_KEY".into(), key.0.clone());
         env.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".into(), "1".into());
         env.insert("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into());
@@ -518,20 +530,29 @@ impl Runtime {
     }
 }
 
-fn npm_entry(name: Provider) -> PathBuf {
+fn npm_entry(name: Provider) -> Option<PathBuf> {
     let parts: &[&str] = match name {
         Provider::Claude => &["@anthropic-ai", "claude-code", "cli.js"],
         Provider::Codex => &["@openai", "codex", "bin", "codex.js"],
+        // Their installers give a native program, found on PATH.
+        Provider::Opencode | Provider::Antigravity | Provider::Openrouter => return None,
+        Provider::Unknown => return None,
     };
-    parts
-        .iter()
-        .fold(PathBuf::from("node_modules"), |path, part| path.join(part))
+    Some(
+        parts
+            .iter()
+            .fold(PathBuf::from("node_modules"), |path, part| path.join(part)),
+    )
 }
 
-fn cli_name(name: Provider) -> &'static str {
+fn cli_name(name: Provider) -> Option<&'static str> {
     match name {
-        Provider::Claude => "claude",
-        Provider::Codex => "codex",
+        Provider::Claude => Some("claude"),
+        Provider::Codex => Some("codex"),
+        Provider::Opencode => Some("opencode"),
+        Provider::Antigravity => Some("agy"),
+        Provider::Openrouter => Some("opencode"),
+        Provider::Unknown => None,
     }
 }
 
@@ -587,6 +608,32 @@ fn npm_codex(entry: &Path, runtime: Runtime) -> Option<CliCommand> {
             root: text(&root),
             path_dir: path_dir.exists().then(|| text(&path_dir)),
         }),
+    })
+}
+
+/// npm on Windows puts only `opencode.cmd` on PATH, which is never started. The program is inside the package: in
+/// `bin` once the install script has run (a text stub until then), and in the platform package either way.
+fn npm_opencode(dir: &Path, arch: &str) -> Option<PathBuf> {
+    let modules = dir.join("node_modules");
+    [
+        ("@opencode/cli", "@opencode/cli-windows"),
+        ("opencode-ai", "opencode-windows"),
+    ]
+    .into_iter()
+    .flat_map(|(main, platform)| {
+        let main = modules.join(main);
+        let nested = main.join("node_modules");
+        [
+            main,
+            nested.join(format!("{platform}-{arch}")),
+            nested.join(format!("{platform}-{arch}-baseline")),
+        ]
+    })
+    .map(|package| package.join("bin").join("opencode.exe"))
+    .find(|file| {
+        let mut magic = [0; 2];
+        std::fs::File::open(file).is_ok_and(|mut file| file.read_exact(&mut magic).is_ok())
+            && magic == *b"MZ"
     })
 }
 
@@ -698,7 +745,8 @@ impl SystemCli {
 
     /// `resolveCli`: the native executable on PATH, else an npm install. Inside a worker, only its protected runtime.
     pub fn resolve_cli(&self, name: Provider, env: &Env, runtime: Runtime) -> Option<CliCommand> {
-        let cli = cli_name(name);
+        let cli = cli_name(name)?;
+        let npm = npm_entry(name);
         let command = |file: &Path, args: Vec<String>| CliCommand {
             file: text(file),
             args,
@@ -714,7 +762,10 @@ impl SystemCli {
                     return Some(command(&file, vec![]));
                 }
             }
-            let entry = root.join(npm_entry(name));
+            if cli == "opencode" {
+                return npm_opencode(&root, runtime.arch).map(|file| command(&file, vec![]));
+            }
+            let entry = root.join(npm?);
             if !entry.exists() {
                 return None;
             }
@@ -769,9 +820,17 @@ impl SystemCli {
         let entry = match (linked_entry, found) {
             (Some(entry), _) => entry,
             (None, Some(file)) => return Some(command(&file, vec![])),
+            (None, None) if windows && cli == "opencode" => {
+                return dirs
+                    .iter()
+                    .find_map(|dir| npm_opencode(dir, runtime.arch))
+                    .map(|file| command(&file, vec![]));
+            }
             (None, None) => dirs
                 .iter()
-                .map(|dir| dir.join(npm_entry(name)))
+                .map(|dir| Some(dir.join(npm.as_ref()?)))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
                 .find(|entry| entry.exists())?,
         };
         if name == Provider::Codex
@@ -833,6 +892,7 @@ impl SystemCli {
                     cwd,
                     env: env.clone(),
                     claude_api_key: None,
+                    provider_key: None,
                 },
             )
             .await
@@ -866,6 +926,8 @@ fn unix_install_dirs(system_dirs: &[PathBuf], env: &Env) -> Vec<PathBuf> {
                 ".npm-global/bin",
                 ".volta/bin",
                 ".bun/bin",
+                // OpenCode's own installer.
+                ".opencode/bin",
                 // pnpm's global folder on a Mac (`PNPM_HOME`).
                 "Library/pnpm",
                 // Claude Code's older local install: its wrapper script needs `node` on PATH, the link beside it doesn't.
@@ -940,10 +1002,7 @@ impl CliHost for SystemCli {
     ) -> BoxFuture<'a, io::Result<CliChild>> {
         Box::pin(async move {
             let map = |folder: &str| self.provider_account_folder(folder);
-            let env = with_claude_key(
-                node_env_mapped(cmd, &options.env, &map),
-                options.claude_api_key.as_ref(),
-            );
+            let env = with_keys(node_env_mapped(cmd, &options.env, &map), &options);
             let all: Vec<String> = cmd.args.iter().cloned().chain(args).collect();
             if let Some(worker) = self.boundary() {
                 let mapped = self
@@ -1082,7 +1141,7 @@ fn wrap(mut child: tokio::process::Child) -> CliChild {
     }
 }
 
-async fn collect(child: CliChild, timeout: Duration) -> io::Result<CliOutput> {
+pub(crate) async fn collect(child: CliChild, timeout: Duration) -> io::Result<CliOutput> {
     let CliChild {
         stdin,
         mut stdout,
@@ -1615,6 +1674,7 @@ mod tests {
                 ".npm-global/bin",
                 ".volta/bin",
                 ".bun/bin",
+                ".opencode/bin",
                 "Library/pnpm",
                 ".claude/local/node_modules/.bin",
                 ".local/share/fnm/aliases/default/bin",
