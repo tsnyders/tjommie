@@ -40,6 +40,12 @@ You set **Autonomy** when you make an agent, and can change it in **Agent settin
 - **Own folder**: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command.
 - **Full auto**: never asks. It can run any command and change any file your Windows or Mac account can. Tjommie asks you to confirm with **Use Full auto**.
 
+## OpenCode's "execute" step
+
+An OpenCode or OpenRouter agent may show a step called **execute** that did not ask you. It runs a small calculation that cannot reach your files or run commands. If it wants to open a web address or use a connected tool, it asks first, unless the agent is on **Full auto**.
+
+Tjommie switches off OpenCode's own timed jobs, helper agents and worktrees in every mode, because OpenCode starts them without asking. Use [routines](routines.md) for timed work.
+
 ## Antigravity runs on Full auto only
 
 In this version, an Antigravity agent can only run on **Full auto**. The app says: "Antigravity can only run on Full auto: it does not always ask before running commands." The other two choices are shown but cannot be picked. Tjommie never switches an agent to Full auto by itself. You choose it.

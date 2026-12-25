@@ -9,10 +9,20 @@ use super::{ApprovalAnswer, TokenUsage, js};
 use protocol::model::Autonomy;
 
 /// OpenCode's permission rules. The keys named here replace a more specific `allow` from the user's own
-/// config, which a `"*"` alone would leave standing; a key not named (`write`, `execute`) falls under `"*"`.
-/// Subagents are denied in every mode: they run in the background and start turns Tjommie never sees end.
+/// config, which a `"*"` alone would leave standing; a key not named (`write`) falls under `"*"`.
+/// `execute` runs a small script and never asks itself; each tool or web request inside it does.
+/// The `DENIED` tools never ask either, and they work where Tjommie cannot see or count it: subagents and
+/// automations start turns of their own, `classify` sends text to a model other than the agent's.
 pub fn permissions(autonomy: Autonomy) -> Value {
-    const KEYS: [&str; 18] = [
+    const DENIED: [&str; 6] = [
+        "task",
+        "subagent",
+        "automation_*",
+        "classify",
+        "opencode_session_*",
+        "opencode_worktree_*",
+    ];
+    const KEYS: [&str; 16] = [
         "*",
         "read",
         "glob",
@@ -22,8 +32,6 @@ pub fn permissions(autonomy: Autonomy) -> Value {
         "bash",
         "shell",
         "external_directory",
-        "task",
-        "subagent",
         "skill",
         "lsp",
         "question",
@@ -34,12 +42,11 @@ pub fn permissions(autonomy: Autonomy) -> Value {
     ];
     KEYS.into_iter()
         .map(|key| {
-            if matches!(key, "task" | "subagent") {
-                return (key.to_string(), "deny".into());
-            }
             // Inside a git repository OpenCode counts the whole repository as inside. The order matters.
+            // Removing one of OpenCode's worktrees is an `edit` that skips the `external_directory` check.
             if autonomy == Autonomy::Folder && matches!(key, "read" | "edit") {
-                return (key.to_string(), json!({ "*": "allow", "../*": "ask" }));
+                let rules = json!({ "*": "allow", "*/opencode/worktree/*": "ask", "../*": "ask" });
+                return (key.to_string(), rules);
             }
             let allowed = match autonomy {
                 Autonomy::Full => true,
@@ -51,6 +58,7 @@ pub fn permissions(autonomy: Autonomy) -> Value {
                 if allowed { "allow" } else { "ask" }.into(),
             )
         })
+        .chain(DENIED.map(|key| (key.to_string(), "deny".into())))
         .collect::<Map<_, _>>()
         .into()
 }

@@ -237,14 +237,21 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
     {
         let rules = rules.as_object().unwrap();
         assert_eq!(rules.keys().next().unwrap(), "*");
-        for (key, rule) in rules {
-            let expected = if ["task", "subagent"].contains(&key.as_str()) {
-                "deny"
-            } else {
-                "ask"
-            };
-            assert_eq!(rule, expected, "{key}");
-        }
+        assert!(rules.values().all(|rule| rule == "ask" || rule == "deny"));
+        // These never ask, not even on Always ask, so they are off.
+        let mut off: Vec<_> = rules.keys().filter(|key| rules[*key] == "deny").collect();
+        off.sort();
+        assert_eq!(
+            off,
+            [
+                "automation_*",
+                "classify",
+                "opencode_session_*",
+                "opencode_worktree_*",
+                "subagent",
+                "task"
+            ]
+        );
     }
     let new = program.request("session/new");
     assert_eq!(new["params"]["mcpServers"][0]["type"], "http");
@@ -298,7 +305,7 @@ async fn a_folder_session_allows_only_file_work() {
     for key in ["edit", "read"] {
         assert_eq!(
             config["permission"][key].to_string(),
-            r#"{"*":"allow","../*":"ask"}"#
+            r#"{"*":"allow","*/opencode/worktree/*":"ask","../*":"ask"}"#
         );
     }
     assert_eq!(config["permission"]["bash"], "ask");

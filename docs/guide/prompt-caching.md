@@ -22,7 +22,7 @@ These figures were measured on 24 December 2026 with short chats of 3 messages a
 - After a pause of 6 minutes, the one hour cache still worked.
 - OpenRouter with a Gemini model: 60% less over 3 messages.
 - Antigravity with its own sign-in: 63% of the input was read from the cache. There is no price per message there.
-- Codex: not measured yet.
+- Codex (GPT-6 Luna, 25 December 2026, about 14,000 tokens): each follow-up message cost about 90% less. Over 3 messages the saving was about 60%.
 
 Your results depend on the model, the length of the chat and how often you pause.
 
@@ -32,7 +32,7 @@ Your results depend on the model, the length of the chat and how often you pause
 - Changing the model, the account or the agent's instructions. Changing its autonomy or folder does the same.
 - Very short prompts are not cached at all. Each provider has a minimum size.
 
-The next message after a break costs the full price once, then caching starts again.
+The next message after a break costs the full price once, then caching starts again. With a long chat that can be a lot: in one test, a single line sent to an old agent with about 250,000 tokens of chat cost about $1. For a new subject, a new agent with an empty chat is much cheaper.
 
 ## Learn more
 
