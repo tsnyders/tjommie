@@ -45,7 +45,7 @@ use protocol::model::{
 use protocol::speech::{SpeechEvent, SpeechPhase};
 use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ModelsList, method};
 
-use super::voice;
+use super::{question, voice};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap::{self, MentionClose, MentionDown, MentionPick, MentionUp, Send};
 use crate::model::attachments::{MAX_FILES, add_files, file_name};
@@ -56,6 +56,7 @@ use crate::model::document_ranges::Signal;
 use crate::model::labels::{error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
+use crate::model::question::open_in_chat;
 use crate::model::state::Connection;
 use crate::model::upload::{
     ProgressSteps, UPLOADS_UNSUPPORTED, UploadError, UploadSupport, percent, upload_file,
@@ -93,6 +94,8 @@ fn holds_turn(message: &Message) -> bool {
         )
 }
 
+/// The placeholder while the agent's last question is open.
+const ANSWER_HINT: &str = "Type your answer, or talk about something else";
 /// Kiln's glass field (design/macos/liquid/index.html, `.lq.field`): its corners.
 const FIELD_RADIUS: f32 = 20.;
 /// How far inside the field's glass its @, its model chip and its files sit.
@@ -304,6 +307,8 @@ pub struct Composer {
     field: Entity<TextareaState>,
     /// The agent's name as the placeholder says it ("Message <name>"), which follows a rename.
     named: String,
+    /// The placeholder asks for an answer.
+    asked: bool,
     /// The draft as of its last change, to move a dictation's range by each edit.
     text: String,
     files: Vec<Attachment>,
@@ -368,6 +373,7 @@ impl Composer {
             bot_id: SharedString::from(bot.id.clone()),
             field,
             named: bot.name.clone(),
+            asked: false,
             text: String::new(),
             files: Vec::new(),
             next_file: 0,
@@ -428,13 +434,25 @@ impl Composer {
         .detach();
     }
 
-    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same).
-    fn follow_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.named == name {
+    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same), and
+    /// asks for an answer while the agent's question waits for one.
+    fn follow_name(
+        &mut self,
+        name: &str,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.named == name && self.asked == asked {
             return;
         }
         self.named = name.to_owned();
-        let placeholder = format!("Message {name}");
+        self.asked = asked;
+        let placeholder = if asked {
+            ANSWER_HINT.to_owned()
+        } else {
+            format!("Message {name}")
+        };
         self.field.update(cx, |field, cx| {
             field.set_placeholder(placeholder, window, cx)
         });
@@ -1228,7 +1246,15 @@ impl Render for Composer {
             account_id: bot.account_id.clone().flatten(),
         };
         self.list_models(list, cx);
-        self.follow_name(&bot.name, window, cx);
+        let asked = store::state(cx)
+            .conversations
+            .get(self.bot_id.as_ref())
+            .is_some_and(|conversation| open_in_chat(&conversation.messages).is_some());
+        self.follow_name(&bot.name, asked, window, cx);
+        // An answer from a question's card that didn't go says so here, as a message does.
+        if let Some(problem) = question::take_problem(&self.bot_id, cx) {
+            self.problem = problem;
+        }
         let state = store::state(cx);
         let messages = state
             .conversations

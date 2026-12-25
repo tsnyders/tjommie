@@ -14,7 +14,7 @@ use protocol::model::{
     Bot, Message, MessageData, MessageKind, MessageStatus, TextData, message_data,
 };
 
-use super::{approval, bubbles, notices, rows};
+use super::{approval, bubbles, notices, question, rows};
 use crate::model::format::clock;
 use crate::model::labels::DELETED_BOT;
 use crate::model::state::AppState;
@@ -153,6 +153,9 @@ fn view(
     match data {
         MessageData::Text(data) => {
             if message.author != "you" {
+                if let Some(TextData::Question(data)) = data {
+                    return question::card(message, &data.question, &context.state, window, cx);
+                }
                 return bubbles::bot(message, window, cx);
             }
             // An exchange post (`exchangeId`) carries the recipient's files, not yours.

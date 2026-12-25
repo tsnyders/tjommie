@@ -20,7 +20,7 @@ use gpui::{
 use self::data::ShellData;
 use self::route::Route;
 use crate::guard::guarded;
-use crate::keymap::{Dismiss, ZoomIn, ZoomOut, ZoomReset};
+use crate::keymap::{ChooseOption, Dismiss, ZoomIn, ZoomOut, ZoomReset};
 use crate::model::panel_layout::is_overlay;
 use crate::semantic::SemanticExt as _;
 use crate::theme::{Palette, Theme};
@@ -489,6 +489,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 guarded("reset the zoom", || this.zoom_to(Zoom::default(), cx));
             }))
+            .on_action(|choice: &ChooseOption, _, cx| {
+                guarded("answer a question by its digit", || {
+                    crate::ui::chat::question::choose_on_screen(choice.0, cx);
+                });
+            })
             // Escape closes an open exchange first, wherever the focus is, giving the keyboard back to the link that
             // opened it; with none open, Escape goes on to the browser panel's handler (M4 review A5).
             .on_action(|_: &Dismiss, window, cx| {
