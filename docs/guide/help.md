@@ -25,6 +25,7 @@ Closing the window keeps Tjommie running, so agents and routines carry on. On Wi
 | A program is "not installed" | Install it from the link shown |
 | The phone cannot connect | Check the computer is awake, then the **Relay** in **Devices** |
 | A routine did not run | The computer was off, or Tjommie was closed |
+| The computer goes to sleep while an agent works | Turn on **Keep this computer awake while agents work** in **Settings**, then **General**. Closing a laptop still puts it to sleep |
 
 ## Get a report
 
