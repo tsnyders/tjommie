@@ -10,7 +10,7 @@
 // A different design every day, in this order. It changes at midnight where the visitor is.
 var designs = [['crew', '#E6E6E3'], ['chat', '#141412'], ['relay', '#F2F2EF']];
 var now = new Date(), day = Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 864e5);
-var today = designs[day % designs.length];
+var today = designs[(day + 1) % designs.length];
 document.documentElement.style.background = today[1];
 location.replace(today[0] + '.html?today' + location.hash);
 </script>
