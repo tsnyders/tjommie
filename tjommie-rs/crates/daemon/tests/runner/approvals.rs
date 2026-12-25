@@ -163,6 +163,40 @@ async fn updates_the_card_and_broadcasts_the_resolved_approval_when_answered() {
 }
 
 #[tokio::test]
+async fn a_bot_switched_to_full_while_it_works_stops_asking_at_once() {
+    let h = harness();
+    let bot = h.bot(json!({ "autonomy": "ask" }));
+    h.runner.submit(&bot.id, "look around", &[]).unwrap();
+    wait_for(|| h.sent(0) > 0).await;
+    h.session(0).emit(approval("before", "Use execute", None));
+    settle().await;
+    assert_eq!(h.added_approvals().len(), 1);
+
+    h.db()
+        .execute("UPDATE bots SET autonomy = 'full' WHERE id = ?1", [&bot.id])
+        .unwrap();
+    h.runner.bot_changed(&bot.id, false).unwrap();
+    h.session(0).emit(approval("after", "Use execute", None));
+    settle().await;
+    assert_eq!(h.added_approvals().len(), 1);
+    assert_eq!(
+        h.session(0).answers(),
+        [("after".to_owned(), ApprovalAnswer::Once)]
+    );
+
+    // A program that was started on Full asks only as its own last safety stop, so that one still reaches the person.
+    h.session(0).emit(turn_done(true, None));
+    settle().await;
+    h.runner.submit(&bot.id, "carry on", &[]).unwrap();
+    wait_for(|| h.sent(1) > 0).await;
+    h.session(1)
+        .emit(approval("own-stop", "Delete the home folder", None));
+    settle().await;
+    assert_eq!(h.added_approvals().len(), 2);
+    assert_eq!(h.session(1).answers(), []);
+}
+
+#[tokio::test]
 async fn updates_and_broadcasts_every_approval_card_expired_at_startup() {
     let h = harness_with(Setup {
         signed_in: false,
