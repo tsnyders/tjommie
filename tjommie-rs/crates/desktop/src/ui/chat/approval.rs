@@ -607,7 +607,7 @@ fn pending(
 }
 
 /// The ochre "Needs you" pill: something is waiting for you.
-fn needs_you(cx: &App) -> AnyElement {
+pub(super) fn needs_you(cx: &App) -> AnyElement {
     let theme = theme(cx);
     let colors = palette(cx);
     div()

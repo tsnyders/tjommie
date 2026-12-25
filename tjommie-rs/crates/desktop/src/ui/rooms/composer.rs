@@ -25,9 +25,11 @@ use crate::model::labels::{error_text, short_state};
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
 use crate::model::state::room_bots;
 use crate::semantic::{SemanticExt as _, SemanticFocus as _};
+use crate::ui::chat::question;
 use crate::ui::fields::problem;
 use crate::ui::primitives::avatar::BotAvatar;
 use crate::ui::primitives::button::{IconButton, IconVariant};
+use crate::ui::primitives::remember_focus;
 use crate::ui::store;
 use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, theme};
 
@@ -295,12 +297,17 @@ impl Render for RoomComposer {
                 field.set_placeholder(placeholder(&name), window, cx)
             });
         }
+        // An answer from a question's card that didn't go says so here, as a post does.
+        if let Some(problem) = question::take_problem(&self.room_id, cx) {
+            self.problem = problem;
+        }
         let options = self.options(cx);
         let open = !options.is_empty();
         let active = self.highlight.min(options.len().saturating_sub(1));
         let (text, _) = self.typed(cx);
         let empty = text.trim().is_empty();
         let focus = self.field.focus_handle(cx);
+        remember_focus("room.composer.field", &focus, cx);
         let focused = focus.is_focused(window);
         let entity = cx.entity();
         let mut context = KeyContext::default();

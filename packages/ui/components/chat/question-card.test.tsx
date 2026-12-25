@@ -62,7 +62,7 @@ describe("an open question", () => {
   it("sends it in a room with the asking agent's name in front", async () => {
     await mount(room([asked]));
     await tap(option("A: Monday"));
-    expect(daemon.request).toHaveBeenCalledExactlyOnceWith("room.post", { roomId: "c1", text: "@Scout Monday" });
+    expect(daemon.request).toHaveBeenCalledExactlyOnceWith("room.post", { roomId: "c1", text: "@Scout, Monday" });
     expect(daemon.call).not.toHaveBeenCalled();
   });
 
