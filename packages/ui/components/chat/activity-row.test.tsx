@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ActivityItem } from "@tjommie/protocol";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { initialState, type Connection } from "@/lib/state";
+import { update } from "@/lib/store";
 import { ActivityRow } from "./activity-row";
 
 const step = (id: string, summary: string, status: ActivityItem["status"]): ActivityItem => ({ id, name: "Read", summary, status });
@@ -13,12 +15,14 @@ beforeEach(() => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
+  update(() => ({ ...initialState, connection: { status: "ready" } }));
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
 });
 
+const connect = (connection: Connection) => act(async () => update((state) => ({ ...state, connection })));
 const show = (items: ActivityItem[], live = true) => act(async () => root.render(<ActivityRow items={items} live={live} />));
 const line = () => container.querySelector("button")!;
 const sweeps = () => container.querySelector(".sweep") !== null;
@@ -52,6 +56,21 @@ it("shows no running step once the message is no longer being written", async ()
   await press();
   expect(container.querySelector('[aria-label="Running"]')).toBeNull();
   expect(container.querySelector('[aria-label="Failed"]')).not.toBeNull();
+});
+
+it.each<Connection>([{ status: "reconnecting" }, { status: "offline", reason: "host_offline" }])("rests a running step while the app is $status, and moves it again after", async (away) => {
+  await show([step("a", "Read", "done"), step("b", "Run cargo", "running")]);
+  await press();
+  await connect(away);
+  expect(line().textContent).toBe("Run cargo");
+  expect(sweeps()).toBe(false);
+  expect(container.querySelectorAll("li")[1]?.textContent).toBe("Run cargo");
+  expect(container.querySelector("li .animate-spin")).toBeNull();
+  expect(container.querySelector('[aria-label="Running"], [aria-label="Failed"]')).toBeNull();
+  await connect({ status: "ready" });
+  expect(line().textContent).toBe("Run cargo, Running");
+  expect(sweeps()).toBe(true);
+  expect(container.querySelector('li .animate-spin[aria-label="Running"]')).not.toBeNull();
 });
 
 it("starts closed, opens the full list and closes it again", async () => {

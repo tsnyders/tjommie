@@ -17,7 +17,7 @@ use protocol::model::{
 use super::{approval, bubbles, notices, rows};
 use crate::model::format::clock;
 use crate::model::labels::DELETED_BOT;
-use crate::model::state::AppState;
+use crate::model::state::{AppState, Connection};
 use crate::ui::files::card::FileFacts;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
 use crate::ui::style::{TypeExt as _, hsla, palette, r, spacing, theme};
@@ -162,7 +162,10 @@ fn view(
             };
             bubbles::you(message, &files, cx)
         }
-        MessageData::Activity(activity) => rows::tools(message, &activity.items, window, cx),
+        MessageData::Activity(activity) => {
+            let connected = context.state.connection == Connection::Ready;
+            rows::tools(message, &activity.items, connected, window, cx)
+        }
         MessageData::Approval(card) => {
             let bot = context
                 .bots()

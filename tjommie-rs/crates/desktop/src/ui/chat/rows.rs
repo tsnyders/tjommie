@@ -101,9 +101,12 @@ fn count(items: &[ActivityItem]) -> String {
 }
 
 /// A turn's tool log: one line, what the agent does now or how many steps it took, which opens to every step below it.
+/// Away from the daemon (`connected` is false) nothing can end a running step, so it keeps its words but rests: it isn't
+/// known to run, nor to have failed.
 pub fn tools(
     message: &Message,
     items: &[ActivityItem],
+    connected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -125,14 +128,14 @@ pub fn tools(
         cx,
     )
     .clamp(0., 1.);
-    let line = line(id, &items, open, window, cx);
+    let line = line(id, &items, open, connected, window, cx);
     let steps = (open || shown > 0.).then(|| {
         div()
             .flex_none()
             .when(shown < 1., |steps| {
                 steps.h(r(height * shown)).overflow_hidden().opacity(shown)
             })
-            .child(steps(id, &items, window, cx))
+            .child(steps(id, &items, connected, window, cx))
     });
     div()
         .w_full()
@@ -149,6 +152,7 @@ fn line(
     id: &str,
     items: &[ActivityItem],
     open: bool,
+    connected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -157,15 +161,15 @@ fn line(
         .rfind(|item| item.status == ActivityStatus::Running);
     let words = running.map_or_else(|| count(items), |item| item.summary.clone());
     let label = match running {
-        Some(step) => format!("{words}, {}", state_word(step.status)),
-        None => words.clone(),
+        Some(step) if connected => format!("{words}, {}", state_word(step.status)),
+        _ => words.clone(),
     };
     let icon = running
         .or(items.last())
         .map_or("workflow", |item| tool_icon(&item.name));
     let light = match running {
-        Some(_) => sweep(&format!("tools.{id}.sweep"), &words, window, cx),
-        None => Vec::new(),
+        Some(_) if connected => sweep(&format!("tools.{id}.sweep"), &words, window, cx),
+        _ => Vec::new(),
     };
     let button = format!("tools.{id}.line");
     let focus = focus_handle(&button, window, cx);
@@ -287,10 +291,16 @@ fn sweep(
 }
 
 /// Every step, its icon, the daemon's one-line summary, and how it went.
-fn steps(id: &str, items: &[ActivityItem], window: &mut Window, cx: &mut App) -> AnyElement {
+fn steps(
+    id: &str,
+    items: &[ActivityItem],
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let rows: Vec<AnyElement> = items
         .iter()
-        .map(|item| step(id, item, window, cx))
+        .map(|item| step(id, item, connected, window, cx))
         .collect();
     let spacing = spacing(cx);
     div()
@@ -306,7 +316,7 @@ fn steps(id: &str, items: &[ActivityItem], window: &mut Window, cx: &mut App) ->
 
 /// A step's motion (motion.html "Message arrival"): a step that shows up while it runs ticks in, rising 8 px into its
 /// place as it fades in on the snappy spring, and when its result lands its check draws on. A step already over when it
-/// is first drawn (an older turn) shows still, and reduced motion shows everything at once.
+/// is first drawn (an older turn) shows still, and reduced motion, or no connection, shows everything at once.
 struct StepMotion {
     /// 1 a whole rise below its place and unseen, 0 in place.
     rise: Spring,
@@ -319,11 +329,12 @@ struct StepMotion {
 fn step_motion(
     key: String,
     item: &ActivityItem,
+    connected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> (f32, Option<f32>) {
     let running = item.status == ActivityStatus::Running;
-    let snap = reduced::is_on(cx);
+    let snap = reduced::is_on(cx) || !connected;
     let motion = theme(cx).motion.clone();
     let rise = motion.distance.rise;
     let state = window.use_keyed_state(SharedString::from(key), cx, |_, _| {
@@ -366,11 +377,29 @@ fn step_motion(
     (rise, drawn)
 }
 
-fn step(id: &str, item: &ActivityItem, window: &mut Window, cx: &mut App) -> AnyElement {
+fn step(
+    id: &str,
+    item: &ActivityItem,
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let running = item.status == ActivityStatus::Running;
-    let (rise, drawn) = step_motion(format!("tools.{id}.{}.motion", item.id), item, window, cx);
+    let (rise, drawn) = step_motion(
+        format!("tools.{id}.{}.motion", item.id),
+        item,
+        connected,
+        window,
+        cx,
+    );
     let result = match item.status {
-        ActivityStatus::Running => spinner(14., window, cx),
+        ActivityStatus::Running if connected => spinner(14., window, cx),
+        ActivityStatus::Running => svg()
+            .path("icons/i/175/loader-circle.svg")
+            .size(r(14.))
+            .flex_none()
+            .text_color(hsla(palette(cx).icon.base))
+            .into_any_element(),
         ActivityStatus::Done if drawn.is_some() => check(
             drawn.unwrap_or(1.),
             14.,
@@ -394,7 +423,11 @@ fn step(id: &str, item: &ActivityItem, window: &mut Window, cx: &mut App) -> Any
     let theme = theme(cx);
     let colors = palette(cx);
     let spacing = spacing(cx);
-    let label = SharedString::from(format!("{}, {}", item.summary, state_word(item.status)));
+    let label = SharedString::from(if running && !connected {
+        item.summary.clone()
+    } else {
+        format!("{}, {}", item.summary, state_word(item.status))
+    });
     let rise_px = theme.motion.distance.rise;
     div()
         .semantic(format!("tools.{id}.{}", item.id), Role::ListItem)
@@ -723,6 +756,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, px, size};
     use serde_json::json;
 
+    use crate::model::state::{Connection, OfflineReason};
     use crate::model::testing::FakeRpc;
     use crate::ui::chat::tests::{chat, message, open_steps, with};
     use crate::ui::shell::Chrome;
@@ -1036,5 +1070,41 @@ mod tests {
         click(cx, "tools.m1.line");
         assert!(node("tools.m1.t1").is_some());
         assert_eq!(settle(cx), 0, "no frames in between");
+    }
+
+    /// With the link down no event can end the message, so its running step rests until the app is connected again.
+    #[gpui::test]
+    fn away_from_the_daemon_a_running_step_rests(cx: &mut TestAppContext) {
+        let steps = [("Read the schema", "done"), ("Run cargo", "running")];
+        let cx = shown(cx, activity(MessageStatus::Streaming, &steps));
+        let connection = |cx: &mut VisualTestContext, to: Connection| {
+            cx.update(|_, cx| {
+                store::update(cx, |state| {
+                    state.connection = to;
+                    true
+                })
+            });
+            draw(cx);
+        };
+        let offline = Connection::Offline {
+            reason: OfflineReason::HostOffline,
+        };
+        for away in [Connection::Reconnecting, offline] {
+            connection(cx, away.clone());
+            assert_eq!(text("tools.m1.line"), "Run cargo", "{away:?}");
+            settle(cx);
+            open_steps(cx);
+            assert_eq!(text("tools.m1.t2"), "Run cargo", "{away:?}");
+            assert_eq!(settle(cx), 0, "nothing moves: {away:?}");
+
+            connection(cx, Connection::Ready);
+            assert_eq!(text("tools.m1.line"), "Run cargo, Running");
+            assert_eq!(text("tools.m1.t2"), "Run cargo, Running");
+            assert!(next_frame(cx), "it moves again");
+            cx.simulate_keystrokes("space");
+            draw(cx);
+            assert!(node("tools.m1").is_none(), "closed for the next round");
+            assert!(next_frame(cx), "the line alone moves");
+        }
     }
 }
