@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { Bot, Message, Question } from "@tjommie/protocol";
 import { daemon, request } from "@/lib/connection";
@@ -24,11 +24,14 @@ export function QuestionCard({ message, question, messages, asker, roomBots = nu
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const guard = useSendGuard();
+  const card = useRef<HTMLDivElement>(null);
   const answer = answerTo(message, messages, roomBots);
 
   // The same calls the message boxes make, so being offline does the same here.
   async function choose(option: string): Promise<void> {
     if (!guard.begin()) return;
+    // The tapped button is turned off and then folds away, so focus moves to the card first and isn't lost.
+    card.current?.focus({ preventScroll: true });
     setBusy(true);
     setProblem(null);
     try {
@@ -43,6 +46,8 @@ export function QuestionCard({ message, question, messages, asker, roomBots = nu
 
   return (
     <div
+      ref={card}
+      tabIndex={-1}
       role="group"
       aria-label={`Question from ${asker.name}`}
       className={cn("w-full max-w-[600px] rounded-[14px] border p-4", answer ? "border-divider bg-canvas" : "border-waiting-stroke bg-waiting-fill")}
@@ -51,8 +56,9 @@ export function QuestionCard({ message, question, messages, asker, roomBots = nu
       {answer && (
         <p className="mt-1 flex items-center gap-2 text-[13px] leading-[18px] text-secondary">
           {answer.chosen !== null && <Check className="size-3.5 shrink-0 text-working" aria-hidden />}
-          <span data-slot="question-answer" className="min-w-0 truncate">
-            {answer.chosen ?? "You answered in your own words"}
+          <span className="min-w-0 truncate">
+            {answer.chosen !== null && <span className="sr-only">You chose </span>}
+            <span data-slot="question-answer">{answer.chosen ?? "You answered in your own words"}</span>
           </span>
         </p>
       )}
@@ -79,7 +85,7 @@ export function QuestionCard({ message, question, messages, asker, roomBots = nu
           </div>
         </div>
       </div>
-      {problem && (
+      {problem && !answer && (
         <p role="alert" className="mt-2 text-[12px] leading-[18px] text-danger">
           {problem}
         </p>

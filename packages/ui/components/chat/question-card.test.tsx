@@ -82,6 +82,17 @@ describe("an open question", () => {
     await tap(option("A: Monday"));
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("Not connected");
     expect(option("A: Monday").disabled).toBe(false);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Question from Scout");
+  });
+
+  it("keeps focus on the card when the tapped option folds away, and shows no error there", async () => {
+    daemon.call.mockRejectedValue(new Error("Reply lost"));
+    const root = await mount(chat([asked]));
+    option("A: Monday").focus();
+    await tap(option("A: Monday"));
+    await act(async () => root.render(chat([asked, message("m1", "you", "Monday")])));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Question from Scout");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("puts the cursor in the message box on Something else", async () => {
@@ -107,6 +118,7 @@ describe("an answered question", () => {
     await act(async () => root.render(chat([asked, message("m1", "you", "Friday")])));
     expect(folded()).toBe(true);
     expect(document.querySelector("[data-slot=question-answer]")?.textContent).toBe("Friday");
+    expect(document.querySelector("[data-slot=question-answer]")?.parentElement?.textContent).toBe("You chose Friday");
   });
 
   it("from history is folded from the start, and says when you used your own words", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { ArrowUp, Paperclip, Plus, Square, X } from "lucide-react";
 import { ApprovalData, type Bot, type Message } from "@tjommie/protocol";
 import { IconButton } from "@/components/icon-button";
@@ -66,6 +66,7 @@ function KnownComposer({ bot, messages }: { bot: Bot; messages: Message[] }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const hasText = text.trim().length > 0;
+  const asking = useMemo(() => lastQuestionOpen(messages), [messages]);
   const stop = !hasText && canStop(bot, messages);
   // A file goes as its path on this PC, which only this PC's daemon can read. So, as on a phone, attaching is off while the window shows another PC
   // (its files are attached in Tjommie on that PC), and no path of this PC's ever goes with a message to it. The button stays reachable, marked
@@ -183,7 +184,7 @@ function KnownComposer({ bot, messages }: { bot: Bot; messages: Message[] }) {
           onKeyDown={onKeyDown}
           rows={1}
           aria-label={`Message ${bot.name}`}
-          placeholder={lastQuestionOpen(messages) ? "Type your answer, or talk about something else" : `Message ${bot.name}`}
+          placeholder={asking ? "Type your answer, or talk about something else" : `Message ${bot.name}`}
           className="block max-h-[200px] min-h-8 w-full min-w-0 resize-none bg-transparent px-3 py-2 text-[14px] leading-[21px] text-text outline-none [field-sizing:content] placeholder:text-placeholder max-sm:max-h-[min(200px,25dvh)] max-sm:min-h-11"
         />
         <div role="group" aria-label="Message actions" className="flex min-h-8 min-w-0 flex-wrap items-center gap-1 max-sm:min-h-11">

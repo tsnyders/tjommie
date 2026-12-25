@@ -42,6 +42,19 @@ describe("answerTo", () => {
   });
 });
 
+describe("answerTo after a rename", () => {
+  it("in a room counts a question as answered once the same agent asked a later one", () => {
+    const renamed = [{ id: "b1", name: "Ranger" }] as Bot[];
+    const second = { ...asked, id: "q2" };
+    const messages = [asked, you("@Scout Monday"), second];
+    expect(answerTo(asked, messages, renamed)).toEqual({ chosen: null });
+    expect(answerTo(second, messages, renamed)).toBeNull();
+    // The answer to the later question is not the older one's.
+    expect(answerTo(asked, [...messages, you("@Ranger Friday", "m2")], renamed)).toEqual({ chosen: null });
+    expect(answerTo(asked, [asked, { ...second, author: "b2" }], renamed)).toBeNull();
+  });
+});
+
 describe("lastQuestionOpen", () => {
   it("follows the newest question only", () => {
     const second = { ...asked, id: "q2" };
