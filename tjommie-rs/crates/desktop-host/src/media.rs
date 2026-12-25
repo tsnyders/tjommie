@@ -8,12 +8,17 @@
 //! what it was given. A read waits for its bytes on a thread of its own, and its answer goes to WebView2 from a task on
 //! the UI thread, because WebView2's objects may only be used there.
 //!
-//! The player is Windows-only: on macOS [`MediaViewer::open`] refuses ([`MediaError::Unsupported`]) until the macOS plan's
-//! M3. The ranges, routes and page it serves are plain code, built and tested on the Mac too, where nothing calls them yet.
+//! On macOS the player is a `WKWebView` (`mac`): the same page, routes and ranges, on a private scheme. Any other system
+//! has no player ([`MediaError::Unsupported`]), and only builds and tests the plain code.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg(target_os = "macos")]
+mod mac;
+
+#[cfg(not(target_os = "macos"))]
 use std::path::Path;
 use std::rc::Rc;
+#[cfg(not(target_os = "macos"))]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,9 +44,15 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 #[cfg(windows)]
 use windows::core::{HSTRING, Interface as _, PWSTR, w};
 
+use crate::browser::ComError;
+#[cfg(not(target_os = "macos"))]
 use crate::browser::engine::Shield;
+#[cfg(not(target_os = "macos"))]
 use crate::browser::keyboard::FocusDirection;
-use crate::browser::{Bounds, ComError, ParentWindow};
+#[cfg(not(target_os = "macos"))]
+use crate::browser::{Bounds, ParentWindow};
+#[cfg(target_os = "macos")]
+pub use mac::{MediaViewer, ParentView};
 #[cfg(windows)]
 use {crate::browser::com, crate::browser::engine::png_size, crate::browser::flags};
 
@@ -53,6 +64,11 @@ const PROFILE: &str = "media";
 /// The player's address. A `.invalid` name never resolves (RFC 6761): a request for it is answered here or not at all.
 const HOST: &str = "media.tjommie.invalid";
 const PAGE_URL: &str = "https://media.tjommie.invalid/";
+/// The Mac's own scheme for the same address: WebKit asks the app for it, and never the network.
+#[cfg(any(target_os = "macos", test))]
+const SCHEME: &str = "tjommie-media";
+#[cfg(any(target_os = "macos", test))]
+const SCHEME_URL: &str = "tjommie-media://media.tjommie.invalid/";
 /// Nothing the player is given stays in its profile's cache.
 const NO_STORE: &str = "Cache-Control: no-store";
 
@@ -84,11 +100,11 @@ pub type Spawn = Rc<dyn Fn(LocalBoxFuture<'static, ()>)>;
 pub enum MediaError {
     /// The player's data folder could not be made.
     Folder(std::io::Error),
-    /// WebView2 failed, or refused a call.
+    /// WebView2 (WebKit on macOS) failed, or refused a call.
     WebView(ComError),
-    /// The player page did not load.
+    /// The player page did not load, or (macOS) the file cannot be played.
     Page,
-    /// There is no player on this platform yet (macOS, until the macOS plan's M3).
+    /// There is no player on this system (neither Windows nor macOS).
     Unsupported,
 }
 
@@ -103,9 +119,7 @@ impl std::fmt::Display for MediaError {
             }
             Self::WebView(error) => write!(f, "The media player could not start: {error}"),
             Self::Page => f.write_str("The media player did not load."),
-            Self::Unsupported => {
-                f.write_str("Playing audio and video on macOS is coming in Milestone M3.")
-            }
+            Self::Unsupported => f.write_str("Audio and video cannot be played on this system."),
         }
     }
 }
@@ -312,14 +326,14 @@ impl Drop for MediaViewer {
     }
 }
 
-/// macOS: no player until the macOS plan's M3. Nothing can make one (it holds an `Infallible`), so every method past
-/// `open` is unreachable by construction; `open` says when it comes. Only what the app calls is here.
-#[cfg(not(windows))]
+/// Other systems: no player. Nothing can make one (it holds an `Infallible`), so every method past `open` is unreachable
+/// by construction. Only what the app calls is here.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct MediaViewer {
     never: std::convert::Infallible,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl MediaViewer {
     /// Always [`MediaError::Unsupported`].
     pub async fn open(
@@ -479,12 +493,7 @@ impl Server {
     fn answer(&self, args: &ICoreWebView2WebResourceRequestedEventArgs) {
         let (address, range) = request_of(args);
         let reply = match route(&address) {
-            Route::Page => Reply {
-                status: 200,
-                reason: "OK",
-                headers: format!("Content-Type: text/html; charset=utf-8\r\n{NO_STORE}"),
-                body: page(self.video).into_bytes(),
-            },
+            Route::Page => page_reply(self.video),
             Route::File => match span(range.as_deref(), self.total) {
                 Span::Bytes { start, end } => return self.read_later(args, start, end),
                 Span::Unsatisfiable => unsatisfiable(self.total),
@@ -623,20 +632,35 @@ impl Reply {
     }
 }
 
+/// The player page, as an answer.
+fn page_reply(video: bool) -> Reply {
+    Reply {
+        status: 200,
+        reason: "OK",
+        headers: format!("Content-Type: text/html; charset=utf-8\r\n{NO_STORE}"),
+        body: page(video).into_bytes(),
+    }
+}
+
+/// The headers of a 206 that carries bytes `start..=end` of a file of `total` bytes.
+fn partial_headers(content_type: &str, start: u64, end: u64, total: u64) -> String {
+    let length = end.saturating_sub(start).saturating_add(1);
+    format!(
+        "Content-Type: {content_type}\r\nContent-Length: {length}\r\n\
+         Content-Range: bytes {start}-{end}/{total}\r\nAccept-Ranges: bytes\r\n{NO_STORE}"
+    )
+}
+
 /// A 206 with `bytes`, read at `start` of a file of `total` bytes. A source with nothing there is a failure (500).
 fn partial(content_type: &str, start: u64, bytes: Vec<u8>, total: u64) -> Reply {
     if bytes.is_empty() {
         return Reply::bare(500, "Internal Server Error");
     }
-    let length = bytes.len();
-    let end = start.saturating_add(length as u64 - 1);
+    let end = start.saturating_add(bytes.len() as u64 - 1);
     Reply {
         status: 206,
         reason: "Partial Content",
-        headers: format!(
-            "Content-Type: {content_type}\r\nContent-Length: {length}\r\n\
-             Content-Range: bytes {start}-{end}/{total}\r\nAccept-Ranges: bytes\r\n{NO_STORE}"
-        ),
+        headers: partial_headers(content_type, start, end, total),
         body: bytes,
     }
 }
@@ -697,10 +721,15 @@ enum Route {
 
 /// What an address is for: only the player's own, over HTTPS on the default port, is anything.
 fn route(address: &str) -> Route {
+    route_on("https", address)
+}
+
+/// [`route`], with the player's address on `scheme`.
+fn route_on(scheme: &str, address: &str) -> Route {
     let Ok(parsed) = url::Url::parse(address) else {
         return Route::Refused;
     };
-    if parsed.scheme() != "https" || parsed.host_str() != Some(HOST) || parsed.port().is_some() {
+    if parsed.scheme() != scheme || parsed.host_str() != Some(HOST) || parsed.port().is_some() {
         return Route::Refused;
     }
     match parsed.path() {
@@ -713,7 +742,7 @@ fn route(address: &str) -> Route {
 /// What of the file a request is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Span {
-    /// Bytes `start..=end`, with 206 Partial Content: never more than [`CHUNK`].
+    /// Bytes `start..=end`, with 206 Partial Content.
     Bytes { start: u64, end: u64 },
     /// None of it, with 416 Range Not Satisfiable.
     Unsatisfiable,
@@ -727,11 +756,23 @@ enum Wanted {
     Suffix(u64),
 }
 
-/// What a request for the file is served, from its `Range` header and the file's length: `bytes=a-b`, `bytes=a-` or
-/// the suffix `bytes=-n`, cut to the file and capped at [`CHUNK`] bytes from its start (the player asks again for the
-/// rest). A request without a usable header (none, another unit, or an invalid range, which HTTP says to ignore) is
-/// served from the start, as `bytes=0-` is. Of several ranges only the first is served. An empty file has nothing.
+/// What a request for the file is served in one answer: what it [`asked`] for, capped at [`CHUNK`] bytes from its start
+/// (the player asks again for the rest).
 fn span(range: Option<&str>, total: u64) -> Span {
+    match asked(range, total) {
+        Span::Bytes { start, end } => Span::Bytes {
+            start,
+            end: end.min(start.saturating_add(CHUNK as u64 - 1)),
+        },
+        Span::Unsatisfiable => Span::Unsatisfiable,
+    }
+}
+
+/// What a request asks of the file, from its `Range` header and the file's length: `bytes=a-b`, `bytes=a-` or the
+/// suffix `bytes=-n`, cut to the file. A request without a usable header (none, another unit, or an invalid range,
+/// which HTTP says to ignore) asks from the start, as `bytes=0-` does. Of several ranges only the first counts. An empty
+/// file has nothing.
+fn asked(range: Option<&str>, total: u64) -> Span {
     let Some(last) = total.checked_sub(1) else {
         return Span::Unsatisfiable;
     };
@@ -742,7 +783,6 @@ fn span(range: Option<&str>, total: u64) -> Span {
         Some(Wanted::Suffix(0)) => return Span::Unsatisfiable,
         Some(Wanted::Suffix(count)) => (total.saturating_sub(count), last),
     };
-    let end = end.min(start.saturating_add(CHUNK as u64 - 1));
     Span::Bytes { start, end }
 }
 
@@ -810,6 +850,28 @@ mod tests {
             assert_eq!(span(Some(header), total), bytes(start, end), "{header}");
         }
         assert_eq!(span(None, 1000), bytes(0, 999));
+    }
+
+    /// The Mac streams the whole range a request asks for: AVFoundation takes a shorter answer as the end of the file.
+    #[test]
+    fn a_mac_answer_covers_the_whole_range_asked_for() {
+        let asked_for = [
+            (Some("bytes=100-199"), 1000, (100, 199)),
+            // Open-ended, and past the file's end: up to the last byte, however far.
+            (Some("bytes=10-"), 10_000_000, (10, 9_999_999)),
+            (Some("bytes=0-20000000"), 10_000_000, (0, 9_999_999)),
+            (None, 10_000_000, (0, 9_999_999)),
+        ];
+        for (header, total, (start, end)) in asked_for {
+            assert_eq!(asked(header, total), bytes(start, end), "{header:?}");
+        }
+        assert_eq!(asked(Some("bytes=1000-"), 1000), Span::Unsatisfiable);
+        assert_eq!(
+            partial_headers("video/mp4", 10, 9_999_999, 10_000_000),
+            "Content-Type: video/mp4\r\nContent-Length: 9999990\r\n\
+             Content-Range: bytes 10-9999999/10000000\r\nAccept-Ranges: bytes\r\n\
+             Cache-Control: no-store"
+        );
     }
 
     #[test]
@@ -896,9 +958,33 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
     #[test]
-    fn a_mac_has_no_player_until_m3() {
+    fn the_macs_private_scheme_serves_the_same_page_and_file_and_nothing_else() {
+        let mac = |address| route_on(SCHEME, address);
+        assert_eq!(mac(SCHEME_URL), Route::Page);
+        assert_eq!(
+            mac("tjommie-media://media.tjommie.invalid/file"),
+            Route::File
+        );
+        let refused = [
+            PAGE_URL,
+            "tjommie-media://media.tjommie.invalid/other",
+            "tjommie-media://media.tjommie.invalid:1/file",
+            "tjommie-media://example.com/file",
+            "tjommie-media:/file",
+            "file:///file",
+            "about:blank",
+        ];
+        for address in refused {
+            assert_eq!(mac(address), Route::Refused, "{address}");
+        }
+        // And Windows' address stays the only one there.
+        assert_eq!(route(SCHEME_URL), Route::Refused);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn other_systems_have_no_player() {
         struct Nothing;
         impl MediaSource for Nothing {
             fn len(&self) -> u64 {
@@ -922,7 +1008,7 @@ mod tests {
         ));
         assert_eq!(
             opened.err().map(|error| error.to_string()).as_deref(),
-            Some("Playing audio and video on macOS is coming in Milestone M3.")
+            Some("Audio and video cannot be played on this system.")
         );
     }
 

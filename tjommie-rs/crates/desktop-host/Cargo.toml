@@ -119,6 +119,10 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   # B3: the panel's page view follows the pointer.
   "NSCursor",
   "NSTrackingArea",
+  # 0.10.0: the media player's picture (`NSBitmapImageRep`), and its test's window (`NSGraphics`).
+  "NSBitmapImageRep",
+  "NSGraphics",
+  "NSImageRep",
 ] }
 # B9: the main screen's scale, which Chrome starts at (`CGDirectDisplay`). Zlib OR Apache-2.0 OR MIT.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
@@ -142,6 +146,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSURL",
   "NSValue",
   "objc2-core-foundation",
+  # 0.10.0: the media player's requests and answers, its timer, and its test's run loop.
+  "NSData",
+  "NSDate",
+  "NSRunLoop",
+  "NSTimer",
+  "NSURLRequest",
+  "NSURLResponse",
 ] }
 # 0.7.L1: start at login through `SMAppService.mainApp`.
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
@@ -164,11 +175,39 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
   "UNNotificationTrigger",
   "UNUserNotificationCenter",
 ] }
+# 0.10.0: the media player. Zlib OR Apache-2.0 OR MIT.
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKContentWorld",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKNavigationAction",
+  "WKNavigationDelegate",
+  "WKPreferences",
+  "WKScriptMessage",
+  "WKScriptMessageHandler",
+  "WKSnapshotConfiguration",
+  "WKURLSchemeHandler",
+  "WKURLSchemeTask",
+  "WKUserContentController",
+  "WKUserScript",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebsiteDataStore",
+] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Counts this process's threads (the timer test), and asks for a file's 8.3 name (the upload test): the same `windows` crate, two
 # more modules.
 windows = { version = "0.62.2", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading"] }
+
+# The Mac's player needs the main thread, which the test harness keeps for itself.
+[[test]]
+name = "mac_media_viewer"
+harness = false
 
 [lints]
 workspace = true
