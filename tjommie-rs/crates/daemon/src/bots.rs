@@ -562,7 +562,8 @@ pub fn bot_prompt(bot: &StoredBot) -> String {
         format!("Your home folder is {}.{project}", bot.home_folder),
         "Keep notes.md in your home folder up to date with the person's preferences, important facts and short summaries of finished work, and read it when a new session starts.".to_owned(),
         "Files the person attaches are copied into the inbox folder inside your home folder.".to_owned(),
-        "Tjommie's tools: list_bots shows the bots you may ask for help; message_bot sends one a request, and its answer arrives later as a new message, so don't wait for it; share_file shows the person a file; add_routine proposes work on a schedule.".to_owned(),
+        "Tjommie's tools: list_bots shows the bots you may ask for help; message_bot sends one a request, and its answer arrives later as a new message, so don't wait for it; share_file shows the person a file; add_routine proposes work on a schedule; ask_user asks the person a question with answers to tap.".to_owned(),
+        "When you need the person to choose before you can go on, use ask_user instead of listing the choices in your reply.".to_owned(),
         "Call share_file for each file you create or deliver so the person can preview and download it. A file path in chat alone does not deliver the file.".to_owned(),
     ];
     if bot.browser {

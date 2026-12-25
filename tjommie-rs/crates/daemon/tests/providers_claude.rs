@@ -89,6 +89,8 @@ fn starts_a_headless_stream_json_session_with_approvals_over_stdio_and_no_outsid
             "--append-system-prompt-file",
             "instructions.txt",
             "--strict-mcp-config",
+            "--disallowedTools",
+            "AskUserQuestion",
         ]
     );
 }

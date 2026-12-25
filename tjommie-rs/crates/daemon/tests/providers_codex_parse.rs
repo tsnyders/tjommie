@@ -141,6 +141,12 @@ fn gives_codex_mcp_tools_a_plain_activity_label() {
             "Proposed a routine: Morning check",
         ),
         (
+            "tjommie",
+            "ask_user",
+            json!({ "question": "Which?" }),
+            "Asking you a question",
+        ),
+        (
             "browser",
             "browser_navigate",
             json!({ "url": "https://pnet.co.za/jobs" }),

@@ -111,7 +111,7 @@
 //!   and the event fails the turn with a message saying so.
 //! * `mcp`: the agent calls one of Tjommie's own tools over its own `tjommie` MCP server, as the Claude CLI would:
 //!   `{ "type": "mcp", "id": "m1", "tool": "message_bot", "arguments": { "bot": "Scout", "message": "Is the build green?" } }`.
-//!   `tool` is one of `request_login`, `list_bots`, `message_bot`, `share_file` and `add_routine` ([`TJOMMIE_TOOLS`]);
+//!   `tool` is one of `request_login`, `list_bots`, `message_bot`, `share_file`, `add_routine` and `ask_user` ([`TJOMMIE_TOOLS`]);
 //!   `arguments` is an optional object whose keys are the tool's own, and the tool checks them, not this file. It plays a
 //!   `tool` line worded as a real session's is (`Messaged Scout`, `Shared summary.md`), then makes the call: a JSON-RPC
 //!   `tools/call` to the session's `tjommie` server with the session's bearer token, waiting up to 60 s for the answer.
@@ -246,12 +246,13 @@ const NO_TJOMMIE: &str =
 const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The tools on the session's `tjommie` MCP server (`Team::tools` in `team/tools.rs`), the ones an `mcp` event may call.
 /// A test in `tests/provider_fixtures_mcp.rs` keeps this list equal to the server's `tools/list`.
-pub const TJOMMIE_TOOLS: [&str; 5] = [
+pub const TJOMMIE_TOOLS: [&str; 6] = [
     "request_login",
     "list_bots",
     "message_bot",
     "share_file",
     "add_routine",
+    "ask_user",
 ];
 
 /// What setup and the account checks see in place of a provider CLI.
