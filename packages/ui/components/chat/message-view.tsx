@@ -22,7 +22,7 @@ export function MessageView({ message, bot, bots, conversationId, onOpenExchange
   switch (payload.kind) {
     case "text": {
       if (message.author !== "you") return <BotBubble message={message} />;
-      const files = payload.data && !("exchangeId" in payload.data) ? payload.data.files : [];
+      const files = payload.data && "files" in payload.data && !("exchangeId" in payload.data) ? payload.data.files : [];
       return <UserBubble message={message} files={files} />;
     }
     case "activity":
