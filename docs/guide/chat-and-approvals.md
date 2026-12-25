@@ -30,7 +30,7 @@ While an agent works, one line in the chat says what it is doing now. When it is
 
 ## Answer a question
 
-When an agent needs your choice, it can show a question with two to six answers. Choose one, or choose **Something else** and type your own. On a computer, the keys **1** to **6** also choose an answer when the cursor is not in a text box.
+When an agent needs your choice, it can show a question with two to six answers. Choose one, or choose **Something else** and type your own. On a computer, the keys **1** to **6** also choose an answer when the cursor is not in a text box and only one question is open.
 
 In a room, an answer you type must mention the agent that asked, such as `@Name`. Choosing an answer does that for you.
 
