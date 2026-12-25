@@ -85,8 +85,8 @@ pub fn open_in_chat(messages: &[Message]) -> Option<&Message> {
         .find(|message| question_of(message).is_some())
 }
 
-/// `text` without the mention it starts with. The mention is counted in characters: its range is in the lowercased
-/// text, where a character can be longer.
+/// `text` without the mention it starts with, and the comma the card puts after it. The mention is counted in
+/// characters: its range is in the lowercased text, where a character can be longer.
 fn after_mention<'a>(text: &'a str, bots: &[(&str, &str)]) -> &'a str {
     let text = text.trim();
     let names: Vec<&str> = bots.iter().map(|(_, name)| *name).collect();
@@ -101,7 +101,8 @@ fn after_mention<'a>(text: &'a str, bots: &[(&str, &str)]) -> &'a str {
     let mut rest = text.chars();
     // The @ and the name.
     rest.nth(name);
-    rest.as_str().trim()
+    let rest = rest.as_str().trim_start();
+    rest.strip_prefix(',').unwrap_or(rest).trim()
 }
 
 #[cfg(test)]
@@ -197,6 +198,16 @@ mod tests {
         assert_eq!(in_room(&messages, "q2"), Answer::Open, "read as Bot 2 too");
         messages.push(said("m5", "you", "What do you think, @Bot?"));
         assert_eq!(in_room(&messages, "q2"), Answer::OwnWords);
+    }
+
+    #[test]
+    fn a_comma_keeps_an_option_apart_from_the_name() {
+        let mut messages = vec![asks("q2", "b2"), asks("q3", "b3")];
+        messages.push(said("m1", "you", "@Bot, 2 days"));
+        assert_eq!(in_room(&messages, "q2"), Answer::Option(1));
+        assert_eq!(in_room(&messages, "q3"), Answer::Open, "not to Bot 2");
+        messages.push(said("m2", "you", "@Bot 2 , A week"));
+        assert_eq!(in_room(&messages, "q3"), Answer::Option(2));
     }
 
     #[test]

@@ -22,7 +22,8 @@ export function answerTo(asked: Message, messages: Message[], bots: Bot[] | null
   );
   if (!answer) return bots && next !== -1 ? { chosen: null } : null;
   const lead = bots ? mentionRanges(answer.body, bots.map((bot) => bot.name))[0] : undefined;
-  const text = (lead?.start === 0 ? answer.body.slice(lead.end) : answer.body).trim();
+  // A tapped option has a comma after the name; one typed by hand may not.
+  const text = (lead?.start === 0 ? answer.body.slice(lead.end).replace(/^\s*,/, "") : answer.body).trim();
   return { chosen: questionOf(asked)?.options.find((option) => option.trim() === text) ?? null };
 }
 

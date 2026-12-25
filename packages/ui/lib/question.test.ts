@@ -40,6 +40,16 @@ describe("answerTo", () => {
     expect(answerTo(asked, [asked, you("@everyone Friday")], bots)).toEqual({ chosen: "Friday" });
     expect(answerTo(asked, [asked, you("Ask me later, @Scout")], bots)).toEqual({ chosen: null });
   });
+
+  it("in a room reads an option after a comma, so its first word is never part of the name", () => {
+    const named = [{ id: "b1", name: "Bot" }, { id: "b2", name: "Bot 2" }] as Bot[];
+    const first = message("q1", "b1", "How long?", { question: { text: "How long?", options: ["1 day", "2 days"] } });
+    const second = { ...first, id: "q2", author: "b2" };
+    const messages = [first, second, you("@Bot, 2 days")];
+    expect(answerTo(first, messages, named)).toEqual({ chosen: "2 days" });
+    expect(answerTo(second, messages, named)).toBeNull(); // Bot 2 isn't mentioned
+    expect(answerTo(second, [...messages, you("@Bot 2 , 1 day", "m2")], named)).toEqual({ chosen: "1 day" });
+  });
 });
 
 describe("answerTo after a rename", () => {

@@ -35,7 +35,8 @@ export function QuestionCard({ message, question, messages, asker, roomBots = nu
     setBusy(true);
     setProblem(null);
     try {
-      if (roomBots) await request("room.post", { roomId: message.conversationId, text: `@${asker.name} ${option}` });
+      // The comma ends the name: "@Bot 2 days" would mention an agent called "Bot 2".
+      if (roomBots) await request("room.post", { roomId: message.conversationId, text: `@${asker.name}, ${option}` });
       else await daemon().call("chat.send", { botId: asker.id, text: option, files: [] });
     } catch (error) {
       setProblem(errorText(error));

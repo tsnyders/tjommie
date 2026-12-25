@@ -156,7 +156,8 @@ fn choose(message: &Message, at: usize, cx: &mut App) {
             cx,
             RoomPost {
                 room_id: conversation.clone(),
-                text: format!("@{} {option}", asked.bot.name),
+                // The comma ends the name: "@Bot 2 days" would mention an agent called "Bot 2".
+                text: format!("@{}, {option}", asked.bot.name),
                 attachment_ids: Vec::new(),
             },
         )
@@ -795,12 +796,12 @@ mod tests {
         let sent = calls_to(&calls, "room.post");
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["roomId"], "r1");
-        assert_eq!(sent[0]["text"], "@Scout A week");
+        assert_eq!(sent[0]["text"], "@Scout, A week");
         assert!(
             node("question.q1.option.0").unwrap().enabled,
             "its own state"
         );
-        arrives(cx, in_room(message("a1", "you", "@Scout A week", 9)));
+        arrives(cx, in_room(message("a1", "you", "@Scout, A week", 9)));
         assert_eq!(text("question.q2"), "How long? You chose A week");
         assert_eq!(text("question.q1"), "Question from Forge", "still open");
         cx.update(|window, cx| window.blur(cx));
@@ -808,7 +809,7 @@ mod tests {
         cx.simulate_keystrokes("1");
         draw(cx);
         let sent = calls_to(&calls, "room.post");
-        assert_eq!(sent[1]["text"], "@Forge 1 day", "the only one open");
+        assert_eq!(sent[1]["text"], "@Forge, 1 day", "the only one open");
     }
 
     #[test]
@@ -847,7 +848,7 @@ mod tests {
         let row = node(option).unwrap();
         assert!(row.enabled, "the options are back");
         assert!(row.focused, "with the keyboard where it was");
-        let mut answer = message("a1", "you", "@Forge 1 day", 9);
+        let mut answer = message("a1", "you", "@Forge, 1 day", 9);
         answer.conversation_id = id.into();
         arrives(cx, answer);
         draw(cx);
