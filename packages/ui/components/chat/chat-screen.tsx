@@ -64,8 +64,8 @@ export function ChatScreen({ botId }: { botId: string }) {
   }, [bot, router]);
   const older = useCallback(() => loadOlder(botId, botHistory(botId)), [botId]);
   const render = useCallback(
-    (message: Message) => <MessageView message={message} bot={bot} bots={bots} conversationId={botId} onOpenExchange={setExchangeId} openExchangeId={exchangeId} />,
-    [bot, bots, botId, exchangeId],
+    (message: Message) => <MessageView message={message} bot={bot} bots={bots} conversationId={botId} onOpenExchange={setExchangeId} openExchangeId={exchangeId} messages={conversation?.messages} />,
+    [bot, bots, botId, exchangeId, conversation],
   );
 
   if (!bot) return null;
