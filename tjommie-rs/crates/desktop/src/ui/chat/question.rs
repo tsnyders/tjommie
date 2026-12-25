@@ -904,11 +904,14 @@ mod tests {
             chat(vec![asks("q", "b1", 0)], false),
             FakeRpc::new(),
         );
-        cx.update(|_, cx| crate::motion::reduced::set_for_test(true, cx));
+        cx.update(|window, cx| {
+            crate::motion::reduced::set_for_test(true, cx);
+            // Without this a fold that moved would ask a timer, not for a frame.
+            window.activate_window();
+        });
         draw(cx);
         arrives(cx, message("a", "you", "A week", 1));
-        let fold = cx.debug_bounds("question.q").unwrap();
-        while next_frame(cx) {}
-        assert_eq!(cx.debug_bounds("question.q").unwrap(), fold);
+        assert_eq!(text("question.q"), "How long? You chose A week");
+        assert!(!next_frame(cx), "nothing moves");
     }
 }
