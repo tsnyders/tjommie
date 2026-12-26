@@ -110,7 +110,7 @@ describe("an open question", () => {
       </section>,
     );
     const field = document.querySelector("textarea");
-    expect(field?.placeholder).toBe("Type your answer, or talk about something else");
+    expect(field?.placeholder).toBe("Type your answer");
     const other = [...document.querySelectorAll("button")].find((each) => each.textContent === "Something else");
     if (!other) throw new Error("No Something else");
     await tap(other);

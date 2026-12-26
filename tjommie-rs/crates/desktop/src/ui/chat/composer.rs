@@ -95,7 +95,7 @@ fn holds_turn(message: &Message) -> bool {
 }
 
 /// The placeholder while the agent's last question is open.
-const ANSWER_HINT: &str = "Type your answer, or talk about something else";
+const ANSWER_HINT: &str = "Type your answer";
 /// Kiln's glass field (design/macos/liquid/index.html, `.lq.field`): its corners.
 const FIELD_RADIUS: f32 = 20.;
 /// How far inside the field's glass its @, its model chip and its files sit.
@@ -550,6 +550,8 @@ impl Composer {
             self.field.update(cx, |field, cx| {
                 field.set_value(insertion.text.clone(), window, cx);
                 field.set_selected_range(insertion.caret..insertion.caret, cx);
+                // The press that picked it with the mouse took the keyboard out of the field.
+                field.focus(window, cx);
             });
             self.revision += 1;
             self.text = insertion.text;
@@ -1924,7 +1926,8 @@ impl Render for Composer {
                             .bg(hsla(colors.accent.marker)),
                     )
                 })
-                .child(hint)
+                // Text put straight in a row never wraps.
+                .child(div().flex_1().min_w_0().child(hint))
         });
         let files = (!chips.is_empty()).then(|| {
             // Kiln's sit 5 pt inside the glass, as the @ and the chip do.
@@ -2633,6 +2636,28 @@ mod tests {
             assert_eq!(node("composer.b1.field").unwrap().text, "Message Forge");
         }
 
+        /// A name picked with the mouse leaves the keyboard in the box, as Enter does: the next word goes on after it.
+        #[gpui::test]
+        fn a_name_picked_with_the_mouse_keeps_the_keyboard_in_the_box(cx: &mut TestAppContext) {
+            let mut team = chat(turns(2), false);
+            team.bots.push(bot("b2", "Scout", BotState::Idle));
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), team, sends());
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Ask @Sc");
+            draw(cx);
+            click(cx, "composer.b1.mention.b2");
+            assert!(
+                node("composer.b1.mentions").is_none(),
+                "picking closes the list"
+            );
+            cx.simulate_input("now");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let sent = calls_to(&calls, "chat.send");
+            assert_eq!(sent.len(), 1, "Enter reached the box");
+            assert_eq!(sent[0]["text"], "Ask @Scout now");
+        }
+
         #[gpui::test]
         fn typing_at_offers_the_other_agents_and_enter_picks_one(cx: &mut TestAppContext) {
             let mut team = chat(turns(2), false);
@@ -2668,6 +2693,27 @@ mod tests {
                     .starts_with("Ask @Scout"),
                 "{sent:?}"
             );
+        }
+
+        /// In a narrow window the hint goes on below itself, over the field (Duet's 0.10.0 trial: it ran on past the
+        /// message box, cut at the window's edge).
+        #[gpui::test]
+        fn a_working_agents_hint_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+            let mut working = state(vec![bot("b1", "Forge", BotState::Working)], vec![], vec![]);
+            working.conversations = chat(turns(2), false).conversations;
+            let (cx, _) = app(cx, Route::Chat("b1".into()), working, sends());
+            let one = cx.update(|_, cx| {
+                crate::ui::style::theme(cx)
+                    .typography
+                    .desktop
+                    .small
+                    .line_height
+            });
+            cx.simulate_resize(size(px(360.), px(600.)));
+            frame(cx);
+            let hint = rect(cx, "composer.b1.hint");
+            assert!(hint.3 >= 2. * one, "it takes a second line: {hint:?}");
+            assert_eq!(rect(cx, "composer.b1.field").1, hint.1 + hint.3);
         }
 
         #[gpui::test]
@@ -4381,6 +4427,20 @@ mod tests {
                     1,
                     "sending stops nothing"
                 );
+            }
+
+            /// In a narrow window the line goes on below itself, over the row (Duet's 0.10.0 trial: it ran on past the
+            /// message box, cut at the window's edge).
+            #[gpui::test]
+            fn the_line_of_a_working_agent_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+                let (cx, _) = kiln_chat(cx, working(), sends());
+                let one = rect(cx, "composer.b1.hint").3;
+                cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(600.)));
+                frame(cx);
+                let hint = rect(cx, "composer.b1.hint");
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert!(hint.3 >= 2. * one, "it takes a second line: {hint:?}");
+                assert_eq!(hint.1 + hint.3, capsule.1 - 6., "still over the row");
             }
 
             /// The owner's order: a running dictation comes before the agent's turn. A press finishes the dictation

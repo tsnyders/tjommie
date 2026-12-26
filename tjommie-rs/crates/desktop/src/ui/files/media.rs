@@ -14,8 +14,8 @@ use desktop_host::media::{MediaSource, MediaViewer, Spawn};
 use futures::future::LocalBoxFuture;
 use gpui::{
     App, AppContext as _, Bounds, Context, EntityId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, canvas, div, px,
+    Keystroke, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 use gpui_kit::component::WindowExt as _;
 
@@ -27,8 +27,8 @@ use crate::ui::browser::local::parent_of;
 use crate::ui::browser::local::{LocalBrowser, physical};
 #[cfg(target_os = "macos")]
 use crate::ui::browser::mac_panel::media_parent as parent_of;
-use crate::ui::primitives::focus_handle;
 use crate::ui::primitives::shield::BrowserShield;
+use crate::ui::primitives::{focus_by_id, focus_handle};
 use crate::ui::style::{TypeExt as _, hsla, palette, r, ring_or_reveal, theme};
 
 const FAILED: &str = "This media is corrupt or its codec is unsupported on this device. Download is still available.";
@@ -64,6 +64,7 @@ enum Keyboard {
 /// What the view shares with the work after each frame; the player is never held across an entity update.
 #[derive(Clone)]
 struct Shared {
+    id: SharedString,
     player: Rc<RefCell<Option<MediaViewer>>>,
     /// Creating the player was tried (once per viewer).
     tried: Rc<Cell<bool>>,
@@ -81,7 +82,6 @@ struct Shared {
 }
 
 pub struct MediaView {
-    id: SharedString,
     shared: Shared,
     /// The player has the keyboard since the app's focus came to its place.
     handed: bool,
@@ -93,6 +93,7 @@ impl MediaView {
     pub fn new(id: SharedString, opened: Arc<Opened>, video: bool, cx: &mut Context<Self>) -> Self {
         let (news, inbox) = async_channel::unbounded();
         let shared = Shared {
+            id,
             player: Rc::default(),
             tried: Rc::default(),
             gone: Rc::default(),
@@ -122,7 +123,6 @@ impl MediaView {
         })
         .detach();
         MediaView {
-            id,
             shared,
             handed: false,
             under: BrowserShield::raised(cx),
@@ -241,8 +241,7 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
                 let _ = cx.update_window(handle, |_, window, cx| {
                     LocalBrowser::focus_app(window, cx);
                     match news {
-                        Keyboard::Leave(FocusDirection::Next) => window.focus_next(cx),
-                        Keyboard::Leave(FocusDirection::Previous) => window.focus_prev(cx),
+                        Keyboard::Leave(direction) => step_out(&shared.id, direction, window, cx),
                         Keyboard::Escape => window.close_dialog(cx),
                     }
                 });
@@ -251,6 +250,20 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
         .await;
     })
     .detach();
+}
+
+/// Tab or Shift+Tab left the player: the focus goes on from the player's place, which a click in the player doesn't
+/// give it. The key itself is handed on, not a bare focus step, so the focus stays inside the viewer and the control it
+/// reaches shows its ring.
+fn step_out(id: &str, direction: FocusDirection, window: &mut Window, cx: &mut App) {
+    focus_by_id(&format!("{id}.player"), window, cx);
+    let key = match direction {
+        FocusDirection::Next => "tab",
+        FocusDirection::Previous => "shift-tab",
+    };
+    if let Ok(key) = Keystroke::parse(key) {
+        window.dispatch_keystroke(key, cx);
+    }
 }
 
 impl Render for MediaView {
@@ -268,7 +281,7 @@ impl Render for MediaView {
                 });
             });
         }
-        let id = self.id.clone();
+        let id = self.shared.id.clone();
         let focus = focus_handle(&format!("{id}.player"), window, cx);
         // The app's focus came to the player's place: the player takes the keyboard, once it's open.
         let focused = focus.is_focused(window);
@@ -328,9 +341,16 @@ impl Render for MediaView {
 
 #[cfg(test)]
 mod tests {
+    use desktop_host::browser::keyboard::FocusDirection;
     use gpui::{
-        InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px, size,
+        InteractiveElement as _, IntoElement as _, ParentElement as _, Role, Styled as _, div, px,
+        size,
     };
+
+    use crate::semantic::SemanticExt as _;
+    use crate::ui::primitives::button::Pill;
+    use crate::ui::primitives::dialog::open_dialog;
+    use crate::ui::primitives::focus_handle;
 
     /// The video's place fills the room the viewer gives it and no more, with Larger text and the zoom at 125 % too
     /// (release review m3: as rems, 65% of a 600 px window made it 609 px tall, past the dialog). A test window has no
@@ -352,5 +372,48 @@ mod tests {
             "the video fits its room: {place:?}"
         );
         crate::ui::testing::larger_text_and_zoom(cx, false);
+    }
+    /// Tab out of the player goes to the viewer's next control, with its ring, and Shift+Tab to the one before, never to
+    /// what's behind the viewer. The player's place stands in for the player, and the app doesn't have its focus there:
+    /// a click in the player is the player's own (Duet's 0.10.0 trial: Tab came back into the player for good, and
+    /// Shift+Tab went behind the viewer).
+    #[gpui::test]
+    fn tab_leaves_the_player_for_the_viewers_own_controls(cx: &mut gpui::TestAppContext) {
+        let cx = crate::ui::primitives::test_window(cx, |_, _| {
+            Pill::new("behind", "Model").into_any_element()
+        });
+        cx.update(|window, cx| {
+            open_dialog(window, cx, |dialog, window, cx| {
+                let focus = focus_handle("v.player", window, cx);
+                let place = super::place_for(true, window)
+                    .semantic("v.player", Role::Application)
+                    .track_focus(&focus);
+                dialog.title("clip.mp4").child(place).footer(
+                    div()
+                        .flex()
+                        .child(Pill::new("v.expand", "Expand"))
+                        .child(Pill::new("v.download", "Download")),
+                )
+            });
+        });
+        crate::ui::testing::draw(cx);
+        let focused = |id: &str| crate::ui::testing::node(id).expect("the control").focused;
+        cx.update(|window, cx| super::step_out("v", FocusDirection::Next, window, cx));
+        crate::ui::testing::draw(cx);
+        assert!(focused("v.expand"), "Tab goes to the first control");
+        assert!(
+            cx.update(|window, _| window.last_input_was_keyboard()),
+            "its ring shows"
+        );
+        cx.update(|window, cx| super::step_out("v", FocusDirection::Previous, window, cx));
+        crate::ui::testing::draw(cx);
+        assert!(!focused("behind") && !focused("v.player"));
+        // The × is the viewer's last control; it has no name of its own here, the one before it has.
+        cx.simulate_keystrokes("shift-tab");
+        crate::ui::testing::draw(cx);
+        assert!(
+            focused("v.download"),
+            "Shift+Tab went to the viewer's last control"
+        );
     }
 }
