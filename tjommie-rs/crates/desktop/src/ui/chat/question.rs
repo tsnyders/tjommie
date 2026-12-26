@@ -562,7 +562,7 @@ mod tests {
     use protocol::model::Message;
     use protocol::wire::method;
 
-    const HINT: &str = "Type your answer, or talk about something else";
+    const HINT: &str = "Type your answer";
 
     fn asks(id: &str, author: &str, minute: usize) -> Message {
         let body = "How long?\n\nA. 1 day\nB. A week\nC. No limit";

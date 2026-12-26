@@ -365,11 +365,15 @@ impl Render for RoomComposer {
                                 .text_color(hsla(colors.text.tertiary))
                                 .child(detail),
                         )
-                        // A press, not a click: the field keeps the keyboard.
+                        // A press, not a click: the field keeps the keyboard, so nothing the list sits in may take it
+                        // on the same press.
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
-                                guarded("pick a mention", || this.pick(Some(index), window, cx));
+                                guarded("pick a mention", || {
+                                    this.pick(Some(index), window, cx);
+                                    window.prevent_default();
+                                });
                             }),
                         )
                         .into_any_element()

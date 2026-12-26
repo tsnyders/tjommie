@@ -184,7 +184,7 @@ function KnownComposer({ bot, messages }: { bot: Bot; messages: Message[] }) {
           onKeyDown={onKeyDown}
           rows={1}
           aria-label={`Message ${bot.name}`}
-          placeholder={asking ? "Type your answer, or talk about something else" : `Message ${bot.name}`}
+          placeholder={asking ? "Type your answer" : `Message ${bot.name}`}
           className="block max-h-[200px] min-h-8 w-full min-w-0 resize-none bg-transparent px-3 py-2 text-[14px] leading-[21px] text-text outline-none [field-sizing:content] placeholder:text-placeholder max-sm:max-h-[min(200px,25dvh)] max-sm:min-h-11"
         />
         <div role="group" aria-label="Message actions" className="flex min-h-8 min-w-0 flex-wrap items-center gap-1 max-sm:min-h-11">

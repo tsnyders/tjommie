@@ -440,6 +440,23 @@ fn the_arrows_move_enter_picks_and_then_sends(cx: &mut TestAppContext) {
     assert_eq!(calls_of(&calls.calls(), "room.post").len(), 1);
 }
 
+/// A name picked with the mouse leaves the keyboard in the box: the next word goes on after it (Duet's 0.10.0 trial: the
+/// press took the focus out, so the text typed next was lost).
+#[gpui::test]
+fn a_name_picked_with_the_mouse_keeps_the_keyboard_in_the_box(cx: &mut TestAppContext) {
+    let (cx, calls) = app(cx, Route::Room("r1".into()), rooms_state(), rpc(vec![]));
+    type_in(cx, "@");
+    click(cx, "room.mentions.1");
+    assert!(node("room.mentions").is_none(), "picked: the list closes");
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        calls_of(&calls.calls(), "room.post"),
+        [serde_json::json!({ "roomId": "r1", "text": "@Marketing hi" })]
+    );
+}
+
 /// `room-composer.test.tsx`: "Escape and the mention list".
 #[gpui::test]
 fn escape_closes_the_list_for_that_mention(cx: &mut TestAppContext) {

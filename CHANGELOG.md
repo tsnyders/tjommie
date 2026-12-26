@@ -7,6 +7,8 @@
 - On a Mac, video and sound play in the file preview. Before, the Mac app could not play them.
 - New setting, off at first: Settings, General, "Keep this computer awake while agents work". The computer stays awake only while an agent on it is working. The screen can still turn off, and closing a laptop still puts it to sleep.
 - Switching an agent to Full auto while it works now takes effect at once: it stops asking for approval. Before, it kept asking until its next message.
+- Picking an @name with the mouse, in a chat or a room, keeps the cursor in the message box, so you can type on. Before, what you typed next was lost.
+- In a narrow window, the line "is working. Your message joins this turn…" goes onto a second line instead of running out past the message box.
 
 ## 0.9.2 — 2026-12-24
 
