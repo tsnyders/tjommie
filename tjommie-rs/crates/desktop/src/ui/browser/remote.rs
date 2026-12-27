@@ -141,7 +141,8 @@ impl<R: Rpc + 'static> Driver<R> {
                             .await
                     }
                     BrowserCommand::Drawn(frame) => session.drawn(rpc, &frame).await,
-                    BrowserCommand::Hide => {}
+                    // Only this Mac's own browser has a window to sign in with.
+                    BrowserCommand::Hide | BrowserCommand::SignIn | BrowserCommand::SignedIn => {}
                 }
                 cx.update(|cx| driver.after(&bot, cx));
             })

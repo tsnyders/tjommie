@@ -342,3 +342,44 @@ fn copy_cut_and_paste_reach_the_mac_clipboard() {
     on_mac(&mut rig, "déjà vu from the Mac");
     rig.eval_until("alpha", value, "", Duration::from_secs(5));
 }
+
+/// Signing in where a controlled browser is refused: the page sees an ordinary Chrome, and what it stored is there once
+/// the bot's browser is back.
+#[test]
+fn a_sign_in_in_an_ordinary_chrome_window_carries_over() {
+    if common::skip() {
+        return;
+    }
+    let mut rig = Rig::new();
+    rig.open("alpha");
+    let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+    rig.ui
+        .run(async move {
+            engine
+                .control(&bot, BrowserControl::Human, "local", true, None)
+                .await
+        })
+        .expect("take control on the Mac");
+
+    let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+    let url = rig.server.url("sign-in.html");
+    let state = rig
+        .ui
+        .run(async move {
+            let person = async {
+                common::after(Duration::from_secs(10)).await;
+                assert!(engine.begin_tool(&bot).await.is_err(), "the bot waits");
+                engine.signed_in("alpha");
+            };
+            futures::join!(engine.sign_in(&bot, vec![url]), person).0
+        })
+        .expect("the bot's browser to come back");
+
+    assert_eq!(state.control, BrowserControl::Human);
+    rig.eval_until(
+        "alpha",
+        "document.cookie",
+        "controlled=false",
+        Duration::from_secs(10),
+    );
+}

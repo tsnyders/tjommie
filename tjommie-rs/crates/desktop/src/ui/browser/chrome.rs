@@ -15,7 +15,7 @@ use gpui_kit::base::input::InputState;
 use protocol::browser::{BrowserControl, BrowserState, BrowserTab, HistoryAction, TabAction};
 use protocol::model::{BotColor, BotShape};
 
-use super::{BrowserCommand, BrowserView, logins};
+use super::{BrowserCommand, BrowserView, SignIn, logins};
 use crate::guard::guarded;
 use crate::keymap::Dismiss;
 use crate::model::browser_geometry::google_sign_in_rejected;
@@ -52,6 +52,49 @@ pub fn who(state: &BrowserState, bot_name: &str) -> String {
         "Another device is controlling this browser. You can watch.".into()
     } else {
         format!("{bot_name} is using this browser")
+    }
+}
+
+/// A line about signing in: its id, its words, and its button (id, name, what it does).
+type SignInNote = (
+    &'static str,
+    &'static str,
+    Option<(&'static str, &'static str, BrowserCommand)>,
+);
+
+/// What the panel says about signing in, with its button: Google's refusal in front, or the Chrome window that is open.
+fn sign_in_note(view: &BrowserView) -> Option<SignInNote> {
+    let refused = view
+        .state
+        .as_ref()
+        .and_then(active_tab)
+        .is_some_and(|tab| google_sign_in_rejected(&tab.url));
+    match view.sign_in {
+        SignIn::Waiting => Some((
+            "browser.signing",
+            "A Chrome window opened. Sign in there, leave it open, and press Done here when you are finished.",
+            Some(("browser.signed_in", "Done", BrowserCommand::SignedIn)),
+        )),
+        SignIn::Saving => Some((
+            "browser.signing",
+            "Saving your sign-in. This takes about half a minute.",
+            None,
+        )),
+        SignIn::Offered if refused => Some((
+            "browser.google",
+            "Google refuses sign-in in a browser an app controls. Sign in with Chrome itself, and it carries over here.",
+            Some((
+                "browser.sign_in",
+                "Sign in with Chrome",
+                BrowserCommand::SignIn,
+            )),
+        )),
+        SignIn::Off if refused => Some((
+            "browser.google",
+            "Google may block sign-in in automated browsers.",
+            None,
+        )),
+        SignIn::Off | SignIn::Offered => None,
     }
 }
 
@@ -108,29 +151,37 @@ impl Chrome<'_> {
                 .child(self.tabs(state, human, &send, &theme, &colors))
                 .child(self.address_row(state, human, &send, window, cx))
                 .child(self.control_bar(state, human, &send, window, cx));
-            if active_tab(state).is_some_and(|tab| google_sign_in_rejected(&tab.url)) {
-                chrome = chrome.child(
-                    div()
-                        .semantic("browser.google", Role::Paragraph)
-                        .aria_label("Google may block sign-in in automated browsers.")
-                        .mt(r(theme.space.s8))
-                        .mx(r(theme.space.s12))
-                        .type_style(&theme.typography.desktop.small)
-                        .text_color(hsla(colors.text.secondary))
-                        .child("Google may block sign-in in automated browsers."),
-                );
-            }
-            if let Some(dialog) = &state.dialog {
-                chrome = chrome.child(page_dialog(
-                    dialog,
-                    human,
-                    &self.prompt,
-                    &self.on_command,
-                    &send,
-                    &theme,
-                    &colors,
-                ));
-            }
+        }
+        if let Some((id, text, button)) = sign_in_note(self.view) {
+            chrome = chrome.child(
+                div()
+                    .semantic(id, Role::Status)
+                    .aria_label(text)
+                    .flex()
+                    .items_center()
+                    .gap(r(theme.space.s8))
+                    .mt(r(theme.space.s8))
+                    .mx(r(theme.space.s12))
+                    .type_style(&theme.typography.desktop.small)
+                    .text_color(hsla(colors.text.secondary))
+                    .child(div().flex_1().min_w_0().child(text))
+                    .children(button.map(|(id, label, command)| {
+                        Pill::new(id, label).small().on_press(send(command))
+                    })),
+            );
+        }
+        if let Some(state) = state
+            && let Some(dialog) = &state.dialog
+        {
+            chrome = chrome.child(page_dialog(
+                dialog,
+                human,
+                &self.prompt,
+                &self.on_command,
+                &send,
+                &theme,
+                &colors,
+            ));
         }
         let retry = state.is_none();
         chrome
@@ -307,7 +358,12 @@ impl Chrome<'_> {
                     .text_color(hsla(colors.icon.muted)),
             )
             .child(div().flex_1().min_w_0().child(self.address.clone()));
-        let menu = logins::menu(state, window, cx);
+        let menu = logins::menu(
+            state,
+            (self.view.sign_in == SignIn::Offered).then(|| send(BrowserCommand::SignIn)),
+            window,
+            cx,
+        );
         div()
             .flex()
             .flex_none()
@@ -396,7 +452,7 @@ impl Chrome<'_> {
     }
 }
 
-type SendFn = Box<dyn Fn(&mut Window, &mut App)>;
+pub type SendFn = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// The page's JavaScript dialog: answerable only by the person in control.
 fn page_dialog(

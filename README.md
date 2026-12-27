@@ -99,7 +99,7 @@ If a routine fails, Tjommie shows a notification.
 
 Turn on **Browser** in an agent's settings. Then open the panel beside its chat with the panel button, **Ctrl+B**, or **Open browser** in the chat's More menu. In a window too narrow for both, the panel opens over the chat instead; **Escape** closes it.
 The browser is built into Tjommie and uses Microsoft Edge WebView2. You and the agent share the same tabs, and each agent keeps its own browser profile.
-Click **Take control** before you type or click, and **Return to agent** to hand the page back. Google may block sign-in in automated browsers, and Tjommie says so in the panel.
+Click **Take control** before you type or click, and **Return to agent** to hand the page back. Google may block sign-in in automated browsers, and Tjommie says so in the panel. On a Mac, **Sign in with Chrome** there opens a normal Chrome window to sign in with.
 
 The key button beside the address opens the logins menu: **Fill a saved login**, **Saved logins** and **Manage logins**.
 Settings, then Logins, lists the logins saved on the PC that runs your agents. A new login is typed into a separate Logins window, and its username and password never appear in the main window or in a chat.

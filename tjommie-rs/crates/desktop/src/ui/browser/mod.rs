@@ -31,7 +31,7 @@ use crate::motion::keyboard::Trigger;
 
 /// What the panel shows of one bot's browser (T1.4): the state, a remote PC's page as a picture (this PC's page is
 /// WebView2's own), what went wrong, and whether a command is busy.
-pub use crate::model::browser_session::BrowserView;
+pub use crate::model::browser_session::{BrowserView, SignIn};
 
 /// What the person asks of a bot's browser in the panel (`BrowserControls`, browser-panel.tsx).
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +55,10 @@ pub enum BrowserCommand {
     Show,
     /// The panel stops showing it (closed, another pane, another bot): the browser goes back to the bot.
     Hide,
+    /// Sign in through an ordinary Chrome window (macOS): the browser closes, and its tabs come back afterwards.
+    SignIn,
+    /// The person is done in that window.
+    SignedIn,
 }
 
 /// Takes a remote panel's command for a bot to the store's session.

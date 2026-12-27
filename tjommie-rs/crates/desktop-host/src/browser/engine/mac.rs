@@ -15,6 +15,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::channel::oneshot;
 use futures::future::{Either, LocalBoxFuture};
 use protocol::browser::{
     BrowserControl, BrowserDialog, BrowserState, BrowserTab, HistoryAction, TabAction,
@@ -44,6 +45,7 @@ use crate::vault::fill::{self, FillError, LoginFields};
 use crate::vault::storage::VaultSecret;
 
 mod live;
+mod sign_in;
 
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
@@ -176,6 +178,8 @@ pub struct Engine {
     last_used: Cell<Instant>,
     /// Each remote controller that spoke to this engine, and until when it is refused after disconnecting.
     remotes: RefCell<HashMap<String, Option<Instant>>>,
+    /// The bots whose person signs in through an ordinary Chrome window, with what tells it they are done (used once).
+    signing: RefCell<HashMap<String, Option<oneshot::Sender<()>>>>,
     _events: async_channel::Sender<HostEvent>,
     notify: async_channel::Sender<Notification>,
 }
@@ -266,6 +270,7 @@ impl Engine {
                 pages: RefCell::new(HashMap::new()),
                 last_used: Cell::new(now),
                 remotes: RefCell::new(HashMap::new()),
+                signing: RefCell::new(HashMap::new()),
                 _events: events,
                 notify,
             }
@@ -497,6 +502,9 @@ impl Engine {
 
     /// The bot's active page, opening its browser at the start address first if it is not open.
     async fn ensure_open(&self, bot: &BotIdentity) -> Result<String, EngineError> {
+        if self.signing.borrow().contains_key(&bot.id) {
+            return Err(EngineError::refused(sign_in::SIGNING_IN));
+        }
         if let Some((page, _)) = self.active_page(&bot.id) {
             return Ok(page);
         }
@@ -505,10 +513,15 @@ impl Engine {
             let url = self.config.start_url.clone();
             return self.add_tab(&bot.id, &url).await;
         }
+        let url = self.config.start_url.clone();
+        self.open_at(bot, &url).await
+    }
+
+    /// Opens the bot's browser, which is closed, with one page at `url`.
+    async fn open_at(&self, bot: &BotIdentity, url: &str) -> Result<String, EngineError> {
         let store = self.stores.borrow_mut().store_for(&bot.id).map_err(kept)?;
         let page = uuid::Uuid::new_v4().to_string();
-        let url = self.config.start_url.clone();
-        let state = TabState::new(&url);
+        let state = TabState::new(url);
         self.pages
             .borrow_mut()
             .insert(page.clone(), (bot.id.clone(), state.clone()));
@@ -535,7 +548,7 @@ impl Engine {
                 live: live::Live::default(),
             },
         );
-        if let Err(error) = self.open_page(&page, &url).await {
+        if let Err(error) = self.open_page(&page, url).await {
             self.bots.borrow_mut().remove(&bot.id);
             self.pages.borrow_mut().remove(&page);
             return Err(EngineError::Com(error));
@@ -723,8 +736,19 @@ impl Engine {
         self.forget_watchers().await;
     }
 
-    /// Closes every page of the bot; its Chrome closes with the last one.
+    /// Closes the bot's browser, and the window its person signs in with.
     pub async fn close_bot(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
+        if self.signing.borrow_mut().remove(id).is_some() {
+            self.backend
+                .end_window(id)
+                .await
+                .map_err(EngineError::Refused)?;
+        }
+        self.close_pages(id).await
+    }
+
+    /// Closes every page of the bot; its Chrome closes with the last one.
+    async fn close_pages(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
         let Some(bot) = self.bots.borrow_mut().remove(id) else {
             return Ok(());
         };

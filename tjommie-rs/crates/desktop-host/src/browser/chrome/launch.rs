@@ -128,6 +128,8 @@ fn make_profile(profile: &Path) -> Result<(), LaunchError> {
 /// - Only the browser's own kinds of address load. Chrome hands a `mailto:` link to the Mac's mail app without asking, and
 ///   for any other app's link it puts up a question that nobody can see here, and which holds the page.
 /// - Screen capture is refused, instead of waiting on a picker nobody can see.
+/// - Chrome itself never signs in: a Google sign-in in the window of [`open_window`] stays with the page, so the
+///   person's own Chrome data never syncs into the bot's profile.
 fn write_preferences(profile: &Path) -> std::io::Result<()> {
     type Fields = serde_json::Map<String, Value>;
     let folder = profile.join("Default");
@@ -145,6 +147,7 @@ fn write_preferences(profile: &Path) -> std::io::Result<()> {
         ("policy", "url_blocklist", json!(["*"])),
         ("policy", "url_allowlist", json!(ALLOWED_ADDRESSES)),
         ("hardware", "screen_capture_enabled", json!(false)),
+        ("signin", "allowed_on_next_startup", json!(false)),
     ] {
         let group = preferences.entry(group).or_insert_with(|| json!({}));
         if !group.is_object() {
@@ -348,26 +351,80 @@ fn is_alive(pid: libc::pid_t) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Kills a Chrome an earlier run left on this profile, so the new one can take the profile (SP7 §5).
-fn kill_stale(profile: &Path) {
-    let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else {
-        return;
-    };
-    let Some(pid) = lock_pid(&target) else {
-        return;
-    };
-    if !is_our_chrome(pid, profile) {
-        return;
-    }
-    log::warn!("killing a Chrome left over on its profile (pid {pid})");
-    // SAFETY: plain signal to a pid checked above.
+/// The Chrome that runs on this profile now.
+fn chrome_on(profile: &Path) -> Option<libc::pid_t> {
+    let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    lock_pid(&target).filter(|pid| is_our_chrome(*pid, profile))
+}
+
+/// Signals a Chrome [`chrome_on`] found, and waits up to `grace` for its end.
+fn end(pid: libc::pid_t, signal: libc::c_int, grace: Duration) {
+    // SAFETY: plain signal to a pid `chrome_on` checked.
     unsafe {
-        libc::kill(pid, libc::SIGKILL);
+        libc::kill(pid, signal);
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + grace;
     while is_alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Kills a Chrome an earlier run left on this profile, so the new one can take the profile (SP7 §5).
+fn kill_stale(profile: &Path) {
+    if let Some(pid) = chrome_on(profile) {
+        log::warn!("killing a Chrome left over on its profile (pid {pid})");
+        end(pid, libc::SIGKILL, Duration::from_secs(2));
+    }
+}
+
+/// The options of the ordinary window a person signs in with: none that controls Chrome, which is what Google refuses.
+/// Web addresses only, since pages chose them: never an option.
+pub fn window_arguments(profile: &Path, urls: &[String]) -> Vec<OsString> {
+    let mut user_data = OsString::from("--user-data-dir=");
+    user_data.push(profile);
+    let web = |url: &&String| url.starts_with("https://") || url.starts_with("http://");
+    [
+        user_data,
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+    ]
+    .into_iter()
+    .chain(urls.iter().filter(web).map(OsString::from))
+    .collect()
+}
+
+/// Opens the bot's profile (its browser must be closed) in an ordinary Chrome window that nothing controls. The child ends
+/// when that Chrome quits.
+pub fn open_window(
+    chrome: &Path,
+    data_root: &Path,
+    bot_id: &str,
+    urls: &[String],
+) -> Result<Child, LaunchError> {
+    let profile = profile_dir(data_root, bot_id)?;
+    make_profile(&profile)?;
+    kill_stale(&profile);
+    write_preferences(&profile).map_err(|error| LaunchError::Profile(error.to_string()))?;
+    // `chrome` is `Google Chrome.app/Contents/MacOS/Google Chrome`. macOS opens the app, so its window comes to the front.
+    let app = chrome.ancestors().nth(3).unwrap_or(chrome);
+    crate::spawn::command("/usr/bin/open")
+        .args(["-n", "-W", "-a"])
+        .arg(app)
+        .arg("--args")
+        .args(window_arguments(&profile, urls))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(LaunchError::Spawn)
+}
+
+/// Quits the Chrome of [`open_window`] and waits until it is gone.
+pub fn end_window(profile: &Path) {
+    if let Some(pid) = chrome_on(profile) {
+        end(pid, libc::SIGTERM, CLOSE_GRACE);
+    }
+    kill_stale(profile);
 }
 
 /// A pipe both ends of which close on exec, so no other child inherits them.
@@ -595,6 +652,7 @@ mod tests {
         assert_eq!(fresh["policy"]["url_blocklist"], json!(["*"]));
         assert_eq!(fresh["policy"]["url_allowlist"], json!(ALLOWED_ADDRESSES));
         assert_eq!(fresh["hardware"]["screen_capture_enabled"], json!(false));
+        assert_eq!(fresh["signin"]["allowed_on_next_startup"], json!(false));
 
         std::fs::write(
             &file,
@@ -613,6 +671,29 @@ mod tests {
         std::fs::write(&file, "half a fi").unwrap();
         write_preferences(profile.path()).unwrap();
         assert_eq!(read(), fresh);
+    }
+
+    // Google refuses a Chrome with any option that controls it.
+    #[test]
+    fn a_sign_in_window_is_an_ordinary_chrome_at_web_addresses_only() {
+        let urls = [
+            "https://a.test/?q=1",
+            "--remote-debugging-port=1",
+            "file:///etc/hosts",
+            "http://b.test/",
+        ];
+        let arguments = window_arguments(Path::new("/p/r"), &urls.map(String::from));
+        let arguments: Vec<&str> = arguments.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            arguments,
+            [
+                "--user-data-dir=/p/r",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "https://a.test/?q=1",
+                "http://b.test/",
+            ]
+        );
     }
 
     #[test]

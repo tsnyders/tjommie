@@ -1,0 +1,7 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sign-in fixture</title>
+<p id="ok">signs you in once, and remembers whether an app controlled the browser that did it</p>
+<script>
+  if (!document.cookie) document.cookie = `controlled=${navigator.webdriver}; max-age=86400; path=/`;
+</script>
