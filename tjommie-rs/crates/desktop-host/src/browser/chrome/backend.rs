@@ -403,6 +403,32 @@ impl Chromes {
         }
     }
 
+    /// Opens the bot's profile (its browser must be closed) in an ordinary Chrome window. The answer comes when that
+    /// Chrome quits.
+    pub async fn open_window(
+        &self,
+        bot: &str,
+        urls: &[String],
+    ) -> Result<LocalBoxFuture<'static, Result<(), String>>, String> {
+        let (chrome, data_root) = (self.setup.chrome.clone(), self.setup.data_root.clone());
+        let (bot, urls) = (bot.to_owned(), urls.to_owned());
+        let mut window = off_thread(move || launch::open_window(&chrome, &data_root, &bot, &urls))
+            .await?
+            .map_err(|error| error.to_string())?;
+        Ok(Box::pin(async move {
+            match off_thread(move || window.wait()).await? {
+                Ok(status) if status.success() => Ok(()),
+                _ => Err("Google Chrome did not open.".to_owned()),
+            }
+        }))
+    }
+
+    /// Quits the Chrome of [`Self::open_window`].
+    pub async fn end_window(&self, bot: &str) -> Result<(), String> {
+        let profile = launch::profile_dir(&self.setup.data_root, bot).map_err(|e| e.to_string())?;
+        off_thread(move || launch::end_window(&profile)).await
+    }
+
     /// Removes the bot's Chrome profile (its browser must be closed).
     pub async fn remove_profile(&self, bot: &str) -> Result<(), String> {
         let profile = launch::profile_dir(&self.setup.data_root, bot).map_err(|e| e.to_string())?;

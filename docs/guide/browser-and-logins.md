@@ -17,6 +17,16 @@ Each agent has its own browser profile, separate from yours.
 2. Do your part, for example a sign-in or a code from your phone.
 3. Choose **Return to agent**.
 
+## Sign in with Chrome (Mac)
+
+Google and some other sites refuse sign-in in a browser an app controls ("This browser or app may not be secure"). An ordinary Chrome window is allowed:
+
+1. Choose **Sign in with Chrome** in the browser panel, or in the menu of its key button. A Chrome window opens with the agent's pages.
+2. Sign in there. Leave the window open.
+3. Choose **Done** in the panel. It takes about half a minute, then the agent's pages load again, signed in.
+
+Text you typed in a page but did not send is lost. The agent waits while you sign in.
+
 ## Saved logins (Windows)
 
 1. Open **Settings**, then **Logins**, and choose **Unlock on host**.
@@ -29,5 +39,5 @@ Before it fills anything, Tjommie asks you to confirm the exact website. The use
 ## Limits
 
 - Saved logins are not available on a Mac.
-- Google may block sign-in in automated browsers.
+- **Sign in with Chrome** is not available on Windows yet.
 - On the phone you can watch the browser, but not control it.

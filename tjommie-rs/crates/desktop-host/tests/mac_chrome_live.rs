@@ -342,3 +342,85 @@ fn copy_cut_and_paste_reach_the_mac_clipboard() {
     on_mac(&mut rig, "déjà vu from the Mac");
     rig.eval_until("alpha", value, "", Duration::from_secs(5));
 }
+
+/// Signing in where a controlled browser is refused: the page sees an ordinary Chrome, and what it stored is there once
+/// the bot's browser is back.
+#[test]
+fn a_sign_in_in_an_ordinary_chrome_window_carries_over() {
+    if common::skip() {
+        return;
+    }
+    let mut rig = Rig::new();
+    rig.open("alpha");
+    let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+    rig.ui
+        .run(async move {
+            engine
+                .control(&bot, BrowserControl::Human, "local", true, None)
+                .await
+        })
+        .expect("take control on the Mac");
+
+    let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+    let url = rig.server.url("sign-in.html");
+    let state = rig
+        .ui
+        .run(async move {
+            let person = async {
+                common::after(Duration::from_secs(10)).await;
+                assert!(engine.begin_tool(&bot).await.is_err(), "the bot waits");
+                assert!(engine.signed_in("alpha"), "a sign-in waits for Done");
+            };
+            futures::join!(engine.sign_in(&bot, vec![url]), person).0
+        })
+        .expect("the bot's browser to come back");
+
+    assert_eq!(state.control, BrowserControl::Human);
+    rig.eval_until(
+        "alpha",
+        "document.cookie",
+        "controlled=false",
+        Duration::from_secs(10),
+    );
+}
+
+/// Quitting Tjommie, or switching the bot's browser off, during a sign-in takes the ordinary window along.
+#[test]
+fn a_sign_in_ends_with_the_app_or_the_bots_browser() {
+    use desktop_host::browser::engine::{BotEvent, EngineError};
+
+    if common::skip() {
+        return;
+    }
+    for quits in [true, false] {
+        let mut rig = Rig::new();
+        rig.open("alpha");
+        let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+        let url = rig.server.url("sign-in.html");
+        let ended = rig.ui.run(async move {
+            engine
+                .control(&bot, BrowserControl::Human, "local", true, None)
+                .await?;
+            let ending = async {
+                common::after(Duration::from_secs(10)).await;
+                if quits {
+                    engine.close_all().await.expect("close every browser");
+                } else {
+                    let id = "alpha".to_owned();
+                    let off = BotEvent::Updated { id, browser: false };
+                    engine.on_bot_event(off).await;
+                }
+            };
+            // Well before the wait for the cookies would be over.
+            let signing = engine.sign_in(&bot, vec![url]);
+            let both = futures::future::join(signing, ending);
+            let late = common::after(Duration::from_secs(25));
+            futures::pin_mut!(both, late);
+            match futures::future::select(both, late).await {
+                futures::future::Either::Left(((result, ()), _)) => result,
+                futures::future::Either::Right(_) => panic!("the window stayed open"),
+            }
+        });
+        assert!(matches!(ended, Err(EngineError::NotOpen)));
+    }
+}

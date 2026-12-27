@@ -11,6 +11,7 @@ use protocol::model::{Autonomy, BotColor, BotShape, BotState, Provider};
 
 use super::*;
 use crate::theme::Theme;
+use crate::ui::browser::SignIn;
 
 fn bot(id: &str, browser: bool) -> Bot {
     Bot {
@@ -473,8 +474,62 @@ fn says_google_may_block_sign_in_only_on_googles_rejected_page(cx: &mut gpui::Te
     let (panel, _, cx) = panel_window(cx, bot("b1", true), Some(shown(rejected)));
     open_browser(&panel, cx);
     assert!(cx.debug_bounds("browser.google").is_some());
+    // No Chrome window to sign in with: another PC's browser.
+    assert!(cx.debug_bounds("browser.sign_in").is_none());
     set_remote(shown(state(BrowserControl::Bot)), cx);
     assert!(cx.debug_bounds("browser.google").is_none());
+}
+
+// Google refuses every browser an app controls, so the person signs in with Chrome itself.
+#[gpui::test]
+fn googles_refusal_offers_signing_in_with_chrome(cx: &mut gpui::TestAppContext) {
+    let mut rejected = state(BrowserControl::Bot);
+    if let Some(tab) = rejected.tabs.first_mut() {
+        tab.url = "https://accounts.google.com/v3/signin/rejected?x=1".into();
+    }
+    let offered = |state| BrowserView {
+        sign_in: SignIn::Offered,
+        ..shown(state)
+    };
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(offered(rejected)));
+    open_browser(&panel, cx);
+    click("browser.sign_in", cx);
+    assert_eq!(*sent.borrow(), [BrowserCommand::SignIn]);
+    set_remote(offered(state(BrowserControl::Bot)), cx);
+    assert!(cx.debug_bounds("browser.sign_in").is_none());
+}
+
+#[gpui::test]
+fn any_page_can_be_signed_in_to_with_chrome_from_the_logins_menu(cx: &mut gpui::TestAppContext) {
+    let view = |sign_in| BrowserView {
+        sign_in,
+        ..shown(state(BrowserControl::Bot))
+    };
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view(SignIn::Off)));
+    open_browser(&panel, cx);
+    click("browser.logins", cx);
+    assert!(cx.debug_bounds("browser.logins.saved").is_some());
+    assert!(cx.debug_bounds("browser.logins.chrome").is_none());
+    set_remote(view(SignIn::Offered), cx);
+    click("browser.logins.chrome", cx);
+    assert_eq!(*sent.borrow(), [BrowserCommand::SignIn]);
+}
+
+#[gpui::test]
+fn a_sign_in_waits_for_done_then_says_it_is_saving(cx: &mut gpui::TestAppContext) {
+    let view = |sign_in| BrowserView {
+        sign_in,
+        ..BrowserView::default()
+    };
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view(SignIn::Waiting)));
+    open_browser(&panel, cx);
+    assert!(cx.debug_bounds("browser.signing").is_some());
+    assert!(cx.debug_bounds("browser.opening").is_none());
+    click("browser.signed_in", cx);
+    assert_eq!(*sent.borrow(), [BrowserCommand::SignedIn]);
+    set_remote(view(SignIn::Saving), cx);
+    assert!(cx.debug_bounds("browser.signing").is_some());
+    assert!(cx.debug_bounds("browser.signed_in").is_none());
 }
 
 // browser-panel.test.tsx: "shows a page dialog, answerable only by the user"

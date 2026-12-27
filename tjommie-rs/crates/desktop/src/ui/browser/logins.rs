@@ -21,6 +21,7 @@ use protocol::vault::{
 use url::Url;
 
 use super::BrowserData;
+use super::chrome::SendFn;
 use crate::guard::guarded;
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::problem;
@@ -78,8 +79,13 @@ fn send(action: VaultHostAction, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The key button and its menu, for the bot's page at `state`.
-pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The key button and its menu, for the bot's page at `state`. `sign_in` opens Chrome itself to sign in with, where it can.
+pub fn menu(
+    state: &BrowserState,
+    sign_in: Option<SendFn>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let _ = window;
     let url = super::chrome::active_tab(state).map_or(String::new(), |tab| tab.url.clone());
     let origin = fill_origin(&url);
@@ -103,7 +109,7 @@ pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyEleme
         fill.end("Take control first")
     };
     let _ = cx;
-    Menu::new("browser.logins.menu", |open, _, _| {
+    let menu = Menu::new("browser.logins.menu", |open, _, _| {
         div()
             .when(open, |trigger| trigger.rounded_full())
             .child(IconButton::new("browser.logins", "key-round", "Logins").expanded(open))
@@ -113,8 +119,14 @@ pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyEleme
     .offset(px(6.))
     .note(format!("Logins for {site}"))
     .item(fill)
-    .item(MenuItem::new("browser.logins.saved", "Saved logins", saved).icon("key-round"))
-    .item(
+    .item(MenuItem::new("browser.logins.saved", "Saved logins", saved).icon("key-round"));
+    let menu = match sign_in {
+        Some(sign_in) => menu.item(
+            MenuItem::new("browser.logins.chrome", "Sign in with Chrome", sign_in).icon("globe"),
+        ),
+        None => menu,
+    };
+    menu.item(
         MenuItem::new("browser.logins.manage", "Manage logins", |_, cx| {
             cx.navigate(Route::Settings(Section::Logins))
         })
