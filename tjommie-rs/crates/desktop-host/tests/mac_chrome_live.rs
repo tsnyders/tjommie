@@ -369,7 +369,7 @@ fn a_sign_in_in_an_ordinary_chrome_window_carries_over() {
             let person = async {
                 common::after(Duration::from_secs(10)).await;
                 assert!(engine.begin_tool(&bot).await.is_err(), "the bot waits");
-                engine.signed_in("alpha");
+                assert!(engine.signed_in("alpha"), "a sign-in waits for Done");
             };
             futures::join!(engine.sign_in(&bot, vec![url]), person).0
         })
@@ -382,4 +382,45 @@ fn a_sign_in_in_an_ordinary_chrome_window_carries_over() {
         "controlled=false",
         Duration::from_secs(10),
     );
+}
+
+/// Quitting Tjommie, or switching the bot's browser off, during a sign-in takes the ordinary window along.
+#[test]
+fn a_sign_in_ends_with_the_app_or_the_bots_browser() {
+    use desktop_host::browser::engine::{BotEvent, EngineError};
+
+    if common::skip() {
+        return;
+    }
+    for quits in [true, false] {
+        let mut rig = Rig::new();
+        rig.open("alpha");
+        let (engine, bot) = (rig.engine.clone(), rig.bot("alpha"));
+        let url = rig.server.url("sign-in.html");
+        let ended = rig.ui.run(async move {
+            engine
+                .control(&bot, BrowserControl::Human, "local", true, None)
+                .await?;
+            let ending = async {
+                common::after(Duration::from_secs(10)).await;
+                if quits {
+                    engine.close_all().await.expect("close every browser");
+                } else {
+                    let id = "alpha".to_owned();
+                    let off = BotEvent::Updated { id, browser: false };
+                    engine.on_bot_event(off).await;
+                }
+            };
+            // Well before the wait for the cookies would be over.
+            let signing = engine.sign_in(&bot, vec![url]);
+            let both = futures::future::join(signing, ending);
+            let late = common::after(Duration::from_secs(25));
+            futures::pin_mut!(both, late);
+            match futures::future::select(both, late).await {
+                futures::future::Either::Left(((result, ()), _)) => result,
+                futures::future::Either::Right(_) => panic!("the window stayed open"),
+            }
+        });
+        assert!(matches!(ended, Err(EngineError::NotOpen)));
+    }
 }

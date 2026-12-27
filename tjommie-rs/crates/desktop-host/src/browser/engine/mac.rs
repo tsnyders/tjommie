@@ -727,7 +727,17 @@ impl Engine {
         false
     }
 
-    pub async fn on_bot_event(self: &Rc<Self>, _event: BotEvent) {}
+    /// A bot that is deleted or loses its browser ends the sign-in its person has open.
+    pub async fn on_bot_event(self: &Rc<Self>, event: BotEvent) {
+        let (BotEvent::Deleted { id } | BotEvent::Updated { id, browser: false }) = event else {
+            return;
+        };
+        if self.signing.borrow().contains_key(&id)
+            && let Err(error) = self.close_bot(&id).await
+        {
+            log::warn!("could not end a sign-in: {error}");
+        }
+    }
 
     pub async fn on_bot_list(self: &Rc<Self>, _listed: &[(String, bool)]) {}
 
@@ -769,7 +779,9 @@ impl Engine {
     }
 
     pub async fn close_all(self: &Rc<Self>) -> Result<(), EngineError> {
-        let ids: Vec<String> = self.bots.borrow().keys().cloned().collect();
+        // A bot whose person is signing in has no browser open, only the window for that.
+        let mut ids: Vec<String> = self.bots.borrow().keys().cloned().collect();
+        ids.extend(self.signing.borrow().keys().cloned());
         for id in ids {
             self.close_bot(&id).await?;
         }

@@ -72,7 +72,7 @@ fn sign_in_note(view: &BrowserView) -> Option<SignInNote> {
     match view.sign_in {
         SignIn::Waiting => Some((
             "browser.signing",
-            "A Chrome window opened. Sign in there, leave it open, and press Done here when you are finished.",
+            "Sign in using the Chrome window that opens. Leave it open, and press Done here when you are finished.",
             Some(("browser.signed_in", "Done", BrowserCommand::SignedIn)),
         )),
         SignIn::Saving => Some((

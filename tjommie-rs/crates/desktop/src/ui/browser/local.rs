@@ -602,6 +602,10 @@ fn sign_in(bot: &Bot, cx: &mut App) {
             cx.update(|cx| {
                 if let Some(local) = local_mut(cx) {
                     local.signing.remove(&identity.id);
+                    // Nothing came back: without the old tabs, the panel offers to open the browser again.
+                    if local.engine.state(&identity.id, LOCAL).is_err() {
+                        local.states.remove(&identity.id);
+                    }
                 }
                 accept(&identity.id, result, cx);
             });
@@ -616,9 +620,9 @@ fn sign_in(bot: &Bot, cx: &mut App) {
 fn signed_in(bot_id: &str, cx: &mut App) {
     if let Some(local) = local_mut(cx)
         && let Some(sign_in) = local.signing.get_mut(bot_id)
+        && local.engine.signed_in(bot_id)
     {
         *sign_in = SignIn::Saving;
-        local.engine.signed_in(bot_id);
         cx.refresh_windows();
     }
 }

@@ -41,12 +41,10 @@ impl Engine {
         reopened
     }
 
-    /// The person is done in the window of [`Self::sign_in`].
-    pub fn signed_in(&self, id: &str) {
+    /// The person is done in the window of [`Self::sign_in`]. False while no sign-in waits for that.
+    pub fn signed_in(&self, id: &str) -> bool {
         let done = self.signing.borrow_mut().get_mut(id).and_then(Option::take);
-        if let Some(done) = done {
-            let _ = done.send(());
-        }
+        done.is_some_and(|done| done.send(()).is_ok())
     }
 
     async fn sign_in_window(
@@ -56,6 +54,9 @@ impl Engine {
         pressed: oneshot::Receiver<()>,
     ) -> Result<(), EngineError> {
         self.close_pages(id).await?;
+        if !self.signing.borrow().contains_key(id) {
+            return Err(EngineError::NotOpen);
+        }
         let quit = self
             .backend
             .open_window(id, urls)
@@ -64,8 +65,11 @@ impl Engine {
         match select(pressed, quit).await {
             // A Chrome the person quits writes everything itself.
             Either::Right((quit, _)) => quit.map_err(EngineError::Refused),
-            Either::Left((_, quit)) => {
-                select(self.sleep(COOKIE_WRITE), quit).await;
+            Either::Left((pressed, quit)) => {
+                // Dropped, not pressed: the bot was closed while the window opened, and nothing is worth saving.
+                if pressed.is_ok() {
+                    select(self.sleep(COOKIE_WRITE), quit).await;
+                }
                 self.backend
                     .end_window(id)
                     .await
@@ -85,7 +89,9 @@ impl Engine {
         };
         self.open_at(bot, &first).await?;
         for url in others {
-            self.add_tab(&bot.id, url).await?;
+            if let Err(error) = self.add_tab(&bot.id, url).await {
+                log::warn!("could not open a tab again after a sign-in: {error}");
+            }
         }
         self.with_bot(&bot.id, |bot| bot.active = 0)?;
         self.control_open(&bot.id, BrowserControl::Human, LOCAL, true, None)
