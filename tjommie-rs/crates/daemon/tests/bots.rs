@@ -393,12 +393,14 @@ fn tells_the_bot_about_tjommies_tools_and_about_its_browser_only_when_it_has_one
         assert!(prompt.contains(name), "{name}");
     }
     assert!(!prompt.contains("browser tools"));
+    let prompt = bot_prompt(&StoredBot {
+        browser: true,
+        ..bot
+    });
+    assert!(prompt.contains("browser tools"));
     assert!(
-        bot_prompt(&StoredBot {
-            browser: true,
-            ..bot
-        })
-        .contains("browser tools")
+        prompt.contains("choose Return to agent"),
+        "the browser panel's own button"
     );
 }
 

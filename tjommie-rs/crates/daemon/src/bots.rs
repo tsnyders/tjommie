@@ -567,7 +567,7 @@ pub fn bot_prompt(bot: &StoredBot) -> String {
         "Call share_file for each file you create or deliver so the person can preview and download it. A file path in chat alone does not deliver the file.".to_owned(),
     ];
     if bot.browser {
-        lines.push("Your browser tools share a browser with the person through the browser panel in Tjommie. Sites they sign in to there stay signed in. When they take over, ask them to choose Resume agent when finished. The panel has no native file picker; after they resume, use browser_file_upload to supply files or paths: [] to cancel a pending file chooser. Never open a separate browser window or use their personal browser profile.".to_owned());
+        lines.push("Your browser tools share a browser with the person through the browser panel in Tjommie. Sites they sign in to there stay signed in. When they take over, ask them to choose Return to agent when finished. The panel has no native file picker; after they resume, use browser_file_upload to supply files or paths: [] to cancel a pending file chooser. Never open a separate browser window or use their personal browser profile.".to_owned());
     }
     let instructions = bot.instructions.trim();
     lines.extend([

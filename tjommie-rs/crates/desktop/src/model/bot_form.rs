@@ -295,7 +295,7 @@ pub fn autonomy_help_on(host: AgentHost, autonomy: Autonomy, provider: Provider)
         },
         Autonomy::Folder => match provider {
             Provider::Claude => {
-                "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command."
+                "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before most shell commands."
             }
             Provider::Codex => match host {
                 AgentHost::Windows => {
@@ -592,7 +592,7 @@ mod tests {
     fn says_what_own_folder_protects_for_each_cli() {
         assert!(
             autonomy_help(Autonomy::Folder, Provider::Claude)
-                .contains("Claude agents also ask before each shell command.")
+                .contains("Claude agents also ask before most shell commands.")
         );
         assert!(
             autonomy_help(Autonomy::Folder, Provider::Codex)

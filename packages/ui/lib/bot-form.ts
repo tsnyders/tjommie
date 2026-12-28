@@ -120,7 +120,7 @@ export function autonomyHelp(autonomy: Autonomy, provider: Provider): string {
   if (autonomy === "full") return "Full auto: never asks. It can run any command and change any file your Windows account can.";
   switch (provider) {
     case "claude":
-      return "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command.";
+      return "Own folder: works freely inside its own folder and asks before anything else. Claude agents also ask before most shell commands.";
     case "codex":
       return "Own folder: works freely inside its own folder and asks before anything else. It can still read the rest of your user profile, and Codex agents can read each other's folders.";
     case "opencode":
