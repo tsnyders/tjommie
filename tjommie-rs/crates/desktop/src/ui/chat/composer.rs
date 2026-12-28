@@ -1873,9 +1873,13 @@ impl Render for Composer {
             .capture_action(cx.listener(|this, _: &Paste, _, cx| {
                 guarded("paste a picture", || {
                     // Text wins: Word and Excel copy a picture of it beside it.
-                    let copied = cx
-                        .read_from_clipboard()
-                        .filter(|item| item.text().is_none());
+                    // `item.text()` would count a copied file's path too.
+                    let copied = cx.read_from_clipboard().filter(|item| {
+                        !item
+                            .entries()
+                            .iter()
+                            .any(|entry| matches!(entry, ClipboardEntry::String(_)))
+                    });
                     let picture = copied.iter().flat_map(ClipboardItem::entries).find_map(
                         |entry| match entry {
                             ClipboardEntry::Image(picture) => Some(picture),
@@ -3278,6 +3282,23 @@ mod tests {
             cx.simulate_keystrokes("enter");
             draw(cx);
             assert_eq!(calls_to(&calls, "chat.send")[0]["text"], "a cell");
+        }
+
+        /// Some screenshot tools copy the file they saved beside the picture: the picture is attached, no path typed.
+        #[gpui::test]
+        fn a_pasted_screenshot_beside_its_own_file_is_attached(cx: &mut TestAppContext) {
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let picture = copied_picture(gpui::ImageFormat::Png);
+            let mut item = gpui::ClipboardItem::new_image(&picture);
+            item.entries
+                .push(gpui::ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("C:/shots/a.png")].into(),
+                )));
+            cx.write_to_clipboard(item);
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert_eq!(text("composer.b1.file.1"), "Screenshot.png");
         }
 
         /// A picture that can't be read says so, and attaches nothing.
