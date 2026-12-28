@@ -15,6 +15,8 @@
 //! waits until every upload there has finished; a failed one says why and offers Retry. A PC from before uploads makes
 //! Attach say to update it.
 //!
+//! A copied picture (a screenshot) is attached by Paste, as a file of its own that lasts until its message is sent.
+//!
 //! Kiln on a Mac (`style::liquid`, plan 0.7.LG2; design/macos/liquid/index.html) draws it as one row instead: a round
 //! glass +, a glass field that holds the files, the text, the @ and the model chip, and one round ink button. That
 //! button is Send while there is text, else it finishes a running dictation, else it stops a working agent, else it is
@@ -28,12 +30,12 @@ use std::rc::Rc;
 use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, Global,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    canvas, div, px, svg,
+    AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
+    ExternalPaths, Focusable as _, Global, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, px, svg,
 };
-use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
+use gpui_kit::base::input::{InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
 use protocol::attachments::{
     AttachmentUploadCancel, MAX_ATTACHMENT_BYTES, MAX_UPLOAD_FILES_PER_MESSAGE,
     MAX_UPLOAD_MESSAGE_BYTES,
@@ -44,6 +46,7 @@ use protocol::model::{
 };
 use protocol::speech::{SpeechEvent, SpeechPhase};
 use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ModelsList, method};
+use tempfile::TempDir;
 
 use super::{question, voice};
 use crate::guard::{guarded, guarded_async};
@@ -213,6 +216,8 @@ struct Attachment {
     path: String,
     /// `None`: it goes to this PC by path. Otherwise its upload to the PC whose chat it was attached in.
     upload: Option<Upload>,
+    /// A pasted picture's own folder, deleted with the last of these that holds it.
+    pasted: Option<Rc<TempDir>>,
 }
 
 impl Attachment {
@@ -224,6 +229,28 @@ impl Attachment {
             _ => false,
         }
     }
+}
+
+/// Writes a copied picture to a private folder of its own. One in a format not every model reads (Windows gives a
+/// bitmap) becomes a PNG.
+fn picture_file(picture: &Image) -> image::ImageResult<(TempDir, PathBuf)> {
+    let kept = match picture.format() {
+        ImageFormat::Png => Some("png"),
+        ImageFormat::Jpeg => Some("jpg"),
+        ImageFormat::Webp => Some("webp"),
+        ImageFormat::Gif => Some("gif"),
+        _ => None,
+    };
+    let folder = tempfile::tempdir()?;
+    let path = folder
+        .path()
+        .join(format!("Screenshot.{}", kept.unwrap_or("png")));
+    if kept.is_some() {
+        std::fs::write(&path, picture.bytes())?;
+    } else {
+        image::load_from_memory(picture.bytes())?.save(&path)?;
+    }
+    Ok((folder, path))
 }
 
 #[derive(Clone)]
@@ -644,7 +671,6 @@ impl Composer {
                 attachment_ids,
             },
         );
-        let sent_ids: Vec<u64> = sent.iter().map(|file| file.id).collect();
         cx.spawn_in(window, async move |this, cx| {
             guarded_async("send a message", async move {
                 let outcome = call.await;
@@ -657,7 +683,9 @@ impl Composer {
                                     .update(cx, |field, cx| field.set_value("", window, cx));
                                 this.text.clear();
                             }
-                            this.files.retain(|file| !sent_ids.contains(&file.id));
+                            // `sent` lives until here, and a pasted picture's file with it.
+                            this.files
+                                .retain(|file| !sent.iter().any(|went| went.id == file.id));
                         }
                         Err(error) => this.problem = Some(error_text(&error).into()),
                     }
@@ -755,6 +783,7 @@ impl Composer {
                 id: self.next_file,
                 path,
                 upload,
+                pasted: None,
             });
             added.push(self.next_file);
         }
@@ -765,6 +794,26 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// Attaches a copied picture.
+    fn attach_picture(&mut self, picture: &Image, cx: &mut Context<Self>) {
+        // ponytail: written here, on the UI thread, so Enter right after Paste takes it along. If turning a very large
+        // bitmap into a PNG is ever felt, do it off the thread and hold Send meanwhile.
+        match picture_file(picture) {
+            Ok((folder, path)) => {
+                self.attach(vec![path.clone()], cx);
+                let path = path.to_string_lossy();
+                if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+                    file.pasted = Some(Rc::new(folder));
+                }
+            }
+            Err(error) => {
+                log::warn!("a pasted picture couldn't be attached: {error}");
+                self.problem = Some("That picture couldn't be pasted.".into());
+                cx.notify();
+            }
+        }
     }
 
     /// Measures files of another PC's chat off the UI thread, then checks them against the message's limits.
@@ -1821,6 +1870,28 @@ impl Render for Composer {
             .when(self.mention.is_some(), |field| {
                 field.key_context(keymap::MENTIONS)
             })
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                guarded("paste a picture", || {
+                    // Text wins: Word and Excel copy a picture of it beside it.
+                    // `item.text()` would count a copied file's path too.
+                    let copied = cx.read_from_clipboard().filter(|item| {
+                        !item
+                            .entries()
+                            .iter()
+                            .any(|entry| matches!(entry, ClipboardEntry::String(_)))
+                    });
+                    let picture = copied.iter().flat_map(ClipboardItem::entries).find_map(
+                        |entry| match entry {
+                            ClipboardEntry::Image(picture) => Some(picture),
+                            _ => None,
+                        },
+                    );
+                    if let Some(picture) = picture {
+                        cx.stop_propagation();
+                        this.attach_picture(picture, cx);
+                    }
+                });
+            }))
             .map(|field| {
                 if !kiln {
                     return field
@@ -2303,6 +2374,7 @@ mod tests {
 
         use desktop_host::device_settings::Density;
         use gpui::{px, size};
+        use gpui_kit::base::input::Paste;
 
         use crate::model::dictation::TRANSCRIPT_ADDED;
         use crate::model::state::Connection;
@@ -3137,6 +3209,111 @@ mod tests {
                     .iter()
                     .all(|(method, _)| !method.starts_with("attachments.")),
                 "nothing uploads on this PC's chat"
+            );
+        }
+
+        /// A picture of two pixels as a clipboard gives it: a PNG on a Mac, a bitmap on Windows.
+        fn copied_picture(format: gpui::ImageFormat) -> gpui::Image {
+            let encoded = match format {
+                gpui::ImageFormat::Bmp => image::ImageFormat::Bmp,
+                _ => image::ImageFormat::Png,
+            };
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 0, 255])
+                .unwrap()
+                .write_to(&mut bytes, encoded)
+                .unwrap();
+            gpui::Image::from_bytes(format, bytes.into_inner())
+        }
+
+        /// A copied screenshot is attached by Paste, without saving it first: as a PNG, which every model reads. Its file
+        /// is there while the message goes (this PC takes its copy then) and is gone afterwards.
+        #[gpui::test]
+        fn a_pasted_screenshot_goes_with_the_message(cx: &mut TestAppContext) {
+            for format in [gpui::ImageFormat::Png, gpui::ImageFormat::Bmp] {
+                let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let reads = read.clone();
+                let rpc = FakeRpc::new().on::<method::ChatSend>(move |params| {
+                    let path = params["files"][0].as_str().unwrap_or("");
+                    *reads.lock().unwrap() = std::fs::read(path).unwrap_or_default();
+                    Ok(message("sent", "you", "Look at this", 1))
+                });
+                let mut cx = cx.clone();
+                let (cx, calls) = app(
+                    &mut cx,
+                    Route::Chat("b1".into()),
+                    chat(turns(2), false),
+                    rpc,
+                );
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Look at this");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_image(&copied_picture(format)));
+                cx.dispatch_action(Paste);
+                draw(cx);
+                assert_eq!(text("composer.b1.file.1"), "Screenshot.png", "{format:?}");
+                cx.simulate_keystrokes("enter");
+                draw(cx);
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Look at this", "Paste typed nothing");
+                let picture = image::load_from_memory_with_format(
+                    &read.lock().unwrap(),
+                    image::ImageFormat::Png,
+                );
+                assert_eq!(picture.unwrap().width(), 2, "{format:?}");
+                assert!(ids("composer.b1.file.").is_empty(), "the file went");
+                let path = sent[0]["files"][0].as_str().unwrap();
+                assert!(!std::path::Path::new(path).exists(), "{path} was left");
+            }
+        }
+
+        /// Copied text is pasted as text, also when the app it came from (Word, Excel) put a picture of it beside it.
+        #[gpui::test]
+        fn copied_text_with_a_picture_of_it_is_pasted_as_text(cx: &mut TestAppContext) {
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let picture = gpui::ClipboardEntry::Image(copied_picture(gpui::ImageFormat::Png));
+            let mut item = gpui::ClipboardItem::new_string("a cell".into());
+            item.entries.insert(0, picture);
+            cx.write_to_clipboard(item);
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty(), "no picture attached");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            assert_eq!(calls_to(&calls, "chat.send")[0]["text"], "a cell");
+        }
+
+        /// Some screenshot tools copy the file they saved beside the picture: the picture is attached, no path typed.
+        #[gpui::test]
+        fn a_pasted_screenshot_beside_its_own_file_is_attached(cx: &mut TestAppContext) {
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let picture = copied_picture(gpui::ImageFormat::Png);
+            let mut item = gpui::ClipboardItem::new_image(&picture);
+            item.entries
+                .push(gpui::ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("C:/shots/a.png")].into(),
+                )));
+            cx.write_to_clipboard(item);
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert_eq!(text("composer.b1.file.1"), "Screenshot.png");
+        }
+
+        /// A picture that can't be read says so, and attaches nothing.
+        #[gpui::test]
+        fn a_pasted_picture_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let broken = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, b"BM".to_vec());
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&broken));
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty());
+            assert_eq!(
+                text("composer.b1.problem"),
+                "That picture couldn't be pasted."
             );
         }
 
