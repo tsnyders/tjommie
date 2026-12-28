@@ -1,6 +1,8 @@
 //! What the engine asks of the browser ([`Request`]), what it answers ([`Answer`]) and what it tells on its own
 //! ([`PageEvent`]), plus a person's own input on the panel's page ([`PersonInput`]).
 
+use std::collections::VecDeque;
+
 /// A navigation a person or a tool asks for (the Mac's side of `NativeBrowserUiCommand`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Nav {
@@ -128,6 +130,83 @@ pub enum PersonInput {
     },
 }
 
+/// A person's inputs waiting their turn, oldest first, each with the page it is for. Moves and scrolls arrive faster
+/// than a page takes them one by one, so a new one joins one still waiting: the page would fall ever further behind the
+/// hand. None joins across a click, a key or another page.
+#[derive(Default)]
+pub struct Waiting(VecDeque<(String, PersonInput)>);
+
+impl Waiting {
+    /// Adds an input. `false` if it joined one already waiting.
+    pub fn add(&mut self, page: &str, input: &PersonInput) -> bool {
+        use MouseEvent::{Dragged, Moved};
+        use PersonInput::{Mouse, Wheel};
+        for (of, waiting) in self.0.iter_mut().rev() {
+            if of != page {
+                break;
+            }
+            match (waiting, input) {
+                (
+                    Wheel { x, y, dx, dy },
+                    Wheel {
+                        x: to_x,
+                        y: to_y,
+                        dx: more_x,
+                        dy: more_y,
+                    },
+                ) => {
+                    (*x, *y) = (*to_x, *to_y);
+                    *dx += more_x;
+                    *dy += more_y;
+                    return false;
+                }
+                (
+                    Mouse {
+                        event: was @ (Moved | Dragged),
+                        x,
+                        y,
+                        mods: held,
+                        ..
+                    },
+                    Mouse {
+                        event,
+                        x: to_x,
+                        y: to_y,
+                        mods,
+                        ..
+                    },
+                ) if was == event && held == mods => {
+                    (*x, *y) = (*to_x, *to_y);
+                    return false;
+                }
+                // A scroll and a move pass each other: a hand drifts while it scrolls.
+                (
+                    Wheel { .. },
+                    Mouse {
+                        event: Moved | Dragged,
+                        ..
+                    },
+                )
+                | (
+                    Mouse {
+                        event: Moved | Dragged,
+                        ..
+                    },
+                    Wheel { .. },
+                ) => {}
+                _ => break,
+            }
+        }
+        self.0.push_back((page.to_owned(), input.clone()));
+        true
+    }
+
+    /// The next input to send.
+    pub fn take(&mut self) -> Option<(String, PersonInput)> {
+        self.0.pop_front()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +217,115 @@ mod tests {
         assert_eq!(Answer::Bytes(vec![1]).bytes(), Ok(vec![1]));
         assert!(Answer::Bytes(vec![1]).text().is_err());
         assert!(Answer::Text("{}".to_owned()).bytes().is_err());
+    }
+
+    fn mouse(event: MouseEvent, x: f64, mods: u64) -> PersonInput {
+        PersonInput::Mouse {
+            event,
+            x,
+            y: 5.0,
+            clicks: 1,
+            mods,
+        }
+    }
+
+    fn moved(x: f64) -> PersonInput {
+        mouse(MouseEvent::Moved, x, 0)
+    }
+
+    fn wheel(x: f64, dy: f64) -> PersonInput {
+        PersonInput::Wheel {
+            x,
+            y: 5.0,
+            dx: 1.0,
+            dy,
+        }
+    }
+
+    /// What is left to send after `inputs` for page "p" arrived while the page was busy.
+    fn left(inputs: &[PersonInput]) -> Vec<PersonInput> {
+        let mut waiting = Waiting::default();
+        let turns = inputs
+            .iter()
+            .filter(|input| waiting.add("p", input))
+            .count();
+        let left: Vec<_> = std::iter::from_fn(|| waiting.take())
+            .map(|(_, input)| input)
+            .collect();
+        assert_eq!(turns, left.len(), "one turn for each input left");
+        left
+    }
+
+    #[test]
+    fn waiting_moves_become_the_newest_and_waiting_scrolls_add_up() {
+        assert_eq!(left(&[moved(1.0), moved(2.0), moved(3.0)]), [moved(3.0)]);
+        // A hand on a trackpad drifts while it scrolls.
+        let mut sum = wheel(4.0, 35.0);
+        if let PersonInput::Wheel { dx, .. } = &mut sum {
+            *dx = 3.0;
+        }
+        assert_eq!(
+            left(&[
+                wheel(1.0, 10.0),
+                moved(2.0),
+                wheel(2.0, 20.0),
+                moved(4.0),
+                wheel(4.0, 5.0)
+            ]),
+            [sum, moved(4.0)]
+        );
+    }
+
+    #[test]
+    fn nothing_joins_across_a_click_a_key_or_another_page() {
+        let key = PersonInput::Key {
+            down: true,
+            chars: "a".to_owned(),
+            chars_ign: "a".to_owned(),
+            code: 0,
+            mods: 0,
+            repeat: false,
+        };
+        for between in [
+            mouse(MouseEvent::Down, 1.0, 0),
+            mouse(MouseEvent::Up, 1.0, 0),
+            mouse(MouseEvent::RightDown, 1.0, 0),
+            mouse(MouseEvent::RightUp, 1.0, 0),
+            key,
+        ] {
+            let inputs = [
+                moved(1.0),
+                wheel(1.0, 10.0),
+                between.clone(),
+                between,
+                moved(2.0),
+                wheel(2.0, 10.0),
+            ];
+            assert_eq!(left(&inputs), inputs);
+        }
+        let mut waiting = Waiting::default();
+        assert!(waiting.add("p", &moved(1.0)));
+        assert!(waiting.add("q", &moved(2.0)));
+        assert!(waiting.add("p", &moved(3.0)));
+    }
+
+    #[test]
+    fn a_drag_is_not_a_move_and_a_modifier_starts_anew() {
+        let inputs = [
+            moved(1.0),
+            mouse(MouseEvent::Dragged, 2.0, 0),
+            mouse(MouseEvent::Dragged, 3.0, 1),
+        ];
+        assert_eq!(left(&inputs), inputs);
+    }
+
+    #[test]
+    fn an_input_being_sent_is_joined_no_more() {
+        let mut waiting = Waiting::default();
+        assert!(waiting.add("p", &moved(1.0)));
+        assert_eq!(waiting.take(), Some(("p".to_owned(), moved(1.0))));
+        assert!(waiting.add("p", &moved(2.0)));
+        assert_eq!(waiting.take(), Some(("p".to_owned(), moved(2.0))));
+        assert_eq!(waiting.take(), None);
     }
 }

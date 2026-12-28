@@ -21,7 +21,7 @@ use crate::browser::cdp::{
     Nothing, PointerButton, SetDeviceMetricsParams, method,
 };
 use crate::browser::chrome::launch::{ScaleMode, scale_mode};
-use crate::browser::chrome::wire::MouseEvent;
+use crate::browser::chrome::wire::{MouseEvent, Waiting};
 use crate::browser::keys;
 use crate::browser::stream::{
     AckParams, Frame, Newest, PageScreencastFrameAck, PageStartScreencast, PageStopScreencast,
@@ -150,9 +150,10 @@ pub(super) struct Live {
     /// [`ScaleMode::Shot`]: a picture for the panel is being taken, and the page changed again meanwhile.
     pub(super) shooting: bool,
     pub(super) shoot_again: bool,
-    /// One screencast change at a time, and the panel's input events in order.
+    /// One screencast change at a time, and one of the panel's inputs at a time, from those waiting.
     pub(super) lock: Arc<QueueMutex<()>>,
     pub(super) input: Arc<QueueMutex<()>>,
+    pub(super) waiting: Rc<RefCell<Waiting>>,
 }
 
 /// The `deviceScaleFactor` the panel's viewport override asks for: 0 keeps the one Chrome started at
@@ -957,21 +958,26 @@ impl Engine {
         if !allowed {
             return;
         }
-        let events = panel_events(input);
-        if events.is_empty() {
-            return;
-        }
-        let (Some(engine), Ok(lock), Ok(tab)) = (
+        let (Some(engine), Ok((lock, waiting)), Ok(tab)) = (
             self.weak.upgrade(),
-            self.with_bot(id, |bot| bot.live.input.clone()),
+            self.with_bot(id, |bot| (bot.live.input.clone(), bot.live.waiting.clone())),
             self.page_of(id, None),
         ) else {
             return;
         };
+        if !waiting.borrow_mut().add(tab.id(), input) {
+            return; // it goes with one that has its turn already
+        }
         let id = id.to_owned();
         (self.spawn)(Box::pin(async move {
             let _turn = lock.lock_owned().await;
-            for mut event in events {
+            let Some((page, input)) = waiting.borrow_mut().take() else {
+                return;
+            };
+            let Ok(tab) = engine.page_of(&id, Some(&page)) else {
+                return; // closed meanwhile
+            };
+            for mut event in panel_events(&input) {
                 let clipboard = clipboard_use(&event);
                 let ready = match clipboard {
                     Some(Clipboard::ToMac) => engine.expect_copy(&id, &tab).await,
