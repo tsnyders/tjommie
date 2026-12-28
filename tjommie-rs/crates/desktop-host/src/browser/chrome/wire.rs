@@ -130,9 +130,12 @@ pub enum PersonInput {
     },
 }
 
+/// How far a hand drifts while it scrolls one thing, in the page's pixels.
+const NEAR: f64 = 20.;
+
 /// A person's inputs waiting their turn, oldest first, each with the page it is for. Moves and scrolls arrive faster
 /// than a page takes them one by one, so a new one joins one still waiting: the page would fall ever further behind the
-/// hand. None joins across a click, a key or another page.
+/// hand. None joins across a click, a key or another page, and scrolls over two places stay apart.
 #[derive(Default)]
 pub struct Waiting(VecDeque<(String, PersonInput)>);
 
@@ -155,6 +158,9 @@ impl Waiting {
                         dy: more_y,
                     },
                 ) => {
+                    if (to_x - *x).hypot(to_y - *y) > NEAR {
+                        break;
+                    }
                     (*x, *y) = (*to_x, *to_y);
                     *dx += more_x;
                     *dy += more_y;
@@ -179,21 +185,10 @@ impl Waiting {
                     (*x, *y) = (*to_x, *to_y);
                     return false;
                 }
-                // A scroll and a move pass each other: a hand drifts while it scrolls.
-                (
-                    Wheel { .. },
-                    Mouse {
-                        event: Moved | Dragged,
-                        ..
-                    },
-                )
-                | (
-                    Mouse {
-                        event: Moved | Dragged,
-                        ..
-                    },
-                    Wheel { .. },
-                ) => {}
+                // A scroll and a move pass each other: a hand drifts while it scrolls. A drag doesn't: what it takes
+                // hold of has scrolled by then.
+                (Wheel { .. }, Mouse { event: Moved, .. })
+                | (Mouse { event: Moved, .. }, Wheel { .. }) => {}
                 _ => break,
             }
         }
@@ -316,6 +311,21 @@ mod tests {
             mouse(MouseEvent::Dragged, 2.0, 0),
             mouse(MouseEvent::Dragged, 3.0, 1),
         ];
+        assert_eq!(left(&inputs), inputs);
+    }
+
+    #[test]
+    fn drags_join_but_never_pass_a_scroll() {
+        let drag = |x| mouse(MouseEvent::Dragged, x, 0);
+        assert_eq!(left(&[drag(1.0), drag(2.0)]), [drag(2.0)]);
+        // The page puts a drag where its content is by then.
+        let inputs = [drag(1.0), wheel(1.0, 10.0), drag(2.0), wheel(2.0, 10.0)];
+        assert_eq!(left(&inputs), inputs);
+    }
+
+    #[test]
+    fn scrolls_over_two_places_stay_apart() {
+        let inputs = [wheel(1.0, 400.0), moved(300.0), wheel(300.0, 20.0)];
         assert_eq!(left(&inputs), inputs);
     }
 

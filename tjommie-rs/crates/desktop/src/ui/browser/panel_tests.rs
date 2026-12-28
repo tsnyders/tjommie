@@ -784,6 +784,42 @@ fn another_streams_picture_replaces_the_one_being_decoded(cx: &mut gpui::TestApp
     assert_eq!(shows_of(vec![fresh_frame(2), other], cx), [1, 3]);
 }
 
+// No other event comes to draw the panel once a page is still: the decoded picture has to.
+#[gpui::test]
+fn a_decoded_picture_draws_the_panel_itself(cx: &mut gpui::TestAppContext) {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(fresh_frame(1));
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view.clone()));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    for sequence in [2, 3] {
+        view.frame = Some(fresh_frame(sequence));
+        set_remote(view.clone(), cx);
+    }
+    // No forced draw: only what the window asks for itself.
+    for _ in 0..10 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert_eq!(drawn(&sent), [1, 2, 3]);
+}
+
+// A live page sends pictures for hours: one kept after its turn would fill the memory.
+#[gpui::test]
+fn a_replaced_picture_is_let_go(cx: &mut gpui::TestAppContext) {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(fresh_frame(1));
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view.clone()));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    let held = cx.update(|_, cx| panel.read(cx).picture.held());
+    assert_eq!(cx.update(|window, cx| held(window, cx)), (true, true));
+    view.frame = Some(fresh_frame(2));
+    set_remote(view, cx);
+    draw_until_drawn(&sent, 1, cx);
+    assert_eq!(cx.update(|window, cx| held(window, cx)), (false, false));
+}
+
 /// That PC's daemon, as T1.4's test double: a bot's browser with one page and its picture, and the live stream when
 /// `streams` (without it, `browser.stream` answers `unknown_method`, as an older daemon does).
 fn remote_daemon(streams: bool) -> crate::model::testing::FakeRpc {

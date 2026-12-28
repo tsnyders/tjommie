@@ -152,6 +152,19 @@ impl RemotePicture {
         self.current.as_ref().map(|shown| &shown.frame)
     }
 
+    /// Whether GPUI still holds the picture now on screen, decoded and in its atlas: asked again later.
+    #[cfg(test)]
+    pub fn held(&self) -> impl Fn(&Window, &App) -> (bool, bool) + use<> {
+        let shown = self.current.as_ref().expect("a picture on screen");
+        let (image, render) = (shown.image.clone(), shown.render.clone().unwrap());
+        move |window, cx| {
+            (
+                cx.has_asset::<Decoder>(&image),
+                window.has_image_atlas_entry(&render),
+            )
+        }
+    }
+
     /// The picture, letterboxed in its place, telling `drawn` once per frame after it is painted.
     pub fn element(
         &self,

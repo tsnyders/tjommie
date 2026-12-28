@@ -975,7 +975,19 @@ impl Engine {
                 return;
             };
             let Ok(tab) = engine.page_of(&id, Some(&page)) else {
-                return; // closed meanwhile
+                // Closed meanwhile. A button let go there is up, or moves over the next page would drag.
+                for event in panel_events(&input) {
+                    if let BrowserInput::Mouse {
+                        action: MouseAction::Up,
+                        button: Some(up),
+                        ..
+                    } = event.input
+                    {
+                        let _ = engine
+                            .with_bot(&id, |bot| bot.live.buttons.retain(|button| *button != up));
+                    }
+                }
+                return;
             };
             for mut event in panel_events(&input) {
                 let clipboard = clipboard_use(&event);
