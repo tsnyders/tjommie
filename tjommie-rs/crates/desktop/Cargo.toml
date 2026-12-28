@@ -19,6 +19,8 @@ desktop-host = { path = "../desktop-host" }
 futures = "0.3.34"
 gpui.workspace = true
 gpui-kit.workspace = true
+# A pasted screenshot that isn't a PNG yet (Windows gives a bitmap) becomes one. Already in the tree through GPUI.
+image = { version = "0.25.10", default-features = false, features = ["bmp", "png", "tiff"] }
 jiff = "0.2.41"
 log = "0.4.35"
 # Chat Markdown is rewritten before gpui-kit's TextView draws it (ui::files::markdown): the same parser it uses.
@@ -34,6 +36,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The digest of a file uploaded to another PC (model::upload). Already in the tree through the daemon.
 sha2 = "0.10.9"
+# A pasted screenshot waits in a private temporary folder until its message is sent.
+tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
 url = "2.5.8"
 
@@ -59,8 +63,6 @@ libc = "0.2"
 gpui = { workspace = true, features = ["test-support"] }
 # The keyboard e2e lists the credentials of its own temp root's namespaces (never all of them), under the shared lock.
 credman = { path = "../credman" }
-# The PDF viewer's lookup tests lay out an app in a temporary folder.
-tempfile = "3.27.0"
 # tests/pins.rs reads the client crates' Cargo.toml files.
 toml = "1.2.1"
 
