@@ -732,6 +732,94 @@ fn reports_each_streamed_frame_once_it_is_drawn(cx: &mut gpui::TestAppContext) {
     assert_eq!(drawn(&sent), [1, 2]);
 }
 
+/// `jpeg_frame` with bytes of its own (after the picture's end), so GPUI has to decode it.
+fn fresh_frame(sequence: u64) -> BrowserFrame {
+    use base64::Engine as _;
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    let mut frame = jpeg_frame(sequence);
+    let mut bytes = base64.decode(&frame.data).unwrap();
+    bytes.extend(sequence.to_be_bytes());
+    frame.data = base64.encode(bytes);
+    frame
+}
+
+/// Shows picture 1, then hands the panel `frames` before the first of them is decoded: the pictures it showed.
+fn shows_of(frames: Vec<BrowserFrame>, cx: &mut gpui::TestAppContext) -> Vec<u64> {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(fresh_frame(1));
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view.clone()));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    for frame in frames {
+        view.frame = Some(frame);
+        set_remote(view.clone(), cx);
+    }
+    settle(cx);
+    drawn(&sent)
+}
+
+// A page that scrolls sends pictures faster than they decode. Each newer one used to throw away the one being decoded,
+// so the panel stood still until the page did.
+#[gpui::test]
+fn shows_the_picture_being_decoded_and_then_the_newest(cx: &mut gpui::TestAppContext) {
+    let frames = (2..=5).map(fresh_frame).collect();
+    assert_eq!(shows_of(frames, cx), [1, 2, 5]);
+}
+
+#[gpui::test]
+fn a_broken_picture_gives_way_to_the_next(cx: &mut gpui::TestAppContext) {
+    let broken = BrowserFrame {
+        data: "AAAA".into(),
+        ..jpeg_frame(2)
+    };
+    assert_eq!(shows_of(vec![broken, fresh_frame(3)], cx), [1, 3]);
+}
+
+#[gpui::test]
+fn another_streams_picture_replaces_the_one_being_decoded(cx: &mut gpui::TestAppContext) {
+    let other = BrowserFrame {
+        stream_id: Some("s2".into()),
+        ..fresh_frame(3)
+    };
+    assert_eq!(shows_of(vec![fresh_frame(2), other], cx), [1, 3]);
+}
+
+// No other event comes to draw the panel once a page is still: the decoded picture has to.
+#[gpui::test]
+fn a_decoded_picture_draws_the_panel_itself(cx: &mut gpui::TestAppContext) {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(fresh_frame(1));
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view.clone()));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    for sequence in [2, 3] {
+        view.frame = Some(fresh_frame(sequence));
+        set_remote(view.clone(), cx);
+    }
+    // No forced draw: only what the window asks for itself.
+    for _ in 0..10 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert_eq!(drawn(&sent), [1, 2, 3]);
+}
+
+// A live page sends pictures for hours: one kept after its turn would fill the memory.
+#[gpui::test]
+fn a_replaced_picture_is_let_go(cx: &mut gpui::TestAppContext) {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(fresh_frame(1));
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view.clone()));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    let held = cx.update(|_, cx| panel.read(cx).picture.held());
+    assert_eq!(cx.update(|window, cx| held(window, cx)), (true, true));
+    view.frame = Some(fresh_frame(2));
+    set_remote(view, cx);
+    draw_until_drawn(&sent, 1, cx);
+    assert_eq!(cx.update(|window, cx| held(window, cx)), (false, false));
+}
+
 /// That PC's daemon, as T1.4's test double: a bot's browser with one page and its picture, and the live stream when
 /// `streams` (without it, `browser.stream` answers `unknown_method`, as an older daemon does).
 fn remote_daemon(streams: bool) -> crate::model::testing::FakeRpc {
