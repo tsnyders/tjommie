@@ -54,7 +54,7 @@ describe("the bot form", () => {
   });
 
   it("says what Own folder protects for each CLI", () => {
-    expect(autonomyHelp("folder", "claude")).toContain("Claude agents also ask before each shell command.");
+    expect(autonomyHelp("folder", "claude")).toContain("Claude agents also ask before most shell commands.");
     expect(autonomyHelp("folder", "codex")).toContain("It can still read the rest of your user profile");
     expect(autonomyHelp("full", "codex")).toMatch(/^Full auto: never asks\./);
   });

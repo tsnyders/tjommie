@@ -51,7 +51,7 @@ On Windows, **Ctrl+Enter** approves a card that has the focus. On a Mac, **âŒ˜â†
 You set **Autonomy** when you make an agent, and can change it in **Agent settings**.
 
 - **Always ask**: asks before every change it makes.
-- **Own folder**: works freely inside its own folder and asks before anything else. Claude agents also ask before each shell command.
+- **Own folder**: works freely inside its own folder and asks before anything else. Claude agents also ask before most shell commands.
 - **Full auto**: never asks. It can run any command and change any file your Windows or Mac account can. Tjommie asks you to confirm with **Use Full auto**.
 
 ## OpenCode's "execute" step

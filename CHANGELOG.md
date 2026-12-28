@@ -12,6 +12,10 @@
 - On a Mac, you can sign in with Google and to other sites that refuse a browser an app controls ("This browser or app may not be secure"). Press "Sign in with Chrome" in the browser panel, or in the menu under its key button. A normal Chrome window opens for that agent, you sign in there and press Done, and the agent's tabs come back signed in.
 - In a narrow window, the line "is working. Your message joins this turn…" goes onto a second line instead of running out past the message box.
 - On a Mac, the browser panel keeps up when you scroll or move the mouse in a page. Before, it could fall seconds behind, or stand still until the page stopped moving.
+- In the file preview, Tab after a click in the video or sound player goes on to Expand, Download and the close cross.
+- When you take over an agent's browser, the agent asks you to choose "Return to agent" when you are done, which is the button's real name. Before, it named the wrong button.
+- On a Mac, the key menu in the browser panel says that saved logins aren't available there yet. Before, it said "This PC" confirms the site before it fills one in.
+- The help text for Own folder says that Claude agents ask before most shell commands. Before, it said each one, but Claude Code runs a few harmless ones, such as listing files, without asking.
 
 ## 0.9.2 — 2026-12-24
 

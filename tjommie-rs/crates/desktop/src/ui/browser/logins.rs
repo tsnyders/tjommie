@@ -133,8 +133,16 @@ pub fn menu(
         .icon("settings"),
     )
     .rule()
-    .note("Only names and sites are shown here. This PC confirms the exact HTTPS site before it fills anything.")
+    .note(vault_note(crate::ui::this_mac::this_mac(cx)))
     .into_any_element()
+}
+
+/// The menu's last line: what the host's vault does with a saved login.
+fn vault_note(this_mac: bool) -> &'static str {
+    if this_mac {
+        return "Saved logins aren't available on a Mac yet.";
+    }
+    "Only names and sites are shown here. This PC confirms the exact HTTPS site before it fills anything."
 }
 
 /// The Saved logins dialog for the page's site: choose one and fill it on the host, or unlock the vault there first.
@@ -313,6 +321,15 @@ mod tests {
         );
         assert_eq!(fill_origin("about:blank"), None);
         assert_eq!(fill_origin(""), None);
+    }
+
+    #[test]
+    fn a_mac_is_not_promised_the_saved_logins_it_does_not_have() {
+        assert_eq!(
+            vault_note(true),
+            "Saved logins aren't available on a Mac yet."
+        );
+        assert!(vault_note(false).contains("This PC confirms the exact HTTPS site"));
     }
 
     #[test]

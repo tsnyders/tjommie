@@ -79,12 +79,12 @@ struct Shared {
     video: bool,
     /// Another overlay is open over the viewer: the player's window is hidden, as GPUI can't draw over it.
     covered: Rc<Cell<bool>>,
+    /// The player has the keyboard since the app's focus came to its place.
+    handed: Rc<Cell<bool>>,
 }
 
 pub struct MediaView {
     shared: Shared,
-    /// The player has the keyboard since the app's focus came to its place.
-    handed: bool,
     /// The overlays open when the player came (its own viewer's dialog among them): more than these cover it.
     under: usize,
 }
@@ -104,6 +104,7 @@ impl MediaView {
             opened,
             video,
             covered: Rc::default(),
+            handed: Rc::default(),
         };
         let closing = shared.clone();
         cx.on_release(move |_, cx| {
@@ -124,7 +125,6 @@ impl MediaView {
         .detach();
         MediaView {
             shared,
-            handed: false,
             under: BrowserShield::raised(cx),
         }
     }
@@ -241,7 +241,9 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
                 let _ = cx.update_window(handle, |_, window, cx| {
                     LocalBrowser::focus_app(window, cx);
                     match news {
-                        Keyboard::Leave(direction) => step_out(&shared.id, direction, window, cx),
+                        Keyboard::Leave(direction) => {
+                            step_out(&shared.id, &shared.handed, direction, window, cx);
+                        }
                         Keyboard::Escape => window.close_dialog(cx),
                     }
                 });
@@ -255,7 +257,15 @@ fn open(shared: Shared, view: EntityId, rect: PageBounds, window: &mut Window, c
 /// Tab or Shift+Tab left the player: the focus goes on from the player's place, which a click in the player doesn't
 /// give it. The key itself is handed on, not a bare focus step, so the focus stays inside the viewer and the control it
 /// reaches shows its ring.
-fn step_out(id: &str, direction: FocusDirection, window: &mut Window, cx: &mut App) {
+fn step_out(
+    id: &str,
+    handed: &Cell<bool>,
+    direction: FocusDirection,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Its place only passes the focus on: it doesn't give the player the keyboard back when it's drawn before the key.
+    handed.set(true);
     focus_by_id(&format!("{id}.player"), window, cx);
     let key = match direction {
         FocusDirection::Next => "tab",
@@ -264,6 +274,13 @@ fn step_out(id: &str, direction: FocusDirection, window: &mut Window, cx: &mut A
     if let Ok(key) = Keystroke::parse(key) {
         window.dispatch_keystroke(key, cx);
     }
+}
+
+/// Whether the app's focus just came to the player's place, so that the player, once it's open, takes the keyboard.
+fn takes_keyboard(handed: &Cell<bool>, focused: bool, open: bool) -> bool {
+    let takes = focused && open && !handed.get();
+    handed.set(focused && (takes || handed.get()));
+    takes
 }
 
 impl Render for MediaView {
@@ -285,8 +302,8 @@ impl Render for MediaView {
         let focus = focus_handle(&format!("{id}.player"), window, cx);
         // The app's focus came to the player's place: the player takes the keyboard, once it's open.
         let focused = focus.is_focused(window);
-        if focused && !self.handed && self.shared.player.borrow().is_some() {
-            self.handed = true;
+        let open = self.shared.player.borrow().is_some();
+        if takes_keyboard(&self.shared.handed, focused, open) {
             let player = self.shared.player.clone();
             window.defer(cx, move |_, _| {
                 guarded("give the media player the keyboard", || {
@@ -296,7 +313,6 @@ impl Render for MediaView {
                 });
             });
         }
-        self.handed &= focused;
         let theme = theme(cx);
         let colors = palette(cx);
         let problem = self.shared.problem.borrow().clone();
@@ -341,6 +357,9 @@ impl Render for MediaView {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use desktop_host::browser::keyboard::FocusDirection;
     use gpui::{
         InteractiveElement as _, IntoElement as _, ParentElement as _, Role, Styled as _, div, px,
@@ -382,9 +401,15 @@ mod tests {
         let cx = crate::ui::primitives::test_window(cx, |_, _| {
             Pill::new("behind", "Model").into_any_element()
         });
+        // The player's own mark, and how often its place gave it the keyboard.
+        let player = Rc::new((Cell::new(false), Cell::new(0)));
+        let seen = player.clone();
         cx.update(|window, cx| {
-            open_dialog(window, cx, |dialog, window, cx| {
+            open_dialog(window, cx, move |dialog, window, cx| {
                 let focus = focus_handle("v.player", window, cx);
+                if super::takes_keyboard(&seen.0, focus.is_focused(window), true) {
+                    seen.1.set(seen.1.get() + 1);
+                }
                 let place = super::place_for(true, window)
                     .semantic("v.player", Role::Application)
                     .track_focus(&focus);
@@ -398,14 +423,16 @@ mod tests {
         });
         crate::ui::testing::draw(cx);
         let focused = |id: &str| crate::ui::testing::node(id).expect("the control").focused;
-        cx.update(|window, cx| super::step_out("v", FocusDirection::Next, window, cx));
+        cx.update(|window, cx| super::step_out("v", &player.0, FocusDirection::Next, window, cx));
         crate::ui::testing::draw(cx);
         assert!(focused("v.expand"), "Tab goes to the first control");
         assert!(
             cx.update(|window, _| window.last_input_was_keyboard()),
             "its ring shows"
         );
-        cx.update(|window, cx| super::step_out("v", FocusDirection::Previous, window, cx));
+        cx.update(|window, cx| {
+            super::step_out("v", &player.0, FocusDirection::Previous, window, cx)
+        });
         crate::ui::testing::draw(cx);
         assert!(!focused("behind") && !focused("v.player"));
         // The × is the viewer's last control; it has no name of its own here, the one before it has.
@@ -414,6 +441,18 @@ mod tests {
         assert!(
             focused("v.download"),
             "Shift+Tab went to the viewer's last control"
+        );
+        assert_eq!(
+            player.1.get(),
+            0,
+            "the player doesn't take the keyboard back as Tab leaves it"
+        );
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        crate::ui::testing::draw(cx);
+        assert_eq!(
+            player.1.get(),
+            1,
+            "Shift+Tab into the player gives it the keyboard"
         );
     }
 }
