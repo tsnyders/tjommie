@@ -234,9 +234,16 @@ async fn initializes_and_lists_without_opening_a_browser_and_only_forwards_valid
     keys.sort();
     assert_eq!(
         keys,
-        ["description", "inputSchema", "name"],
-        "exactly what native-browser-mcp.ts lists"
+        ["_meta", "description", "inputSchema", "name"],
+        "each tool entry carries _meta alongside its schema"
     );
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        assert_eq!(
+            tool["_meta"]["anthropic/maxResultSizeChars"], 131172,
+            "tool {} must raise Claude Code's inline result limit",
+            tool["name"]
+        );
+    }
     let messages = listed["result"]["tools"]
         .as_array()
         .unwrap()
