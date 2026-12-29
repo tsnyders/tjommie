@@ -16,6 +16,7 @@
 - When you take over an agent's browser, the agent asks you to choose "Return to agent" when you are done, which is the button's real name. Before, it named the wrong button.
 - On a Mac, the key menu in the browser panel says that saved logins aren't available there yet. Before, it said "This PC" confirms the site before it fills one in.
 - The help text for Own folder says that Claude agents ask before most shell commands. Before, it said each one, but Claude Code runs a few harmless ones, such as listing files, without asking.
+- A Claude agent can read a very long web page. Before, the page's text was too large to hand over directly and landed in a file the agent may not open, so it saw nothing of the page.
 
 ## 0.9.2 — 2026-12-24
 

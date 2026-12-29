@@ -42,9 +42,19 @@ static TOOLS: LazyLock<Vec<(String, Tool)>> = LazyLock::new(|| {
     listed
         .into_iter()
         .map(|entry| {
-            let name = entry["name"].as_str().expect("a tool has a name").to_owned();
-            let validator = jsonschema::validator_for(&entry["argumentsSchema"]).expect("a tool's arguments schema compiles");
-            let listed = json!({ "name": name, "description": entry["description"], "inputSchema": entry["inputSchema"] });
+            let name = entry["name"]
+                .as_str()
+                .expect("a tool has a name")
+                .to_owned();
+            let validator = jsonschema::validator_for(&entry["argumentsSchema"])
+                .expect("a tool's arguments schema compiles");
+            // Raise Claude Code's 50k-char inline threshold so long pages are not spilled into an unreadable tool-results file.
+            let listed = json!({
+                "name": name,
+                "description": entry["description"],
+                "inputSchema": entry["inputSchema"],
+                "_meta": { "anthropic/maxResultSizeChars": TEXT_CHARS },
+            });
             (name, Tool { listed, validator })
         })
         .collect()
