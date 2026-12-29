@@ -393,6 +393,13 @@ impl Chromes {
         !self.bots.borrow().is_empty()
     }
 
+    /// Whether a file is still coming in to the bot's Chrome.
+    pub fn downloading(&self, bot: &str) -> bool {
+        let bots = self.bots.borrow();
+        bots.get(bot)
+            .is_some_and(|running| !running.router.downloads.is_empty())
+    }
+
     /// Closes every Chrome.
     pub async fn shutdown(self: &Rc<Self>) {
         let running: Vec<Running> = self.bots.borrow_mut().drain().map(|(_, r)| r).collect();

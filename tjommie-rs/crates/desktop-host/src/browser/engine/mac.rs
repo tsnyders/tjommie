@@ -814,7 +814,8 @@ impl Engine {
                 || bot.busy > 0
                 || bot.handover > 0
                 || bot.login.is_some()
-                || bot.access.private_active();
+                || bot.access.private_active()
+                || self.backend.downloading(id);
             if needed {
                 bot.used = now;
                 return None;

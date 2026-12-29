@@ -170,6 +170,14 @@ impl FixtureServer {
                     if path.starts_with("late") {
                         std::thread::sleep(Duration::from_secs(1));
                     }
+                    // A download that takes a few seconds.
+                    if path == "slow-download" {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"slow.txt\"\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 8\r\nConnection: close\r\n\r\nfour";
+                        let _ = stream.write_all(head.as_bytes());
+                        std::thread::sleep(Duration::from_secs(5));
+                        let _ = stream.write_all(b"more");
+                        return;
+                    }
                     let file = dir.join(if path.is_empty() { "blank.html" } else { &path });
                     let (status, body) = match std::fs::read(&file) {
                         Ok(body) if !path.contains("..") => ("200 OK", body),

@@ -14,7 +14,7 @@
 #[path = "common_mac/mod.rs"]
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use common::Rig;
@@ -423,4 +423,37 @@ fn a_sign_in_ends_with_the_app_or_the_bots_browser() {
         });
         assert!(matches!(ended, Err(EngineError::NotOpen)));
     }
+}
+
+/// The minute after an agent's work starts only once its downloads are in.
+#[test]
+fn a_download_still_on_its_way_keeps_a_finished_agents_browser_open() {
+    if common::skip() {
+        return;
+    }
+    let mut rig = Rig::new();
+    rig.load("alpha", "blank.html");
+    rig.eval("alpha", "(location.href = '/slow-download', 'asked')");
+    let folder = std::path::PathBuf::from(rig.bot("alpha").home_folder).join("browser-files");
+    let files = || -> Vec<String> {
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        entries
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let begun = || !files().is_empty();
+    rig.ui
+        .wait_until("the download to begin", Duration::from_secs(4), begun);
+
+    let minutes = |rig: &mut Rig, minutes: u64| {
+        let (engine, later) = (rig.engine.clone(), Duration::from_secs(60 * minutes + 1));
+        rig.ui
+            .run(async move { engine.tick(Instant::now() + later).await });
+        !rig.engine.tab_ids("alpha").is_empty()
+    };
+    assert!(minutes(&mut rig, 1), "closed under a download");
+    let saved = || files().iter().any(|name| name.ends_with("-slow.txt"));
+    rig.ui
+        .wait_until("the file", Duration::from_secs(20), saved);
+    assert!(!minutes(&mut rig, 3), "left open after the download");
 }
