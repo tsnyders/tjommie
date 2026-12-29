@@ -193,7 +193,7 @@ impl LocalBrowser {
     /// until a bot's page is first shown. Without it (no window handle, a refused root) the panel says so.
     pub fn start(window: &mut Window, identity: Identity, cx: &mut App) {
         let started = Self::create(window, identity, cx);
-        // macOS: the panel says why the browser is off (Google Chrome is not installed).
+        // macOS: the panel says why the browser is off (a refused root).
         #[cfg(target_os = "macos")]
         cx.set_global(BrowserOff(started.as_ref().err().cloned()));
         if let Err(error) = started {
@@ -277,7 +277,7 @@ impl LocalBrowser {
     /// What the panel shows of a bot's browser: its state and what went wrong; the page itself is WebView2's.
     pub fn view(bot_id: &str, cx: &App) -> BrowserView {
         let Some(local) = cx.try_global::<LocalBrowser>() else {
-            // macOS: why the browser is off (Google Chrome is not installed), instead of a host that is not there.
+            // macOS: why the browser is off (a refused root), instead of a host that is not there.
             #[cfg(target_os = "macos")]
             if let Some(off) = cx.try_global::<BrowserOff>().and_then(|off| off.0.clone()) {
                 return BrowserView {
@@ -526,7 +526,7 @@ impl LocalBrowser {
     }
 }
 
-/// macOS: why this PC's agent browser is off, if it is (Google Chrome is not installed): the panel says so.
+/// macOS: why this PC's agent browser is off, if it is (a refused root): the panel says so.
 #[cfg(target_os = "macos")]
 struct BrowserOff(Option<String>);
 

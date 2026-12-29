@@ -3,7 +3,7 @@
 //! the page gets the refusal, and the person is told. If one were shown it would block its page, so each test also
 //! has a bound: a prompt left open fails it.
 
-// WebView2 on Windows; the installed Chrome on the Mac, where a known gap is skipped with its reason.
+// WebView2 on Windows; Tjommie's own Chrome on the Mac, where a known gap is skipped with its reason.
 #![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

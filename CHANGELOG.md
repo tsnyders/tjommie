@@ -17,6 +17,8 @@
 - On a Mac, the key menu in the browser panel says that saved logins aren't available there yet. Before, it said "This PC" confirms the site before it fills one in.
 - The help text for Own folder says that Claude agents ask before most shell commands. Before, it said each one, but Claude Code runs a few harmless ones, such as listing files, without asking.
 - A Claude agent can read a very long web page. Before, the page's text was too large to hand over directly and landed in a file the agent may not open, so it saw nothing of the page.
+- On a Mac, clicking Google Chrome in the Dock opens your own Chrome while agents browse. Before, agents ran your Chrome too, and the Dock could pick one of their hidden windows instead of yours. They now have their own copy of Google Chrome Beta, which Tjommie downloads from Google the first time an agent needs it: about 300 MB, and about 800 MB on your disk.
+- On a Mac, an agent's browser closes a minute after the agent finishes, unless its panel is open or you have control of it. Its pages reload when it opens again. Before, it stayed open until you quit Tjommie.
 
 ## 0.9.2 — 2026-12-24
 

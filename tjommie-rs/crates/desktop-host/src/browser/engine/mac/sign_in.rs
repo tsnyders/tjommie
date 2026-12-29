@@ -83,17 +83,9 @@ impl Engine {
         bot: &BotIdentity,
         urls: &[String],
     ) -> Result<BrowserState, EngineError> {
-        let (first, others) = match urls.split_first() {
-            Some((first, others)) => (first.clone(), others),
-            None => (self.config.start_url.clone(), urls),
-        };
-        self.open_at(bot, &first).await?;
-        for url in others {
-            if let Err(error) = self.add_tab(&bot.id, url).await {
-                log::warn!("could not open a tab again after a sign-in: {error}");
-            }
-        }
-        self.with_bot(&bot.id, |bot| bot.active = 0)?;
+        let start = [self.config.start_url.clone()];
+        let urls = if urls.is_empty() { &start } else { urls };
+        self.open_at(bot, urls, 0).await?;
         self.control_open(&bot.id, BrowserControl::Human, LOCAL, true, None)
             .await
     }

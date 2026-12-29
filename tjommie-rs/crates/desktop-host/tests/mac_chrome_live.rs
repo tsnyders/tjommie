@@ -1,5 +1,5 @@
 //! The Mac browser built into the panel, with Chrome as the engine: a phone that watches gets live JPEG frames, and once
-//! it takes control its clicks, typing and keys land on the page over CDP. Needs a Mac with Chrome installed; runs only
+//! it takes control its clicks, typing and keys land on the page over CDP. Needs a Mac; runs only
 //! with `TJOMMIE_MAC_BROWSER_IT=1` (the Duet run), otherwise each test returns at once.
 
 #![cfg(target_os = "macos")]

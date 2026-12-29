@@ -19,7 +19,7 @@ Your agents, chats and settings are kept in `%LOCALAPPDATA%\Tjommie`. Uninstalli
 
 #### On a Mac
 
-Tjommie runs your agents on the Mac itself, listed as **This Mac** in the sidebar, and can also drive the agents on your Windows PC. You need a Mac with Apple silicon and macOS 15 or later. Agents browse with Google Chrome, so install it if you want them to have a browser.
+Tjommie runs your agents on the Mac itself, listed as **This Mac** in the sidebar, and can also drive the agents on your Windows PC. You need a Mac with Apple silicon and macOS 15 or later. Agents browse with their own copy of Google Chrome Beta, which Tjommie downloads from Google the first time one needs it (about 300 MB).
 
 1. Download `Tjommie-<version>-arm64.dmg` from the [latest release](https://github.com/tsnyders/tjommie/releases/latest).
 2. Open the disk image and drag **Tjommie** onto **Applications**.
