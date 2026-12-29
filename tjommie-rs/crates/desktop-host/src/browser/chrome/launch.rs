@@ -751,6 +751,19 @@ mod tests {
             eprintln!("not on the runner; skipped");
             return;
         }
+        // What macOS's tools say goes to the log, so a failure on the runner needs one.
+        struct Said;
+        impl log::Log for Said {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                eprintln!("{}", record.args());
+            }
+            fn flush(&self) {}
+        }
+        log::set_logger(&Said).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
         let root = tempfile::tempdir().unwrap();
         own::install(root.path()).unwrap();
         let chrome = own::executable(root.path());

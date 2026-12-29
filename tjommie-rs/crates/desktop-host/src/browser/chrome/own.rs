@@ -66,7 +66,9 @@ fn fetch(folder: &Path, work: &Path) -> Result<(), &'static str> {
         "-mountpoint",
     ];
     run("/usr/bin/hdiutil", &attach, &[volume.as_path(), &image]).ok_or(NOT_INSTALLED)?;
-    run("/usr/bin/ditto", &[], &[volume.join(APP).as_path(), &app]).ok_or(NOT_INSTALLED)?;
+    // Without the image's Finder information (an icon position on every file): the check below refuses an app that has any.
+    let copy = ["--norsrc"];
+    run("/usr/bin/ditto", &copy, &[volume.join(APP).as_path(), &app]).ok_or(NOT_INSTALLED)?;
     let verify = ["--verify", "--deep", "--strict", FROM_GOOGLE];
     run("/usr/bin/codesign", &verify, &[app.as_path()]).ok_or(NOT_FROM_GOOGLE)?;
     let place = folder.join(APP);
