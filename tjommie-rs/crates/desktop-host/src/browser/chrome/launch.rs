@@ -1,5 +1,4 @@
-//! Finding and starting the bot's Chrome (plan B4, SP7 §1 and §5). Only an installed Google Chrome is used, in
-//! `/Applications` or `~/Applications`; nothing is downloaded (owner Q2). Each bot gets its own `--user-data-dir`
+//! Starting the bot's Chrome (plan B4, SP7 §1 and §5), which is Tjommie's own copy (`own`). Each bot gets its own `--user-data-dir`
 //! under `<data root>/browser-profiles/<profile hash>`: branded Chrome 136+ refuses remote debugging on the default
 //! profile, and the user's own profile is never touched. The folder is named by the same 64-hex hash as the Windows
 //! profiles (`policy::profile_name`), so a bot id never chooses a path.
@@ -26,9 +25,6 @@ use serde_json::{Value, json};
 use super::pipe::{Pipe, PipeEvent};
 use crate::browser::cdp::CdpError;
 use crate::browser::policy;
-
-/// Where Chrome's executable sits inside an Applications folder.
-pub const CHROME_IN_APPLICATIONS: &str = "Google Chrome.app/Contents/MacOS/Google Chrome";
 
 /// The folder under the data root that holds one Chrome profile per bot.
 pub const PROFILES_FOLDER: &str = "browser-profiles";
@@ -75,27 +71,6 @@ impl std::fmt::Display for LaunchError {
 }
 
 impl std::error::Error for LaunchError {}
-
-/// The installed Google Chrome: `/Applications` first, then `<home>/Applications`.
-pub fn find_chrome(home: Option<&Path>) -> Option<PathBuf> {
-    let system = PathBuf::from("/Applications");
-    let user = home.map(|home| home.join("Applications"));
-    find_in(std::iter::once(system).chain(user))
-}
-
-/// The installed Google Chrome for the person running Tjommie.
-pub fn installed_chrome() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    find_chrome(home.as_deref())
-}
-
-/// The first of these Applications folders that holds Chrome's executable.
-pub fn find_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    folders
-        .into_iter()
-        .map(|folder| folder.join(CHROME_IN_APPLICATIONS))
-        .find(|path| path.is_file())
-}
 
 /// The bot's profile folder. It is not made here.
 pub fn profile_dir(data_root: &Path, bot_id: &str) -> Result<PathBuf, LaunchError> {
@@ -405,7 +380,7 @@ pub fn open_window(
     make_profile(&profile)?;
     kill_stale(&profile);
     write_preferences(&profile).map_err(|error| LaunchError::Profile(error.to_string()))?;
-    // `chrome` is `Google Chrome.app/Contents/MacOS/Google Chrome`. macOS opens the app, so its window comes to the front.
+    // `chrome` is `<name>.app/Contents/MacOS/<name>`. macOS opens the app, so its window comes to the front.
     let app = chrome.ancestors().nth(3).unwrap_or(chrome);
     crate::spawn::command("/usr/bin/open")
         .args(["-n", "-W", "-a"])
@@ -592,24 +567,7 @@ fn kill_group(mut child: Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_chrome_in_the_first_applications_folder_that_has_it() {
-        let system = tempfile::tempdir().unwrap();
-        let user = tempfile::tempdir().unwrap();
-        let folders = || vec![system.path().to_path_buf(), user.path().to_path_buf()];
-        assert_eq!(find_in(folders()), None);
-
-        let in_user = user.path().join(CHROME_IN_APPLICATIONS);
-        std::fs::create_dir_all(in_user.parent().unwrap()).unwrap();
-        std::fs::write(&in_user, b"").unwrap();
-        assert_eq!(find_in(folders()), Some(in_user));
-
-        let in_system = system.path().join(CHROME_IN_APPLICATIONS);
-        std::fs::create_dir_all(in_system.parent().unwrap()).unwrap();
-        std::fs::write(&in_system, b"").unwrap();
-        assert_eq!(find_in(folders()), Some(in_system));
-    }
+    use crate::browser::chrome::own;
 
     #[test]
     fn a_profile_is_named_by_the_bot_hash_never_by_the_id() {
@@ -785,16 +743,30 @@ mod tests {
         assert!(!is_our_chrome(me, Path::new("/no/such/profile")));
     }
 
-    /// Runs only where Chrome is installed (the macOS runner has it): the pipe works end to end with a flattened page
-    /// session, and closing leaves no Chrome process within 3 s (plan B4 acceptance).
+    /// Runs only on the macOS runner, because it downloads the browser: Google signed it, the pipe works end to end with
+    /// a flattened page session, and closing leaves no Chrome process within 3 s (plan B4 acceptance).
     #[test]
     fn real_chrome_answers_and_leaves_nothing_behind() {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let Some(chrome) = find_chrome(home.as_deref()) else {
-            eprintln!("Google Chrome is not installed; skipped");
+        if std::env::var_os("CI").is_none() {
+            eprintln!("not on the runner; skipped");
             return;
-        };
+        }
+        // What macOS's tools say goes to the log, so a failure on the runner needs one.
+        struct Said;
+        impl log::Log for Said {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                eprintln!("{}", record.args());
+            }
+            fn flush(&self) {}
+        }
+        log::set_logger(&Said).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
         let root = tempfile::tempdir().unwrap();
+        own::install(root.path()).unwrap();
+        let chrome = own::executable(root.path());
         let (chrome, _events) = launch(&chrome, root.path(), "b4-test-bot").unwrap();
         assert!(chrome.product.contains("Chrome/"), "{}", chrome.product);
 

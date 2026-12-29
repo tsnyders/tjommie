@@ -2,7 +2,7 @@
 //! process of its own, so there is no message pump to run), a loopback fixture server, and the same `Rig` the Windows
 //! tests use, as far as the Mac engine has it (no panel, live stream or test clock until B3).
 //!
-//! They need a Mac with Chrome installed, so they only run with `TJOMMIE_MAC_BROWSER_IT=1` (the Duet run); otherwise each
+//! They download Tjommie's own Chrome and need a Mac, so they only run with `TJOMMIE_MAC_BROWSER_IT=1` (the Duet run); otherwise each
 //! test returns at once through [`skip`].
 
 #![allow(dead_code)] // each test binary uses a different part
@@ -19,12 +19,14 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use futures::executor::LocalPool;
 use futures::task::LocalSpawnExt as _;
 use serde::Deserialize;
 
+use desktop_host::browser::chrome::own;
 use desktop_host::browser::engine::{
     Engine, EngineConfig, EngineError, Notification, Reply, TabHandle, ToolGuard,
 };
@@ -39,6 +41,19 @@ pub fn skip() -> bool {
         eprintln!("skipped: set TJOMMIE_MAC_BROWSER_IT=1 on a Mac to run the browser tests");
     }
     !on
+}
+
+/// Tjommie's own Chrome for the engine that keeps its data in `data`, downloaded once for all the tests.
+fn share_browser(data: &Path) {
+    static DOWNLOAD: Once = Once::new();
+    let shared = std::env::temp_dir().join("tjommie-test-browser");
+    DOWNLOAD.call_once(|| {
+        if !own::executable(&shared).is_file() {
+            own::install(&shared).expect("Tjommie's own Chrome");
+        }
+    });
+    std::fs::create_dir_all(data).expect("the data folder");
+    std::os::unix::fs::symlink(shared.join("browser"), data.join("browser")).expect("a link");
 }
 
 /// A known gap of the Mac against WebView2: the test (or its part) is skipped here, with the reason.
@@ -155,6 +170,14 @@ impl FixtureServer {
                     if path.starts_with("late") {
                         std::thread::sleep(Duration::from_secs(1));
                     }
+                    // A download that takes a few seconds.
+                    if path == "slow-download" {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"slow.txt\"\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 8\r\nConnection: close\r\n\r\nfour";
+                        let _ = stream.write_all(head.as_bytes());
+                        std::thread::sleep(Duration::from_secs(5));
+                        let _ = stream.write_all(b"more");
+                        return;
+                    }
                     let file = dir.join(if path.is_empty() { "blank.html" } else { &path });
                     let (status, body) = match std::fs::read(&file) {
                         Ok(body) if !path.contains("..") => ("200 OK", body),
@@ -246,6 +269,7 @@ impl Rig {
     pub fn new() -> Rig {
         let ui = Ui::new();
         let root = desktop_host::owner_safety::test_root().expect("temp root");
+        share_browser(&root.path().join("data"));
         let server = FixtureServer::start();
         let mut config = EngineConfig::new(
             ParentWindow,

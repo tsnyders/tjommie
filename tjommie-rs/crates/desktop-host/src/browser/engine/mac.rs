@@ -1,4 +1,4 @@
-//! The Mac engine: each bot's pages run in its own installed Google Chrome, driven over CDP ([`ChromeBackend`], plans B4
+//! The Mac engine: each bot's pages run in a Chrome of its own ([`own`], never the person's), driven over CDP ([`ChromeBackend`], plans B4
 //! and B9), invisibly. The panel paints the page's screencast and sends the person's input back, and the phone gets the
 //! same frames. Without Chrome the browser stays off with [`NEED_CHROME`].
 //!
@@ -8,7 +8,7 @@
 //! the live stream are in [`live`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -34,8 +34,10 @@ use super::{
 };
 use crate::browser::access::{Access, Ticket};
 use crate::browser::cdp::{self, CdpError, Method};
-use crate::browser::chrome::backend::{self as chrome_backend, Chromes as ChromeBackend};
-use crate::browser::chrome::launch;
+use crate::browser::chrome::backend::{
+    self as chrome_backend, Chromes as ChromeBackend, off_thread,
+};
+use crate::browser::chrome::own;
 use crate::browser::chrome::stores::Stores;
 use crate::browser::chrome::wire::{Answer, Event, Nav, PageEvent, PersonInput, Request};
 use crate::browser::keyboard::Chord;
@@ -49,13 +51,13 @@ mod sign_in;
 
 /// What a part of the engine that later slices bring answers meanwhile.
 pub const NOT_YET: &str = "This part of the agent browser is not on the Mac yet.";
-/// What the panel says when Google Chrome is not installed: the agent browser stays off.
-pub const NEED_CHROME: &str = "Google Chrome is needed for the agent browser on this Mac. Install Google Chrome, then restart Tjommie; Tjommie never downloads it.";
 /// What asking for the page mirror says: only the Windows browser records its page.
 const NO_MIRROR: &str =
     "This Mac has no page mirror of its agent browser; watch its picture stream instead.";
-/// With no open bot for this long, what is left of Chrome is shut down.
-const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
+/// A bot's browser closes this long after the bot stopped working, and so does what is left of Chrome without a bot.
+const IDLE_CLOSE: Duration = Duration::from_secs(60);
+/// The same while the person has control: they may have left something half done.
+const IDLE_CLOSE_HELD: Duration = Duration::from_secs(10 * 60);
 /// The width of a preview picture, in points.
 const PREVIEW_WIDTH: u32 = 640;
 /// A browser may have this many tabs open at once.
@@ -67,11 +69,6 @@ const TITLE_CHARS: usize = 1024;
 const DIALOG_CHARS: usize = 10_000;
 /// Each step of entering a private interaction must answer within this.
 const PRIVATE_LIMIT: Duration = Duration::from_secs(1);
-
-/// The installed Chrome, or the refusal the panel shows: Chrome is never downloaded.
-fn need_chrome(chrome: Option<PathBuf>) -> Result<PathBuf, EngineError> {
-    chrome.ok_or_else(|| EngineError::refused(NEED_CHROME))
-}
 
 type Sink = Rc<dyn Fn(&'static str, String)>;
 
@@ -155,6 +152,8 @@ struct Bot {
     shown: bool,
     /// The page's screencast, its watchers and the input held on it (Chrome).
     live: live::Live,
+    /// When something last needed this browser ([`Engine::idle_bot`]).
+    used: Instant,
 }
 
 /// What a private login interaction holds between its steps.
@@ -180,6 +179,16 @@ pub struct Engine {
     remotes: RefCell<HashMap<String, Option<Instant>>>,
     /// The bots whose person signs in through an ordinary Chrome window, with what tells it they are done (used once).
     signing: RefCell<HashMap<String, Option<oneshot::Sender<()>>>>,
+    /// The browser every bot runs in ([`own::executable`]), there or not.
+    browser: PathBuf,
+    /// While the browser is being downloaded: the bots that asked for it.
+    fetching: RefCell<Option<HashSet<String>>>,
+    /// The bots at work, whose browsers stay open.
+    working: RefCell<HashSet<String>>,
+    /// The addresses and the active one of each browser that closed because its bot was idle, for its next opening.
+    closed: RefCell<HashMap<String, (Vec<String>, usize)>>,
+    /// Held while an idle browser closes, so it does not open again on a profile still in use.
+    closing: QueueMutex<()>,
     _events: async_channel::Sender<HostEvent>,
     notify: async_channel::Sender<Notification>,
 }
@@ -234,25 +243,25 @@ struct PageNotice {
 }
 
 impl Engine {
-    /// Starts the engine on the installed Chrome (not Chrome itself: it starts with the first page). Refused without an
-    /// installed Chrome, for a root the build may not use, and without a UI task runner.
+    /// Starts the engine (not Chrome: it starts with the first page). Refused for a root the build may not use, and
+    /// without a UI task runner.
     pub fn new(
         config: EngineConfig,
         events: async_channel::Sender<HostEvent>,
         notify: async_channel::Sender<Notification>,
     ) -> Result<Rc<Self>, EngineError> {
-        let chrome = need_chrome(launch::installed_chrome())?;
         crate::owner_safety::assert_root_allowed(&config.user_data_folder, &config.identity)
             .map_err(|refused| EngineError::Refused(refused.0))?;
         let spawn = config
             .spawn
             .clone()
             .ok_or_else(|| EngineError::refused("The Mac browser needs the app's task runner."))?;
-        log::info!("browser engine: Chrome, using {}", chrome.display());
+        let browser = own::executable(&stores_folder(&config));
+        log::info!("browser engine: Chrome, using {}", browser.display());
         let stores = Stores::load(&stores_folder(&config));
         let now = (config.clock)();
         let backend = ChromeBackend::new(chrome_backend::Setup {
-            chrome,
+            chrome: browser.clone(),
             data_root: stores_folder(&config),
             sleep: config.sleep.clone(),
             clock: config.clock.clone(),
@@ -271,6 +280,11 @@ impl Engine {
                 last_used: Cell::new(now),
                 remotes: RefCell::new(HashMap::new()),
                 signing: RefCell::new(HashMap::new()),
+                browser,
+                fetching: RefCell::new(None),
+                working: RefCell::new(HashSet::new()),
+                closed: RefCell::new(HashMap::new()),
+                closing: QueueMutex::new(()),
                 _events: events,
                 notify,
             }
@@ -505,6 +519,12 @@ impl Engine {
         if self.signing.borrow().contains_key(&bot.id) {
             return Err(EngineError::refused(sign_in::SIGNING_IN));
         }
+        if !self.bots.borrow().contains_key(&bot.id) {
+            drop(self.closing.lock().await);
+        }
+        if let Some(open) = self.bots.borrow_mut().get_mut(&bot.id) {
+            open.used = self.now();
+        }
         if let Some((page, _)) = self.active_page(&bot.id) {
             return Ok(page);
         }
@@ -513,28 +533,114 @@ impl Engine {
             let url = self.config.start_url.clone();
             return self.add_tab(&bot.id, &url).await;
         }
-        let url = self.config.start_url.clone();
-        self.open_at(bot, &url).await
+        let (urls, active) = self.pages_to_open(&bot.id);
+        let page = self.open_at(bot, &urls, active).await?;
+        self.closed.borrow_mut().remove(&bot.id);
+        Ok(page)
     }
 
-    /// Opens the bot's browser, which is closed, with one page at `url`.
-    async fn open_at(&self, bot: &BotIdentity, url: &str) -> Result<String, EngineError> {
-        let store = self.stores.borrow_mut().store_for(&bot.id).map_err(kept)?;
-        let page = uuid::Uuid::new_v4().to_string();
-        let state = TabState::new(url);
-        self.pages
+    /// The addresses a closed browser opens with, and which of them is in front: what it had when it closed idle.
+    fn pages_to_open(&self, id: &str) -> (Vec<String>, usize) {
+        let closed = self.closed.borrow().get(id).cloned();
+        closed
+            .filter(|(urls, active)| *active < urls.len())
+            .unwrap_or_else(|| (vec![self.config.start_url.clone()], 0))
+    }
+
+    /// Refuses while the browser is not there, and starts its download. Each bot refused hears how that ended.
+    fn browser_ready(&self, id: &str) -> Result<(), EngineError> {
+        if self.browser.is_file() {
+            return Ok(());
+        }
+        let started = self.fetching.borrow().is_some();
+        self.fetching
             .borrow_mut()
-            .insert(page.clone(), (bot.id.clone(), state.clone()));
+            .get_or_insert_default()
+            .insert(id.to_owned());
+        if !started {
+            let (engine, root) = (self.weak.clone(), stores_folder(&self.config));
+            (self.spawn)(Box::pin(async move {
+                let installed = off_thread(move || own::install(&root)).await;
+                let message = match installed {
+                    Ok(Ok(())) => own::READY,
+                    Ok(Err(message)) => message,
+                    Err(error) => {
+                        log::error!("could not fetch the agent browser: {error}");
+                        own::NOT_INSTALLED
+                    }
+                };
+                if let Some(engine) = engine.upgrade() {
+                    for id in engine.fetching.take().unwrap_or_default() {
+                        engine.notice_bot(&id, message);
+                    }
+                }
+            }));
+        }
+        Err(EngineError::refused(own::DOWNLOADING))
+    }
+
+    /// Opens the bot's browser, which is closed, with a page at each of `urls` and the `active` one in front.
+    async fn open_at(
+        &self,
+        bot: &BotIdentity,
+        urls: &[String],
+        active: usize,
+    ) -> Result<String, EngineError> {
+        self.browser_ready(&bot.id)?;
+        let pages = self.add_bot(bot, urls, active)?;
+        let opened = match pages.iter().zip(urls).nth(active) {
+            Some((page, url)) => {
+                let opened = self.open_page(page, url).await;
+                opened.map(|()| page.clone()).map_err(EngineError::Com)
+            }
+            None => Err(EngineError::refused("There is no page to open.")),
+        };
+        let front = match opened {
+            Ok(front) => front,
+            Err(error) => {
+                self.bots.borrow_mut().remove(&bot.id);
+                for page in &pages {
+                    self.pages.borrow_mut().remove(page);
+                }
+                return Err(error);
+            }
+        };
+        for (index, (page, url)) in pages.iter().zip(urls).enumerate() {
+            if index != active
+                && let Err(error) = self.open_page(page, url).await
+            {
+                log::warn!("could not open a tab again: {error}");
+                self.destroy_tab(&bot.id, page).await;
+            }
+        }
+        Ok(front)
+    }
+
+    /// Records the bot's browser as open with a page at each of `urls`, and returns the pages' ids.
+    fn add_bot(
+        &self,
+        bot: &BotIdentity,
+        urls: &[String],
+        active: usize,
+    ) -> Result<Vec<String>, EngineError> {
+        let store = self.stores.borrow_mut().store_for(&bot.id).map_err(kept)?;
+        let tab = |url: &String| Tab {
+            page: uuid::Uuid::new_v4().to_string(),
+            state: TabState::new(url),
+        };
+        let tabs: Vec<Tab> = urls.iter().map(tab).collect();
+        let ids: Vec<String> = tabs.iter().map(|tab| tab.page.clone()).collect();
+        self.pages.borrow_mut().extend(
+            tabs.iter()
+                .map(|tab| (tab.page.clone(), (bot.id.clone(), tab.state.clone()))),
+        );
         self.bots.borrow_mut().insert(
             bot.id.clone(),
             Bot {
                 store,
                 home: bot.home_folder.clone(),
-                tabs: vec![Tab {
-                    page: page.clone(),
-                    state,
-                }],
-                active: 0,
+                tabs,
+                active,
                 generation: uuid::Uuid::new_v4().to_string(),
                 access: Access::default(),
                 revision: 0,
@@ -546,14 +652,10 @@ impl Engine {
                 queue: Arc::new(QueueMutex::new(())),
                 shown: false,
                 live: live::Live::default(),
+                used: self.now(),
             },
         );
-        if let Err(error) = self.open_page(&page, url).await {
-            self.bots.borrow_mut().remove(&bot.id);
-            self.pages.borrow_mut().remove(&page);
-            return Err(EngineError::Com(error));
-        }
-        Ok(page)
+        Ok(ids)
     }
 
     pub fn profile_root(&self) -> PathBuf {
@@ -580,12 +682,6 @@ impl Engine {
 
     pub fn set_streaming(&self, _id: &str, _on: bool) -> Result<(), EngineError> {
         Err(not_yet())
-    }
-
-    /// When what is left of Chrome is due to shut down.
-    pub fn next_deadline(&self, _now: Instant) -> Option<Instant> {
-        (self.bots.borrow().is_empty() && self.backend.running())
-            .then(|| self.last_used.get() + IDLE_SHUTDOWN)
     }
 
     /// Closes the bot's browser and removes its Chrome profile folder.
@@ -685,15 +781,53 @@ impl Engine {
 
     pub async fn apply_event(self: &Rc<Self>, _event: HostEvent) {}
 
-    /// Shuts what is left of Chrome down once no bot has been open for [`IDLE_SHUTDOWN`].
-    pub async fn tick(&self, now: Instant) {
+    /// The bots at work now: their browsers stay open, the others close once idle.
+    pub fn set_working(&self, ids: HashSet<String>) {
+        self.working.replace(ids);
+    }
+
+    /// Closes the browsers of idle bots, and what is left of Chrome once no bot has been open for [`IDLE_CLOSE`].
+    pub async fn tick(self: &Rc<Self>, now: Instant) {
         self.forget_remotes(now);
+        let _closing = self.closing.lock().await;
+        while let Some((id, pages)) = self.idle_bot(now) {
+            self.closed.borrow_mut().insert(id.clone(), pages);
+            if let Err(error) = self.close_pages(&id).await {
+                log::warn!("could not close an idle bot's browser: {error}");
+            }
+        }
         if self.bots.borrow().is_empty()
             && self.backend.running()
-            && now >= self.last_used.get() + IDLE_SHUTDOWN
+            && now >= self.last_used.get() + IDLE_CLOSE
         {
             self.backend.shutdown().await;
         }
+    }
+
+    /// A bot whose browser nothing has needed for a while, with its addresses and the active one.
+    fn idle_bot(&self, now: Instant) -> Option<(String, (Vec<String>, usize))> {
+        let working = self.working.borrow();
+        self.bots.borrow_mut().iter_mut().find_map(|(id, bot)| {
+            let needed = working.contains(id)
+                || bot.shown
+                || !bot.live.controllers.is_empty()
+                || bot.busy > 0
+                || bot.handover > 0
+                || bot.login.is_some()
+                || bot.access.private_active()
+                || self.backend.downloading(id);
+            if needed {
+                bot.used = now;
+                return None;
+            }
+            let held = matches!(bot.access.control(), BrowserControl::Human);
+            let grace = if held { IDLE_CLOSE_HELD } else { IDLE_CLOSE };
+            if now.saturating_duration_since(bot.used) < grace {
+                return None;
+            }
+            let urls = bot.tabs.iter().map(|tab| tab.state.url.borrow().clone());
+            Some((id.clone(), (urls.collect(), bot.active)))
+        })
     }
 
     /// A picture of the page as it was, for the app to draw over it.
@@ -754,6 +888,7 @@ impl Engine {
                 .await
                 .map_err(EngineError::Refused)?;
         }
+        self.closed.borrow_mut().remove(id);
         self.close_pages(id).await
     }
 
@@ -1903,12 +2038,105 @@ mod tests {
 
     use crate::browser::ParentWindow;
 
+    /// An engine on a new folder, with a clock the test moves. Its browser is not there and nothing starts it.
+    fn engine() -> (Rc<Engine>, Rc<Cell<Instant>>, tempfile::TempDir) {
+        let root = crate::owner_safety::test_root().unwrap();
+        let folder = root.path().join("data").join("webview2");
+        let mut config = EngineConfig::new(ParentWindow, folder, crate::identity::E2E);
+        let time = Rc::new(Cell::new(Instant::now()));
+        let clock = time.clone();
+        config.clock = Rc::new(move || clock.get());
+        config.spawn = Some(Rc::new(drop));
+        let (events, _) = async_channel::unbounded();
+        let (notify, _) = async_channel::unbounded();
+        (Engine::new(config, events, notify).unwrap(), time, root)
+    }
+
+    fn bot(id: &str) -> BotIdentity {
+        BotIdentity {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            home_folder: "/tmp".to_owned(),
+            project_folder: None,
+        }
+    }
+
+    /// Lets `seconds` pass with a tick each, as the app does.
+    fn pass(engine: &Rc<Engine>, time: &Cell<Instant>, seconds: u64) {
+        for _ in 0..seconds {
+            time.set(time.get() + Duration::from_secs(1));
+            futures::executor::block_on(engine.tick(time.get()));
+        }
+    }
+
+    fn is_open(engine: &Engine, id: &str) -> bool {
+        engine.bots.borrow().contains_key(id)
+    }
+
     #[test]
-    fn the_engine_needs_an_installed_chrome_and_never_downloads_one() {
-        let chrome = PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
-        assert_eq!(need_chrome(Some(chrome.clone())).ok(), Some(chrome));
-        let refused = need_chrome(None).err().map(|error| error.to_string());
-        assert_eq!(refused.as_deref(), Some(NEED_CHROME));
+    fn the_browser_is_tjommies_own_and_never_the_persons_google_chrome() {
+        let (engine, _, root) = engine();
+        assert!(engine.browser.starts_with(root.path()));
+        assert!(
+            !engine
+                .browser
+                .to_string_lossy()
+                .contains("Google Chrome.app")
+        );
+        // Not downloaded yet: the bot is told so, and no browser counts as open.
+        let refused = futures::executor::block_on(engine.open(&bot("a"))).unwrap_err();
+        assert_eq!(refused.to_string(), own::DOWNLOADING);
+        assert!(!is_open(&engine, "a"));
+    }
+
+    #[test]
+    fn a_finished_agents_browser_closes_after_a_minute_and_its_pages_are_remembered() {
+        let (engine, time, _root) = engine();
+        let urls = [
+            "https://one.example/".to_owned(),
+            "https://two.example/".to_owned(),
+        ];
+        engine.add_bot(&bot("a"), &urls, 1).unwrap();
+        engine.set_working(HashSet::from(["a".to_owned()]));
+        pass(&engine, &time, 300);
+        assert!(is_open(&engine, "a"), "closed under a working agent");
+
+        engine.set_working(HashSet::new());
+        pass(&engine, &time, 59);
+        assert!(is_open(&engine, "a"), "closed within the minute");
+        pass(&engine, &time, 1);
+        assert!(!is_open(&engine, "a"), "left open after the minute");
+        assert!(engine.pages.borrow().is_empty());
+        assert_eq!(engine.pages_to_open("a"), (urls.to_vec(), 1));
+
+        // Closed by the person or deleted, it starts afresh.
+        futures::executor::block_on(engine.close_bot("a")).unwrap();
+        let start = (vec![engine.config.start_url.clone()], 0);
+        assert_eq!(engine.pages_to_open("a"), start);
+
+        // Its last page was already closed: the start page, never no page at all.
+        engine.add_bot(&bot("a"), &urls, 1).unwrap();
+        engine.with_bot("a", |bot| bot.tabs.clear()).unwrap();
+        pass(&engine, &time, 60);
+        assert!(!is_open(&engine, "a"));
+        assert_eq!(engine.pages_to_open("a"), start);
+    }
+
+    #[test]
+    fn a_browser_the_person_watches_stays_and_one_they_control_waits_longer() {
+        let (engine, time, _root) = engine();
+        let urls = ["https://one.example/".to_owned()];
+        for id in ["shown", "held"] {
+            engine.add_bot(&bot(id), &urls, 0).unwrap();
+        }
+        engine.with_bot("shown", |bot| bot.shown = true).unwrap();
+        let taken = engine.control_open("held", BrowserControl::Human, LOCAL, true, None);
+        futures::executor::block_on(taken).unwrap();
+        pass(&engine, &time, 599);
+        assert!(is_open(&engine, "held"), "closed under the person");
+        pass(&engine, &time, 1);
+        assert!(!is_open(&engine, "held"));
+        assert!(is_open(&engine, "shown"));
     }
 
     #[test]

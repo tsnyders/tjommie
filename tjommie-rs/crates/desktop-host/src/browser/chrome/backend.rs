@@ -68,7 +68,7 @@ type Listener = Rc<dyn Fn(Event)>;
 
 /// What the engine gives the backend.
 pub struct Setup {
-    /// The Chrome executable (`launch::installed_chrome`).
+    /// The Chrome executable (`own::executable`).
     pub chrome: PathBuf,
     /// The folder `browser-profiles` goes in (one Chrome profile per bot).
     pub data_root: PathBuf,
@@ -120,7 +120,7 @@ fn picture_format(format: Option<&str>) -> Result<(), String> {
 }
 
 /// Runs blocking work on a thread of its own and awaits its result.
-async fn off_thread<T: Send + 'static>(
+pub(crate) async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     let (sender, answer) = oneshot::channel();
@@ -391,6 +391,13 @@ impl Chromes {
     /// Whether any bot's Chrome runs.
     pub fn running(&self) -> bool {
         !self.bots.borrow().is_empty()
+    }
+
+    /// Whether a file is still coming in to the bot's Chrome.
+    pub fn downloading(&self, bot: &str) -> bool {
+        let bots = self.bots.borrow();
+        bots.get(bot)
+            .is_some_and(|running| !running.router.downloads.is_empty())
     }
 
     /// Closes every Chrome.

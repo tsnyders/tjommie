@@ -322,6 +322,16 @@ fn hear_agents(daemon: u64, notice: &Notice, cx: &mut App) {
     keep_awake(cx);
 }
 
+/// The agents at work now. On a Mac their browsers stay open, and the others close.
+#[cfg(any(target_os = "macos", test))]
+fn at_work(cx: &mut App) -> std::collections::HashSet<String> {
+    let agents = cx.default_global::<Awake>().agents.iter().flatten();
+    agents
+        .filter(|(_, state)| matches!(state, BotState::Working | BotState::Waiting))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 // ---- the UI thread -----------------------------------------------------------------------------------------------------
 
 /// The app's Logins pieces and its clients' control, kept for the screens and the quit.
@@ -506,6 +516,10 @@ fn start(
         guarded_async("hear the daemon's bots", async move {
             while let Ok(notice) = notices.recv().await {
                 cx.update(|cx| hear_agents(daemon, &notice, cx));
+                #[cfg(target_os = "macos")]
+                if let Some(engine) = &applying {
+                    engine.set_working(cx.update(at_work));
+                }
                 match notice {
                     Notice::Listed(bots) => {
                         if let Some(engine) = &applying {
@@ -745,8 +759,10 @@ mod tests {
             assert!(!held(cx));
             hear_agents(daemon, &state(BotState::Working), cx);
             assert!(held(cx));
+            assert!(at_work(cx).contains("bot"));
             hear_agents(daemon, &state(BotState::Idle), cx);
             assert!(!held(cx), "the last one stopped");
+            assert!(at_work(cx).is_empty());
 
             hear_agents(daemon, &state(BotState::Working), cx);
             set(false);

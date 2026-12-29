@@ -14,7 +14,7 @@ You need Windows 11. You do not need administrator rights.
 
 ## Install on a Mac
 
-You need a Mac with Apple silicon and macOS 15 or later. Install Google Chrome too if you want your agents to have a browser.
+You need a Mac with Apple silicon and macOS 15 or later.
 
 1. Download `Tjommie-<version>-arm64.dmg`.
 2. Open it and drag **Tjommie** onto **Applications**.
