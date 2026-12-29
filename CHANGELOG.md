@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-30
+
 - Paste a screenshot straight into an agent's chat: copy it, then press Ctrl+V (⌘V on a Mac) in the message box. You no longer have to save it as a file first.
 - An agent can ask you a question with answers to tap. Pick one, or choose "Something else" and answer in your own words. The card then folds and keeps your answer. A phone or computer still on 0.9.2 shows the question as plain text, and you answer by typing.
 - While an agent works, its steps are one line that says what it is doing now. When it is done, the line says how many steps it took and how many failed. Click or tap the line to see them all.
