@@ -15,8 +15,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -321,34 +321,22 @@ fn is_our_chrome(pid: libc::pid_t, profile: &Path) -> bool {
         .any(|window| window == wanted.as_slice())
 }
 
-fn is_alive(pid: libc::pid_t) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
-}
-
 /// The Chrome that runs on this profile now.
 fn chrome_on(profile: &Path) -> Option<libc::pid_t> {
     let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
     lock_pid(&target).filter(|pid| is_our_chrome(*pid, profile))
 }
 
-/// Signals a Chrome [`chrome_on`] found, and waits up to `grace` for its end.
-fn end(pid: libc::pid_t, signal: libc::c_int, grace: Duration) {
+/// Signals the Chrome [`chrome_on`] found, and waits up to `grace` for its end. One that has ended but that nobody has
+/// collected yet keeps its pid, not its arguments.
+fn end(pid: libc::pid_t, profile: &Path, signal: libc::c_int, grace: Duration) {
     // SAFETY: plain signal to a pid `chrome_on` checked.
     unsafe {
         libc::kill(pid, signal);
     }
     let deadline = Instant::now() + grace;
-    while is_alive(pid) && Instant::now() < deadline {
+    while is_our_chrome(pid, profile) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// Kills a Chrome an earlier run left on this profile, so the new one can take the profile (SP7 §5).
-fn kill_stale(profile: &Path) {
-    if let Some(pid) = chrome_on(profile) {
-        log::warn!("killing a Chrome left over on its profile (pid {pid})");
-        end(pid, libc::SIGKILL, Duration::from_secs(2));
     }
 }
 
@@ -378,11 +366,11 @@ pub fn open_window(
 ) -> Result<Child, LaunchError> {
     let profile = profile_dir(data_root, bot_id)?;
     make_profile(&profile)?;
-    kill_stale(&profile);
+    end_window(&profile);
     write_preferences(&profile).map_err(|error| LaunchError::Profile(error.to_string()))?;
     // `chrome` is `<name>.app/Contents/MacOS/<name>`. macOS opens the app, so its window comes to the front.
     let app = chrome.ancestors().nth(3).unwrap_or(chrome);
-    crate::spawn::command("/usr/bin/open")
+    let mut opener = crate::spawn::command("/usr/bin/open")
         .args(["-n", "-W", "-a"])
         .arg(app)
         .arg("--args")
@@ -391,15 +379,33 @@ pub fn open_window(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(LaunchError::Spawn)
+        .map_err(LaunchError::Spawn)?;
+    await_window(&mut opener, &profile);
+    Ok(opener)
 }
 
-/// Quits the Chrome of [`open_window`] and waits until it is gone.
-pub fn end_window(profile: &Path) {
-    if let Some(pid) = chrome_on(profile) {
-        end(pid, libc::SIGTERM, CLOSE_GRACE);
+/// Waits until the Chrome that `opener` opens has the profile: [`end_window`] finds it only then.
+fn await_window(opener: &mut Child, profile: &Path) {
+    let deadline = Instant::now() + START_TIMEOUT;
+    while chrome_on(profile).is_none()
+        && matches!(opener.try_wait(), Ok(None))
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    kill_stale(profile);
+}
+
+/// Quits the Chrome on this profile, such as the one of [`open_window`] or one an earlier run left (SP7 §5), and waits
+/// until it is gone. One that does not quit is killed.
+pub fn end_window(profile: &Path) {
+    let Some(pid) = chrome_on(profile) else {
+        return;
+    };
+    end(pid, profile, libc::SIGTERM, CLOSE_GRACE);
+    if is_our_chrome(pid, profile) {
+        log::warn!("killing a Chrome that does not quit (pid {pid})");
+        end(pid, profile, libc::SIGKILL, Duration::from_secs(2));
+    }
 }
 
 /// A pipe both ends of which close on exec, so no other child inherits them.
@@ -428,7 +434,8 @@ struct Version {
 
 /// One bot's running Chrome and its pipe. Dropping it closes Chrome (module docs).
 pub struct Chrome {
-    child: Child,
+    /// `None` once Chrome is closed.
+    child: Mutex<Option<Child>>,
     pipe: Pipe,
     /// `Browser.getVersion`'s product, e.g. `HeadlessChrome/140.0.7339.80`.
     pub product: String,
@@ -439,43 +446,48 @@ impl Chrome {
         &self.pipe
     }
 
-    /// Chrome's main process id, which is also its process group.
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    fn child(&self) -> MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Closes Chrome now (the same as dropping it).
-    pub fn close(self) {}
+    /// The main process id of a Chrome that is not closed, which is also its process group.
+    pub fn pid(&self) -> Option<u32> {
+        self.child().as_ref().map(Child::id)
+    }
 
-    fn shut_down(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+    /// Closes Chrome now, as dropping it does, also while others hold it: a call of theirs that still waits fails.
+    pub fn close(&self) {
+        let Some(mut child) = self.child().take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(None)) {
             // Chrome may exit before it replies; the pipe then fails the call, which is fine.
             let _ =
                 self.pipe
                     .call_within("Browser.close", &serde_json::json!({}), None, CLOSE_GRACE);
             let deadline = Instant::now() + CLOSE_GRACE;
-            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
         // Helpers left in the group (or a main process that did not exit) go too.
-        if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
+        if let Ok(group) = libc::pid_t::try_from(child.id()) {
             // SAFETY: plain signal to the group Chrome was started as the leader of.
             unsafe {
                 libc::killpg(group, libc::SIGKILL);
             }
         }
-        let _ = self.child.wait();
+        let _ = child.wait();
     }
 }
 
 impl Drop for Chrome {
     fn drop(&mut self) {
-        self.shut_down();
+        self.close();
     }
 }
 
-/// Starts the bot's Chrome: makes its profile, kills a leftover Chrome on it, starts `chrome` with the pipe on fds 3
+/// Starts the bot's Chrome: makes its profile, ends a Chrome still on it, starts `chrome` with the pipe on fds 3
 /// and 4, and waits for `Browser.getVersion` to answer. Returns Chrome and the pipe's events.
 pub fn launch(
     chrome: &Path,
@@ -484,7 +496,7 @@ pub fn launch(
 ) -> Result<(Chrome, Receiver<PipeEvent>), LaunchError> {
     let profile = profile_dir(data_root, bot_id)?;
     make_profile(&profile)?;
-    kill_stale(&profile);
+    end_window(&profile);
     write_preferences(&profile).map_err(|error| LaunchError::Profile(error.to_string()))?;
 
     let (chrome_reads, to_chrome) = cloexec_pipe().map_err(LaunchError::Spawn)?;
@@ -528,7 +540,7 @@ pub fn launch(
         }
     };
     let mut chrome = Chrome {
-        child,
+        child: Mutex::new(Some(child)),
         pipe,
         product: String::new(),
     };
@@ -629,6 +641,73 @@ mod tests {
         std::fs::write(&file, "half a fi").unwrap();
         write_preferences(profile.path()).unwrap();
         assert_eq!(read(), fresh);
+    }
+
+    /// A program with a Chrome's arguments that runs `script` in the profile's folder.
+    fn stand_in(profile: &Path, script: &str) -> Child {
+        let mut user_data = OsString::from("--user-data-dir=");
+        user_data.push(profile);
+        crate::spawn::command("/bin/bash")
+            .args(["-c", script, "chrome"])
+            .arg(user_data)
+            .current_dir(profile)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_window_is_up_before_it_can_be_ended() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path();
+        let mut window = stand_in(
+            profile,
+            r#"sleep 0.3; ln -s "host-$$" SingletonLock; read -r _; exit"#,
+        );
+        await_window(&mut window, profile);
+        let up = chrome_on(profile);
+        window.kill().unwrap();
+        window.wait().unwrap();
+        assert_eq!(up, libc::pid_t::try_from(window.id()).ok());
+
+        let asked = Instant::now();
+        await_window(&mut stand_in(profile, "exit 1"), profile);
+        assert!(asked.elapsed() < START_TIMEOUT / 2, "it waited for nothing");
+    }
+
+    #[test]
+    fn a_start_lets_the_browser_still_on_the_profile_save_and_does_not_wait_for_it_once_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = profile_dir(root.path(), "b").unwrap();
+        make_profile(&profile).unwrap();
+        let mut before = stand_in(
+            &profile,
+            r#"trap 'echo > saved; exit' TERM; ln -s "host-$$" SingletonLock; while :; do sleep 0.05; done"#,
+        );
+        await_window(&mut before, &profile);
+        let asked = Instant::now();
+        assert!(launch(Path::new("/usr/bin/false"), root.path(), "b").is_err());
+        let took = asked.elapsed();
+        before.kill().unwrap();
+        before.wait().unwrap();
+        assert!(profile.join("saved").exists(), "it was killed at once");
+        // Nobody has collected it: an ended process like that still has its pid.
+        assert!(took < CLOSE_GRACE / 2, "it waited {took:?}");
+    }
+
+    #[test]
+    fn a_browser_that_gives_up_the_profile_but_does_not_quit_is_killed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut stuck = stand_in(
+            root.path(),
+            r#"trap 'rm SingletonLock' TERM; ln -s "host-$$" SingletonLock; while :; do sleep 0.05; done"#,
+        );
+        await_window(&mut stuck, root.path());
+        end_window(root.path());
+        let runs = is_our_chrome(stuck.id() as libc::pid_t, root.path());
+        stuck.kill().unwrap();
+        stuck.wait().unwrap();
+        assert!(!runs);
     }
 
     // Google refuses a Chrome with any option that controls it.
@@ -802,7 +881,7 @@ mod tests {
             "{agent}"
         );
 
-        let group = libc::pid_t::try_from(chrome.pid()).unwrap();
+        let group = libc::pid_t::try_from(chrome.pid().unwrap()).unwrap();
         let closed_at = Instant::now();
         chrome.close();
         assert!(closed_at.elapsed() < Duration::from_secs(6));

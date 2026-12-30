@@ -598,7 +598,12 @@ impl Engine {
         let front = match opened {
             Ok(front) => front,
             Err(error) => {
-                self.bots.borrow_mut().remove(&bot.id);
+                let mut bots = self.bots.borrow_mut();
+                // Closed and opened again meanwhile, the record is the newer browser's.
+                let ours = |open: &Bot| open.tabs.iter().any(|tab| pages.contains(&tab.page));
+                if bots.get(&bot.id).is_some_and(ours) {
+                    bots.remove(&bot.id);
+                }
                 for page in &pages {
                     self.pages.borrow_mut().remove(page);
                 }
@@ -687,14 +692,13 @@ impl Engine {
     /// Closes the bot's browser and removes its Chrome profile folder.
     pub async fn delete_profile(self: &Rc<Self>, id: &str) -> Result<DeleteOutcome, EngineError> {
         self.close_bot(id).await?;
+        if let Err(error) = self.backend.remove_profile(id).await {
+            // Its store stays listed, so the next start tries again (`prune_profiles`).
+            log::error!("could not remove a deleted bot's Chrome profile: {error}");
+            return Ok(DeleteOutcome::Remains);
+        }
         self.stores.borrow_mut().kill(id).map_err(kept)?;
-        Ok(match self.backend.remove_profile(id).await {
-            Ok(()) => DeleteOutcome::Removed,
-            Err(error) => {
-                log::error!("could not remove a deleted bot's Chrome profile: {error}");
-                DeleteOutcome::Remains
-            }
-        })
+        Ok(DeleteOutcome::Removed)
     }
 
     pub fn snapshot(&self, _id: &str) -> Option<BotSnapshot> {
@@ -861,15 +865,21 @@ impl Engine {
         false
     }
 
-    /// A bot that is deleted or loses its browser ends the sign-in its person has open.
+    /// A bot that is deleted or loses its browser closes it, with the sign-in its person has open. A deleted bot's data
+    /// goes too: something may have opened its browser again since the daemon had it removed.
     pub async fn on_bot_event(self: &Rc<Self>, event: BotEvent) {
-        let (BotEvent::Deleted { id } | BotEvent::Updated { id, browser: false }) = event else {
-            return;
+        let closed = match event {
+            BotEvent::Deleted { id } => self.delete_profile(&id).await.map(|_| ()),
+            BotEvent::Updated { id, browser: false }
+                if self.bots.borrow().contains_key(&id)
+                    || self.signing.borrow().contains_key(&id) =>
+            {
+                self.close_bot(&id).await
+            }
+            BotEvent::Updated { .. } => return,
         };
-        if self.signing.borrow().contains_key(&id)
-            && let Err(error) = self.close_bot(&id).await
-        {
-            log::warn!("could not end a sign-in: {error}");
+        if let Err(error) = closed {
+            log::warn!("could not close a bot's browser: {error}");
         }
     }
 
@@ -892,24 +902,19 @@ impl Engine {
         self.close_pages(id).await
     }
 
-    /// Closes every page of the bot; its Chrome closes with the last one.
+    /// Closes every page of the bot, and its Chrome.
     async fn close_pages(self: &Rc<Self>, id: &str) -> Result<(), EngineError> {
-        let Some(bot) = self.bots.borrow_mut().remove(id) else {
-            return Ok(());
-        };
-        if !bot.live.controllers.is_empty() {
-            self.stream_end(id, protocol::native_browser::StreamEnd::Closed)
-                .await;
-        }
-        for tab in bot.tabs {
-            self.pages.borrow_mut().remove(&tab.page);
-            if self.backend.running() {
-                let closed = self.request(Request::ClosePage { page: tab.page }).await;
-                if let Err(error) = closed {
-                    log::warn!("could not close a bot's page: {error}");
-                }
+        let bot = self.bots.borrow_mut().remove(id);
+        if let Some(bot) = bot {
+            for tab in &bot.tabs {
+                self.pages.borrow_mut().remove(&tab.page);
+            }
+            if !bot.live.controllers.is_empty() {
+                self.stream_end(id, protocol::native_browser::StreamEnd::Closed)
+                    .await;
             }
         }
+        self.backend.close_bot(id).await;
         Ok(())
     }
 
@@ -2040,13 +2045,20 @@ mod tests {
 
     /// An engine on a new folder, with a clock the test moves. Its browser is not there and nothing starts it.
     fn engine() -> (Rc<Engine>, Rc<Cell<Instant>>, tempfile::TempDir) {
+        engine_spawning(Rc::new(drop))
+    }
+
+    /// [`engine`], with `spawn` for the tasks it starts.
+    fn engine_spawning(
+        spawn: Rc<dyn Fn(LocalBoxFuture<'static, ()>)>,
+    ) -> (Rc<Engine>, Rc<Cell<Instant>>, tempfile::TempDir) {
         let root = crate::owner_safety::test_root().unwrap();
         let folder = root.path().join("data").join("webview2");
         let mut config = EngineConfig::new(ParentWindow, folder, crate::identity::E2E);
         let time = Rc::new(Cell::new(Instant::now()));
         let clock = time.clone();
         config.clock = Rc::new(move || clock.get());
-        config.spawn = Some(Rc::new(drop));
+        config.spawn = Some(spawn);
         let (events, _) = async_channel::unbounded();
         let (notify, _) = async_channel::unbounded();
         (Engine::new(config, events, notify).unwrap(), time, root)
@@ -2175,5 +2187,240 @@ mod tests {
         state.new_document();
         assert_eq!(documents.get(), 2);
         assert!(state.loading.get());
+    }
+
+    /// Stands in for Chrome: it takes a moment to start, answers DevTools calls on its pipe, and writes to its profile as
+    /// it quits, which makes a removed folder again.
+    const CHROME: &str = r#"#!/bin/bash
+for argument in "$@"; do
+  case "$argument" in --user-data-dir=*) profile="${argument#*=}" ;; esac
+done
+while IFS= read -r -d '' call <&3; do
+  id="${call#*\"id\":}"
+  id="${id%%[,\}]*}"
+  reply='{}'
+  case "$call" in
+    *Browser.getVersion*) touch "$profile/Starting"; sleep 0.3; reply='{"product":"Chrome/1"}' ;;
+    *Target.getTargets*) reply='{"targetInfos":[{"targetId":"T","type":"page"}]}' ;;
+    *Target.attachToTarget*) reply='{"sessionId":"S"}' ;;
+    *Test.neverAnswered*) continue ;;
+    *Test.quits*) exec 3<&- 4>&-; break ;;
+    *Browser.close*) break ;;
+  esac
+  printf '{"id":%s,"result":%s}\0' "$id" "$reply" >&4
+done
+sleep 0.2
+mkdir -p "$profile"
+echo cookies > "$profile/Cookies"
+"#;
+
+    /// [`engine`] with a browser that starts, and the profile folder of bot `a`.
+    fn engine_with_chrome() -> (Rc<Engine>, PathBuf, tempfile::TempDir) {
+        with_chrome(engine())
+    }
+
+    fn with_chrome(
+        (engine, _, root): (Rc<Engine>, Rc<Cell<Instant>>, tempfile::TempDir),
+    ) -> (Rc<Engine>, PathBuf, tempfile::TempDir) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(engine.browser.parent().unwrap()).unwrap();
+        std::fs::write(&engine.browser, CHROME).unwrap();
+        std::fs::set_permissions(&engine.browser, PermissionsExt::from_mode(0o700)).unwrap();
+        let profile = crate::browser::chrome::launch::profile_dir(&engine.profile_root(), "a");
+        (engine, profile.unwrap(), root)
+    }
+
+    fn nap() -> bool {
+        std::thread::sleep(Duration::from_millis(10));
+        false
+    }
+
+    /// Waits until the bot's browser is in the middle of its start.
+    async fn starting(engine: &Engine, id: &str) {
+        let profile = crate::browser::chrome::launch::profile_dir(&engine.profile_root(), id);
+        let starting = profile.unwrap().join("Starting");
+        let up = move || (0..500).any(|_| starting.exists() || nap());
+        assert!(off_thread(up).await.unwrap(), "no browser started");
+    }
+
+    #[test]
+    fn deleting_a_bot_while_its_browser_starts_leaves_no_browser_and_no_data() {
+        let (engine, profile, _root) = engine_with_chrome();
+        let delete = async {
+            starting(&engine, "a").await;
+            engine.delete_profile("a").await
+        };
+        let a = bot("a");
+        let both = futures::future::join(engine.open(&a), delete);
+        let (opened, deleted) = futures::executor::block_on(both);
+        assert!(opened.is_err());
+        assert_eq!(deleted.unwrap(), DeleteOutcome::Removed);
+        assert!(!engine.backend.running(), "its browser still runs");
+        assert!(!profile.exists(), "its data is still there");
+        assert!(engine.profile_folders().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_a_bot_ends_a_browser_left_open_by_a_tjommie_that_crashed() {
+        let (engine, profile, _root) = engine_with_chrome();
+        std::fs::create_dir_all(&profile).unwrap();
+        let mut left = crate::spawn::command("/bin/bash")
+            .args(["-c", r#"ln -s "host-$$" SingletonLock; read -r _; exit"#])
+            .arg("chrome")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .current_dir(&profile)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lock = profile.join("SingletonLock");
+        assert!((0..500).any(|_| lock.is_symlink() || nap()));
+        let deleted = futures::executor::block_on(engine.delete_profile("a")).unwrap();
+        let ended = (0..100).any(|_| left.try_wait().unwrap().is_some() || nap());
+        left.kill().unwrap();
+        left.wait().unwrap();
+        assert!(ended, "it still runs");
+        assert_eq!(deleted, DeleteOutcome::Removed);
+        assert!(!profile.exists());
+    }
+
+    #[test]
+    fn deleting_a_bot_ends_a_call_its_browser_never_answers_and_leaves_no_data() {
+        let (engine, profile, _root) = engine_with_chrome();
+        let page = futures::executor::block_on(engine.ensure_open(&bot("a"))).unwrap();
+        assert!(profile.exists());
+        let waiting = engine.request(Request::Cdp {
+            page,
+            method: "Test.neverAnswered".to_owned(),
+            params: String::new(),
+        });
+        let both = futures::future::join(waiting, engine.delete_profile("a"));
+        let (answered, deleted) = futures::executor::block_on(both);
+        assert!(answered.is_err());
+        assert_eq!(deleted.unwrap(), DeleteOutcome::Removed);
+        assert!(!profile.exists(), "its data came back");
+    }
+
+    #[test]
+    fn deleting_a_bot_waits_for_its_browser_that_is_already_closing() {
+        let closers: [fn(Rc<Engine>) -> LocalBoxFuture<'static, ()>; 2] = [
+            |engine| Box::pin(async move { engine.close_bot("a").await.unwrap() }),
+            |engine| Box::pin(async move { engine.backend.shutdown().await }),
+        ];
+        for close in closers {
+            let (engine, profile, _root) = engine_with_chrome();
+            futures::executor::block_on(engine.open(&bot("a"))).unwrap();
+            let both = futures::future::join(close(engine.clone()), engine.delete_profile("a"));
+            let (_, deleted) = futures::executor::block_on(both);
+            assert_eq!(deleted.unwrap(), DeleteOutcome::Removed);
+            assert!(!profile.exists(), "its data came back");
+        }
+    }
+
+    #[test]
+    fn deleting_a_bot_waits_for_its_browser_that_is_quitting_by_itself() {
+        use futures::task::LocalSpawnExt;
+        let mut tasks = futures::executor::LocalPool::new();
+        let spawner = tasks.spawner();
+        let spawn = Rc::new(move |task| spawner.spawn_local(task).unwrap());
+        let (engine, profile, _root) = with_chrome(engine_spawning(spawn));
+        let page = tasks.run_until(engine.ensure_open(&bot("a"))).unwrap();
+        let quits = engine.request(Request::Cdp {
+            page,
+            method: "Test.quits".to_owned(),
+            params: String::new(),
+        });
+        assert!(tasks.run_until(quits).is_err());
+        let gone = |_| {
+            tasks.run_until_stalled();
+            !engine.backend.running() || nap()
+        };
+        assert!((0..500).any(gone), "it did not quit");
+        let deleted = tasks.run_until(engine.delete_profile("a"));
+        assert_eq!(deleted.unwrap(), DeleteOutcome::Removed);
+        tasks.run();
+        assert!(!profile.exists(), "its data came back");
+    }
+
+    #[test]
+    fn a_browser_opened_again_while_its_first_start_fails_still_closes() {
+        let (engine, _, _root) = engine_with_chrome();
+        let a = bot("a");
+        let again = async {
+            starting(&engine, "a").await;
+            futures::future::join(engine.close_bot("a"), engine.open(&a)).await
+        };
+        let both = futures::future::join(engine.open(&a), again);
+        let (first, (closed, second)) = futures::executor::block_on(both);
+        assert!(first.is_err());
+        closed.unwrap();
+        second.unwrap();
+        futures::executor::block_on(engine.on_bot_event(BotEvent::Updated {
+            id: "a".to_owned(),
+            browser: false,
+        }));
+        assert!(!engine.backend.running(), "still runs, switched off");
+    }
+
+    #[test]
+    fn closing_the_last_tab_leaves_one_that_was_opened_before_it() {
+        let (engine, _, _root) = engine_with_chrome();
+        let last = futures::executor::block_on(engine.ensure_open(&bot("a"))).unwrap();
+        let b = bot("b");
+        // Another bot's browser is starting, so both wait their turn.
+        let tabs = async {
+            starting(&engine, "b").await;
+            let open = engine.request(Request::OpenPage {
+                page: "new".to_owned(),
+                bot: "a".to_owned(),
+                url: "about:blank".to_owned(),
+            });
+            let close = engine.request(Request::ClosePage { page: last });
+            futures::future::join(open, close).await
+        };
+        let both = futures::future::join(engine.open(&b), tabs);
+        let (other, (opened, closed)) = futures::executor::block_on(both);
+        other.unwrap();
+        closed.unwrap();
+        opened.unwrap();
+    }
+
+    #[test]
+    fn a_browser_that_is_open_when_its_bot_is_gone_or_loses_it_closes() {
+        let (engine, profile, _root) = engine_with_chrome();
+        let hear = |event| futures::executor::block_on(engine.on_bot_event(event));
+        let id = || "a".to_owned();
+        futures::executor::block_on(engine.open(&bot("a"))).unwrap();
+        hear(BotEvent::Updated {
+            id: id(),
+            browser: true,
+        });
+        assert!(engine.backend.running(), "closed under its bot");
+        hear(BotEvent::Updated {
+            id: id(),
+            browser: false,
+        });
+        assert!(!engine.backend.running(), "still runs, switched off");
+        assert!(profile.exists(), "only a deleted bot loses its data");
+
+        futures::executor::block_on(engine.open(&bot("a"))).unwrap();
+        hear(BotEvent::Deleted { id: id() });
+        assert!(!engine.backend.running(), "still runs, its bot deleted");
+        assert!(!profile.exists(), "its data is still there");
+    }
+
+    #[test]
+    fn a_profile_that_could_not_be_removed_is_tried_again_at_the_next_start() {
+        let (engine, profile, _root) = engine_with_chrome();
+        engine.add_bot(&bot("a"), &[], 0).unwrap();
+        // A file in the folder's place cannot be removed as a folder.
+        std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        std::fs::write(&profile, "").unwrap();
+        let delete = || futures::executor::block_on(engine.delete_profile("a")).unwrap();
+        assert_eq!(delete(), DeleteOutcome::Remains);
+        assert_eq!(engine.profile_folders().unwrap(), ["a"]);
+        std::fs::remove_file(&profile).unwrap();
+        let report = futures::executor::block_on(engine.prune_profiles(&[])).unwrap();
+        assert_eq!(report.removed, ["a"]);
+        assert!(engine.profile_folders().unwrap().is_empty());
     }
 }

@@ -244,21 +244,71 @@ async fn closing_a_bots_browser_tools_does_not_wait_on_a_database_lock_its_calle
     f.close().await;
 }
 
-/// A Mac's desktop runs no browser host, so nothing ever takes a browser job there. Deleting an agent, or switching its
-/// browser off, must not send one: before this, `bots.delete` waited out the 45-second browser timeout on a Mac and
-/// then failed, so pressing Delete agent seemed to do nothing.
-#[cfg(target_os = "macos")]
+/// The desktop's browser host, for one job from `path`: takes it, answers `reply` and gives back what the job asked for.
+async fn host_answers(port: u16, path: &str, reply: Value) -> Value {
+    let bearer = format!("Bearer {}", host_token());
+    let auth = [("Authorization", bearer.as_str())];
+    let job = get(port, path, &auth).await.json();
+    let mut answer = reply;
+    answer["id"] = job["id"].clone();
+    let taken = post(port, "/browser-host", &auth, answer.to_string().as_bytes()).await;
+    assert_eq!(taken.status, 204);
+    json!({ "bot": job["bot"]["id"], "command": job["command"] })
+}
+
+/// On every computer: a Mac once sent neither job, so a deleted agent's cookies and sign-ins stayed on its disk and its
+/// browser kept running.
 #[tokio::test]
-async fn on_a_mac_deleting_an_agent_or_its_browser_does_not_wait_for_a_desktop_browser_host() {
+async fn deleting_an_agent_or_switching_its_browser_off_reaches_the_desktops_browser() {
     let f = fixture(Some(host_token())).await;
-    let quick = std::time::Duration::from_secs(5);
-    tokio::time::timeout(quick, f.m6.browser_off(&f.bot))
-        .await
-        .expect("browser_off waited for a browser host")
-        .unwrap();
-    tokio::time::timeout(quick, f.m6.bot_deleting(&f.bot))
-        .await
-        .expect("bot_deleting waited for a browser host")
-        .unwrap();
+    let port = f.server.port();
+    let soon = std::time::Duration::from_secs(5);
+    let done = json!({ "ok": true, "result": null });
+    // The desktop also takes urgent jobs, on their own lane: switching the browser off first stops the bot's tools, and
+    // its other jobs wait for that.
+    let ok = done.clone();
+    let urgent = tokio::spawn(async move {
+        loop {
+            host_answers(port, "/browser-host?control=1", ok.clone()).await;
+        }
+    });
+
+    let (off, job) = tokio::time::timeout(soon, async {
+        tokio::join!(
+            f.m6.browser_off(&f.bot),
+            host_answers(port, "/browser-host", done.clone())
+        )
+    })
+    .await
+    .expect("the desktop was not asked to close the browser");
+    off.unwrap();
+    assert_eq!(job, json!({ "bot": f.bot, "command": { "kind": "close" } }));
+
+    let (deleting, job) = tokio::time::timeout(soon, async {
+        tokio::join!(
+            f.m6.bot_deleting(&f.bot),
+            host_answers(port, "/browser-host", done)
+        )
+    })
+    .await
+    .expect("the desktop was not asked to delete the browser's data");
+    deleting.unwrap();
+    assert_eq!(
+        job,
+        json!({ "bot": f.bot, "command": { "kind": "delete_profile" } })
+    );
+
+    // Data the desktop could not remove keeps the agent, so the person can try again.
+    let kept = json!({ "ok": false, "error": "its sign-in and storage remain" });
+    let (deleting, _) = tokio::time::timeout(soon, async {
+        tokio::join!(
+            f.m6.bot_deleting(&f.bot),
+            host_answers(port, "/browser-host", kept)
+        )
+    })
+    .await
+    .expect("the desktop was not asked to delete the browser's data");
+    deleting.unwrap_err();
+    urgent.abort();
     f.close().await;
 }

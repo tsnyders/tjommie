@@ -99,7 +99,7 @@ pub struct Chromes {
     crashes: RefCell<Vec<Instant>>,
     stopped: RefCell<Option<String>>,
     /// One Chrome starts at a time, so two pages of a new bot never start two.
-    launching: futures::lock::Mutex<()>,
+    launching: tokio::sync::Mutex<()>,
 }
 
 /// Records an exit at `now` and answers how many fell within [`CRASH_WINDOW`] (older ones are dropped).
@@ -346,7 +346,7 @@ fn child_frames(
 
 /// Closes a Chrome without blocking the UI thread.
 async fn close(chrome: Arc<Chrome>) {
-    let _ = off_thread(move || drop(chrome)).await;
+    let _ = off_thread(move || chrome.close()).await;
 }
 
 fn done() -> Answer {
@@ -373,7 +373,7 @@ impl Chromes {
             generation: Cell::new(0),
             crashes: RefCell::new(Vec::new()),
             stopped: RefCell::new(None),
-            launching: futures::lock::Mutex::new(()),
+            launching: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -405,9 +405,28 @@ impl Chromes {
         let running: Vec<Running> = self.bots.borrow_mut().drain().map(|(_, r)| r).collect();
         self.pages.borrow_mut().clear();
         self.waiters.borrow_mut().clear();
+        let _launching = self.launching.lock().await;
         for running in running {
             close(running.chrome).await;
         }
+    }
+
+    /// Closes the bot's Chrome and its pages. A Chrome that is starting or closing is waited for, so none is left when
+    /// this returns.
+    pub async fn close_bot(&self, bot: &str) {
+        let _launching = self.launching.lock().await;
+        let running = self.bots.borrow_mut().remove(bot);
+        if let Some(running) = running {
+            self.close_running(running).await;
+        }
+    }
+
+    async fn close_running(&self, running: Running) {
+        for page in running.router.pages.iter().map(|p| &p.page) {
+            self.pages.borrow_mut().remove(page);
+            self.waiters.borrow_mut().remove(page);
+        }
+        close(running.chrome).await;
     }
 
     /// Opens the bot's profile (its browser must be closed) in an ordinary Chrome window. The answer comes when that
@@ -417,6 +436,7 @@ impl Chromes {
         bot: &str,
         urls: &[String],
     ) -> Result<LocalBoxFuture<'static, Result<(), String>>, String> {
+        let _launching = self.launching.lock().await;
         let (chrome, data_root) = (self.setup.chrome.clone(), self.setup.data_root.clone());
         let (bot, urls) = (bot.to_owned(), urls.to_owned());
         let mut window = off_thread(move || launch::open_window(&chrome, &data_root, &bot, &urls))
@@ -430,18 +450,26 @@ impl Chromes {
         }))
     }
 
-    /// Quits the Chrome of [`Self::open_window`].
+    /// Quits the Chrome of [`Self::open_window`]. One that is starting is waited for.
     pub async fn end_window(&self, bot: &str) -> Result<(), String> {
+        let _launching = self.launching.lock().await;
         let profile = launch::profile_dir(&self.setup.data_root, bot).map_err(|e| e.to_string())?;
         off_thread(move || launch::end_window(&profile)).await
     }
 
-    /// Removes the bot's Chrome profile (its browser must be closed).
+    /// Removes the bot's Chrome profile (its browser must be closed). A sign-in window that outlived a Tjommie that
+    /// crashed is still open on it, so that one is quit first.
     pub async fn remove_profile(&self, bot: &str) -> Result<(), String> {
+        let _launching = self.launching.lock().await;
         let profile = launch::profile_dir(&self.setup.data_root, bot).map_err(|e| e.to_string())?;
-        off_thread(move || match std::fs::remove_dir_all(&profile) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-            _ => Ok(()),
+        off_thread(move || {
+            launch::end_window(&profile);
+            match std::fs::remove_dir_all(&profile) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error.to_string())
+                }
+                _ => Ok(()),
+            }
         })
         .await?
     }
@@ -688,11 +716,10 @@ impl Chromes {
         let Some(running) = running else {
             return;
         };
-        for page in running.router.pages.iter().map(|p| &p.page) {
-            self.pages.borrow_mut().remove(page);
-            self.waiters.borrow_mut().remove(page);
+        {
+            let _launching = self.launching.lock().await;
+            self.close_running(running).await;
         }
-        close(running.chrome).await;
         let crashes = count_crash(&mut self.crashes.borrow_mut(), (self.setup.clock)());
         if crashes > CRASH_LIMIT {
             let why = "Google Chrome keeps closing, so the agent browser stays off until Tjommie restarts.";
@@ -850,13 +877,13 @@ impl Chromes {
                 return Ok(());
             };
             let routed = running.router.remove(page);
-            (routed, running.router.pages.is_empty())
+            let last = running.router.pages.is_empty();
+            // Gone at once: a tab that waits to open must start a Chrome of its own.
+            (routed, last.then(|| bots.remove(&bot)).flatten())
         };
-        if last {
-            let running = self.bots.borrow_mut().remove(&bot);
-            if let Some(running) = running {
-                close(running.chrome).await;
-            }
+        if let Some(running) = last {
+            let _launching = self.launching.lock().await;
+            self.close_running(running).await;
             return Ok(());
         }
         let (Some(routed), Some(chrome)) = (
