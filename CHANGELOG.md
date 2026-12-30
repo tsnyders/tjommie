@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.1 — 2026-12-30
+
 - The browser panel no longer shows a page as green stripes. Newer versions of Chrome can send the page's picture in a form that Tjommie read wrongly.
 
 ## 0.10.0 — 2026-12-30
