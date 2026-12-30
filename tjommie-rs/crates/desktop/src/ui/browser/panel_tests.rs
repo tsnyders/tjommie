@@ -820,6 +820,34 @@ fn a_replaced_picture_is_let_go(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.update(|window, cx| held(window, cx)), (false, false));
 }
 
+/// A 160x96 page from Chrome Beta 161 with its new picture writer on (`RustyJpegFeature`), blue on the left and white on
+/// the right: 4:2:0, and one scan per colour.
+const ONE_SCAN_PER_COLOR: &str = "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCABgAKADACIAAREBAhEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAFgABAQEAAAAAAAAAAAAAAAAAAAgH/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABYBAQEBAAAAAAAAAAAAAAAAAAAGB//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQAAAD8AywAABfgAACAwAAF+AAAIDAAAX4AAAgMAABfgAACAwAAF+AAAIDAAAX4AAAgMAABfgAACAwAAF+AAAIDAAAX4AAAgMAABfgAACAwAAF+AAAIDAAAX4AAA/9oACAEBEQA/ANXAGUADVwBlAA1cAZQANXAGUADVwBlAA1cAZQAP/9oACAECEQA/AJ8AUAAnwBQACfAFAAJ8AUAAnwBQACfAFAAP/9k=";
+
+// Chrome can switch that writer on. The picture reader of 0.10.0 drew its pictures as green stripes.
+#[gpui::test]
+fn a_picture_with_one_scan_per_color_keeps_its_colors(cx: &mut gpui::TestAppContext) {
+    let mut view = shown(state(BrowserControl::Bot));
+    view.frame = Some(BrowserFrame {
+        data: ONE_SCAN_PER_COLOR.into(),
+        width: 160,
+        height: 96,
+        ..jpeg_frame(1)
+    });
+    let (panel, sent, cx) = panel_window(cx, bot("b1", true), Some(view));
+    open_browser(&panel, cx);
+    draw_until_drawn(&sent, 0, cx);
+    let pixels = cx.update(|_, cx| panel.read(cx).picture.pixels());
+    // Blue, green, red, alpha: as GPUI holds a picture. Every row, away from the edge between the two colours.
+    for row in pixels.as_chunks::<{ 160 * 4 }>().0 {
+        for (x, color) in [(20, [200, 60, 26, 255]), (140, [255; 4])] {
+            let pixel = &row[x * 4..][..4];
+            let near = pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 4);
+            assert!(near, "{pixel:?} at {x}, not {color:?}");
+        }
+    }
+}
+
 /// That PC's daemon, as T1.4's test double: a bot's browser with one page and its picture, and the live stream when
 /// `streams` (without it, `browser.stream` answers `unknown_method`, as an older daemon does).
 fn remote_daemon(streams: bool) -> crate::model::testing::FakeRpc {

@@ -1156,7 +1156,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "client"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.23.1",
  "daemon",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "credman"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "libc",
  "log",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "daemon"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-host"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -3898,8 +3898,8 @@ dependencies = [
  "ravif",
  "rayon",
  "tiff",
- "zune-core 0.5.3",
- "zune-jpeg 0.5.15",
+ "zune-core 0.5.6",
+ "zune-jpeg 0.5.19",
 ]
 
 [[package]]
@@ -6188,7 +6188,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -6717,7 +6717,7 @@ dependencies = [
  "svgtypes 0.16.2",
  "tiny-skia",
  "usvg 0.46.0",
- "zune-jpeg 0.5.15",
+ "zune-jpeg 0.5.19",
 ]
 
 [[package]]
@@ -7886,7 +7886,7 @@ dependencies = [
  "half",
  "quick-error 2.0.1",
  "weezl",
- "zune-jpeg 0.5.15",
+ "zune-jpeg 0.5.19",
 ]
 
 [[package]]
@@ -8240,7 +8240,7 @@ dependencies = [
 
 [[package]]
 name = "transport"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "snow",
  "zeroize",
@@ -10270,9 +10270,9 @@ checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
 
 [[package]]
 name = "zune-inflate"
@@ -10294,11 +10294,11 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
 dependencies = [
- "zune-core 0.5.3",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
