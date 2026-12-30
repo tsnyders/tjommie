@@ -165,6 +165,14 @@ impl RemotePicture {
         }
     }
 
+    /// The picture on screen as GPUI decoded it, four bytes a pixel.
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<u8> {
+        let shown = self.current.as_ref().expect("a picture on screen");
+        let render = shown.render.as_ref().unwrap();
+        render.as_bytes(0).unwrap().to_vec()
+    }
+
     /// The picture, letterboxed in its place, telling `drawn` once per frame after it is painted.
     pub fn element(
         &self,
