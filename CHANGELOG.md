@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The browser panel no longer shows a page as green stripes. Newer versions of Chrome can send the page's picture in a form that Tjommie read wrongly.
+
 ## 0.10.0 — 2026-12-30
 
 - Paste a screenshot straight into an agent's chat: copy it, then press Ctrl+V (⌘V on a Mac) in the message box. You no longer have to save it as a file first.
