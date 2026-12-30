@@ -79,7 +79,7 @@ Only the production build has the update feed, and its address is not even in a 
    git tag v0.7.2; git push origin v0.7.2
    ```
 
-   `release.yml` builds the production installer and the APK and publishes the release. It refuses a tag that does not match `package.json` or that does not sit on `main`, and a dry run (`release-dryrun-<anything>`) builds and checks everything without publishing.
+   `release.yml` builds the production installer and the APK and publishes the release. It refuses a tag that does not match `package.json` or that does not sit on `main`, and a dry run (`gh workflow run release.yml --ref dev`) builds and checks everything without publishing. A push to `main` without a tag builds nothing.
 
 ## Run from source
 

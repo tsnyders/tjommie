@@ -24,6 +24,20 @@ use super::browser_geometry::{Point, Rect, Size};
 pub use super::browser_geometry::{address_to_url, key_route, mouse_button, wheel_pixels};
 use super::labels::error_text;
 
+/// Signing in through an ordinary Chrome window (macOS), for sites that refuse a browser an app controls, as Google does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SignIn {
+    /// Not possible here: another PC's browser, or no Mac.
+    #[default]
+    Off,
+    /// The person can open the window.
+    Offered,
+    /// The window is open.
+    Waiting,
+    /// The person is done: Chrome writes the sign-in down before its window closes.
+    Saving,
+}
+
 /// What the view shows: the state, the picture, the error, and whether a command is busy.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BrowserView {
@@ -31,6 +45,7 @@ pub struct BrowserView {
     pub frame: Option<BrowserFrame>,
     pub error: Option<String>,
     pub busy: bool,
+    pub sign_in: SignIn,
 }
 
 /// The time a session reads. The browser session reads `now` only and never sleeps; `sleep` is for the native session's
@@ -395,6 +410,7 @@ impl Inner {
             frame,
             error,
             busy,
+            sign_in: SignIn::Off,
         };
         if next == before {
             return;

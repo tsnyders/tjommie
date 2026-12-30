@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use daemon::bots::{create_bot, set_paused};
-use daemon::chat::history;
+use daemon::chat::{NewMessage, add_message, history};
 use daemon::context::Db;
 use daemon::queue::{
     NewWork, WorkItem, WorkSource, WorkStatus, enqueue, get_work_item, next_queued,
@@ -44,8 +44,8 @@ use protocol::ErrorCode;
 use protocol::Event;
 use protocol::model::RoutineRunStatus::{Done, Failed, Missed, Queued, Running, Skipped, Stopped};
 use protocol::model::{
-    BotInput, Message, MessageData, MessageKind, Routine, RoutineInput, RoutineLabelData,
-    RoutinePatch, RoutineRun, RoutineRunStatus, message_data,
+    BotInput, Message, MessageData, MessageKind, MessageStatus, Routine, RoutineInput,
+    RoutineLabelData, RoutinePatch, RoutineRun, RoutineRunStatus, message_data,
 };
 use protocol::wire::{Notify, PendingNotification};
 use rusqlite::{Connection, Row, params};
@@ -1280,6 +1280,36 @@ mod scheduler {
                 room_id: None,
             }
         );
+    }
+
+    #[test]
+    fn leaves_the_notice_to_the_question_a_finished_routine_asked() {
+        let f = fixture();
+        digest(&f);
+        let s = scheduler(&f);
+        s.tick(at("2026-09-20T08:00:10Z")).unwrap();
+        let item = delivered_item(&f, 0);
+        set_status(&lock(&f.db), &item.id, WorkStatus::Running).unwrap();
+        s.run_started(&lock(&f.db), &item).unwrap();
+        let data = json!({ "question": { "text": "Which?", "options": ["A", "B"] } });
+        add_message(
+            &lock(&f.db),
+            &NewMessage {
+                conversation_id: item.conversation_id.clone(),
+                author: f.bot_id.clone(),
+                kind: MessageKind::Text,
+                body: "Which?".to_owned(),
+                data: data.as_object().cloned(),
+                status: MessageStatus::Done,
+            },
+        )
+        .unwrap();
+        s.run_ended(&lock(&f.db), &item, &turn(TurnOutcome::Done, None))
+            .unwrap();
+        let run_id = item.routine_run_id.clone().unwrap();
+        assert_eq!(run_of(&f.db, &run_id).unwrap().status, Done);
+        let events = f.events.lock().unwrap();
+        assert!(!events.iter().any(|event| matches!(event, Event::Notify(_))));
     }
 
     #[test]

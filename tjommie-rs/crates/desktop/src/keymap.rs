@@ -1,6 +1,7 @@
 //! The keymap (Phase 3 plan T2.4; gate condition 2): the one list of the app's key bindings, bound at start. The
 //! app-wide ones (`app_wide()`) work wherever the focus is in the app's window. A context binding works inside an
-//! element with that `key_context` (`COMPOSER`, `MENTIONS`, `APPROVAL`, `BUTTON`, `LIST`). Any binding added later goes in
+//! element with that `key_context` (`COMPOSER`, `MENTIONS`, `APPROVAL`, `BUTTON`, `LIST`); a question's digits work
+//! outside text fields and overlays. Any binding added later goes in
 //! `bindings()`.
 //!
 //! A text field is gpui-kit's input, whose own `Input` context binds Enter, the arrows, Tab and Escape. GPUI ranks the
@@ -73,6 +74,11 @@ actions!(
     ]
 );
 
+/// Answers the open question on screen with its option at this place (0 is A).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub struct ChooseOption(pub usize);
+
 /// A composer, around its text field: Enter in the field sends.
 pub const COMPOSER: &str = "Composer";
 /// A composer's mention list while it is open (`room-composer.tsx:119-135`), around the field.
@@ -121,6 +127,14 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", Next, Some(LIST)),
         KeyBinding::new("right", Next, Some(LIST)),
     ]);
+    // A question's options (0.10.0). In a text field a digit is only text, and an open overlay keeps its keys.
+    let outside = format!("!Input && {OUTSIDE_OVERLAYS}");
+    bindings.extend(
+        ["1", "2", "3", "4", "5", "6"]
+            .into_iter()
+            .enumerate()
+            .map(|(at, digit)| KeyBinding::new(digit, ChooseOption(at), Some(outside.as_str()))),
+    );
     bindings
 }
 

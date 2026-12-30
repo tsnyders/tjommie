@@ -27,9 +27,11 @@ use windows::Win32::Foundation::HWND;
 use super::chrome;
 #[cfg(target_os = "macos")]
 use super::mac_panel::{MacPanel, Shown};
-use super::{BrowserCommand, BrowserView};
+use super::{BrowserCommand, BrowserView, SignIn};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap;
+#[cfg(target_os = "macos")]
+use crate::model::browser_geometry::sign_in_addresses;
 
 /// How often the engine's timers are looked at (the 10 min idle close, the 30 s low-memory target).
 // ponytail: a fixed 1 s tick; a timer per `next_deadline` if the wakeups ever show in an idle CPU profile.
@@ -43,6 +45,8 @@ pub struct LocalBrowser {
     identities: HashMap<String, BotIdentity>,
     /// What went wrong for a bot, or what the engine says to the person about it.
     errors: HashMap<String, String>,
+    /// The bots whose person signs in through an ordinary Chrome window now (macOS), and how far that is.
+    signing: HashMap<String, SignIn>,
     /// The app chords the pages give back, with the keystroke each dispatches.
     chords: Vec<(Chord, Keystroke)>,
     /// Where the keyboard goes when it leaves a page: set by the panel as it draws its controls.
@@ -189,7 +193,7 @@ impl LocalBrowser {
     /// until a bot's page is first shown. Without it (no window handle, a refused root) the panel says so.
     pub fn start(window: &mut Window, identity: Identity, cx: &mut App) {
         let started = Self::create(window, identity, cx);
-        // macOS: the panel says why the browser is off (Google Chrome is not installed).
+        // macOS: the panel says why the browser is off (a refused root).
         #[cfg(target_os = "macos")]
         cx.set_global(BrowserOff(started.as_ref().err().cloned()));
         if let Err(error) = started {
@@ -214,6 +218,7 @@ impl LocalBrowser {
             states: HashMap::new(),
             identities: HashMap::new(),
             errors: HashMap::new(),
+            signing: HashMap::new(),
             chords,
             focus_return: None,
             #[cfg(target_os = "macos")]
@@ -272,7 +277,7 @@ impl LocalBrowser {
     /// What the panel shows of a bot's browser: its state and what went wrong; the page itself is WebView2's.
     pub fn view(bot_id: &str, cx: &App) -> BrowserView {
         let Some(local) = cx.try_global::<LocalBrowser>() else {
-            // macOS: why the browser is off (Google Chrome is not installed), instead of a host that is not there.
+            // macOS: why the browser is off (a refused root), instead of a host that is not there.
             #[cfg(target_os = "macos")]
             if let Some(off) = cx.try_global::<BrowserOff>().and_then(|off| off.0.clone()) {
                 return BrowserView {
@@ -287,6 +292,12 @@ impl LocalBrowser {
                 ..BrowserView::default()
             };
         };
+        if let Some(&sign_in) = local.signing.get(bot_id) {
+            return BrowserView {
+                sign_in,
+                ..BrowserView::default()
+            };
+        }
         let state = local.states.get(bot_id).cloned();
         let error = local.errors.get(bot_id).cloned();
         // macOS: the panel paints the page's newest screencast frame.
@@ -299,6 +310,11 @@ impl LocalBrowser {
             frame,
             error,
             busy: false,
+            sign_in: if cfg!(target_os = "macos") {
+                SignIn::Offered
+            } else {
+                SignIn::Off
+            },
         }
     }
 
@@ -380,6 +396,12 @@ impl LocalBrowser {
 
     /// Runs the person's command on a bot's browser, on the page and generation they saw.
     pub fn command(bot: &Bot, command: BrowserCommand, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        match command {
+            BrowserCommand::SignIn => return sign_in(bot, cx),
+            BrowserCommand::SignedIn => return signed_in(&bot.id, cx),
+            _ => {}
+        }
         let Some(local) = cx.try_global::<LocalBrowser>() else {
             return;
         };
@@ -433,6 +455,8 @@ impl LocalBrowser {
             BrowserCommand::Drawn(_) => None,
             // The panel places and hides this PC's page itself (`mount`, `place`, `hide`).
             BrowserCommand::Show | BrowserCommand::Hide => None,
+            // Only a Mac offers them, and they are done above.
+            BrowserCommand::SignIn | BrowserCommand::SignedIn => None,
         };
         let Some(ui) = ui else {
             return;
@@ -502,7 +526,7 @@ impl LocalBrowser {
     }
 }
 
-/// macOS: why this PC's agent browser is off, if it is (Google Chrome is not installed): the panel says so.
+/// macOS: why this PC's agent browser is off, if it is (a refused root): the panel says so.
 #[cfg(target_os = "macos")]
 struct BrowserOff(Option<String>);
 
@@ -544,6 +568,65 @@ fn local_mut(cx: &mut App) -> Option<&mut LocalBrowser> {
     }
 }
 
+/// Signs in through an ordinary Chrome window on the bot's profile: the person takes control, the bot's browser closes for
+/// it, and its tabs come back when they are done.
+#[cfg(target_os = "macos")]
+fn sign_in(bot: &Bot, cx: &mut App) {
+    let Some(local) = local_mut(cx) else {
+        return;
+    };
+    if local.signing.contains_key(&bot.id) {
+        return;
+    }
+    let urls = local
+        .states
+        .get(&bot.id)
+        .map(sign_in_addresses)
+        .unwrap_or_default();
+    local.signing.insert(bot.id.clone(), SignIn::Waiting);
+    let engine = local.engine.clone();
+    let identity = identity(bot);
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        guarded_async("sign in with Chrome", async move {
+            let control = NativeBrowserUiCommand::Control {
+                control: BrowserControl::Human,
+            };
+            let taken = engine
+                .act(&identity, &control, Actor::Human, None, LOCAL)
+                .await;
+            let result = match taken {
+                Ok(_) => engine.sign_in(&identity, urls).await,
+                Err(error) => Err(error),
+            };
+            cx.update(|cx| {
+                if let Some(local) = local_mut(cx) {
+                    local.signing.remove(&identity.id);
+                    // Nothing came back: without the old tabs, the panel offers to open the browser again.
+                    if local.engine.state(&identity.id, LOCAL).is_err() {
+                        local.states.remove(&identity.id);
+                    }
+                }
+                accept(&identity.id, result, cx);
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
+/// The person is done in the window of [`sign_in`].
+#[cfg(target_os = "macos")]
+fn signed_in(bot_id: &str, cx: &mut App) {
+    if let Some(local) = local_mut(cx)
+        && let Some(sign_in) = local.signing.get_mut(bot_id)
+        && local.engine.signed_in(bot_id)
+    {
+        *sign_in = SignIn::Saving;
+        cx.refresh_windows();
+    }
+}
+
 /// A command's answer: its state shown unless something newer was, or what went wrong.
 fn accept(bot_id: &str, result: Result<BrowserState, EngineError>, cx: &mut App) {
     let Some(local) = local_mut(cx) else {
@@ -568,7 +651,9 @@ fn hear(notification: Notification, handle: AnyWindowHandle, cx: &mut App) {
     match notification {
         Notification::State(state) => {
             if let Some(local) = local_mut(cx)
-                && newer(local.states.get(&state.bot_id), &state)
+                // The browser a sign-in opened again counts its revisions from the start.
+                && (local.signing.contains_key(&state.bot_id)
+                    || newer(local.states.get(&state.bot_id), &state))
             {
                 local.states.insert(state.bot_id.clone(), *state);
                 cx.refresh_windows();

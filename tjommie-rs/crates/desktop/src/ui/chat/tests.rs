@@ -37,6 +37,16 @@ pub(super) fn with(kind: MessageKind, data: Value, mut message: Message) -> Mess
     message
 }
 
+/// Opens the steps of message `m1` from their one line, by key: a key's change shows at once.
+pub(super) fn open_steps(cx: &mut gpui::VisualTestContext) {
+    assert!(
+        cx.update(|window, cx| { crate::ui::primitives::focus_by_id("tools.m1.line", window, cx) }),
+        "the line of the steps"
+    );
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+}
+
 /// A turn of `count` messages, yours and Forge's in turn.
 pub(super) fn turns(count: usize) -> Vec<Message> {
     (0..count)
@@ -1525,11 +1535,16 @@ mod tool_rows {
     use gpui::VisualTestContext;
 
     fn steps(status: &str) -> Message {
-        with(
+        let mut steps = with(
             MessageKind::Activity,
             json!({ "items": [{ "id": "t1", "name": "Read", "summary": "Read the schema", "status": status }] }),
             message("m1", "b1", "", 1),
-        )
+        );
+        // As the daemon has it: a message with a step running is still being written.
+        if status == "running" {
+            steps.status = MessageStatus::Streaming;
+        }
+        steps
     }
 
     fn settle(cx: &mut VisualTestContext) -> usize {
@@ -1551,6 +1566,7 @@ mod tool_rows {
         // An inactive window gets its frames at 30 fps by timer instead (gate condition 5).
         cx.update(|window, _| window.activate_window());
         draw(cx);
+        open_steps(cx);
         cx
     }
 
@@ -1603,6 +1619,7 @@ mod tool_rows {
             crate::ui::shell::route::Navigate::navigate(cx, Route::Chat("b1".into()));
         });
         draw(cx);
+        open_steps(cx);
         assert_eq!(settle(cx), 0, "no frames in between");
     }
 }
@@ -1711,7 +1728,7 @@ mod side_panels {
             panel.bounds,
             chat.bounds
         );
-        for row in ["tools.m1.t1", "exchange.x1.answering"] {
+        for row in ["tools.m1.line", "exchange.x1.answering"] {
             let bounds = node(row)
                 .unwrap_or_else(|| panic!("{row} is on screen"))
                 .bounds;

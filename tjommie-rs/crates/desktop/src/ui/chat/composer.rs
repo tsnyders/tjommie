@@ -15,6 +15,8 @@
 //! waits until every upload there has finished; a failed one says why and offers Retry. A PC from before uploads makes
 //! Attach say to update it.
 //!
+//! A copied picture (a screenshot) is attached by Paste, as a file of its own that lasts until its message is sent.
+//!
 //! Kiln on a Mac (`style::liquid`, plan 0.7.LG2; design/macos/liquid/index.html) draws it as one row instead: a round
 //! glass +, a glass field that holds the files, the text, the @ and the model chip, and one round ink button. That
 //! button is Send while there is text, else it finishes a running dictation, else it stops a working agent, else it is
@@ -28,12 +30,12 @@ use std::rc::Rc;
 use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, Focusable as _, Global,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    canvas, div, px, svg,
+    AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity,
+    ExternalPaths, Focusable as _, Global, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, px, svg,
 };
-use gpui_kit::base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
+use gpui_kit::base::input::{InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
 use protocol::attachments::{
     AttachmentUploadCancel, MAX_ATTACHMENT_BYTES, MAX_UPLOAD_FILES_PER_MESSAGE,
     MAX_UPLOAD_MESSAGE_BYTES,
@@ -44,8 +46,9 @@ use protocol::model::{
 };
 use protocol::speech::{SpeechEvent, SpeechPhase};
 use protocol::wire::{BotsUpdate, ChatSend, ChatStop, ModelsList, method};
+use tempfile::TempDir;
 
-use super::voice;
+use super::{question, voice};
 use crate::guard::{guarded, guarded_async};
 use crate::keymap::{self, MentionClose, MentionDown, MentionPick, MentionUp, Send};
 use crate::model::attachments::{MAX_FILES, add_files, file_name};
@@ -56,6 +59,7 @@ use crate::model::document_ranges::Signal;
 use crate::model::labels::{error_text, model_label};
 use crate::model::logins::LiveState as _;
 use crate::model::mentions::{insert_mention, mention_options, typed_mention};
+use crate::model::question::open_in_chat;
 use crate::model::state::Connection;
 use crate::model::upload::{
     ProgressSteps, UPLOADS_UNSUPPORTED, UploadError, UploadSupport, percent, upload_file,
@@ -93,6 +97,8 @@ fn holds_turn(message: &Message) -> bool {
         )
 }
 
+/// The placeholder while the agent's last question is open.
+const ANSWER_HINT: &str = "Type your answer";
 /// Kiln's glass field (design/macos/liquid/index.html, `.lq.field`): its corners.
 const FIELD_RADIUS: f32 = 20.;
 /// How far inside the field's glass its @, its model chip and its files sit.
@@ -210,6 +216,8 @@ struct Attachment {
     path: String,
     /// `None`: it goes to this PC by path. Otherwise its upload to the PC whose chat it was attached in.
     upload: Option<Upload>,
+    /// A pasted picture's own folder, deleted with the last of these that holds it.
+    pasted: Option<Rc<TempDir>>,
 }
 
 impl Attachment {
@@ -221,6 +229,28 @@ impl Attachment {
             _ => false,
         }
     }
+}
+
+/// Writes a copied picture to a private folder of its own. One in a format not every model reads (Windows gives a
+/// bitmap) becomes a PNG.
+fn picture_file(picture: &Image) -> image::ImageResult<(TempDir, PathBuf)> {
+    let kept = match picture.format() {
+        ImageFormat::Png => Some("png"),
+        ImageFormat::Jpeg => Some("jpg"),
+        ImageFormat::Webp => Some("webp"),
+        ImageFormat::Gif => Some("gif"),
+        _ => None,
+    };
+    let folder = tempfile::tempdir()?;
+    let path = folder
+        .path()
+        .join(format!("Screenshot.{}", kept.unwrap_or("png")));
+    if kept.is_some() {
+        std::fs::write(&path, picture.bytes())?;
+    } else {
+        image::load_from_memory(picture.bytes())?.save(&path)?;
+    }
+    Ok((folder, path))
 }
 
 #[derive(Clone)]
@@ -304,6 +334,8 @@ pub struct Composer {
     field: Entity<TextareaState>,
     /// The agent's name as the placeholder says it ("Message <name>"), which follows a rename.
     named: String,
+    /// The placeholder asks for an answer.
+    asked: bool,
     /// The draft as of its last change, to move a dictation's range by each edit.
     text: String,
     files: Vec<Attachment>,
@@ -368,6 +400,7 @@ impl Composer {
             bot_id: SharedString::from(bot.id.clone()),
             field,
             named: bot.name.clone(),
+            asked: false,
             text: String::new(),
             files: Vec::new(),
             next_file: 0,
@@ -428,13 +461,25 @@ impl Composer {
         .detach();
     }
 
-    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same).
-    fn follow_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.named == name {
+    /// The placeholder follows a rename from another device, as the field's name does (exchange.rs does the same), and
+    /// asks for an answer while the agent's question waits for one.
+    fn follow_name(
+        &mut self,
+        name: &str,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.named == name && self.asked == asked {
             return;
         }
         self.named = name.to_owned();
-        let placeholder = format!("Message {name}");
+        self.asked = asked;
+        let placeholder = if asked {
+            ANSWER_HINT.to_owned()
+        } else {
+            format!("Message {name}")
+        };
         self.field.update(cx, |field, cx| {
             field.set_placeholder(placeholder, window, cx)
         });
@@ -532,6 +577,8 @@ impl Composer {
             self.field.update(cx, |field, cx| {
                 field.set_value(insertion.text.clone(), window, cx);
                 field.set_selected_range(insertion.caret..insertion.caret, cx);
+                // The press that picked it with the mouse took the keyboard out of the field.
+                field.focus(window, cx);
             });
             self.revision += 1;
             self.text = insertion.text;
@@ -624,7 +671,6 @@ impl Composer {
                 attachment_ids,
             },
         );
-        let sent_ids: Vec<u64> = sent.iter().map(|file| file.id).collect();
         cx.spawn_in(window, async move |this, cx| {
             guarded_async("send a message", async move {
                 let outcome = call.await;
@@ -637,7 +683,9 @@ impl Composer {
                                     .update(cx, |field, cx| field.set_value("", window, cx));
                                 this.text.clear();
                             }
-                            this.files.retain(|file| !sent_ids.contains(&file.id));
+                            // `sent` lives until here, and a pasted picture's file with it.
+                            this.files
+                                .retain(|file| !sent.iter().any(|went| went.id == file.id));
                         }
                         Err(error) => this.problem = Some(error_text(&error).into()),
                     }
@@ -735,6 +783,7 @@ impl Composer {
                 id: self.next_file,
                 path,
                 upload,
+                pasted: None,
             });
             added.push(self.next_file);
         }
@@ -745,6 +794,26 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// Attaches a copied picture.
+    fn attach_picture(&mut self, picture: &Image, cx: &mut Context<Self>) {
+        // ponytail: written here, on the UI thread, so Enter right after Paste takes it along. If turning a very large
+        // bitmap into a PNG is ever felt, do it off the thread and hold Send meanwhile.
+        match picture_file(picture) {
+            Ok((folder, path)) => {
+                self.attach(vec![path.clone()], cx);
+                let path = path.to_string_lossy();
+                if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+                    file.pasted = Some(Rc::new(folder));
+                }
+            }
+            Err(error) => {
+                log::warn!("a pasted picture couldn't be attached: {error}");
+                self.problem = Some("That picture couldn't be pasted.".into());
+                cx.notify();
+            }
+        }
     }
 
     /// Measures files of another PC's chat off the UI thread, then checks them against the message's limits.
@@ -1228,7 +1297,15 @@ impl Render for Composer {
             account_id: bot.account_id.clone().flatten(),
         };
         self.list_models(list, cx);
-        self.follow_name(&bot.name, window, cx);
+        let asked = store::state(cx)
+            .conversations
+            .get(self.bot_id.as_ref())
+            .is_some_and(|conversation| open_in_chat(&conversation.messages).is_some());
+        self.follow_name(&bot.name, asked, window, cx);
+        // An answer from a question's card that didn't go says so here, as a message does.
+        if let Some(problem) = question::take_problem(&self.bot_id, cx) {
+            self.problem = problem;
+        }
         let state = store::state(cx);
         let messages = state
             .conversations
@@ -1793,6 +1870,28 @@ impl Render for Composer {
             .when(self.mention.is_some(), |field| {
                 field.key_context(keymap::MENTIONS)
             })
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                guarded("paste a picture", || {
+                    // Text wins: Word and Excel copy a picture of it beside it.
+                    // `item.text()` would count a copied file's path too.
+                    let copied = cx.read_from_clipboard().filter(|item| {
+                        !item
+                            .entries()
+                            .iter()
+                            .any(|entry| matches!(entry, ClipboardEntry::String(_)))
+                    });
+                    let picture = copied.iter().flat_map(ClipboardItem::entries).find_map(
+                        |entry| match entry {
+                            ClipboardEntry::Image(picture) => Some(picture),
+                            _ => None,
+                        },
+                    );
+                    if let Some(picture) = picture {
+                        cx.stop_propagation();
+                        this.attach_picture(picture, cx);
+                    }
+                });
+            }))
             .map(|field| {
                 if !kiln {
                     return field
@@ -1898,7 +1997,8 @@ impl Render for Composer {
                             .bg(hsla(colors.accent.marker)),
                     )
                 })
-                .child(hint)
+                // Text put straight in a row never wraps.
+                .child(div().flex_1().min_w_0().child(hint))
         });
         let files = (!chips.is_empty()).then(|| {
             // Kiln's sit 5 pt inside the glass, as the @ and the chip do.
@@ -2274,6 +2374,7 @@ mod tests {
 
         use desktop_host::device_settings::Density;
         use gpui::{px, size};
+        use gpui_kit::base::input::Paste;
 
         use crate::model::dictation::TRANSCRIPT_ADDED;
         use crate::model::state::Connection;
@@ -2607,6 +2708,28 @@ mod tests {
             assert_eq!(node("composer.b1.field").unwrap().text, "Message Forge");
         }
 
+        /// A name picked with the mouse leaves the keyboard in the box, as Enter does: the next word goes on after it.
+        #[gpui::test]
+        fn a_name_picked_with_the_mouse_keeps_the_keyboard_in_the_box(cx: &mut TestAppContext) {
+            let mut team = chat(turns(2), false);
+            team.bots.push(bot("b2", "Scout", BotState::Idle));
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), team, sends());
+            click(cx, "composer.b1.field");
+            cx.simulate_input("Ask @Sc");
+            draw(cx);
+            click(cx, "composer.b1.mention.b2");
+            assert!(
+                node("composer.b1.mentions").is_none(),
+                "picking closes the list"
+            );
+            cx.simulate_input("now");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            let sent = calls_to(&calls, "chat.send");
+            assert_eq!(sent.len(), 1, "Enter reached the box");
+            assert_eq!(sent[0]["text"], "Ask @Scout now");
+        }
+
         #[gpui::test]
         fn typing_at_offers_the_other_agents_and_enter_picks_one(cx: &mut TestAppContext) {
             let mut team = chat(turns(2), false);
@@ -2642,6 +2765,27 @@ mod tests {
                     .starts_with("Ask @Scout"),
                 "{sent:?}"
             );
+        }
+
+        /// In a narrow window the hint goes on below itself, over the field (Duet's 0.10.0 trial: it ran on past the
+        /// message box, cut at the window's edge).
+        #[gpui::test]
+        fn a_working_agents_hint_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+            let mut working = state(vec![bot("b1", "Forge", BotState::Working)], vec![], vec![]);
+            working.conversations = chat(turns(2), false).conversations;
+            let (cx, _) = app(cx, Route::Chat("b1".into()), working, sends());
+            let one = cx.update(|_, cx| {
+                crate::ui::style::theme(cx)
+                    .typography
+                    .desktop
+                    .small
+                    .line_height
+            });
+            cx.simulate_resize(size(px(360.), px(600.)));
+            frame(cx);
+            let hint = rect(cx, "composer.b1.hint");
+            assert!(hint.3 >= 2. * one, "it takes a second line: {hint:?}");
+            assert_eq!(rect(cx, "composer.b1.field").1, hint.1 + hint.3);
         }
 
         #[gpui::test]
@@ -3065,6 +3209,111 @@ mod tests {
                     .iter()
                     .all(|(method, _)| !method.starts_with("attachments.")),
                 "nothing uploads on this PC's chat"
+            );
+        }
+
+        /// A picture of two pixels as a clipboard gives it: a PNG on a Mac, a bitmap on Windows.
+        fn copied_picture(format: gpui::ImageFormat) -> gpui::Image {
+            let encoded = match format {
+                gpui::ImageFormat::Bmp => image::ImageFormat::Bmp,
+                _ => image::ImageFormat::Png,
+            };
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 0, 255])
+                .unwrap()
+                .write_to(&mut bytes, encoded)
+                .unwrap();
+            gpui::Image::from_bytes(format, bytes.into_inner())
+        }
+
+        /// A copied screenshot is attached by Paste, without saving it first: as a PNG, which every model reads. Its file
+        /// is there while the message goes (this PC takes its copy then) and is gone afterwards.
+        #[gpui::test]
+        fn a_pasted_screenshot_goes_with_the_message(cx: &mut TestAppContext) {
+            for format in [gpui::ImageFormat::Png, gpui::ImageFormat::Bmp] {
+                let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let reads = read.clone();
+                let rpc = FakeRpc::new().on::<method::ChatSend>(move |params| {
+                    let path = params["files"][0].as_str().unwrap_or("");
+                    *reads.lock().unwrap() = std::fs::read(path).unwrap_or_default();
+                    Ok(message("sent", "you", "Look at this", 1))
+                });
+                let mut cx = cx.clone();
+                let (cx, calls) = app(
+                    &mut cx,
+                    Route::Chat("b1".into()),
+                    chat(turns(2), false),
+                    rpc,
+                );
+                click(cx, "composer.b1.field");
+                cx.simulate_input("Look at this");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_image(&copied_picture(format)));
+                cx.dispatch_action(Paste);
+                draw(cx);
+                assert_eq!(text("composer.b1.file.1"), "Screenshot.png", "{format:?}");
+                cx.simulate_keystrokes("enter");
+                draw(cx);
+                let sent = calls_to(&calls, "chat.send");
+                assert_eq!(sent.len(), 1, "{sent:?}");
+                assert_eq!(sent[0]["text"], "Look at this", "Paste typed nothing");
+                let picture = image::load_from_memory_with_format(
+                    &read.lock().unwrap(),
+                    image::ImageFormat::Png,
+                );
+                assert_eq!(picture.unwrap().width(), 2, "{format:?}");
+                assert!(ids("composer.b1.file.").is_empty(), "the file went");
+                let path = sent[0]["files"][0].as_str().unwrap();
+                assert!(!std::path::Path::new(path).exists(), "{path} was left");
+            }
+        }
+
+        /// Copied text is pasted as text, also when the app it came from (Word, Excel) put a picture of it beside it.
+        #[gpui::test]
+        fn copied_text_with_a_picture_of_it_is_pasted_as_text(cx: &mut TestAppContext) {
+            let (cx, calls) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let picture = gpui::ClipboardEntry::Image(copied_picture(gpui::ImageFormat::Png));
+            let mut item = gpui::ClipboardItem::new_string("a cell".into());
+            item.entries.insert(0, picture);
+            cx.write_to_clipboard(item);
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty(), "no picture attached");
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+            assert_eq!(calls_to(&calls, "chat.send")[0]["text"], "a cell");
+        }
+
+        /// Some screenshot tools copy the file they saved beside the picture: the picture is attached, no path typed.
+        #[gpui::test]
+        fn a_pasted_screenshot_beside_its_own_file_is_attached(cx: &mut TestAppContext) {
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let picture = copied_picture(gpui::ImageFormat::Png);
+            let mut item = gpui::ClipboardItem::new_image(&picture);
+            item.entries
+                .push(gpui::ClipboardEntry::ExternalPaths(ExternalPaths(
+                    vec![PathBuf::from("C:/shots/a.png")].into(),
+                )));
+            cx.write_to_clipboard(item);
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert_eq!(text("composer.b1.file.1"), "Screenshot.png");
+        }
+
+        /// A picture that can't be read says so, and attaches nothing.
+        #[gpui::test]
+        fn a_pasted_picture_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+            let (cx, _) = app(cx, Route::Chat("b1".into()), chat(turns(2), false), sends());
+            click(cx, "composer.b1.field");
+            let broken = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, b"BM".to_vec());
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&broken));
+            cx.dispatch_action(Paste);
+            draw(cx);
+            assert!(ids("composer.b1.file.").is_empty());
+            assert_eq!(
+                text("composer.b1.problem"),
+                "That picture couldn't be pasted."
             );
         }
 
@@ -4355,6 +4604,20 @@ mod tests {
                     1,
                     "sending stops nothing"
                 );
+            }
+
+            /// In a narrow window the line goes on below itself, over the row (Duet's 0.10.0 trial: it ran on past the
+            /// message box, cut at the window's edge).
+            #[gpui::test]
+            fn the_line_of_a_working_agent_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+                let (cx, _) = kiln_chat(cx, working(), sends());
+                let one = rect(cx, "composer.b1.hint").3;
+                cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(600.)));
+                frame(cx);
+                let hint = rect(cx, "composer.b1.hint");
+                let capsule = rect(cx, "composer.b1.capsule");
+                assert!(hint.3 >= 2. * one, "it takes a second line: {hint:?}");
+                assert_eq!(hint.1 + hint.3, capsule.1 - 6., "still over the row");
             }
 
             /// The owner's order: a running dictation comes before the agent's turn. A press finishes the dictation

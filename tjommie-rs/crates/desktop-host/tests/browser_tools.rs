@@ -3,7 +3,7 @@
 //! flag). The cases are those of `native-browser-automation.test.ts` and of `native-browser.real.test.ts` that are about
 //! the tools.
 
-// WebView2 on Windows; the installed Chrome on the Mac.
+// WebView2 on Windows; Tjommie's own Chrome on the Mac.
 #![cfg(any(windows, target_os = "macos"))]
 // Test helpers may panic: a failure here is the test failing (the deny lints guard shipped code).
 #![allow(

@@ -23,6 +23,9 @@ pub struct Opened {
     /// Aborted when the reads are given up. pdfium reads through the transfer under its process-wide lock, which every
     /// other PDF waits on, so a closed viewer's reads must stop at once rather than run on to the daemon (M4 review B4).
     cancelled: Signal,
+    /// The read that has its turn: the daemon refuses a second read of a transfer while one runs, and a player asks for
+    /// a video's picture and its sound at once.
+    turn: futures::lock::Mutex<()>,
 }
 
 /// A failed call in the app's words (`attachmentError`), or the call's own when it has none.
@@ -45,6 +48,7 @@ impl Opened {
             rpc,
             open,
             cancelled: Signal::new(),
+            turn: futures::lock::Mutex::new(()),
         }))
     }
 
@@ -52,15 +56,20 @@ impl Opened {
         &self.open.attachment
     }
 
-    /// `length` bytes from `offset` (at most a chunk; fewer at the end). Once the reads are cancelled, an error at once,
-    /// without asking the daemon.
+    /// `length` bytes from `offset` (at most a chunk; fewer at the end), after the read before it. Once the reads are
+    /// cancelled, an error at once, without asking the daemon.
     pub async fn read(&self, offset: u64, length: u32) -> Result<Vec<u8>, String> {
         let length = length.min(ATTACHMENT_CHUNK_BYTES);
-        let call = self.rpc.call::<method::AttachmentsRead>(AttachmentRead {
-            transfer_id: self.open.transfer_id.clone(),
-            offset,
-            length,
-        });
+        let call = async {
+            let _turn = self.turn.lock().await;
+            self.rpc
+                .call::<method::AttachmentsRead>(AttachmentRead {
+                    transfer_id: self.open.transfer_id.clone(),
+                    offset,
+                    length,
+                })
+                .await
+        };
         let chunk: AttachmentChunk = until_aborted(&self.cancelled, call)
             .await
             .map_err(|_| "The file's preview has closed.".to_owned())?
@@ -208,5 +217,48 @@ pub(crate) mod testing {
         bytes[16..20].copy_from_slice(&width.to_be_bytes());
         bytes[20..24].copy_from_slice(&height.to_be_bytes());
         bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use futures::poll;
+    use protocol::wire::method;
+
+    use super::Opened;
+    use super::testing::{asked, reference, serving};
+
+    /// A video with sound never played: its player reads the picture and the sound at once, and the daemon refuses a
+    /// second read of a file while one runs. They take turns, and closing the preview lets go of one still waiting.
+    #[gpui::test]
+    fn reads_of_one_file_take_turns(cx: &mut gpui::TestAppContext) {
+        let (rpc, calls) = serving(cx, (0..32).collect(), "video/mp4");
+        futures::executor::block_on(async {
+            let opened = Opened::open(rpc, reference()).await.unwrap();
+            let release = calls.hold::<method::AttachmentsRead>();
+            {
+                let mut picture = pin!(opened.read(0, 16));
+                let mut sound = pin!(opened.read(16, 16));
+                assert!(poll!(picture.as_mut()).is_pending());
+                assert!(poll!(sound.as_mut()).is_pending());
+                assert_eq!(asked(&calls, "attachments.read"), 1, "one at a time");
+                release.send(()).unwrap();
+                assert_eq!(picture.await, Ok((0..16).collect()));
+                assert_eq!(sound.await, Ok((16..32).collect()));
+            }
+            assert_eq!(asked(&calls, "attachments.read"), 2);
+
+            let _held = calls.hold::<method::AttachmentsRead>();
+            let mut reading = pin!(opened.read(0, 16));
+            let mut waiting = pin!(opened.read(16, 16));
+            assert!(poll!(reading.as_mut()).is_pending());
+            assert!(poll!(waiting.as_mut()).is_pending());
+            opened.cancel();
+            assert!(waiting.await.is_err(), "the waiting read is let go");
+            assert!(reading.await.is_err());
+            assert_eq!(asked(&calls, "attachments.read"), 3);
+        });
     }
 }

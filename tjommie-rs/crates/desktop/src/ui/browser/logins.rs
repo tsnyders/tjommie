@@ -21,6 +21,7 @@ use protocol::vault::{
 use url::Url;
 
 use super::BrowserData;
+use super::chrome::SendFn;
 use crate::guard::guarded;
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::problem;
@@ -78,8 +79,13 @@ fn send(action: VaultHostAction, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The key button and its menu, for the bot's page at `state`.
-pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The key button and its menu, for the bot's page at `state`. `sign_in` opens Chrome itself to sign in with, where it can.
+pub fn menu(
+    state: &BrowserState,
+    sign_in: Option<SendFn>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let _ = window;
     let url = super::chrome::active_tab(state).map_or(String::new(), |tab| tab.url.clone());
     let origin = fill_origin(&url);
@@ -103,7 +109,7 @@ pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyEleme
         fill.end("Take control first")
     };
     let _ = cx;
-    Menu::new("browser.logins.menu", |open, _, _| {
+    let menu = Menu::new("browser.logins.menu", |open, _, _| {
         div()
             .when(open, |trigger| trigger.rounded_full())
             .child(IconButton::new("browser.logins", "key-round", "Logins").expanded(open))
@@ -113,16 +119,30 @@ pub fn menu(state: &BrowserState, window: &mut Window, cx: &mut App) -> AnyEleme
     .offset(px(6.))
     .note(format!("Logins for {site}"))
     .item(fill)
-    .item(MenuItem::new("browser.logins.saved", "Saved logins", saved).icon("key-round"))
-    .item(
+    .item(MenuItem::new("browser.logins.saved", "Saved logins", saved).icon("key-round"));
+    let menu = match sign_in {
+        Some(sign_in) => menu.item(
+            MenuItem::new("browser.logins.chrome", "Sign in with Chrome", sign_in).icon("globe"),
+        ),
+        None => menu,
+    };
+    menu.item(
         MenuItem::new("browser.logins.manage", "Manage logins", |_, cx| {
             cx.navigate(Route::Settings(Section::Logins))
         })
         .icon("settings"),
     )
     .rule()
-    .note("Only names and sites are shown here. This PC confirms the exact HTTPS site before it fills anything.")
+    .note(vault_note(crate::ui::this_mac::this_mac(cx)))
     .into_any_element()
+}
+
+/// The menu's last line: what the host's vault does with a saved login.
+fn vault_note(this_mac: bool) -> &'static str {
+    if this_mac {
+        return "Saved logins aren't available on a Mac yet.";
+    }
+    "Only names and sites are shown here. This PC confirms the exact HTTPS site before it fills anything."
 }
 
 /// The Saved logins dialog for the page's site: choose one and fill it on the host, or unlock the vault there first.
@@ -301,6 +321,15 @@ mod tests {
         );
         assert_eq!(fill_origin("about:blank"), None);
         assert_eq!(fill_origin(""), None);
+    }
+
+    #[test]
+    fn a_mac_is_not_promised_the_saved_logins_it_does_not_have() {
+        assert_eq!(
+            vault_note(true),
+            "Saved logins aren't available on a Mac yet."
+        );
+        assert!(vault_note(false).contains("This PC confirms the exact HTTPS site"));
     }
 
     #[test]

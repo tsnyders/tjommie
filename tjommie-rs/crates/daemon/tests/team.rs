@@ -233,6 +233,145 @@ fn grow_to(path: &Path, length: u64) {
 mod team_tools {
     use super::*;
 
+    fn ask(fx: &Fixture, bot_id: &str) -> Result<String, String> {
+        fx.run_tool(
+            "ask_user",
+            bot_id,
+            json!({ "question": " Which colour should the header be? ", "options": ["Blue ", "Green"] }),
+        )
+    }
+
+    #[test]
+    fn asks_the_person_a_question_with_answers_to_tap() {
+        let (fx, writer, _researcher) = setup();
+        let work = chat_turn(&fx, &writer.id);
+        assert_eq!(
+            ask(&fx, &writer.id).unwrap(),
+            "The question is on their screen. End your turn now. Their answer arrives as their next message."
+        );
+        let message = newest(&fx, &work.conversation_id);
+        assert_eq!(message.author, writer.id);
+        assert_eq!(message.kind, MessageKind::Text);
+        assert_eq!(message.status, MessageStatus::Done);
+        assert_eq!(
+            message.body,
+            "Which colour should the header be?\n\nA. Blue\nB. Green"
+        );
+        assert_eq!(
+            data_of(&message),
+            json!({ "question": { "text": "Which colour should the header be?", "options": ["Blue", "Green"] } })
+        );
+        assert!(fx.event_names().iter().any(|name| name == "message.added"));
+    }
+
+    #[test]
+    fn refuses_a_second_question_until_the_person_answers_the_first() {
+        let (fx, writer, _researcher) = setup();
+        let work = chat_turn(&fx, &writer.id);
+        add_text(&fx, &work.conversation_id, "you", "Make the page");
+        ask(&fx, &writer.id).unwrap();
+        add_text(&fx, &work.conversation_id, &writer.id, "Over to you.");
+        let before = chat(&fx, &work.conversation_id, 50).len();
+        assert!(refused(ask(&fx, &writer.id)).contains("You already asked"));
+        assert_eq!(chat(&fx, &work.conversation_id, 50).len(), before);
+        add_text(&fx, &work.conversation_id, "you", "Blue");
+        ask(&fx, &writer.id).unwrap();
+    }
+
+    #[test]
+    fn an_answer_to_one_agent_in_a_room_leaves_the_other_agents_question_open() {
+        let (fx, writer, researcher) = setup();
+        let room = make_room(&fx, "Site", &[&writer.id, &researcher.id]);
+        post(&fx, &room.id, "@Writer @Researcher make the page");
+        for item in delivered_items(&fx) {
+            let bot_id = item.bot_id.clone();
+            set_current(&fx, &bot_id, item);
+            ask(&fx, &bot_id).unwrap();
+            assert_eq!(newest(&fx, &room.id).author, bot_id);
+        }
+        post(&fx, &room.id, "@Writer Blue");
+        assert!(refused(ask(&fx, &researcher.id)).contains("You already asked"));
+        ask(&fx, &writer.id).unwrap();
+    }
+
+    #[test]
+    fn asks_nothing_while_answering_another_agent_or_working_on_a_project_task() {
+        let (fx, writer, researcher) = setup();
+        let item = request(&fx, &researcher.id, &writer.id);
+        let before = chat(&fx, &item.conversation_id, 50).len();
+        assert!(refused(ask(&fx, &writer.id)).contains("Put the question in your reply"));
+        assert_eq!(chat(&fx, &item.conversation_id, 50).len(), before);
+
+        let mut task = chat_turn(&fx, &writer.id);
+        let before = chat(&fx, &writer.id, 50).len();
+        task.task_attempt_id = Some("attempt".to_owned());
+        set_current(&fx, &writer.id, task);
+        assert!(refused(ask(&fx, &writer.id)).contains("Put the question in your reply"));
+        assert_eq!(chat(&fx, &writer.id, 50).len(), before);
+    }
+
+    #[test]
+    fn says_what_to_change_when_a_question_is_out_of_range() {
+        let (fx, writer, _researcher) = setup();
+        let work = chat_turn(&fx, &writer.id);
+        let options = |count: usize| -> Vec<String> {
+            (0..count).map(|index| format!("Option {index}")).collect()
+        };
+        let length = "The question must be 1 to 500 characters long.";
+        let count = "Give 2 to 6 options.";
+        let option = "Each option must be 1 to 80 characters long, on one line.";
+        let same = "Two options are the same. Make each one different.";
+        for (arguments, message) in [
+            (json!({ "options": options(2) }), length),
+            (json!({ "question": "  ", "options": options(2) }), length),
+            (
+                json!({ "question": "é".repeat(501), "options": options(2) }),
+                length,
+            ),
+            (json!({ "question": "Which?" }), count),
+            (
+                json!({ "question": "Which?", "options": options(1) }),
+                count,
+            ),
+            (
+                json!({ "question": "Which?", "options": options(7) }),
+                count,
+            ),
+            (
+                json!({ "question": "Which?", "options": ["A", " "] }),
+                option,
+            ),
+            (json!({ "question": "Which?", "options": ["A", 2] }), option),
+            (
+                json!({ "question": "Which?", "options": ["A", "é".repeat(81)] }),
+                option,
+            ),
+            (
+                json!({ "question": "Which?", "options": ["A", "B\nC"] }),
+                option,
+            ),
+            (
+                json!({ "question": "Which?", "options": ["Één", " één "] }),
+                same,
+            ),
+        ] {
+            assert_eq!(
+                refused(fx.run_tool("ask_user", &writer.id, arguments)),
+                message
+            );
+        }
+        assert!(chat(&fx, &work.conversation_id, 50).is_empty());
+        let mut most = options(5);
+        most.push("é".repeat(80));
+        fx.run_tool(
+            "ask_user",
+            &writer.id,
+            json!({ "question": "é".repeat(500), "options": most }),
+        )
+        .unwrap();
+        assert!(newest(&fx, &work.conversation_id).body.contains("\nF. é"));
+    }
+
     #[test]
     fn records_a_named_login_request_in_its_current_conversation_without_accessing_a_vault() {
         let (fx, writer, _researcher) = setup();

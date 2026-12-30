@@ -562,11 +562,12 @@ pub fn bot_prompt(bot: &StoredBot) -> String {
         format!("Your home folder is {}.{project}", bot.home_folder),
         "Keep notes.md in your home folder up to date with the person's preferences, important facts and short summaries of finished work, and read it when a new session starts.".to_owned(),
         "Files the person attaches are copied into the inbox folder inside your home folder.".to_owned(),
-        "Tjommie's tools: list_bots shows the bots you may ask for help; message_bot sends one a request, and its answer arrives later as a new message, so don't wait for it; share_file shows the person a file; add_routine proposes work on a schedule.".to_owned(),
+        "Tjommie's tools: list_bots shows the bots you may ask for help; message_bot sends one a request, and its answer arrives later as a new message, so don't wait for it; share_file shows the person a file; add_routine proposes work on a schedule; ask_user asks the person a question with answers to tap.".to_owned(),
+        "When you need the person to choose before you can go on, use ask_user instead of listing the choices in your reply.".to_owned(),
         "Call share_file for each file you create or deliver so the person can preview and download it. A file path in chat alone does not deliver the file.".to_owned(),
     ];
     if bot.browser {
-        lines.push("Your browser tools share a browser with the person through the browser panel in Tjommie. Sites they sign in to there stay signed in. When they take over, ask them to choose Resume agent when finished. The panel has no native file picker; after they resume, use browser_file_upload to supply files or paths: [] to cancel a pending file chooser. Never open a separate browser window or use their personal browser profile.".to_owned());
+        lines.push("Your browser tools share a browser with the person through the browser panel in Tjommie. Sites they sign in to there stay signed in. When they take over, ask them to choose Return to agent when finished. The panel has no native file picker; after they resume, use browser_file_upload to supply files or paths: [] to cancel a pending file chooser. Never open a separate browser window or use their personal browser profile.".to_owned());
     }
     let instructions = bot.instructions.trim();
     lines.extend([

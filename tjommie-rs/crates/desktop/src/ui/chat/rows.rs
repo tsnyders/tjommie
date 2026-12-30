@@ -1,31 +1,40 @@
 //! A turn's rows (chat-messages.html `.tools`, chat-cards.html `.exchange`; `activity-row.tsx`, `handoff-row.tsx`):
-//! the tool log, one row per step with its state, and work with another agent: an exchange's card, which opens the
+//! the tool log, one live line that opens to a row per step with its state, and work with another agent: an exchange's card, which opens the
 //! exchange beside the chat, or a room answer's row, which opens the room.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    AnyElement, App, Global, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Window, div, svg,
 };
 use protocol::model::{
-    ActivityItem, ActivityStatus, Bot, ExchangeHandoffData, ExchangeStatus, HandoffData,
-    RoomHandoffData, TEAM_ROOM_ID,
+    ActivityItem, ActivityStatus, Bot, ExchangeHandoffData, ExchangeStatus, HandoffData, Message,
+    MessageStatus, RoomHandoffData, TEAM_ROOM_ID,
 };
 
 use super::message_view::MessageContext;
 use crate::model::labels::DELETED_BOT;
 use crate::motion::check::{DrawOn, check};
+use crate::motion::keyboard::Trigger;
 use crate::motion::spring::Spring;
-use crate::motion::{clock, reduced};
+use crate::motion::{clock, keyed, reduced};
 use crate::semantic::SemanticExt as _;
 use crate::ui::fields::Link;
 use crate::ui::primitives::avatar::{BotAvatar, Pose};
 use crate::ui::primitives::button::pressable;
+use crate::ui::primitives::focus_handle;
 use crate::ui::shell::connection::spinner;
 use crate::ui::shell::route::{Navigate as _, Route};
-use crate::ui::style::{TypeExt as _, hsla, palette, r, shadows, spacing, theme};
+use crate::ui::style::{
+    TypeExt as _, focus_ring, focus_visible, hsla, palette, r, shadows, spacing, theme,
+};
 
 /// The icon for a step, by the tool's name: reading, editing, running, the web, searching, or any other tool.
 pub(crate) fn tool_icon(name: &str) -> &'static str {
@@ -55,17 +64,248 @@ fn state_word(status: ActivityStatus) -> &'static str {
     }
 }
 
-/// A turn's tool log: every step, its icon, the daemon's one-line summary, and how it went.
-pub fn tools(id: &str, items: &[ActivityItem], window: &mut Window, cx: &mut App) -> AnyElement {
+/// The messages whose steps are open. Kept for the app, as a row scrolled out of the thread loses its own state.
+#[derive(Default)]
+struct OpenSteps(HashSet<String>);
+
+impl Global for OpenSteps {}
+
+/// The steps as the UI has them. The daemon ends every step with its message; should one still say it runs in a message
+/// nobody writes any more, it never finished, so it shows as failed.
+fn settled(status: MessageStatus, items: &[ActivityItem]) -> Cow<'_, [ActivityItem]> {
+    let running = |item: &ActivityItem| item.status == ActivityStatus::Running;
+    if status == MessageStatus::Streaming || !items.iter().any(running) {
+        return Cow::Borrowed(items);
+    }
+    let mut items = items.to_vec();
+    for item in items.iter_mut().filter(|item| running(item)) {
+        item.status = ActivityStatus::Failed;
+    }
+    Cow::Owned(items)
+}
+
+/// "1 step", "4 steps", or "4 steps, 1 failed".
+fn count(items: &[ActivityItem]) -> String {
+    let steps = match items.len() {
+        1 => "1 step".to_owned(),
+        count => format!("{count} steps"),
+    };
+    let failed = items
+        .iter()
+        .filter(|item| item.status == ActivityStatus::Failed)
+        .count();
+    match failed {
+        0 => steps,
+        failed => format!("{steps}, {failed} failed"),
+    }
+}
+
+/// A turn's tool log: one line, what the agent does now or how many steps it took, which opens to every step below it.
+/// Away from the daemon (`connected` is false) nothing can end a running step, so it keeps its words but rests: it isn't
+/// known to run, nor to have failed.
+pub fn tools(
+    message: &Message,
+    items: &[ActivityItem],
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = message.id.as_str();
+    let items = settled(message.status, items);
+    let open = cx.default_global::<OpenSteps>().0.contains(id);
+    let row = spacing(cx);
+    let height = 2. * row.tool_block_inset
+        + items.len() as f32 * (row.tool_row_height + row.tool_row_gap)
+        - row.tool_row_gap;
+    let snappy = theme(cx).motion.spring.snappy.clone();
+    let shown = keyed::spring(
+        &format!("tools.{id}.open"),
+        if open { 1. } else { 0. },
+        &snappy,
+        height,
+        Trigger::of(window).snaps(cx),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let line = line(id, &items, open, connected, window, cx);
+    let steps = (open || shown > 0.).then(|| {
+        div()
+            .flex_none()
+            .when(shown < 1., |steps| {
+                steps.h(r(height * shown)).overflow_hidden().opacity(shown)
+            })
+            .child(steps(id, &items, connected, window, cx))
+    });
+    div()
+        .w_full()
+        .max_w(r(600.))
+        .flex()
+        .flex_col()
+        .child(line)
+        .children(steps)
+        .into_any_element()
+}
+
+/// The line itself, a button: the newest running step's own words with light passing over them, or the count.
+fn line(
+    id: &str,
+    items: &[ActivityItem],
+    open: bool,
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let running = items
+        .iter()
+        .rfind(|item| item.status == ActivityStatus::Running);
+    let words = running.map_or_else(|| count(items), |item| item.summary.clone());
+    let label = match running {
+        Some(step) if connected => format!("{words}, {}", state_word(step.status)),
+        _ => words.clone(),
+    };
+    let icon = running
+        .or(items.last())
+        .map_or("workflow", |item| tool_icon(&item.name));
+    let light = match running {
+        Some(_) if connected => sweep(&format!("tools.{id}.sweep"), &words, window, cx),
+        _ => Vec::new(),
+    };
+    let button = format!("tools.{id}.line");
+    let focus = focus_handle(&button, window, cx);
+    let ring = focus_visible(&focus, window);
+    let theme = theme(cx);
+    let colors = palette(cx);
+    let spacing = spacing(cx);
+    let message = id.to_owned();
+    let line = div()
+        .semantic(button, Role::Button)
+        .aria_label(SharedString::from(label))
+        .aria_expanded(open)
+        .track_focus(&focus)
+        .relative()
+        .self_start()
+        .max_w_full()
+        .flex_none()
+        .my(r(spacing.tool_block_inset))
+        .h(r(spacing.tool_row_height))
+        .flex()
+        .items_center()
+        .gap(r(theme.space.s10))
+        .cursor_pointer()
+        .type_style(&theme.typography.desktop.small)
+        .text_color(hsla(colors.text.secondary))
+        .hover(|style| style.text_color(hsla(colors.text.primary)))
+        .child(
+            svg()
+                .path(format!("icons/i/175/{icon}.svg"))
+                .size(r(16.))
+                .flex_none()
+                .text_color(hsla(colors.icon.muted)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(StyledText::new(words).with_highlights(light)),
+        )
+        .child(
+            svg()
+                .path(if open {
+                    "icons/i/175/chevron-down.svg"
+                } else {
+                    "icons/i/175/chevron-right.svg"
+                })
+                .size(r(14.))
+                .flex_none()
+                .text_color(hsla(colors.icon.muted)),
+        )
+        .when(ring, |line| line.child(focus_ring(theme.radius.slot, cx)));
+    pressable(
+        line,
+        Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            let open = &mut cx.default_global::<OpenSteps>().0;
+            if !open.remove(&message) {
+                open.insert(message.clone());
+            }
+            window.refresh();
+        })),
+    )
+    .into_any_element()
+}
+
+/// The light passes in the first of these seconds, and the line then rests until the second is over: a resting line
+/// draws no frames.
+const SWEEP: f32 = 1.;
+const SWEEP_EVERY: f32 = 2.;
+/// Half the band's width, as a share of the line.
+const SWEEP_REACH: f32 = 0.25;
+
+/// Where the band's middle is along the line (0 its start, 1 its end) `seconds` after the first pass began: off one end
+/// to off the other; `None` between passes.
+fn band(seconds: f32) -> Option<f32> {
+    let pass = seconds.rem_euclid(SWEEP_EVERY) / SWEEP;
+    (pass < 1.).then_some(pass * (1. + 2. * SWEEP_REACH) - SWEEP_REACH)
+}
+
+/// The band of light over `words` this frame, as each letter's colour: only colours change, so the text keeps its
+/// layout. Asks for frames only during a pass, and none under reduced motion or while the window is not in front.
+fn sweep(
+    key: &str,
+    words: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if reduced::is_on(cx) || !window.is_window_active() {
+        return Vec::new();
+    }
+    let now = clock::now(cx);
+    let began = *window
+        .use_keyed_state(SharedString::from(key.to_owned()), cx, |_, _| now)
+        .read(cx);
+    let Some(middle) = band(now - began) else {
+        let rest = SWEEP_EVERY - (now - began).rem_euclid(SWEEP_EVERY);
+        clock::wake_in(Duration::from_secs_f32(rest), window, cx);
+        return Vec::new();
+    };
+    clock::keep_moving(window, cx);
+    let (base, light) = (
+        hsla(palette(cx).text.secondary),
+        hsla(palette(cx).text.primary),
+    );
+    let letters = words.chars().count() as f32;
+    words
+        .char_indices()
+        .enumerate()
+        .filter_map(|(n, (at, letter))| {
+            let away = ((n as f32 + 0.5) / letters - middle).abs() / SWEEP_REACH;
+            (away < 1.).then(|| {
+                let style = HighlightStyle {
+                    color: Some(base.blend(light.opacity(1. - away))),
+                    ..Default::default()
+                };
+                (at..at + letter.len_utf8(), style)
+            })
+        })
+        .collect()
+}
+
+/// Every step, its icon, the daemon's one-line summary, and how it went.
+fn steps(
+    id: &str,
+    items: &[ActivityItem],
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let rows: Vec<AnyElement> = items
         .iter()
-        .map(|item| step(id, item, window, cx))
+        .map(|item| step(id, item, connected, window, cx))
         .collect();
     let spacing = spacing(cx);
     div()
         .semantic(format!("tools.{id}"), Role::List)
         .w_full()
-        .max_w(r(600.))
         .py(r(spacing.tool_block_inset))
         .flex()
         .flex_col()
@@ -76,7 +316,7 @@ pub fn tools(id: &str, items: &[ActivityItem], window: &mut Window, cx: &mut App
 
 /// A step's motion (motion.html "Message arrival"): a step that shows up while it runs ticks in, rising 8 px into its
 /// place as it fades in on the snappy spring, and when its result lands its check draws on. A step already over when it
-/// is first drawn (an older turn) shows still, and reduced motion shows everything at once.
+/// is first drawn (an older turn) shows still, and reduced motion, or no connection, shows everything at once.
 struct StepMotion {
     /// 1 a whole rise below its place and unseen, 0 in place.
     rise: Spring,
@@ -89,11 +329,12 @@ struct StepMotion {
 fn step_motion(
     key: String,
     item: &ActivityItem,
+    connected: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> (f32, Option<f32>) {
     let running = item.status == ActivityStatus::Running;
-    let snap = reduced::is_on(cx);
+    let snap = reduced::is_on(cx) || !connected;
     let motion = theme(cx).motion.clone();
     let rise = motion.distance.rise;
     let state = window.use_keyed_state(SharedString::from(key), cx, |_, _| {
@@ -136,11 +377,29 @@ fn step_motion(
     (rise, drawn)
 }
 
-fn step(id: &str, item: &ActivityItem, window: &mut Window, cx: &mut App) -> AnyElement {
+fn step(
+    id: &str,
+    item: &ActivityItem,
+    connected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let running = item.status == ActivityStatus::Running;
-    let (rise, drawn) = step_motion(format!("tools.{id}.{}.motion", item.id), item, window, cx);
+    let (rise, drawn) = step_motion(
+        format!("tools.{id}.{}.motion", item.id),
+        item,
+        connected,
+        window,
+        cx,
+    );
     let result = match item.status {
-        ActivityStatus::Running => spinner(14., window, cx),
+        ActivityStatus::Running if connected => spinner(14., window, cx),
+        ActivityStatus::Running => svg()
+            .path("icons/i/175/loader-circle.svg")
+            .size(r(14.))
+            .flex_none()
+            .text_color(hsla(palette(cx).icon.base))
+            .into_any_element(),
         ActivityStatus::Done if drawn.is_some() => check(
             drawn.unwrap_or(1.),
             14.,
@@ -164,7 +423,11 @@ fn step(id: &str, item: &ActivityItem, window: &mut Window, cx: &mut App) -> Any
     let theme = theme(cx);
     let colors = palette(cx);
     let spacing = spacing(cx);
-    let label = SharedString::from(format!("{}, {}", item.summary, state_word(item.status)));
+    let label = SharedString::from(if running && !connected {
+        item.summary.clone()
+    } else {
+        format!("{}, {}", item.summary, state_word(item.status))
+    });
     let rise_px = theme.motion.distance.rise;
     div()
         .semantic(format!("tools.{id}.{}", item.id), Role::ListItem)
@@ -447,6 +710,14 @@ mod tests {
     }
 
     #[test]
+    fn the_light_passes_once_every_two_seconds() {
+        assert_eq!(band(0.), Some(-SWEEP_REACH), "from before the line");
+        assert_eq!(band(0.5), Some(0.5), "its middle half way");
+        assert_eq!(band(1.5), None, "it rests");
+        assert_eq!(band(2.5), Some(0.5), "and passes again");
+    }
+
+    #[test]
     fn steps_show_their_tool() {
         assert_eq!(tool_icon("Read"), "file-text");
         assert_eq!(tool_icon("MultiEdit"), "file-pen");
@@ -482,16 +753,18 @@ mod tests {
     }
 
     use desktop_host::device_settings::Density;
-    use gpui::{TestAppContext, px, size};
+    use gpui::{TestAppContext, VisualTestContext, px, size};
     use serde_json::json;
 
+    use crate::model::state::{Connection, OfflineReason};
     use crate::model::testing::FakeRpc;
-    use crate::ui::chat::tests::{chat, message, with};
+    use crate::ui::chat::tests::{chat, message, open_steps, with};
     use crate::ui::shell::Chrome;
     use crate::ui::shell::route::Route;
+    use crate::ui::store;
     use crate::ui::style::Appearance;
-    use crate::ui::testing::{app, draw, node};
-    use protocol::model::MessageKind;
+    use crate::ui::testing::{app, click, draw, next_frame, node, text};
+    use protocol::model::{Message, MessageKind, MessageStatus};
 
     fn tool_activity_message() -> protocol::model::Message {
         with(
@@ -520,6 +793,7 @@ mod tests {
         );
         cx.simulate_resize(size(px(1000.), px(600.)));
         draw(cx);
+        open_steps(cx);
 
         let t1 = node("tools.m1.t1").expect("step t1");
         let t2 = node("tools.m1.t2").expect("step t2");
@@ -556,6 +830,7 @@ mod tests {
         );
         cx.simulate_resize(size(px(1000.), px(600.)));
         draw(cx);
+        open_steps(cx);
 
         let t1 = node("tools.m1.t1").expect("step t1");
         let t2 = node("tools.m1.t2").expect("step t2");
@@ -602,6 +877,7 @@ mod tests {
         );
         cx.simulate_resize(size(px(1000.), px(600.)));
         draw(cx);
+        open_steps(cx);
 
         let t1 = node("tools.m1.t1").expect("step t1");
         let t2 = node("tools.m1.t2").expect("step t2");
@@ -626,5 +902,209 @@ mod tests {
             "Mac compact tools height: {}",
             tools.bounds.height
         );
+    }
+
+    /// Message `m1` with a step per `(summary, status)`, named t1, t2 and so on.
+    fn activity(status: MessageStatus, steps: &[(&str, &str)]) -> Message {
+        let items: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .map(|(n, (summary, status))| {
+                json!({ "id": format!("t{}", n + 1), "name": "Read", "summary": summary, "status": status })
+            })
+            .collect();
+        let mut activity = with(
+            MessageKind::Activity,
+            json!({ "items": items }),
+            message("m1", "b1", "", 1),
+        );
+        activity.status = status;
+        activity
+    }
+
+    /// Forge's chat with `activity` in it, in a window in front.
+    fn shown(cx: &mut TestAppContext, activity: Message) -> &mut VisualTestContext {
+        let (cx, _) = app(
+            cx,
+            Route::Chat("b1".into()),
+            chat(vec![activity], false),
+            FakeRpc::new(),
+        );
+        cx.update(|window, cx| {
+            window.activate_window();
+            crate::motion::clock::fixed_step(1. / 60., cx);
+        });
+        draw(cx);
+        cx
+    }
+
+    fn becomes(cx: &mut VisualTestContext, activity: Message) {
+        cx.update(|_, cx| {
+            store::update(cx, |state| {
+                if let Some(chat) = state.conversations.get_mut("b1") {
+                    chat.messages = vec![activity];
+                }
+                true
+            })
+        });
+        draw(cx);
+    }
+
+    /// The frames until nothing moves.
+    fn settle(cx: &mut VisualTestContext) -> usize {
+        let mut frames = 0;
+        while next_frame(cx) {
+            frames += 1;
+            assert!(frames < 120, "it comes to rest");
+        }
+        frames
+    }
+
+    #[gpui::test]
+    fn the_line_says_the_newest_running_step_until_it_ends(cx: &mut TestAppContext) {
+        use MessageStatus::Streaming;
+        let cx = shown(
+            cx,
+            activity(
+                Streaming,
+                &[
+                    ("Read the schema", "running"),
+                    ("Run cargo", "running"),
+                    ("List files", "done"),
+                ],
+            ),
+        );
+        assert_eq!(text("tools.m1.line"), "Run cargo, Running");
+        assert!(node("tools.m1.t1").is_none(), "the list starts closed");
+        assert!(next_frame(cx), "the sweep moves");
+
+        becomes(
+            cx,
+            activity(
+                Streaming,
+                &[
+                    ("Read the schema", "running"),
+                    ("Run cargo", "done"),
+                    ("List files", "done"),
+                ],
+            ),
+        );
+        assert_eq!(text("tools.m1.line"), "Read the schema, Running");
+
+        becomes(
+            cx,
+            activity(
+                Streaming,
+                &[
+                    ("Read the schema", "done"),
+                    ("Run cargo", "done"),
+                    ("List files", "done"),
+                ],
+            ),
+        );
+        assert_eq!(text("tools.m1.line"), "3 steps");
+        assert!(settle(cx) <= 1, "no step runs: the sweep has stopped");
+    }
+
+    #[gpui::test]
+    fn the_line_counts_the_steps_and_the_failed_ones(cx: &mut TestAppContext) {
+        use MessageStatus::Done;
+        let cx = shown(cx, activity(Done, &[("Read the schema", "done")]));
+        assert_eq!(text("tools.m1.line"), "1 step");
+        let steps = [("Read", "done"), ("Edit", "failed"), ("Run", "done")];
+        becomes(cx, activity(Done, &steps));
+        assert_eq!(text("tools.m1.line"), "3 steps, 1 failed");
+    }
+
+    /// The daemon ends a stopped turn's steps itself; should one still say it runs, the message's own status decides.
+    #[gpui::test]
+    fn a_stopped_turn_shows_no_running_step(cx: &mut TestAppContext) {
+        let steps = [("Read the schema", "done"), ("Run cargo", "running")];
+        let cx = shown(cx, activity(MessageStatus::Interrupted, &steps));
+        open_steps(cx);
+        for status in [
+            MessageStatus::Interrupted,
+            MessageStatus::Failed,
+            MessageStatus::Done,
+        ] {
+            becomes(cx, activity(status, &steps));
+            assert_eq!(text("tools.m1.line"), "2 steps, 1 failed");
+            assert_eq!(text("tools.m1.t2"), "Run cargo, Failed");
+            assert_eq!(settle(cx), 0, "nothing moves");
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_opens_the_list_on_a_spring_and_closes_it(cx: &mut TestAppContext) {
+        let cx = shown(cx, tool_activity_message());
+        assert!(node("tools.m1").is_none(), "closed");
+        click(cx, "tools.m1.line");
+        assert!(settle(cx) > 3, "it opens over some frames");
+        assert_eq!(text("tools.m1.t1"), "Read file, Done");
+        assert_eq!(text("tools.m1.t2"), "Run cargo, Done");
+        click(cx, "tools.m1.line");
+        assert!(settle(cx) > 3, "it closes over some frames");
+        assert!(node("tools.m1").is_none(), "closed again");
+    }
+
+    #[gpui::test]
+    fn a_key_opens_the_list_at_once(cx: &mut TestAppContext) {
+        let cx = shown(cx, tool_activity_message());
+        open_steps(cx);
+        assert!(node("tools.m1.t2").is_some());
+        assert_eq!(settle(cx), 0, "no frames in between");
+        cx.simulate_keystrokes("space");
+        draw(cx);
+        assert!(node("tools.m1").is_none(), "Space closes it");
+    }
+
+    #[gpui::test]
+    fn under_reduced_motion_nothing_sweeps_and_the_list_opens_at_once(cx: &mut TestAppContext) {
+        let steps = [("Run cargo", "running")];
+        let cx = shown(cx, activity(MessageStatus::Streaming, &steps));
+        cx.update(|_, cx| crate::motion::reduced::set_for_test(true, cx));
+        settle(cx);
+        becomes(cx, activity(MessageStatus::Streaming, &steps));
+        assert_eq!(text("tools.m1.line"), "Run cargo, Running");
+        assert_eq!(settle(cx), 0, "no sweep");
+        click(cx, "tools.m1.line");
+        assert!(node("tools.m1.t1").is_some());
+        assert_eq!(settle(cx), 0, "no frames in between");
+    }
+
+    /// With the link down no event can end the message, so its running step rests until the app is connected again.
+    #[gpui::test]
+    fn away_from_the_daemon_a_running_step_rests(cx: &mut TestAppContext) {
+        let steps = [("Read the schema", "done"), ("Run cargo", "running")];
+        let cx = shown(cx, activity(MessageStatus::Streaming, &steps));
+        let connection = |cx: &mut VisualTestContext, to: Connection| {
+            cx.update(|_, cx| {
+                store::update(cx, |state| {
+                    state.connection = to;
+                    true
+                })
+            });
+            draw(cx);
+        };
+        let offline = Connection::Offline {
+            reason: OfflineReason::HostOffline,
+        };
+        for away in [Connection::Reconnecting, offline] {
+            connection(cx, away.clone());
+            assert_eq!(text("tools.m1.line"), "Run cargo", "{away:?}");
+            settle(cx);
+            open_steps(cx);
+            assert_eq!(text("tools.m1.t2"), "Run cargo", "{away:?}");
+            assert_eq!(settle(cx), 0, "nothing moves: {away:?}");
+
+            connection(cx, Connection::Ready);
+            assert_eq!(text("tools.m1.line"), "Run cargo, Running");
+            assert_eq!(text("tools.m1.t2"), "Run cargo, Running");
+            assert!(next_frame(cx), "it moves again");
+            cx.simulate_keystrokes("space");
+            draw(cx);
+            assert!(node("tools.m1").is_none(), "closed for the next round");
+            assert!(next_frame(cx), "the line alone moves");
+        }
     }
 }

@@ -75,13 +75,13 @@ export function RoomScreen({ roomId }: { roomId: string }) {
   const render = useCallback(
     (message: Message) =>
       message.kind === "text" ? (
-        <RoomPost message={message} bots={bots} members={members} onOpenExchange={openExchange} />
+        <RoomPost message={message} messages={conversation?.messages} bots={bots} members={members} onOpenExchange={openExchange} />
       ) : (
         <div className="w-full pl-10">
           <MessageView message={message} bot={undefined} bots={bots} conversationId={roomId} />
         </div>
       ),
-    [bots, members, openExchange, roomId],
+    [bots, members, openExchange, roomId, conversation],
   );
 
   if (!room) return null;

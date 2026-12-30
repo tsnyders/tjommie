@@ -15,6 +15,7 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use futures::executor::LocalPool;
@@ -30,9 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use desktop_host::browser::com::{create_controller, create_environment};
 use desktop_host::browser::engine::{
     Engine, EngineConfig, EngineError, Notification, Panel, Reply, TabHandle, ToolGuard,
 };
+use desktop_host::browser::flags::browser_arguments;
 use desktop_host::browser::{BotIdentity, Bounds};
 use protocol::browser::{BrowserFrame, BrowserState};
 use protocol::native_browser::{NativeBrowserCommand, NativeBrowserStreamMessage, StreamEnd};
@@ -88,10 +91,30 @@ impl Ui {
             let _ = ShowWindow(parent, SW_SHOWNOACTIVATE);
             parent
         };
-        Ui {
+        let mut ui = Ui {
             pool: LocalPool::new(),
             parent,
-        }
+        };
+        ui.first_browser_alone();
+        ui
+    }
+
+    /// Makes this process's first browser window while the other tests wait. WebView2 sometimes ends the process
+    /// (0x80000003) when several threads ask for its first window at once; the app only ever asks from its one UI thread.
+    fn first_browser_alone(&mut self) {
+        static FIRST: Once = Once::new();
+        FIRST.call_once(|| {
+            let root = tempfile::tempdir().expect("temp root");
+            let (folder, parent) = (root.path().to_path_buf(), self.parent);
+            let controller = self
+                .run(async move {
+                    let environment = create_environment(&folder, &browser_arguments()).await?;
+                    create_controller(&environment, parent, "first").await
+                })
+                .expect("the first browser window");
+            // SAFETY: a controller of this thread, closed once.
+            let _ = unsafe { controller.Close() };
+        });
     }
 
     pub fn client_rect(&self) -> RECT {

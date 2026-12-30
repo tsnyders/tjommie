@@ -245,6 +245,22 @@ html[data-density="compact"] [data-slot="bot-list"] { gap: 0.5rem; }
   transform: scale(0.97);
 }
 
+/* A band of light passes over the words of a running step every 2 s. The words keep their plain colour under reduced
+   motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .sweep {
+    background: linear-gradient(90deg, var(--secondary) 35%, var(--text) 50%, var(--secondary) 65%) 100% 0 / 300% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: sweep 2s linear infinite;
+  }
+}
+@keyframes sweep {
+  to {
+    background-position-x: 0;
+  }
+}
+
 /* Bot replies are Markdown. */
 .markdown {
   overflow-wrap: anywhere;

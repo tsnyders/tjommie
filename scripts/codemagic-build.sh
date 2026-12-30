@@ -30,6 +30,11 @@ trap '[ "$status" = finished ] || api -X POST "$url/builds/$build/cancel" > /dev
 trap 'exit 130' INT TERM
 echo "Building on Codemagic: https://codemagic.io/app/$app/build/$build"
 
+# An annotated tag has an id of its own, and Codemagic names that one instead of the commit's. It counts when the tag stands on <commit>.
+annotated=
+[ "$kind" != tag ] || annotated=$(git ls-remote origin "refs/tags/$ref" "refs/tags/$ref^{}" |
+  awk -v commit="$commit" '{ id[NR] = $1 } END { if (NR == 2 && id[2] == commit) print id[1] }') || true
+
 misses=0
 while [ "$status" != finished ]; do
   sleep 15 & wait $!
@@ -44,7 +49,7 @@ while [ "$status" != finished ]; do
   [ "$now" = "$status" ] || echo "Codemagic: $now"
   status=$now
   built=$(jq -r '.data.commit.hash // ""' <<< "$answer")
-  [[ $commit == "$built"* ]] || { status=wrong; fail "Codemagic is building $built, not $commit."; }
+  [[ $commit == "$built"* || $built == "$annotated" ]] || { status=wrong; fail "Codemagic is building $built, not $commit."; }
   case $status in
     failed | canceled | timeout | skipped) fail "The Codemagic build ended as $status: $(jq -r '.data.failure_message // "see its page"' <<< "$answer")" ;;
   esac

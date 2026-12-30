@@ -654,3 +654,31 @@ fn the_mac_agents_notice_is_remembered_once_shown() {
     );
     assert!(!load_or_import(root.path()).mac_agents_notice_shown);
 }
+
+/// Keeping the computer awake is off until chosen; off is left out of the file, and a value of the wrong type reads as off.
+#[test]
+fn keep_awake_is_off_until_chosen() {
+    let root = root();
+    let unset = DeviceSettings::default();
+    assert!(!unset.keep_awake);
+    save(root.path(), &unset).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert!(saved.get("keepAwake").is_none(), "{saved}");
+    let on = DeviceSettings {
+        keep_awake: true,
+        ..DeviceSettings::default()
+    };
+    save(root.path(), &on).unwrap();
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(settings_file(root.path())).unwrap())
+            .unwrap();
+    assert_eq!(saved["keepAwake"], json!(true));
+    assert_eq!(load_or_import(root.path()), on);
+    write(
+        settings_file(root.path()),
+        &json!({ "version": 1, "keepAwake": "yes" }).to_string(),
+    );
+    assert!(!load_or_import(root.path()).keep_awake);
+}

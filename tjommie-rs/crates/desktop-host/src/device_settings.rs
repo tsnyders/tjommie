@@ -285,6 +285,9 @@ pub struct DeviceSettings {
     /// Windows' file stays unchanged.
     #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
     pub mac_agents_notice_shown: bool,
+    /// Hold the computer awake while an agent of this computer works (0.10.0). Off until chosen.
+    #[serde(skip_serializing_if = "is_default", deserialize_with = "or_default")]
+    pub keep_awake: bool,
 }
 
 impl Default for DeviceSettings {
@@ -303,6 +306,7 @@ impl Default for DeviceSettings {
             notifications: NotificationPrefs::default(),
             start_at_login: None,
             mac_agents_notice_shown: false,
+            keep_awake: false,
         }
     }
 }

@@ -29,8 +29,8 @@ use futures_util::future::{BoxFuture, Shared};
 use protocol::accounts::{AccountKind, UsageChanged};
 use protocol::model::{
     ActivityData, ActivityItem, ActivityStatus, Approval, ApprovalDecision, ApprovalKind,
-    ApprovalStatus, Bot, BotState, ErrorData, Message, MessageData, MessageKind, MessageStatus,
-    Provider, SETUP_SIGN_IN_PREFIX, ToolApprovalData, UserMessageData, message_data,
+    ApprovalStatus, Autonomy, Bot, BotState, ErrorData, Message, MessageData, MessageKind,
+    MessageStatus, Provider, SETUP_SIGN_IN_PREFIX, ToolApprovalData, UserMessageData, message_data,
 };
 use protocol::wire::{Empty, MessageDelta, Notify, method};
 use protocol::{ErrorCode, Event};
@@ -558,6 +558,8 @@ fn exit_waiter() -> (oneshot::Sender<Result<(), ProviderError>>, Exit) {
 struct SessionRef {
     serial: u64,
     session: Arc<dyn ProviderSession>,
+    /// What the program was started with. It keeps this until it is started again.
+    autonomy: Autonomy,
 }
 
 #[derive(Clone)]
@@ -2474,6 +2476,7 @@ impl Core<'_> {
         let session = SessionRef {
             serial: self.next_serial(),
             session: created.clone(),
+            autonomy: bot.autonomy,
         };
         let live = self.lv(turn.live);
         live.session = Some(session.clone());
@@ -3037,6 +3040,15 @@ impl Core<'_> {
             if let Some(session) = &session {
                 session.session.answer(&request.id, ApprovalAnswer::Once); // "Always allow" was chosen for this before
             }
+            return Ok(());
+        }
+        // Switched to Full while it works: the program still asks by the setting it was started with.
+        if let Some(session) = session
+            .as_ref()
+            .filter(|session| session.autonomy != Autonomy::Full)
+            && get_stored_bot(self.db, bot_id)?.autonomy == Autonomy::Full
+        {
+            session.session.answer(&request.id, ApprovalAnswer::Once);
             return Ok(());
         }
         self.flush_text(live, MessageStatus::Done)?;

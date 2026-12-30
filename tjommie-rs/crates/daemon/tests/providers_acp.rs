@@ -248,6 +248,7 @@ async fn starts_with_an_ask_config_and_keeps_the_key_in_the_environment() {
                 "classify",
                 "opencode_session_*",
                 "opencode_worktree_*",
+                "question",
                 "subagent",
                 "task"
             ]

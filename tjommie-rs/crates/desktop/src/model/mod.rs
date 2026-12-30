@@ -27,6 +27,7 @@ pub mod native_browser_session;
 pub mod overview;
 pub mod panel_layout;
 pub mod projects;
+pub mod question;
 pub mod routine_form;
 pub mod routines;
 pub mod setup;

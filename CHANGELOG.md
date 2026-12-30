@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-30
+
+- Paste a screenshot straight into an agent's chat: copy it, then press Ctrl+V (⌘V on a Mac) in the message box. You no longer have to save it as a file first.
+- An agent can ask you a question with answers to tap. Pick one, or choose "Something else" and answer in your own words. The card then folds and keeps your answer. A phone or computer still on 0.9.2 shows the question as plain text, and you answer by typing.
+- While an agent works, its steps are one line that says what it is doing now. When it is done, the line says how many steps it took and how many failed. Click or tap the line to see them all.
+- On a Mac, video and sound play in the file preview. Before, the Mac app could not play them.
+- New setting, off at first: Settings, General, "Keep this computer awake while agents work". The computer stays awake only while an agent on it is working. The screen can still turn off, and closing a laptop still puts it to sleep.
+- Switching an agent to Full auto while it works now takes effect at once: it stops asking for approval. Before, it kept asking until its next message.
+- Picking an @name with the mouse, in a chat or a room, keeps the cursor in the message box, so you can type on. Before, what you typed next was lost.
+- On a Mac, you can sign in with Google and to other sites that refuse a browser an app controls ("This browser or app may not be secure"). Press "Sign in with Chrome" in the browser panel, or in the menu under its key button. A normal Chrome window opens for that agent, you sign in there and press Done, and the agent's tabs come back signed in.
+- In a narrow window, the line "is working. Your message joins this turn…" goes onto a second line instead of running out past the message box.
+- On a Mac, the browser panel keeps up when you scroll or move the mouse in a page. Before, it could fall seconds behind, or stand still until the page stopped moving.
+- In the file preview, Tab after a click in the video or sound player goes on to Expand, Download and the close cross.
+- When you take over an agent's browser, the agent asks you to choose "Return to agent" when you are done, which is the button's real name. Before, it named the wrong button.
+- On a Mac, the key menu in the browser panel says that saved logins aren't available there yet. Before, it said "This PC" confirms the site before it fills one in.
+- The help text for Own folder says that Claude agents ask before most shell commands. Before, it said each one, but Claude Code runs a few harmless ones, such as listing files, without asking.
+- A Claude agent can read a very long web page. Before, the page's text was too large to hand over directly and landed in a file the agent may not open, so it saw nothing of the page.
+- On a Mac, clicking Google Chrome in the Dock opens your own Chrome while agents browse. Before, agents ran your Chrome too, and the Dock could pick one of their hidden windows instead of yours. They now have their own copy of Google Chrome Beta, which Tjommie downloads from Google the first time an agent needs it: about 300 MB, and about 800 MB on your disk.
+- On a Mac, an agent's browser closes a minute after the agent finishes, unless its panel is open or you have control of it. Its pages reload when it opens again. Before, it stayed open until you quit Tjommie.
+
 ## 0.9.2 — 2026-12-24
 
 - **Update Tjommie on every phone and paired computer before you add an account for one of the new providers.** A phone or computer still on 0.9.1 can't load your accounts and agents once there is one.

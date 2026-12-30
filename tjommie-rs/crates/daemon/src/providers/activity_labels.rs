@@ -107,6 +107,7 @@ pub fn activity_label(
                 "Proposed a routine: {}",
                 text_arg(input, "name").unwrap_or_else(|| "a routine".into())
             ),
+            "ask_user" => "Asking you a question".into(),
             _ => tool.replace('_', " "),
         },
         Some("browser") => browser_label(tool, input),

@@ -72,6 +72,9 @@ pub fn claude_args(
         "--append-system-prompt-file",
         &files.instructions,
         "--strict-mcp-config",
+        // Claude Code's own question waits for an answer nobody can see here; `ask_user` takes its place.
+        "--disallowedTools",
+        "AskUserQuestion",
     ]
     .map(String::from)
     .into();

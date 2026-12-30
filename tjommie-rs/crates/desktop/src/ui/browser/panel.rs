@@ -28,7 +28,7 @@ use super::local::{self, LocalBrowser};
 use super::motion::PanelMotion;
 use super::panel_variant::{CpuMeter, PanelVariant};
 use super::stream::RemotePicture;
-use super::{BrowserCommand, BrowserData, BrowserView};
+use super::{BrowserCommand, BrowserData, BrowserView, SignIn};
 use crate::guard::{guarded, guarded_async};
 use crate::model::labels::{autonomy_line, model_label, state_label};
 use crate::model::panel_layout::{
@@ -1026,7 +1026,8 @@ impl BrowserPanel {
             .absolute()
             .size_full()
         });
-        let waiting = view.state.is_none() && view.error.is_none();
+        let signing = matches!(view.sign_in, SignIn::Waiting | SignIn::Saving);
+        let waiting = view.state.is_none() && view.error.is_none() && !signing;
         let private = chrome::private(view.state.as_ref());
         // macOS: this PC's page is painted from its screencast, as another PC's is.
         let painted = !remote && cfg!(target_os = "macos");
@@ -1090,6 +1091,8 @@ impl BrowserPanel {
             .when(waiting, |frame| {
                 frame.child(
                     div()
+                        .semantic("browser.opening", Role::Status)
+                        .aria_label("Opening the browser…")
                         .absolute()
                         .inset_0()
                         .flex()

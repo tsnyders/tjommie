@@ -12,17 +12,19 @@ use protocol::model::Autonomy;
 /// config, which a `"*"` alone would leave standing; a key not named (`write`) falls under `"*"`.
 /// `execute` runs a small script and never asks itself; each tool or web request inside it does.
 /// The `DENIED` tools never ask either, and they work where Tjommie cannot see or count it: subagents and
-/// automations start turns of their own, `classify` sends text to a model other than the agent's.
+/// automations start turns of their own, `classify` sends text to a model other than the agent's, and `question`
+/// waits for an answer Tjommie cannot show (its own `ask_user` does that).
 pub fn permissions(autonomy: Autonomy) -> Value {
-    const DENIED: [&str; 6] = [
+    const DENIED: [&str; 7] = [
         "task",
         "subagent",
         "automation_*",
         "classify",
         "opencode_session_*",
         "opencode_worktree_*",
+        "question",
     ];
-    const KEYS: [&str; 16] = [
+    const KEYS: [&str; 15] = [
         "*",
         "read",
         "glob",
@@ -34,7 +36,6 @@ pub fn permissions(autonomy: Autonomy) -> Value {
         "external_directory",
         "skill",
         "lsp",
-        "question",
         "webfetch",
         "websearch",
         "codesearch",

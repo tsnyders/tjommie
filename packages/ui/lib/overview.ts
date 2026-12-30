@@ -1,6 +1,7 @@
 import { ActivityData, ApprovalData, ExchangeHandoffData, ExchangePostData, type Bot, type BotState, type Message, type Routine } from "@tjommie/protocol";
 import { clock, dayName, timeAgo } from "./format";
 import { botName, stateLabel } from "./labels";
+import { questionOf } from "./question";
 
 export type OverviewFilter = "all" | "working" | "waiting" | "paused";
 
@@ -110,5 +111,5 @@ export function roomLine(messages: Message[] | undefined, bots: Pick<Bot, "id" |
   const ago = timeAgo(post.createdAt, now);
   const exchange = ExchangePostData.safeParse(post.data);
   if (exchange.success) return `${botName(bots, post.author)} and ${botName(bots, exchange.data.toBotId)} talked ${ago}`;
-  return post.author === "you" ? `You posted ${ago}` : `${botName(bots, post.author)} answered ${ago}`;
+  return post.author === "you" ? `You posted ${ago}` : `${botName(bots, post.author)} ${questionOf(post) ? "asked a question" : "answered"} ${ago}`;
 }

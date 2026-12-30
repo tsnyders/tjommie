@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // GitHub's Linux runners alone, so it is checked where bash, jq and unzip are.
 const script = resolve(import.meta.dirname, "codemagic-build.sh");
 const commit = "a".repeat(40);
+const tagObject = "c".repeat(40);
 const token = "stand-in-token";
 const scratch: string[] = [];
 afterEach(() => { for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -32,6 +33,10 @@ case "$*" in
   *) exit 9 ;;
 esac
 `);
+  // GitHub's answer about the tag: an annotated one has an id of its own and, on a second line, the commit it stands on.
+  tool("git", `[ "$*" = "ls-remote origin refs/tags/0.9.2-dev.1 refs/tags/0.9.2-dev.1^{}" ] || exit 9
+printf '%s\\trefs/tags/0.9.2-dev.1\\n%s\\trefs/tags/0.9.2-dev.1^{}\\n' ${tagObject} "\${TAGGED:-${commit}}"
+`);
   builds.forEach((build, index) => writeFileSync(join(dir, `poll${index}`), build === "not found" ? "not found" : JSON.stringify({
     data: { status: build.status, commit: { hash: build.hash === undefined ? commit : build.hash }, failure_message: build.message ?? null, artifacts: [{ name: "mac-build.zip", short_lived_download_url: "https://files.example.test/zip" }] },
   })));
@@ -54,6 +59,15 @@ describe.skipIf(process.platform !== "linux")("codemagic-build.sh", () => {
     expect(built.calls.replace(/\s+/g, "")).toContain('{"workflow_id":"mac-dev","tag":"0.9.2-dev.1","environment":{"variables":{"DRY_RUN":"true"}}}');
     expect(built.calls).not.toContain("/cancel");
     expect(built.output + built.calls).not.toContain(token);
+  });
+
+  it("takes the id of an annotated tag for the commit it stands on, and for no other", () => {
+    const build: Build[] = [{ status: "building", hash: tagObject }, { status: "finished", hash: tagObject }];
+    const built = run(build);
+    expect(built.status, built.output).toBe(0);
+    const moved = run(build, { TAGGED: "b".repeat(40) });
+    expect(moved.status).toBe(1);
+    expect(moved.output).toContain("not aaaa");
   });
 
   it.each([

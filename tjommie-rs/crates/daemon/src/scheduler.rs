@@ -41,6 +41,7 @@ use crate::routines::{
 };
 use crate::runner::{Broadcast, Core, Log, TurnOutcome, TurnResult};
 use crate::server::{Handlers, RpcError};
+use crate::turn_notices::asked_in_turn;
 
 /// How often due routines are looked for.
 pub const TICK_MS: u64 = 30_000;
@@ -542,7 +543,8 @@ impl Scheduler {
             if status == RoutineRunStatus::Failed || timed_out {
                 let note = note.as_deref().unwrap_or("Something went wrong.");
                 events.push(store_failure(db, &routine, &ended, note)?);
-            } else if status == RoutineRunStatus::Done {
+            } else if status == RoutineRunStatus::Done && asked_in_turn(db, item)?.is_none() {
+                // A run that asked the person something is announced by `turn_notice` instead.
                 let bot = get_stored_bot(db, &routine.bot_id)?;
                 events.push(Event::Notify(Notify::Done {
                     bot_id: routine.bot_id.clone(),

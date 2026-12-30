@@ -3,10 +3,13 @@
 mod common;
 
 use common::{TempRoot, new_bot, test_db};
+use daemon::chat::{NewMessage, add_message};
 use daemon::queue::{NewWork, WorkItem, WorkSource, WorkStatus, enqueue, new_chain, set_status};
 use daemon::turn_notices::{TurnOutcome, TurnResult, turn_notice};
+use protocol::model::{MessageKind, MessageStatus};
 use protocol::wire::Notify;
 use rusqlite::Connection;
+use serde_json::json;
 
 struct Fixture {
     db: Connection,
@@ -251,4 +254,108 @@ fn skips_interruptions_and_routine_completion_including_routine_chains() {
         f.notice(&reply, &result(TurnOutcome::Interrupted, None, None)),
         None
     );
+}
+
+impl Fixture {
+    fn say(&self, conversation_id: &str, author: &str, question: Option<&str>) {
+        let data = question.map(|text| {
+            let data = json!({ "question": { "text": text, "options": ["Blue", "Green"] } });
+            data.as_object().unwrap().clone()
+        });
+        add_message(
+            &self.db,
+            &NewMessage {
+                conversation_id: conversation_id.into(),
+                author: author.into(),
+                kind: MessageKind::Text,
+                body: "Words".into(),
+                data,
+                status: MessageStatus::Done,
+            },
+        )
+        .unwrap();
+    }
+
+    fn waiting(&self, body: &str) -> Option<Notify> {
+        Some(Notify::Approval {
+            bot_id: self.bot_id.clone(),
+            title: "Writer is waiting for you".into(),
+            body: body.into(),
+            approval_id: None,
+        })
+    }
+}
+
+#[test]
+fn an_open_question_replaces_the_done_notice_in_a_direct_chat_and_for_a_routine() {
+    for source in [WorkSource::You, WorkSource::Routine] {
+        let f = setup();
+        let chain = new_chain(&f.db).unwrap();
+        let item = f.enqueue(source, "Write", f.work(Some(&chain)));
+        set_status(&f.db, &item.id, WorkStatus::Running).unwrap();
+        // Other work in the chain does not hold the notice back: the person is needed now.
+        f.enqueue(WorkSource::BotRequest, "Research", f.work(Some(&chain)));
+        f.say(&f.bot_id, &f.bot_id, Some(&"é".repeat(141)));
+        f.say(&f.bot_id, &f.bot_id, None);
+        set_status(&f.db, &item.id, WorkStatus::Done).unwrap();
+        assert_eq!(
+            f.notice(&item, &done(Some("Over to you"))),
+            f.waiting(&"é".repeat(140))
+        );
+        // A failed or stopped turn says so, as before.
+        assert!(matches!(
+            f.notice(&item, &failed(None)),
+            None | Some(Notify::Failed { .. })
+        ));
+        assert_eq!(
+            f.notice(&item, &result(TurnOutcome::Interrupted, None, None)),
+            None
+        );
+    }
+}
+
+#[test]
+fn an_open_question_in_a_room_is_announced_with_the_room() {
+    let f = setup();
+    let work = NewWork {
+        conversation_id: Some("team".into()),
+        ..f.work(None)
+    };
+    let item = f.enqueue(WorkSource::Room, "Write", work);
+    set_status(&f.db, &item.id, WorkStatus::Running).unwrap();
+    f.say("team", &f.bot_id, Some("Which colour?"));
+    // The person talking to someone else in the room is not an answer.
+    f.say("team", "you", None);
+    assert_eq!(
+        f.notice(&item, &done(None)),
+        done_notice(
+            &f.bot_id,
+            Some("team"),
+            "Writer is waiting for you",
+            "Which colour?"
+        )
+    );
+}
+
+#[test]
+fn an_answered_question_or_one_from_an_earlier_turn_leaves_the_done_notice() {
+    let f = setup();
+    let item = f.enqueue(WorkSource::You, "Write", f.work(None));
+    set_status(&f.db, &item.id, WorkStatus::Running).unwrap();
+    f.say(&f.bot_id, &f.bot_id, Some("Which colour?"));
+    f.say(&f.bot_id, "you", None);
+    assert!(matches!(
+        f.notice(&item, &done(None)),
+        Some(Notify::Done { .. })
+    ));
+
+    f.say(&f.bot_id, &f.bot_id, Some("Which size?"));
+    assert_eq!(f.notice(&item, &done(None)), f.waiting("Which size?"));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let later = f.enqueue(WorkSource::BotReply, "Result", f.work(None));
+    set_status(&f.db, &later.id, WorkStatus::Running).unwrap();
+    assert!(matches!(
+        f.notice(&later, &done(None)),
+        Some(Notify::Done { .. })
+    ));
 }

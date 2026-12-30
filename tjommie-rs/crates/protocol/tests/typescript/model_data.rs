@@ -154,6 +154,36 @@ fn distinguishes_copied_attachment_names_from_exchange_file_paths() {
 }
 
 #[test]
+fn reads_a_question_only_as_a_question() {
+    let question = json!({ "question": { "text": "Which colour?", "options": ["Blue", "Green"] } });
+    assert_eq!(payload("text", question.clone()), question);
+    let Ok(MessageData::Text(Some(TextData::Question(data)))) = data("text", question.clone())
+    else {
+        panic!("Expected a question");
+    };
+    assert_eq!(data.question.text, "Which colour?");
+    assert_eq!(data.question.options, ["Blue", "Green"]);
+    for other in [
+        json!({ "files": ["report.txt"] }),
+        json!({ "exchangeId": "exchange", "toBotId": "reader" }),
+    ] {
+        assert!(!matches!(
+            self::data("text", other.clone()),
+            Ok(MessageData::Text(Some(TextData::Question(_))))
+        ));
+        assert!(self::data("text", with(question.clone(), other)).is_err());
+    }
+    for broken in [
+        json!({ "question": "Which colour?" }),
+        json!({ "question": { "text": "Which colour?" } }),
+        json!({ "question": { "text": "Which colour?", "options": [1, 2] } }),
+        json!({ "question": { "text": "Which colour?", "options": [], "answer": "Blue" } }),
+    ] {
+        assert!(self::data("text", broken).is_err());
+    }
+}
+
+#[test]
 fn keeps_the_raw_wire_data_compatible_while_validating_data_at_the_typed_reader() {
     let legacy = message("text", json!({ "futureField": true }));
     assert_eq!(

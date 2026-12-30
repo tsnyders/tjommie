@@ -68,7 +68,7 @@ type Listener = Rc<dyn Fn(Event)>;
 
 /// What the engine gives the backend.
 pub struct Setup {
-    /// The Chrome executable (`launch::installed_chrome`).
+    /// The Chrome executable (`own::executable`).
     pub chrome: PathBuf,
     /// The folder `browser-profiles` goes in (one Chrome profile per bot).
     pub data_root: PathBuf,
@@ -120,7 +120,7 @@ fn picture_format(format: Option<&str>) -> Result<(), String> {
 }
 
 /// Runs blocking work on a thread of its own and awaits its result.
-async fn off_thread<T: Send + 'static>(
+pub(crate) async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     let (sender, answer) = oneshot::channel();
@@ -393,6 +393,13 @@ impl Chromes {
         !self.bots.borrow().is_empty()
     }
 
+    /// Whether a file is still coming in to the bot's Chrome.
+    pub fn downloading(&self, bot: &str) -> bool {
+        let bots = self.bots.borrow();
+        bots.get(bot)
+            .is_some_and(|running| !running.router.downloads.is_empty())
+    }
+
     /// Closes every Chrome.
     pub async fn shutdown(self: &Rc<Self>) {
         let running: Vec<Running> = self.bots.borrow_mut().drain().map(|(_, r)| r).collect();
@@ -401,6 +408,32 @@ impl Chromes {
         for running in running {
             close(running.chrome).await;
         }
+    }
+
+    /// Opens the bot's profile (its browser must be closed) in an ordinary Chrome window. The answer comes when that
+    /// Chrome quits.
+    pub async fn open_window(
+        &self,
+        bot: &str,
+        urls: &[String],
+    ) -> Result<LocalBoxFuture<'static, Result<(), String>>, String> {
+        let (chrome, data_root) = (self.setup.chrome.clone(), self.setup.data_root.clone());
+        let (bot, urls) = (bot.to_owned(), urls.to_owned());
+        let mut window = off_thread(move || launch::open_window(&chrome, &data_root, &bot, &urls))
+            .await?
+            .map_err(|error| error.to_string())?;
+        Ok(Box::pin(async move {
+            match off_thread(move || window.wait()).await? {
+                Ok(status) if status.success() => Ok(()),
+                _ => Err("Google Chrome did not open.".to_owned()),
+            }
+        }))
+    }
+
+    /// Quits the Chrome of [`Self::open_window`].
+    pub async fn end_window(&self, bot: &str) -> Result<(), String> {
+        let profile = launch::profile_dir(&self.setup.data_root, bot).map_err(|e| e.to_string())?;
+        off_thread(move || launch::end_window(&profile)).await
     }
 
     /// Removes the bot's Chrome profile (its browser must be closed).

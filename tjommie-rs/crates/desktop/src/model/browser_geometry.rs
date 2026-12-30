@@ -4,7 +4,7 @@
 //! JavaScript numbers are `f64` here. `Math.round` halves go up (`round_half_up`). Text is read as the JavaScript code
 //! units would be for the inputs the app sends (ASCII, and BMP characters), by `char`.
 
-use protocol::browser::{BrowserFrame, BrowserState, MouseButton};
+use protocol::browser::{BrowserFrame, BrowserState, BrowserTab, MouseButton};
 use url::Url;
 
 /// A width and height (JavaScript numbers, CSS pixels).
@@ -314,6 +314,25 @@ pub fn google_sign_in_rejected(url: &str) -> bool {
             .contains("/signin/rejected")
 }
 
+/// The pages a sign-in window opens and the browser comes back to: the page in front first, then the other tabs. Google's
+/// refusal is no page to come back to; alone, it stands for Google's own sign-in.
+pub fn sign_in_addresses(state: &BrowserState) -> Vec<String> {
+    let front = |tab: &&BrowserTab| state.active_page_id.as_deref() == Some(tab.id.as_str());
+    let tabs = state.tabs.iter();
+    let web = tabs
+        .clone()
+        .filter(front)
+        .chain(tabs.filter(|tab| !front(tab)))
+        .map(|tab| &tab.url)
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
+    let (refused, pages): (Vec<_>, Vec<_>) =
+        web.cloned().partition(|url| google_sign_in_rejected(url));
+    if pages.is_empty() && !refused.is_empty() {
+        return vec!["https://accounts.google.com/".into()];
+    }
+    pages
+}
+
 /// Whether the picture on screen is really this frame, decoded: a press or wheel is mapped through a frame's size, so it must
 /// not be taken while an older picture (or none yet) is what the user sees.
 pub fn image_ready(image: &Shown, frame: &BrowserFrame, src: &str) -> bool {
@@ -571,6 +590,29 @@ mod tests {
             "https://evil.test/signin/rejected"
         ));
         assert!(!google_sign_in_rejected("not a url"));
+    }
+
+    #[test]
+    fn a_sign_in_opens_the_page_in_front_then_the_other_tabs_without_googles_refusal() {
+        let refused = "https://accounts.google.com/v3/signin/rejected?x=1";
+        let tabs = |urls: &[&str], active: usize| {
+            let tabs: Vec<_> = urls
+                .iter()
+                .enumerate()
+                .map(|(i, url)| serde_json::json!({"id": format!("p{i}"), "url": url, "title": ""}))
+                .collect();
+            sign_in_addresses(&state(serde_json::json!({
+                "activePageId": format!("p{active}"),
+                "tabs": tabs,
+            })))
+        };
+        assert_eq!(
+            tabs(&["https://a.test/", "about:blank", "https://b.test/"], 2),
+            ["https://b.test/", "https://a.test/"]
+        );
+        assert_eq!(tabs(&["https://a.test/", refused], 1), ["https://a.test/"]);
+        assert_eq!(tabs(&[refused], 0), ["https://accounts.google.com/"]);
+        assert!(tabs(&["about:blank"], 0).is_empty());
     }
 
     #[test]

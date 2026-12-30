@@ -283,7 +283,9 @@ struct UpdateProblemState {
 
 pub(super) fn section(window: &mut Window, cx: &mut App) -> AnyElement {
     let mac = is_mac(cx);
-    let card = super::card(cx).child(closing_row(window, mac, cx));
+    let card = super::card(cx)
+        .child(closing_row(window, mac, cx))
+        .child(keep_awake_row(window, cx));
     let card = match app_controls::controls(cx) {
         Some(app) => card
             .child(login_item(window, Arc::clone(&app), mac, cx))
@@ -420,6 +422,70 @@ fn choose_close_behavior(state: &Entity<CloseState>, next: CloseBehavior, cx: &m
         })
         .detach();
     }
+}
+
+const KEEP_AWAKE: &str = "Keep this computer awake while agents work";
+
+/// The switch for holding the computer awake (0.10.0): saved off the UI thread, then applied to the hold itself.
+fn keep_awake_row(window: &mut Window, cx: &mut App) -> AnyElement {
+    let unsaved = window.use_keyed_state("settings.general.keep_awake_state", cx, |_, _| false);
+    let on = cx
+        .try_global::<crate::live::DeviceFile>()
+        .is_some_and(|file| file.0.read().keep_awake);
+    let failed = *unsaved.read(cx);
+    let switch =
+        Toggle::new("settings.general.keep_awake", KEEP_AWAKE, on).on_toggle(move |next, _, cx| {
+            guarded("change keeping the computer awake", || {
+                set_keep_awake(&unsaved, next, cx)
+            });
+        });
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            SettingsRow::new(KEEP_AWAKE)
+                .description(
+                    "The screen can still turn off, and closing a laptop still puts it to sleep.",
+                )
+                .control(switch)
+                .ruled(),
+        )
+        .children(failed.then(|| {
+            problem(
+                "settings.general.keep_awake_problem",
+                "This device could not save the keep-awake choice.",
+                cx,
+            )
+        }))
+        .into_any_element()
+}
+
+fn set_keep_awake(unsaved: &Entity<bool>, next: bool, cx: &mut App) {
+    let Some(file) = cx.try_global::<crate::live::DeviceFile>() else {
+        return;
+    };
+    let file = Arc::clone(&file.0);
+    let write = cx.background_spawn(async move {
+        file.try_update(|stored| {
+            stored.keep_awake = next;
+        })
+    });
+    let saving = unsaved.downgrade();
+    cx.spawn(async move |cx| {
+        guarded_async("save the keep-awake choice", async move {
+            let failed = write.await.is_err();
+            cx.update(|cx| {
+                let _ = saving.update(cx, |unsaved, cx| {
+                    *unsaved = failed;
+                    cx.notify();
+                });
+                crate::hosts::keep_awake(cx);
+                cx.refresh_windows();
+            });
+        })
+        .await;
+    })
+    .detach();
 }
 
 /// Without the app's controls: the row says they aren't available in this app version.
@@ -1956,5 +2022,28 @@ mod tests {
             super::host_settings_text(true),
             "Logins, Agents, Accounts, Usage and Devices belong to the selected host PC, and Diagnostics checks it too. Switching PCs changes those sections."
         );
+    }
+
+    #[gpui::test]
+    fn the_keep_awake_switch_stores_the_choice(cx: &mut gpui::TestAppContext) {
+        const AWAKE: &str = "settings.general.keep_awake";
+        let root = desktop_host::owner_safety::test_root().unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::live::DeviceFile(Arc::new(
+                crate::live::LocalSettings::load(root.path()),
+            )));
+        });
+        let cx = general(cx, None);
+        assert!(!node(AWAKE).expect("the switch is on screen").toggled);
+        for on in [true, false] {
+            click(cx, AWAKE);
+            cx.run_until_parked();
+            draw(cx);
+            assert_eq!(node(AWAKE).unwrap().toggled, on);
+            assert_eq!(
+                desktop_host::device_settings::load_or_import(root.path()).keep_awake,
+                on
+            );
+        }
     }
 }

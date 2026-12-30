@@ -47,9 +47,8 @@ pub use super::browser_session::Clock;
 pub fn native_view(state: Option<BrowserState>, error: Option<String>) -> BrowserView {
     BrowserView {
         state,
-        frame: None,
         error,
-        busy: false,
+        ..BrowserView::default()
     }
 }
 
