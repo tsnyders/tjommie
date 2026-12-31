@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a Mac, deleting an agent now also closes its browser and removes its browser data, such as cookies and sign-ins, right away. Before, they stayed until Tjommie was next started. Turning an agent's browser off now closes it right away too.
+
 ## 0.10.1 — 2026-12-30
 
 - The browser panel no longer shows a page as green stripes. Newer versions of Chrome can send the page's picture in a form that Tjommie read wrongly.
